@@ -87,11 +87,27 @@ pub fn watch(changed: SchemeChanged) {
 
 /// Follows the desktop's accent colour (issue 339), as [`watch`] follows
 /// its light or dark: on Linux the portal's `accent-color`, or GNOME's
-/// `accent-color` where there is no portal; on macOS and Windows the
-/// accent the system settings hold, read when Rick starts.
+/// `accent-color` where there is no portal, and where neither reports an
+/// accent the `accent` of Omarchy's current theme ([`omarchy`],
+/// [`Fallback`]); on macOS and Windows the accent the system settings
+/// hold, read when Rick starts.
 pub fn watch_accent(changed: AccentChanged) {
     #[cfg(target_os = "linux")]
-    linux::watch(None, &linux::ACCENT, changed);
+    {
+        // The portal, or GNOME's setting without one; Omarchy's theme file
+        // only where those report no accent.
+        let either = Arc::new(Fallback::new(changed));
+        let standard = Arc::clone(&either);
+        linux::watch(
+            None,
+            &linux::ACCENT,
+            Arc::new(move |accent| standard.standard(accent)),
+        );
+        if let Some(current) = omarchy::current_dir() {
+            let omarchy = Arc::clone(&either);
+            omarchy::watch(current, Arc::new(move |accent| omarchy.omarchy(accent)));
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         runtime::handle().spawn_blocking(move || changed(other::macos_accent()));
@@ -106,6 +122,188 @@ pub fn watch_accent(changed: AccentChanged) {
 
 #[cfg(target_os = "linux")]
 pub use linux::{ACCENT, SCHEME, Setting, watch_portal_at};
+
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+
+/// Two sources of the accent in order: the standard one (the settings
+/// portal, or GNOME's setting where there is no portal) and Omarchy's
+/// theme file, the last fallback. Each keeps its latest answer; `changed`
+/// hears the standard one's where it has an accent, else Omarchy's, and
+/// only when that differs from what it heard last.
+pub struct Fallback {
+    changed: AccentChanged,
+    state: std::sync::Mutex<FallbackState>,
+}
+
+#[derive(Default)]
+struct FallbackState {
+    standard: Option<[u8; 3]>,
+    omarchy: Option<[u8; 3]>,
+    /// Whether `changed` was called yet, and with what.
+    told: bool,
+    last: Option<[u8; 3]>,
+}
+
+impl Fallback {
+    /// Sends the combined answer to `changed`.
+    #[must_use]
+    pub fn new(changed: AccentChanged) -> Self {
+        Self {
+            changed,
+            state: std::sync::Mutex::new(FallbackState::default()),
+        }
+    }
+
+    /// The standard source answered.
+    pub fn standard(&self, accent: Option<[u8; 3]>) {
+        self.update(|state| state.standard = accent);
+    }
+
+    /// Omarchy's theme file answered.
+    pub fn omarchy(&self, accent: Option<[u8; 3]>) {
+        self.update(|state| state.omarchy = accent);
+    }
+
+    fn update(&self, set: impl FnOnce(&mut FallbackState)) {
+        let now = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            set(&mut state);
+            let now = state.standard.or(state.omarchy);
+            if state.told && state.last == now {
+                return;
+            }
+            state.told = true;
+            state.last = now;
+            now
+        };
+        (self.changed)(now);
+    }
+}
+
+/// The accent of an Omarchy theme's `colors.toml`: its `accent` key, a
+/// `#rrggbb` colour (the `#` optional). `None` for a file that is not
+/// TOML, has no such key, or holds anything else in it.
+#[must_use]
+pub fn accent_of_omarchy(text: &str) -> Option<[u8; 3]> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    let hex = table.get("accent")?.as_str()?.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// Omarchy (issue 339, decided by Serge on 2026-12-02): its theme switch
+/// announces no accent through a standard channel, but every theme's
+/// colours are in `~/.config/omarchy/current/theme/colors.toml`, which
+/// the theme switch replaces as a whole folder. Rick only reads that
+/// file, never writes it, and follows a switch with inotify on the
+/// `current` folder and on the theme folder inside it. A missing file or
+/// key, or one that does not read, is no accent: Rick's own blue.
+#[cfg(target_os = "linux")]
+pub mod omarchy {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use rustix::fs::inotify;
+
+    use crate::traits::AccentChanged;
+
+    /// The theme folder inside `current`, and the file in it.
+    const THEME: &str = "theme";
+    const COLORS: &str = "colors.toml";
+    /// How long a switch is given to settle: the theme switch removes the
+    /// folder and moves the next one into its place.
+    const SETTLE: Duration = Duration::from_millis(150);
+
+    /// `~/.config/omarchy/current`, where Omarchy is installed; `None`
+    /// elsewhere, where nothing is read or watched.
+    #[must_use]
+    pub fn current_dir() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        let dir = PathBuf::from(home).join(".config/omarchy/current");
+        dir.is_dir().then_some(dir)
+    }
+
+    /// The accent in `current/theme/colors.toml` now.
+    #[must_use]
+    pub fn read(current: &Path) -> Option<[u8; 3]> {
+        let text = std::fs::read_to_string(current.join(THEME).join(COLORS)).ok()?;
+        super::accent_of_omarchy(&text)
+    }
+
+    /// Calls `changed` with the accent of `current` now, then after every
+    /// change to the theme folder or its `colors.toml`, on a thread of its
+    /// own for as long as Rick runs. Where inotify cannot be set up, the
+    /// accent is read once.
+    pub fn watch(current: PathBuf, changed: AccentChanged) {
+        let spawned = std::thread::Builder::new()
+            .name("omarchy-accent".to_owned())
+            .spawn(move || follow(&current, &changed));
+        if let Err(error) = spawned {
+            tracing::debug!(%error, "Omarchy's accent is not followed");
+        }
+    }
+
+    fn follow(current: &Path, changed: &AccentChanged) {
+        changed(read(current));
+        let Ok(fd) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
+            return;
+        };
+        let folder = inotify::WatchFlags::CREATE
+            | inotify::WatchFlags::DELETE
+            | inotify::WatchFlags::MOVED_TO
+            | inotify::WatchFlags::MOVED_FROM;
+        let file = inotify::WatchFlags::CLOSE_WRITE
+            | inotify::WatchFlags::CREATE
+            | inotify::WatchFlags::DELETE
+            | inotify::WatchFlags::MOVED_TO;
+        if inotify::add_watch(&fd, current, folder).is_err() {
+            return;
+        }
+        // The theme folder is replaced on a switch: watched again each time.
+        let _ = inotify::add_watch(&fd, current.join(THEME), file);
+        let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
+        loop {
+            let mut events = inotify::Reader::new(&fd, &mut buf);
+            if events.next().is_err() {
+                return;
+            }
+            // Let the switch finish, then take what queued meanwhile.
+            std::thread::sleep(SETTLE);
+            drain(&fd);
+            let _ = inotify::add_watch(&fd, current.join(THEME), file);
+            changed(read(current));
+        }
+    }
+
+    /// Reads every event already queued, without waiting for more.
+    fn drain(fd: &rustix::fd::OwnedFd) {
+        let mut poll = [rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN)];
+        let none = rustix::event::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
+        while rustix::event::poll(&mut poll, Some(&none)).is_ok_and(|ready| ready > 0) {
+            let mut events = inotify::Reader::new(fd, &mut buf);
+            if events.next().is_err() {
+                return;
+            }
+            while !events.is_buffer_empty() {
+                if events.next().is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -614,6 +812,175 @@ mod portal_tests {
             assert!(result.is_err(), "no portal on this bus");
             assert!(answers.try_recv().is_err(), "and no answer");
         });
+    }
+}
+
+/// Omarchy's theme file: read, followed through a theme switch and an
+/// edit, never written, and blue where it says nothing usable.
+#[cfg(all(test, target_os = "linux"))]
+mod omarchy_tests {
+    use std::fs;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    use super::{Fallback, accent_of_omarchy, omarchy};
+    use crate::traits::AccentChanged;
+
+    fn colors(accent: &str) -> String {
+        format!(
+            "accent = \"{accent}\"\nbackground = \"#FFFCF0\"\nforeground = \"#100F0F\"\ncolor0 = \"#100F0F\"\n"
+        )
+    }
+
+    /// The answer that settles after a change: the last one heard once
+    /// the watcher has been quiet for half a second; a failure when none
+    /// comes within five seconds.
+    fn settled(answers: &Receiver<Option<[u8; 3]>>) -> Option<[u8; 3]> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = None;
+        while Instant::now() < deadline {
+            match answers.recv_timeout(Duration::from_millis(500)) {
+                Ok(answer) => last = Some(answer),
+                Err(_) if last.is_some() => break,
+                Err(_) => {}
+            }
+        }
+        last.unwrap_or_else(|| panic!("the watcher said nothing"))
+    }
+
+    /// What Omarchy's theme switch does: the next theme built beside the
+    /// current one, the current one removed, the next one moved into its
+    /// place.
+    fn switch_theme(current: &Path, accent: &str) {
+        let next = current.join("next-theme");
+        fs::create_dir_all(&next).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(next.join("colors.toml"), colors(accent)).unwrap_or_else(|e| panic!("{e}"));
+        fs::remove_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+        fs::rename(&next, current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn the_accent_key_of_colors_toml_is_read_and_anything_else_is_blue() {
+        assert_eq!(
+            accent_of_omarchy(&colors("#205EA6")),
+            Some([0x20, 0x5e, 0xa6])
+        );
+        assert_eq!(
+            accent_of_omarchy(&colors("#7aa2f7")),
+            Some([0x7a, 0xa2, 0xf7])
+        );
+        assert_eq!(
+            accent_of_omarchy("accent = \"205EA6\""),
+            Some([0x20, 0x5e, 0xa6])
+        );
+        for text in [
+            "",
+            "background = \"#FFFCF0\"",
+            "accent = \"#205EA\"",
+            "accent = \"#205EA6FF\"",
+            "accent = \"#GG5EA6\"",
+            "accent = \"blue\"",
+            "accent = 3",
+            "accent = [1, 2, 3]",
+            "this is = = not toml",
+            "accent = \"#205EA6",
+        ] {
+            assert_eq!(accent_of_omarchy(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_theme_file_is_the_last_fallback() {
+        let (tx, heard) = channel();
+        let changed: AccentChanged = Arc::new(move |accent| {
+            let _ = tx.send(accent);
+        });
+        let either = Fallback::new(changed);
+        let orange = Some([0xed, 0x5b, 0x00]);
+        let omarchy = Some([0x20, 0x5e, 0xa6]);
+        either.omarchy(omarchy);
+        assert_eq!(heard.try_recv().ok(), Some(omarchy), "Omarchy alone");
+        either.standard(None);
+        assert!(heard.try_recv().is_err(), "nothing new to say");
+        either.standard(orange);
+        assert_eq!(
+            heard.try_recv().ok(),
+            Some(orange),
+            "the portal or GNOME wins"
+        );
+        either.omarchy(Some([1, 2, 3]));
+        assert!(heard.try_recv().is_err(), "while it has an accent");
+        either.standard(None);
+        assert_eq!(
+            heard.try_recv().ok(),
+            Some(Some([1, 2, 3])),
+            "back to Omarchy's"
+        );
+        either.omarchy(None);
+        assert_eq!(heard.try_recv().ok(), Some(None), "none at all: blue");
+    }
+
+    #[test]
+    fn a_theme_switch_and_an_edit_are_followed_and_the_file_is_never_written() {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let current = home.path().join(".config/omarchy/current");
+        fs::create_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+        let file = current.join("theme/colors.toml");
+        fs::write(&file, colors("#205EA6")).unwrap_or_else(|e| panic!("{e}"));
+        let (tx, answers) = channel();
+        omarchy::watch(
+            current.clone(),
+            Arc::new(move |accent| {
+                let _ = tx.send(accent);
+            }),
+        );
+        assert_eq!(settled(&answers), Some([0x20, 0x5e, 0xa6]), "at start");
+
+        switch_theme(&current, "#7AA2F7");
+        assert_eq!(
+            settled(&answers),
+            Some([0x7a, 0xa2, 0xf7]),
+            "after a switch"
+        );
+        switch_theme(&current, "#F38BA8");
+        assert_eq!(settled(&answers), Some([0xf3, 0x8b, 0xa8]), "and another");
+
+        fs::write(&file, colors("#A6E3A1")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            settled(&answers),
+            Some([0xa6, 0xe3, 0xa1]),
+            "edited in place"
+        );
+
+        fs::write(&file, "accent = \"not a colour\"\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(settled(&answers), None, "malformed: blue");
+        fs::write(&file, "background = \"#FFFCF0\"\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(settled(&answers), None, "no key: blue");
+        fs::remove_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(settled(&answers), None, "no theme: blue");
+
+        // Only read: what is there is what the test last wrote.
+        fs::create_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(&file, colors("#205EA6")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(settled(&answers), Some([0x20, 0x5e, 0xa6]), "back again");
+        let before = fs::metadata(&file).and_then(|m| m.modified()).ok();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(fs::read_to_string(&file).ok(), Some(colors("#205EA6")));
+        assert_eq!(fs::metadata(&file).and_then(|m| m.modified()).ok(), before);
+        let names: Vec<String> = fs::read_dir(&current)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["theme".to_owned()], "nothing added beside it");
+    }
+
+    #[test]
+    fn a_missing_file_reads_as_no_accent() {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(omarchy::read(home.path()), None);
     }
 }
 
