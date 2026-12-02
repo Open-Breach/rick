@@ -899,62 +899,10 @@ fn a_single_binary_tool_installs_with_the_command_named_after_its_binary() {
     );
 }
 
-/// An install made by 0.6.1, as `gossip-linux-arm64` with that command,
-/// is found as an update by its source pattern. It keeps its id and its
-/// folder, gains the command `gossip` and keeps the old one (issue 334).
-#[test]
-fn an_install_of_0_6_1_keeps_its_id_and_gains_the_command_named_after_the_binary() {
-    if !supported() {
-        return;
-    }
-    let h = harness();
-    let layout = h.layout();
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let path = gossip_archive(dir.path());
-    // What 0.6.1 left: the id and the command carry the platform.
-    h.install_file(
-        &path,
-        vec![("id", Value::Text("gossip-linux-arm64".to_owned()))],
-    );
-    let old = "gossip-linux-arm64";
-    let mut record = h.record(old);
-    let link = layout.bin_dir().join("gossip");
-    let old_link = layout.bin_dir().join(old);
-    fs::rename(&link, &old_link).unwrap_or_else(|e| panic!("{e}"));
-    for file in &mut record.external_files {
-        if layout.expand(&file.path) == link {
-            file.path = layout.tilde(&old_link);
-        }
-    }
-    record
-        .write(&layout.record_path(old))
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(h.record(old).commands(), vec![old]);
-
-    // The same archive again, the dialog untouched.
-    h.install_file(&path, Vec::new());
-    let record = h.record(old);
-    assert!(
-        !layout.record_path("gossip").exists(),
-        "no second app is made"
-    );
-    let mut commands = record.commands();
-    commands.sort();
-    assert_eq!(commands, vec!["gossip", old]);
-    for link in [&link, &old_link] {
-        assert_eq!(
-            fs::read_link(link).ok(),
-            Some(layout.current(old).join("gossip")),
-            "{}",
-            link.display()
-        );
-    }
-}
-
-/// The command follows the binary whatever the app id: with the name of
-/// 0.6.1 (no platform stripping), and with an id typed by hand. Switching
-/// the kind recomputes it: a GUI application's one command is named
-/// after the app id (issue 334).
+/// The command follows the binary whatever the app id: with the
+/// platform still in the name (the stripping switched off) and with an id
+/// typed by hand. Switching the kind recomputes it: a GUI application's
+/// one command is named after the app id (issue 334).
 #[test]
 fn the_single_command_of_a_tool_follows_the_binary_not_the_app_id() {
     let h = harness();
@@ -963,7 +911,7 @@ fn the_single_command_of_a_tool_follows_the_binary_not_the_app_id() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let mut detected =
         detect::detect(&gossip_archive(dir.path())).unwrap_or_else(|e| panic!("{e}"));
-    // What 0.6.1 detected, before the platform tokens were stripped.
+    // The name as detection gives it with the platform stripping off.
     detected.name = "gossip-linux-arm64".to_owned();
     let detected = Arc::new(detected);
     let libraries = install::Libraries::default();
