@@ -7,6 +7,15 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Added
+
+- **Experimental: Rick follows the system's accent colour** where the
+  desktop reports one (the settings portal or GNOME on Linux, the system
+  settings on macOS and Windows), on by default. Buttons, focus and the
+  usage bars take it, with text on a button chosen to stay readable.
+  *Settings → Appearance → System accent colour (experimental)* turns it
+  off; off, Rick is blue (#351).
+
 ### Fixed
 
 - Installer: a command-line tool without a `bin/` folder gets one command

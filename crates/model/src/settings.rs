@@ -255,6 +255,10 @@ pub struct Settings {
     pub sort_dir: SortDir,
     /// Light, dark or system.
     pub theme: Theme,
+    /// Whether the accent follows the system's accent colour where the
+    /// desktop reports one (experimental, issue 339); off, or with no
+    /// accent reported, Rick's own blues.
+    pub system_accent: bool,
     /// UI font size in points.
     pub font_size: u8,
     /// The density of the interface.
@@ -798,6 +802,7 @@ impl Default for Settings {
             sort_by: Column::Name,
             sort_dir: SortDir::Ascending,
             theme: Theme::System,
+            system_accent: true,
             font_size: 13,
             density: Density::Comfortable,
             icon_size: IconSize::Medium,
@@ -841,6 +846,8 @@ pub enum SettingsChange {
     Sort(Column, SortDir),
     /// Theme.
     Theme(Theme),
+    /// Whether the accent follows the system's (experimental).
+    SystemAccent(bool),
     /// Font size in points.
     FontSize(u8),
     /// The density of the interface.
@@ -956,6 +963,7 @@ impl Settings {
                 self.sort_dir = dir;
             }
             SettingsChange::Theme(v) => self.theme = v,
+            SettingsChange::SystemAccent(v) => self.system_accent = v,
             SettingsChange::FontSize(v) => self.font_size = v,
             SettingsChange::Density(v) => self.density = v,
             SettingsChange::IconSize(v) => self.icon_size = v,
@@ -1358,8 +1366,32 @@ mod tests {
         assert_eq!(s.density, Density::Compact);
         assert_eq!(Settings::default().density, Density::Comfortable);
         let text = toml::to_string(&s).unwrap_or_else(|e| panic!("{e}"));
-        assert!(!text.contains("accent"), "{text}");
+        // The old free accent is gone; `system_accent`, the switch of
+        // issue 339, is no colour.
+        assert!(
+            !text.lines().any(|line| line.starts_with("accent")),
+            "{text}"
+        );
         assert!(text.contains("density = \"compact\""), "{text}");
+        // The old key does not turn the switch off: a file without it gets
+        // the default, on.
+        let s: Settings =
+            toml::from_str("accent = \"#ff0000\"\n").unwrap_or_else(|e| panic!("{e}"));
+        assert!(s.system_accent);
+    }
+
+    #[test]
+    fn the_system_accent_switch_reads_and_writes() {
+        let s: Settings = toml::from_str("").unwrap_or_else(|e| panic!("{e}"));
+        assert!(s.system_accent, "on by default");
+        let s: Settings =
+            toml::from_str("system_accent = false\n").unwrap_or_else(|e| panic!("{e}"));
+        assert!(!s.system_accent);
+        let text = toml::to_string(&s).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("system_accent = false"), "{text}");
+        let mut s = Settings::default();
+        s.apply(SettingsChange::SystemAccent(false));
+        assert!(!s.system_accent);
     }
 
     #[test]
