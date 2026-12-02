@@ -214,6 +214,9 @@ pub struct Integration {
     pub checking: bool,
     /// Rows are being set up.
     pub applying: Option<Applying>,
+    /// The rows the last apply could not set up, each with why, in the
+    /// user's words: the dialog shows them until the next apply starts.
+    pub failures: Vec<(Item, String)>,
 }
 
 impl Integration {

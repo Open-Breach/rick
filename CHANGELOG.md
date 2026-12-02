@@ -17,6 +17,13 @@ the pull request that brought the change.
   words with its version, so `gossip-0.1.0-linux-arm64` is the app
   `gossip` (#341).
 - `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+- *Install to the standard location* copies only Rick's own files: the
+  binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
+  of the archive. Started from the home folder or unpacked into a shared
+  folder, it used to fail with "the archive unpacks to far more than it
+  declares"; a folder that grows while it is copied is now refused in
+  words about a folder, and a failed install says why in the integration
+  dialog and is offered again (#344).
 
 ## [0.6.1] - 2026-11-27
 
