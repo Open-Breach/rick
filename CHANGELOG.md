@@ -7,6 +7,17 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Fixed
+
+- Installer: a command-line tool without a `bin/` folder gets one command
+  named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
+  installs the command `gossip` (#341).
+- Installer: the app id no longer carries the platform. A name taken from
+  the archive's folder or file name loses its platform and architecture
+  words with its version, so `gossip-0.1.0-linux-arm64` is the app
+  `gossip` (#341).
+- `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+
 ## [0.6.1] - 2026-11-27
 
 An S3 connection works with a key that may not list buckets, such as a

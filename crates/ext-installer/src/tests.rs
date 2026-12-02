@@ -459,7 +459,7 @@ fn version_parser_slug_and_comparison() {
     let (version, range) = split_version(&stem).unwrap_or_else(|| panic!("no version"));
     assert_eq!(version, "11.3.0");
     assert_eq!(&stem[range], "11.3.0");
-    assert_eq!(strip_version(&stem), "Postman-linux-x64");
+    assert_eq!(detect::base_name(&stem), "Postman");
     assert_eq!(
         split_version("app-v2.3").map(|(v, r)| (v, r.start)),
         Some(("2.3".to_owned(), 4))
@@ -766,29 +766,35 @@ fn detection_answers_the_five_questions_for_each_fixture() {
     assert_eq!(ide.arch_mismatch, None);
 }
 
-/// A gzip tar of `files` (path, mode, bytes) under the folder `top`, for
-/// a shape the fixtures do not cover.
+/// A gzip tar of `files` (path, mode, bytes) under the folder `top`, or
+/// at the top level when `top` is empty, for a shape the fixtures do not
+/// cover.
 fn gz_tar(top: &str, files: &[(&str, u32, &[u8])]) -> Vec<u8> {
     use std::io::Write as _;
     let mut builder = tar::Builder::new(Vec::new());
-    let mut dir = tar::Header::new_ustar();
-    dir.set_entry_type(tar::EntryType::Directory);
-    dir.set_mode(0o755);
-    dir.set_size(0);
-    dir.set_path(format!("{top}/"))
-        .unwrap_or_else(|e| panic!("{e}"));
-    dir.set_cksum();
-    builder
-        .append(&dir, std::io::empty())
-        .unwrap_or_else(|e| panic!("{e}"));
+    if !top.is_empty() {
+        let mut dir = tar::Header::new_ustar();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_mode(0o755);
+        dir.set_size(0);
+        dir.set_path(format!("{top}/"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        dir.set_cksum();
+        builder
+            .append(&dir, std::io::empty())
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
     for (path, mode, bytes) in files {
         let mut header = tar::Header::new_ustar();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_mode(*mode);
         header.set_size(bytes.len() as u64);
-        header
-            .set_path(format!("{top}/{path}"))
-            .unwrap_or_else(|e| panic!("{e}"));
+        let full = if top.is_empty() {
+            (*path).to_owned()
+        } else {
+            format!("{top}/{path}")
+        };
+        header.set_path(full).unwrap_or_else(|e| panic!("{e}"));
         header.set_cksum();
         builder
             .append(&header, *bytes)
@@ -798,6 +804,244 @@ fn gz_tar(top: &str, files: &[(&str, u32, &[u8])]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(&plain).unwrap_or_else(|e| panic!("{e}"));
     encoder.finish().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Platform and architecture tokens leave a name taken from a folder or a
+/// file name along with its version, only as whole words and never all
+/// of it (issue 334).
+#[test]
+fn platform_and_architecture_tokens_leave_the_name() {
+    for (name, expected) in [
+        ("gossip-0.1.0-linux-arm64", "gossip"),
+        ("Postman-linux-x64-11.3.0", "Postman"),
+        ("tool-1.2.0-aarch64-unknown-linux-gnu", "tool"),
+        ("ripgrep-14.1.0-x86_64-unknown-linux-musl", "ripgrep"),
+        ("fd-v10.2.0-x86-64-unknown-linux-gnu", "fd"),
+        ("tool_linux_amd64", "tool"),
+        ("Tool Linux X64", "Tool"),
+        ("DataGrip-2026.3.0.1", "DataGrip"),
+        ("Vendor Rider-2026.2.4.1", "Vendor Rider"),
+        // Only tokens: the name stays.
+        ("linux", "linux"),
+        ("x86_64", "x86_64"),
+        ("linux-arm64-1.0", "linux-arm64"),
+        // Only whole words.
+        ("linuxdeploy-1.0-x86_64", "linuxdeploy"),
+        ("arm64tool", "arm64tool"),
+        // A triple's ordinary words alone are part of the name.
+        ("unknown-horizons-2.0", "unknown-horizons"),
+        ("gnu-tar-1.35-linux-x64", "gnu-tar"),
+    ] {
+        assert_eq!(detect::base_name(name), expected, "{name}");
+    }
+    // The version alone keeps the platform; the doc comment's example.
+    assert_eq!(strip_version("DataGrip-2026.3.0.1"), "DataGrip");
+    assert_eq!(
+        strip_version("gossip-0.1.0-linux-arm64"),
+        "gossip-linux-arm64"
+    );
+}
+
+/// The Gossip archive of issue 334: one top-level binary, no `bin/`, no
+/// desktop entry, the platform in the file name.
+fn gossip_archive(dir: &Path) -> PathBuf {
+    let path = dir.join("gossip-0.1.0-linux-arm64.tar.gz");
+    fs::write(
+        &path,
+        gz_tar(
+            "",
+            &[
+                ("gossip", 0o755, &tiny_elf(this_machine(), &[])),
+                ("LICENSE", 0o644, b"MIT\n"),
+                ("README.md", 0o644, b"# gossip\n"),
+            ],
+        ),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    path
+}
+
+/// The Gossip archive installs untouched as the app `gossip` with the
+/// command `gossip` (issue 334).
+#[test]
+fn a_single_binary_tool_installs_with_the_command_named_after_its_binary() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = gossip_archive(dir.path());
+    let detected = detect::detect(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(detected.kind, Kind::Cli);
+    assert_eq!(detected.bins.len(), 0);
+    assert_eq!(detected.name, "gossip");
+    assert_eq!(detected.app_id(), "gossip");
+    assert_eq!(detected.version, "0.1.0");
+    h.install_file(&path, Vec::new());
+    let record = h.record("gossip");
+    assert_eq!(record.kind, Kind::Cli);
+    assert_eq!(record.main_executable, "gossip");
+    assert_eq!(record.commands(), vec!["gossip"]);
+    assert!(
+        layout
+            .version_dir("gossip", "0.1.0")
+            .join("gossip")
+            .is_file()
+    );
+    assert_eq!(
+        fs::read_link(layout.bin_dir().join("gossip")).ok(),
+        Some(layout.current("gossip").join("gossip"))
+    );
+    assert!(
+        fs::symlink_metadata(layout.bin_dir().join("gossip-linux-arm64")).is_err(),
+        "no command named after the platform"
+    );
+}
+
+/// An install made by 0.6.1, as `gossip-linux-arm64` with that command,
+/// is found as an update by its source pattern. It keeps its id and its
+/// folder, gains the command `gossip` and keeps the old one (issue 334).
+#[test]
+fn an_install_of_0_6_1_keeps_its_id_and_gains_the_command_named_after_the_binary() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = gossip_archive(dir.path());
+    // What 0.6.1 left: the id and the command carry the platform.
+    h.install_file(
+        &path,
+        vec![("id", Value::Text("gossip-linux-arm64".to_owned()))],
+    );
+    let old = "gossip-linux-arm64";
+    let mut record = h.record(old);
+    let link = layout.bin_dir().join("gossip");
+    let old_link = layout.bin_dir().join(old);
+    fs::rename(&link, &old_link).unwrap_or_else(|e| panic!("{e}"));
+    for file in &mut record.external_files {
+        if layout.expand(&file.path) == link {
+            file.path = layout.tilde(&old_link);
+        }
+    }
+    record
+        .write(&layout.record_path(old))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(h.record(old).commands(), vec![old]);
+
+    // The same archive again, the dialog untouched.
+    h.install_file(&path, Vec::new());
+    let record = h.record(old);
+    assert!(
+        !layout.record_path("gossip").exists(),
+        "no second app is made"
+    );
+    let mut commands = record.commands();
+    commands.sort();
+    assert_eq!(commands, vec!["gossip", old]);
+    for link in [&link, &old_link] {
+        assert_eq!(
+            fs::read_link(link).ok(),
+            Some(layout.current(old).join("gossip")),
+            "{}",
+            link.display()
+        );
+    }
+}
+
+/// The command follows the binary whatever the app id: with the name of
+/// 0.6.1 (no platform stripping), and with an id typed by hand. Switching
+/// the kind recomputes it: a GUI application's one command is named
+/// after the app id (issue 334).
+#[test]
+fn the_single_command_of_a_tool_follows_the_binary_not_the_app_id() {
+    let h = harness();
+    let scan = crate::record::Scan::default();
+    let layout = h.layout();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut detected =
+        detect::detect(&gossip_archive(dir.path())).unwrap_or_else(|e| panic!("{e}"));
+    // What 0.6.1 detected, before the platform tokens were stripped.
+    detected.name = "gossip-linux-arm64".to_owned();
+    let detected = Arc::new(detected);
+    let libraries = install::Libraries::default();
+    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries);
+    let plan_of = |values: &Values| {
+        actions::assemble(values, &detected, &scan, &layout, None, &libraries)
+            .plan
+            .unwrap_or_else(|| panic!("no plan"))
+    };
+    let commands = |plan: &install::Plan| -> Vec<(String, String)> {
+        plan.commands
+            .iter()
+            .map(|c| (c.name.clone(), c.target.clone()))
+            .collect()
+    };
+    let values = form.defaults();
+    let plan = plan_of(&values);
+    assert_eq!(plan.id, "gossip-linux-arm64");
+    assert_eq!(
+        commands(&plan),
+        vec![("gossip".to_owned(), "gossip".to_owned())]
+    );
+    // An id typed by hand leaves the command alone.
+    let mut typed = values.clone();
+    typed.set("id", Value::Text("my-gossip".to_owned()));
+    let plan = plan_of(&typed);
+    assert_eq!(plan.id, "my-gossip");
+    assert_eq!(
+        commands(&plan),
+        vec![("gossip".to_owned(), "gossip".to_owned())]
+    );
+    // Switched to a GUI application, the one command is the app id's.
+    let mut gui = values;
+    gui.set("kind", Value::Choice(0));
+    let plan = plan_of(&gui);
+    assert_eq!(plan.kind, Kind::Gui);
+    assert_eq!(
+        commands(&plan),
+        vec![("gossip-linux-arm64".to_owned(), "gossip".to_owned())]
+    );
+
+    // A GUI application without `bin/` switched to a command-line tool:
+    // the command is named after its binary.
+    let path = dir.path().join("Fix Viewer-2.0.tar.gz");
+    fs::write(
+        &path,
+        gz_tar(
+            "Fix Viewer-2.0",
+            &[
+                ("fixview", 0o755, &tiny_elf(this_machine(), &[])),
+                (
+                    "fixview.desktop",
+                    0o644,
+                    b"[Desktop Entry]\nType=Application\nName=Fix Viewer\nExec=fixview %F\n",
+                ),
+            ],
+        ),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let detected = Arc::new(detect::detect(&path).unwrap_or_else(|e| panic!("{e}")));
+    assert_eq!(detected.kind, Kind::Gui);
+    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries);
+    let assembled = |values: &Values| {
+        actions::assemble(values, &detected, &scan, &layout, None, &libraries)
+            .plan
+            .unwrap_or_else(|| panic!("no plan"))
+    };
+    let values = form.defaults();
+    assert_eq!(
+        commands(&assembled(&values)),
+        vec![("fix-viewer".to_owned(), "fixview".to_owned())]
+    );
+    let mut cli = values;
+    cli.set("kind", Value::Choice(1));
+    assert_eq!(
+        commands(&assembled(&cli)),
+        vec![("fixview".to_owned(), "fixview".to_owned())]
+    );
 }
 
 /// The case that exposed the rule: a helper sorting before the launcher
@@ -1555,7 +1799,9 @@ fn a_tarbomb_lands_directly_in_the_version_folder() {
         fs::read_link(version_dir.join("fixbomb-link")).ok(),
         Some(PathBuf::from("fixbomb"))
     );
-    let link = layout.bin_dir().join("tarbomb");
+    // A command-line tool without `bin/`: the command is its binary's
+    // name (issue 334).
+    let link = layout.bin_dir().join("fixbomb");
     assert_eq!(
         fs::read_link(&link).ok(),
         Some(layout.current("tarbomb").join("fixbomb"))

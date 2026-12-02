@@ -531,9 +531,9 @@ pub fn detect_with(
     let base_name = index
         .top_level
         .as_deref()
-        .map(strip_version)
+        .map(base_name)
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| strip_version(&stem));
+        .unwrap_or_else(|| base_name(&stem));
     let name = desktop
         .as_ref()
         .and_then(|d| d.entry.get("Name"))
@@ -762,8 +762,129 @@ pub fn split_version(name: &str) -> Option<(String, std::ops::Range<usize>)> {
     best
 }
 
+/// The app's name as a folder or file name gives it: without its version
+/// ([`strip_version`]) and without platform and architecture tokens
+/// ([`strip_platform`]): `Postman-linux-x64-11.3.0` → `Postman`,
+/// `gossip-0.1.0-linux-arm64` → `gossip`.
+#[must_use]
+pub fn base_name(name: &str) -> String {
+    strip_platform(&strip_version(name))
+}
+
+/// Operating systems, architectures and the other parts of a target
+/// triple that name a build, never an app. Compared without case, as
+/// whole words between `-`, `_` or spaces; `x86_64` and `x86-64` are the
+/// two words `x86` and `64`.
+const PLATFORM_WORDS: [&str; 24] = [
+    "linux",
+    "linux64",
+    "gnulinux",
+    "arm64",
+    "aarch64",
+    "x64",
+    "amd64",
+    "x86",
+    "i386",
+    "i686",
+    "armv7",
+    "armv7l",
+    "armhf",
+    "armel",
+    "riscv64",
+    "ppc64le",
+    "s390x",
+    "loong64",
+    "unknown",
+    "gnu",
+    "musl",
+    "gnueabihf",
+    "musleabihf",
+    "static",
+];
+
+/// Words of [`PLATFORM_WORDS`] that are also ordinary words: removed only
+/// in a run with a word that names a system or a machine, so
+/// `tool-aarch64-unknown-linux-gnu` loses all four but `unknown-horizons`
+/// keeps its name.
+const WEAK_PLATFORM_WORDS: [&str; 6] = [
+    "unknown",
+    "gnu",
+    "musl",
+    "gnueabihf",
+    "musleabihf",
+    "static",
+];
+
+/// A name without its platform and architecture tokens and the separators
+/// before them: `Postman-linux-x64` → `Postman`,
+/// `tool-aarch64-unknown-linux-gnu` → `tool`. A token goes only as a whole
+/// word, and a name that is nothing but tokens is kept as it is.
+#[must_use]
+pub fn strip_platform(name: &str) -> String {
+    // The words with the separator before each.
+    let mut words: Vec<(&str, &str)> = Vec::new();
+    let mut start = 0;
+    let mut sep_start = 0;
+    for (i, c) in name.char_indices() {
+        if matches!(c, '-' | '_' | ' ') {
+            if start < i {
+                words.push((&name[sep_start..start], &name[start..i]));
+                sep_start = i;
+            }
+            start = i + c.len_utf8();
+        }
+    }
+    if start < name.len() {
+        words.push((&name[sep_start..start], &name[start..]));
+    }
+    let lower: Vec<String> = words.iter().map(|(_, w)| w.to_ascii_lowercase()).collect();
+    let mut platform: Vec<bool> = lower
+        .iter()
+        .map(|w| PLATFORM_WORDS.contains(&w.as_str()))
+        .collect();
+    // `x86_64`: the 64 after x86 belongs to it.
+    for i in 1..lower.len() {
+        if lower[i] == "64" && lower[i - 1] == "x86" {
+            platform[i] = true;
+        }
+    }
+    // A run of weak words alone is part of the name.
+    let mut i = 0;
+    while i < words.len() {
+        if !platform[i] {
+            i += 1;
+            continue;
+        }
+        let end = (i..words.len())
+            .find(|&j| !platform[j])
+            .unwrap_or(words.len());
+        if lower[i..end]
+            .iter()
+            .all(|w| WEAK_PLATFORM_WORDS.contains(&w.as_str()))
+        {
+            platform[i..end].fill(false);
+        }
+        i = end;
+    }
+    if platform.iter().all(|p| *p) {
+        return name.to_owned();
+    }
+    let mut out = String::new();
+    for ((sep, word), drop) in words.iter().zip(&platform) {
+        if *drop {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(sep);
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 /// A name without its version digits and the separators around them:
-/// `Postman-linux-x64-11.3.0` → `Postman-linux-x64`.
+/// `DataGrip-2026.3.0.1` → `DataGrip`. Platform tokens are left to
+/// [`strip_platform`]; [`base_name`] takes both.
 #[must_use]
 pub fn strip_version(name: &str) -> String {
     let mut out = match split_version(name) {
