@@ -882,6 +882,33 @@ pub trait Motion: Send + Sync {
     fn reduce_motion(&self) -> bool;
 }
 
+/// Light or dark: the desktop's preference for its apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorScheme {
+    /// Dark text on light backgrounds.
+    Light,
+    /// Light text on dark backgrounds.
+    Dark,
+}
+
+/// Called with each answer of the desktop: `None` where it gives none.
+pub type SchemeChanged = std::sync::Arc<dyn Fn(Option<ColorScheme>) + Send + Sync>;
+
+/// The desktop's light-or-dark answer, where the window system does not
+/// carry it (specs/gui-look.md: the scheme follows the system). On Linux
+/// winit asks the desktop nothing, on Wayland or X11, so the answer comes
+/// from here; on macOS and Windows the window system already carries it
+/// and this answers nothing.
+pub trait Appearance: Send + Sync {
+    /// Starts following the desktop's answer: `changed` is called off the
+    /// calling thread with the answer as it is now, then with every later
+    /// one for as long as Rick runs. Where the desktop gives no answer it
+    /// is called with `None` or not at all; the default does nothing.
+    fn watch_color_scheme(&self, changed: SchemeChanged) {
+        let _ = changed;
+    }
+}
+
 /// The single-instance endpoint (specs/system-integration.md §3): where
 /// the one Rick of this user and config directory listens for the command
 /// line of a second launch.
@@ -957,6 +984,7 @@ pub trait Platform:
     + Secrets
     + SystemFonts
     + Motion
+    + Appearance
     + SingleInstance
     + Activation
     + Integration
@@ -984,6 +1012,7 @@ impl<
         + Secrets
         + SystemFonts
         + Motion
+        + Appearance
         + SingleInstance
         + Activation
         + Integration
