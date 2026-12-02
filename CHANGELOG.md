@@ -7,6 +7,15 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Added
+
+- **Experimental: Rick follows the system's accent colour** where the
+  desktop reports one (the settings portal or GNOME on Linux, the system
+  settings on macOS and Windows), on by default. Buttons, focus and the
+  usage bars take it, with text on a button chosen to stay readable.
+  *Settings → Appearance → System accent colour (experimental)* turns it
+  off; off, Rick is blue (#351).
+
 ### Fixed
 
 - *Theme* on *System* follows the desktop's light or dark on Linux, on
