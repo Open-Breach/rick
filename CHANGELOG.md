@@ -7,6 +7,10 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Fixed
+
+- `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+
 ## [0.6.1] - 2026-11-27
 
 An S3 connection works with a key that may not list buckets, such as a
