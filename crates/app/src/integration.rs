@@ -265,6 +265,7 @@ impl App {
             at_startup: startup,
             checking: false,
             applying: self.model.integration.applying.take(),
+            failures: std::mem::take(&mut self.model.integration.failures),
         };
         events.push(Event::IntegrationChecked { ask });
     }
@@ -316,6 +317,7 @@ impl App {
             self.integration.generation += 1;
         }
         let total = order.len();
+        self.model.integration.failures.clear();
         if let Some(at) = order.iter().position(|item| *item == Item::InstallLocation) {
             order.remove(at);
             self.model.integration.applying = Some(Applying {
@@ -399,9 +401,16 @@ impl App {
             return;
         };
         if let Err(error) = result {
-            // The job's own failure was shown with its name already.
+            // The job's own failure was shown with its name already; the
+            // dialog says it too, and the rows that waited for the install
+            // are left alone: they would act on the folder Rick was meant
+            // to leave (issue 335).
             tracing::warn!(%error, "Rick was not installed to the standard location");
             self.model.integration.applying = None;
+            self.model
+                .integration
+                .failures
+                .push((Item::InstallLocation, error.to_string()));
             events.push(Event::IntegrationApplied {
                 failed: vec![Item::InstallLocation],
                 relaunch: None,
@@ -531,6 +540,10 @@ impl App {
                 Ok(receipt) => model::set_up(&mut records, item, receipt, day),
                 Err(error) => {
                     tracing::warn!(item = item.key(), %error, "integration item not set up");
+                    self.model
+                        .integration
+                        .failures
+                        .push((item, error.to_string()));
                     events.push(Event::Notify {
                         // Best effort: reported, never retried, never in
                         // the way of the other rows.

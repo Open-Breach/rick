@@ -2022,8 +2022,8 @@ impl RickUi {
                 Event::IntegrationChecked { ask: true } => {
                     self.integration.open(&self.app.model().integration);
                 }
-                Event::IntegrationApplied { relaunch, .. } => {
-                    self.integration.applied();
+                Event::IntegrationApplied { failed, relaunch } => {
+                    self.integration.applied(!failed.is_empty());
                     if let Some(binary) = relaunch {
                         self.relaunch_from(&binary);
                     }
@@ -2449,6 +2449,14 @@ impl RickUi {
     }
 
     fn apply_requests(&mut self, ctx: &egui::Context) {
+        // A copy button of a file information card: the system clipboard,
+        // as every other copy, its failure a toast.
+        if let Some(text) = crate::info_card::take_copy(ctx)
+            && let Err(error) = self.app.platform().set_text(&text)
+        {
+            self.requests
+                .push(Request::Toast(Level::Error, error.to_string()));
+        }
         let mut guard = 0;
         while !self.requests.is_empty() && guard < 16 {
             guard += 1;
