@@ -85,6 +85,7 @@ mod startup;
 mod suggestions;
 mod svn;
 mod system_accent;
+mod system_clipboard;
 mod system_scheme;
 mod timeline;
 mod titlebar;

@@ -360,12 +360,22 @@ pub fn matching(scan: &Scan, detected: &Detected) -> Option<Installed> {
 
 /// The commands the archive offers to link for `kind`: one named after
 /// the app id pointing at the main executable for a GUI application, the
-/// `bin/` contents for a toolchain (or the same one command when it has
-/// no `bin/`).
-fn offered_commands(detected: &Detected, kind: Kind, id: &str, main: &str) -> Vec<CommandLink> {
+/// `bin/` contents for a toolchain, and for a command-line tool with no
+/// `bin/` one command named after the main executable's file name, which
+/// is what the user types.
+pub(crate) fn offered_commands(
+    detected: &Detected,
+    kind: Kind,
+    id: &str,
+    main: &str,
+) -> Vec<CommandLink> {
     if kind == Kind::Gui || detected.bins.is_empty() {
+        let name = match kind {
+            Kind::Gui => id,
+            Kind::Cli => command_name(main).unwrap_or(id),
+        };
         return vec![CommandLink {
-            name: id.to_owned(),
+            name: name.to_owned(),
             target: main.to_owned(),
         }];
     }
@@ -377,6 +387,19 @@ fn offered_commands(detected: &Detected, kind: Kind, id: &str, main: &str) -> Ve
             target: rel.clone(),
         })
         .collect()
+}
+
+/// The command a command-line tool's main executable is typed as: its
+/// file name, without the `.AppImage` ending an AppImage's copy carries.
+/// `None` while no main executable is chosen.
+fn command_name(main: &str) -> Option<&str> {
+    let file = main.rsplit('/').next().unwrap_or(main);
+    let file = if appimage::has_extension(file) {
+        &file[..file.len() - ".AppImage".len()]
+    } else {
+        file
+    };
+    (!file.is_empty()).then_some(file)
 }
 
 /// The text of an icon in the form's list: its path and pixel size.
