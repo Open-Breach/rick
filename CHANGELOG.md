@@ -43,6 +43,11 @@ the pull request that brought the change.
   settings portal, or GNOME's own setting where there is no portal.
   Thumbnails follow the scheme the window shows instead of taking
   *System* for dark (#349).
+- *Settings → Appearance → Window buttons* (`controls` in `[window]`:
+  `auto`, `shown`, `hidden`): where the desktop draws a title bar with
+  its own buttons around Rick's window, as Omarchy does in floating mode,
+  *Hidden* takes Rick's minimise, maximise and close out of its title row
+  (#353).
 
 ## [0.6.1] - 2026-11-27
 

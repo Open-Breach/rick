@@ -953,6 +953,16 @@ fn workspace_tab(
     (response, closed)
 }
 
+/// Whether Rick draws its own minimise, maximise and close in the title
+/// row (specs/gui-title-row.md, *Window group*; issue 337): not where the
+/// system keeps its own (macOS), not where `window.controls` is `hidden`
+/// because the desktop draws a frame with controls around the window.
+/// `auto` shows them: nothing Rick can read tells it that the desktop
+/// draws such a frame. Rick's own frame is not affected.
+fn own_controls(chrome: platform::WindowChrome, setting: model::WindowControls) -> bool {
+    !chrome.native_controls && setting != model::WindowControls::Hidden
+}
+
 /// What `RickUi::apply_settings` last applied: the resolved scheme, the
 /// font size, the density, the title band's two colours and the accent.
 type Applied = (
@@ -4783,7 +4793,7 @@ impl RickUi {
         // 28 px step that answers over its whole width (SPEC.md *Title
         // row*).
         right.spacing_mut().item_spacing.x = 0.0;
-        if !chrome.native_controls {
+        if own_controls(chrome, self.app.model().settings.window.controls) {
             // Named apart from a dialogue's Close, which may be open.
             if window_control(right, icons::CLOSE, &t!("shell-close-window"), None).clicked() {
                 self.requests.push(Request::CloseWindow(window));
@@ -6159,6 +6169,28 @@ mod tests {
             let native = viewport_builder("Rick", chrome(true), None, mode.transparent());
             assert_eq!(native.transparent, None, "the system's frame");
             assert_eq!(native.decorations, None);
+        }
+    }
+
+    /// Issue 337: the three values of `window.controls` against both kinds
+    /// of chrome; the system's own controls always win.
+    #[test]
+    fn the_window_controls_follow_the_setting_where_rick_draws_them() {
+        use model::WindowControls;
+        let chrome = |native_controls| platform::WindowChrome {
+            controls: ControlsSide::Right,
+            native_controls,
+            native_controls_width: 0.0,
+        };
+        assert!(own_controls(chrome(false), WindowControls::Auto));
+        assert!(own_controls(chrome(false), WindowControls::Shown));
+        assert!(!own_controls(chrome(false), WindowControls::Hidden));
+        for setting in [
+            WindowControls::Auto,
+            WindowControls::Shown,
+            WindowControls::Hidden,
+        ] {
+            assert!(!own_controls(chrome(true), setting), "{setting:?}");
         }
     }
 
