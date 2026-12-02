@@ -24,6 +24,11 @@ the pull request that brought the change.
   declares"; a folder that grows while it is copied is now refused in
   words about a folder, and a failed install says why in the integration
   dialog and is offered again (#344).
+- Text copied in Rick stays on the clipboard: on Wayland it takes the
+  compositor's direct route where there is one, and Rick stays the owner
+  of what it copied for as long as it runs, so the copy buttons and *Copy
+  path* work on Hyprland and on any desktop without a clipboard manager.
+  The File info card's copy buttons go the same way (#345).
 
 ## [0.6.1] - 2026-11-27
 

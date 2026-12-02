@@ -138,6 +138,24 @@ pub struct Outcome {
     pub row_button: Option<usize>,
 }
 
+/// Where a row's copy button leaves its text for the shell.
+fn copy_id() -> egui::Id {
+    egui::Id::new("info-card-copy")
+}
+
+/// Leaves `text` for the shell to put on the system clipboard, the one
+/// way every text copy of Rick takes (issue 338): egui's own clipboard
+/// is not it.
+fn ask_copy(ctx: &egui::Context, text: String) {
+    ctx.data_mut(|data| data.insert_temp(copy_id(), Some(text)));
+}
+
+/// The text a row's copy button asked for this frame, taken.
+pub(crate) fn take_copy(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|data| data.remove_temp::<Option<String>>(copy_id()))
+        .flatten()
+}
+
 /// Draws the card at the width the `ui` has left. Its rows scroll inside
 /// it once they are taller than `max_rows` points.
 pub fn show(ui: &mut egui::Ui, card: &Card<'_>, state: &mut State, max_rows: f32) -> Outcome {
@@ -428,7 +446,7 @@ fn row(ui: &mut egui::Ui, index: usize, item: &Row) -> bool {
         .faint(hovered)
         .show_at(ui, copy, index);
     if copy.clicked() {
-        ui.ctx().copy_text(item.value.clone());
+        ask_copy(ui.ctx(), item.value.clone());
     }
     let mut clicked = false;
     if let Some((glyph, name)) = &item.button {
