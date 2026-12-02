@@ -8,8 +8,9 @@
 //! line (specs/system-integration.md §4): it opens the same install form
 //! in the running Rick, on an archive or an AppImage. `rick install-rick
 //! <folder> <version>` installs the Rick unpacked in a folder to the
-//! standard location, copied from the folder as it is
-//! ([`archive::Format::Folder`]) with no form and nothing written outside
+//! standard location: Rick's own files, named by [`own_files`], copied
+//! from the folder as they are ([`archive::Format::Folder`]) and nothing
+//! else of it, with no form and nothing written outside
 //! the app folder: what the integration dialog's *Install to the standard
 //! location* runs (specs/system-integration.md §6.1).
 //!
@@ -49,6 +50,7 @@ pub mod error;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 pub mod install;
+pub mod own_files;
 pub mod provider;
 pub mod record;
 

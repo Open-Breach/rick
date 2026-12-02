@@ -9,6 +9,21 @@ the pull request that brought the change.
 
 ### Fixed
 
+- Installer: a command-line tool without a `bin/` folder gets one command
+  named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
+  installs the command `gossip` (#341).
+- Installer: the app id no longer carries the platform. A name taken from
+  the archive's folder or file name loses its platform and architecture
+  words with its version, so `gossip-0.1.0-linux-arm64` is the app
+  `gossip` (#341).
+- `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+- *Install to the standard location* copies only Rick's own files: the
+  binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
+  of the archive. Started from the home folder or unpacked into a shared
+  folder, it used to fail with "the archive unpacks to far more than it
+  declares"; a folder that grows while it is copied is now refused in
+  words about a folder, and a failed install says why in the integration
+  dialog and is offered again (#344).
 - Text copied in Rick stays on the clipboard: on Wayland it takes the
   compositor's direct route where there is one, and Rick stays the owner
   of what it copied for as long as it runs, so the copy buttons and *Copy

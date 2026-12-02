@@ -2014,8 +2014,8 @@ impl RickUi {
                 Event::IntegrationChecked { ask: true } => {
                     self.integration.open(&self.app.model().integration);
                 }
-                Event::IntegrationApplied { relaunch, .. } => {
-                    self.integration.applied();
+                Event::IntegrationApplied { failed, relaunch } => {
+                    self.integration.applied(!failed.is_empty());
                     if let Some(binary) = relaunch {
                         self.relaunch_from(&binary);
                     }

@@ -95,7 +95,10 @@ echo "$out"
 loaded() {
   local id="${1%%|*}" rest="${1#*|}"
   local name="${rest%%|*}" points="${rest#*|}"
-  echo "$out" | grep -Eq "^$id +$name +[^ ]+ +$points +loaded +" || { echo "$id plugin not loaded with points '$points'"; exit 1; }
+  # A here-string, not a pipe: grep -q stops reading at the first match,
+  # and under pipefail the echo's broken pipe failed the check at random
+  # (ci.yml run 46936034244, bundle job).
+  grep -Eq "^$id +$name +[^ ]+ +$points +loaded +" <<<"$out" || { echo "$id plugin not loaded with points '$points'"; exit 1; }
 }
 
 here=("${default_set[@]}")
