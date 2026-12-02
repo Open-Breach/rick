@@ -16,6 +16,7 @@ the pull request that brought the change.
   the archive's folder or file name loses its platform and architecture
   words with its version, so `gossip-0.1.0-linux-arm64` is the app
   `gossip` (#341).
+- `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
 
 ## [0.6.1] - 2026-11-27
 
