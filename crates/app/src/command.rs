@@ -520,6 +520,11 @@ pub enum Command {
     /// folder's contents are counted in the background and follow with
     /// `Event::PropertiesCounted`.
     ShowProperties(PaneId),
+    /// The scheme the window shows now, light or dark, as the window
+    /// system resolved the `theme` setting: what everything else that asks
+    /// "dark or light" goes by (issue 336). The UI sends it when it
+    /// changes.
+    SchemeShown(platform::ColorScheme),
     /// The Properties dialogue closed: a later change does not report
     /// back, and a count still running is cancelled.
     PropertiesClosed,

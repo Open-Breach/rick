@@ -21,8 +21,7 @@ use ext::{ActionCtx, ActionId, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
-    SettingsChange, SidePanelChange, SortDir, Tab, TabId, TabKind, Theme, ViewMode, WindowId,
-    WorkspaceId,
+    SettingsChange, SidePanelChange, SortDir, Tab, TabId, TabKind, ViewMode, WindowId, WorkspaceId,
 };
 use platform::raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
 use platform::{ControlsSide, WindowRef};
@@ -954,6 +953,15 @@ fn workspace_tab(
     (response, closed)
 }
 
+/// What `RickUi::apply_settings` last applied: the resolved scheme, the
+/// font size, the density and the title band's two colours.
+type Applied = (
+    Option<platform::ColorScheme>,
+    u8,
+    Density,
+    (model::Rgb, model::Rgb),
+);
+
 /// The eframe application: the app and every window.
 // The open flags are what they are: one per screen.
 #[allow(clippy::struct_excessive_bools)]
@@ -1027,7 +1035,7 @@ pub struct RickUi {
     /// Set while the inline editor commits through the action, so the shell
     /// runs the action instead of starting another edit.
     inline_commit: bool,
-    applied: Option<(Theme, u8, Density, (model::Rgb, model::Rgb))>,
+    applied: Option<Applied>,
     now: SystemTime,
     /// Each model window's state.
     windows: BTreeMap<WindowId, WindowUi>,
@@ -2169,18 +2177,23 @@ impl RickUi {
         // The copy buttons swap their glyph without a fade where the
         // system asks for reduced motion.
         crate::copy_button::set_still(ctx, self.app.platform().reduce_motion());
-        let settings = &self.app.model().settings;
+        let model = self.app.model();
+        let settings = &model.settings;
+        // The setting resolved with the desktop's answer, which on Linux
+        // only the platform reads; with no answer the window system
+        // decides, as before (issue 336).
+        let resolved = model.resolved_scheme();
         let key = (
-            settings.theme,
+            resolved,
             settings.font_size,
             settings.density,
             settings.titlebar(),
         );
         if self.applied != Some(key) {
-            ctx.set_theme(match settings.theme {
-                Theme::System => egui::ThemePreference::System,
-                Theme::Light => egui::ThemePreference::Light,
-                Theme::Dark => egui::ThemePreference::Dark,
+            ctx.set_theme(match resolved {
+                None => egui::ThemePreference::System,
+                Some(platform::ColorScheme::Light) => egui::ThemePreference::Light,
+                Some(platform::ColorScheme::Dark) => egui::ThemePreference::Dark,
             });
             ctx.set_zoom_factor(f32::from(settings.font_size) / crate::theme::TEXT_BODY);
             // The scheme and density tokens on both of egui's themes, so
@@ -2193,6 +2206,15 @@ impl RickUi {
         if settings.shortcuts != self.keys_from {
             self.keys = KeyMap::of(&keys::rows_of(&self.app), settings);
             self.keys_from = settings.shortcuts.clone();
+        }
+        // What the window shows, for everything else that asks "dark or
+        // light": the thumbnails.
+        let shown = match ctx.theme() {
+            egui::Theme::Light => platform::ColorScheme::Light,
+            egui::Theme::Dark => platform::ColorScheme::Dark,
+        };
+        if self.app.model().shown_scheme != Some(shown) {
+            self.handle(Command::SchemeShown(shown));
         }
     }
 

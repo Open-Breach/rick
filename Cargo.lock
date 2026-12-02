@@ -6615,6 +6615,7 @@ version = "0.6.1"
 dependencies = [
  "arboard",
  "async-trait",
+ "futures",
  "junction",
  "keyring",
  "libc",

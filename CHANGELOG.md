@@ -29,6 +29,11 @@ the pull request that brought the change.
   of what it copied for as long as it runs, so the copy buttons and *Copy
   path* work on Hyprland and on any desktop without a clipboard manager.
   The File info card's copy buttons go the same way (#345).
+- *Theme* on *System* follows the desktop's light or dark on Linux, on
+  Wayland and X11 alike, at start and while Rick runs: through the
+  settings portal, or GNOME's own setting where there is no portal.
+  Thumbnails follow the scheme the window shows instead of taking
+  *System* for dark (#349).
 
 ## [0.6.1] - 2026-11-27
 

@@ -978,6 +978,13 @@ pub struct Model {
     /// the title-row search box queries. Empty when the platform has none;
     /// the box then searches the current location alone, as in 0.1.
     pub search_indexes: Vec<ExtId>,
+    /// The desktop's light-or-dark answer where the platform reads one
+    /// (Linux: the settings portal or GNOME's setting); `None` where it
+    /// gives none (specs/gui-look.md, the scheme follows the system).
+    pub system_scheme: Option<platform::ColorScheme>,
+    /// The scheme the window shows now, as the UI last reported it; `None`
+    /// before the first frame.
+    pub shown_scheme: Option<platform::ColorScheme>,
     /// The explorer tab the preview follows: the last one focused.
     preview_follows: Option<TabId>,
     next_pane: u64,
@@ -987,6 +994,28 @@ pub struct Model {
 }
 
 impl Model {
+    /// The scheme the `theme` setting resolves to: the one chosen by hand,
+    /// or with *System* the desktop's answer; `None` with *System* where
+    /// the desktop gives none, when the window system decides as before.
+    #[must_use]
+    pub fn resolved_scheme(&self) -> Option<platform::ColorScheme> {
+        match self.settings.theme {
+            Theme::Light => Some(platform::ColorScheme::Light),
+            Theme::Dark => Some(platform::ColorScheme::Dark),
+            Theme::System => self.system_scheme,
+        }
+    }
+
+    /// Whether Rick is dark: what the window shows, else what the setting
+    /// resolves to, else dark, egui's fallback. Everything that asks
+    /// "dark or light" asks this, never the setting (issue 336).
+    #[must_use]
+    pub fn dark(&self) -> bool {
+        self.shown_scheme
+            .or_else(|| self.resolved_scheme())
+            .is_none_or(|scheme| scheme == platform::ColorScheme::Dark)
+    }
+
     /// A model with one window, one pane and one tab at `start`.
     #[must_use]
     pub fn new(settings: Settings, start: Location) -> Self {
@@ -1019,6 +1048,8 @@ impl Model {
             integration: Integration::default(),
             index_search: IndexSearch::default(),
             search_indexes: Vec::new(),
+            system_scheme: None,
+            shown_scheme: None,
             preview_follows: None,
             next_pane: 1,
             next_tab: 1,
