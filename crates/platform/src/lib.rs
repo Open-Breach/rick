@@ -57,6 +57,7 @@
 #![allow(unsafe_code)]
 
 pub mod agent;
+pub mod appearance;
 mod clipboard;
 mod dialogs;
 pub mod fonts;
@@ -112,12 +113,13 @@ pub use perms::{
 pub use raw_window_handle;
 pub use time::iso8601;
 pub use traits::{
-    Activation, Application, Chrome, Clipboard, ConfigDir, ControlsSide, DesktopBackground,
-    DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput, FontFile, Fonts, ImageFormat,
-    IncomingFiles, Monitor, Motion, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith,
-    Platform, Point, Properties, PropertiesOutcome, RecentItem, RecentlyUsed, Secrets,
-    SingleInstance, StandardFolder, StandardFolders, SystemFonts, Terminal, Trash, TrashedItem,
-    Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
+    AccentChanged, Activation, Appearance, Application, Chrome, Clipboard, ColorScheme, ConfigDir,
+    ControlsSide, DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput,
+    FontFile, Fonts, ImageFormat, IncomingFiles, Monitor, Motion, Mount, MountWatch, MountsChanged,
+    NativeDialogs, OpenWith, Platform, Point, Properties, PropertiesOutcome, RecentItem,
+    RecentlyUsed, SchemeChanged, Secrets, SingleInstance, StandardFolder, StandardFolders,
+    SystemFonts, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
+    WindowRef,
 };
 pub use trash_record::TRASH_FILE;
 use types::Error;
@@ -246,6 +248,16 @@ impl SystemFonts for Native {
 impl Motion for Native {
     fn reduce_motion(&self) -> bool {
         motion::system()
+    }
+}
+
+impl Appearance for Native {
+    fn watch_color_scheme(&self, changed: SchemeChanged) {
+        appearance::watch(changed);
+    }
+
+    fn watch_accent(&self, changed: AccentChanged) {
+        appearance::watch_accent(changed);
     }
 }
 

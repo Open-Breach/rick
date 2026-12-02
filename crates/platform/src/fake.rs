@@ -127,6 +127,15 @@ pub struct Fake {
     /// What [`Motion::reduce_motion`](crate::traits::Motion) answers; off
     /// unless a test turns it on.
     reduce_motion: Mutex<bool>,
+    /// What the fake desktop answers for light or dark; `None`, no answer,
+    /// at first.
+    color_scheme: Mutex<Option<crate::traits::ColorScheme>>,
+    /// Who follows that answer.
+    scheme_watchers: Mutex<SchemeWatchers>,
+    /// The fake desktop's accent colour; none at first.
+    accent: Mutex<Option<[u8; 3]>>,
+    /// Who follows that accent.
+    accent_watchers: Mutex<AccentWatchers>,
     /// The keychain: secrets by key.
     secrets: Mutex<std::collections::BTreeMap<String, String>>,
     /// Who answers [`Integration`]: a [`FakeIntegration`] without items
@@ -207,6 +216,10 @@ impl Fake {
             recent: Mutex::new(Vec::new()),
             unlistable: Mutex::new(false),
             reduce_motion: Mutex::new(false),
+            color_scheme: Mutex::new(None),
+            scheme_watchers: Mutex::new(SchemeWatchers::default()),
+            accent: Mutex::new(None),
+            accent_watchers: Mutex::new(AccentWatchers::default()),
             secrets: Mutex::new(std::collections::BTreeMap::new()),
             integration: Mutex::new(IntegrationSlot(Arc::new(FakeIntegration::new(
                 &crate::os_description(),
@@ -917,6 +930,86 @@ impl Fake {
             .reduce_motion
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = on;
+    }
+}
+
+/// The callers following the fake desktop's light-or-dark answer.
+#[derive(Default)]
+struct SchemeWatchers(Vec<crate::traits::SchemeChanged>);
+
+impl std::fmt::Debug for SchemeWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+/// The callers following the fake desktop's accent colour.
+#[derive(Default)]
+struct AccentWatchers(Vec<crate::traits::AccentChanged>);
+
+impl std::fmt::Debug for AccentWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+impl Fake {
+    /// Makes the fake desktop report `accent` as its accent colour, now
+    /// and to every watcher.
+    pub fn set_accent(&self, accent: Option<[u8; 3]>) {
+        *self.accent.lock().unwrap_or_else(PoisonError::into_inner) = accent;
+        let watchers = self
+            .accent_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(accent);
+        }
+    }
+
+    /// Makes the fake desktop answer `scheme` for light or dark, now and
+    /// to every watcher, as a desktop switching its theme does.
+    pub fn set_color_scheme(&self, scheme: Option<crate::traits::ColorScheme>) {
+        *self
+            .color_scheme
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = scheme;
+        let watchers = self
+            .scheme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(scheme);
+        }
+    }
+}
+
+impl crate::traits::Appearance for Fake {
+    fn watch_color_scheme(&self, changed: crate::traits::SchemeChanged) {
+        let now = *self
+            .color_scheme
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.scheme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&changed));
+        changed(now);
+    }
+
+    fn watch_accent(&self, changed: crate::traits::AccentChanged) {
+        let now = *self.accent.lock().unwrap_or_else(PoisonError::into_inner);
+        self.accent_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&changed));
+        changed(now);
     }
 }
 

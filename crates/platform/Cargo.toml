@@ -11,6 +11,8 @@ types = { workspace = true }
 runtime = { workspace = true }
 arboard = { workspace = true }
 async-trait = { workspace = true }
+# The settings portal's change signals (`appearance`).
+futures = { workspace = true }
 raw-window-handle = { workspace = true }
 rayon = { workspace = true }
 rfd = { workspace = true, features = ["xdg-portal", "tokio"] }

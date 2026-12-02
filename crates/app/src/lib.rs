@@ -233,6 +233,10 @@ impl Mailbox {
 
 /// A message from a background task to the loop.
 enum Msg {
+    /// The desktop's light-or-dark answer, now or after a change.
+    SystemScheme(Option<platform::ColorScheme>),
+    /// The desktop's accent colour, now or after a change.
+    SystemAccent(Option<[u8; 3]>),
     Batch {
         pane: PaneId,
         generation: u64,
@@ -1148,6 +1152,20 @@ impl App {
                 tx.send(Msg::Prompts);
             }));
         }
+        // The desktop's light or dark, now and live (issue 336).
+        {
+            let tx = mailbox.clone();
+            platform.watch_color_scheme(Arc::new(move |scheme| {
+                tx.send(Msg::SystemScheme(scheme));
+            }));
+        }
+        // And its accent colour (issue 339, experimental).
+        {
+            let tx = mailbox.clone();
+            platform.watch_accent(Arc::new(move |accent| {
+                tx.send(Msg::SystemAccent(accent));
+            }));
+        }
         // An entry of the plugin record whose folder is gone is dropped.
         let installed = plugins::Record::prune(&config_dir.join(plugins::PLUGINS_DIR));
         let plugin_registry = registry::RegistryRun::new(
@@ -2039,6 +2057,7 @@ impl App {
                 self.model.question_closed(id);
             }
             Command::ShowProperties(pane) => self.show_properties(pane, events),
+            Command::SchemeShown(scheme) => self.model.shown_scheme = Some(scheme),
             Command::PropertiesClosed => {
                 self.properties_shown = None;
                 // A request still on its way is called off with it.
@@ -4966,6 +4985,12 @@ impl App {
                     done: true,
                 });
             }
+            Msg::SystemScheme(scheme) => {
+                self.model.system_scheme = scheme;
+            }
+            Msg::SystemAccent(accent) => {
+                self.model.system_accent = accent.map(model::Rgb);
+            }
             Msg::Conflicts => {
                 for conflict in self.conflicts.take_new() {
                     self.model.conflict_opened(conflict.clone());
@@ -5221,7 +5246,7 @@ impl App {
             return;
         }
         let previewers: Vec<Arc<dyn Previewer>> = self.registry.previewers().to_vec();
-        let dark = self.model.settings.theme != model::Theme::Light;
+        let dark = self.model.dark();
         let tx = self.mailbox.clone();
         let handle =
             self.jobs

@@ -171,8 +171,33 @@ scheme! {
 }
 
 impl Scheme {
-    /// The text on a primary button.
+    /// The text on a primary button of Rick's own palette;
+    /// [`on_button`](Self::on_button) is what a button is drawn with.
     pub const ON_BUTTON: Color32 = Color32::WHITE;
+
+    /// The text and icons on `accent/button`, chosen by contrast with it
+    /// as on the title band ([`Band::is_dark`]): white on a dark accent,
+    /// [`Band::INK`] on a pale one. White for Rick's own blues.
+    #[must_use]
+    pub fn on_button(&self) -> Color32 {
+        on_fill(self.accent_button)
+    }
+
+    /// This scheme with the three accent tokens derived from the system's
+    /// accent colour `accent` (issue 339): `accent/button` is the colour
+    /// itself; `accent/focus` the same hue made darker in the light scheme
+    /// and lighter in the dark one until it reaches 4.5:1 on `bg/pane`, as
+    /// text must; `accent/usage` the same until it reaches 3:1 on
+    /// `bg/track`, as a control must. A colour that reaches its mark
+    /// already stays as it is.
+    #[must_use]
+    pub fn with_accent(&self, accent: Color32) -> Self {
+        let mut scheme = *self;
+        scheme.accent_button = accent;
+        scheme.accent_focus = reach(accent, self.bg_pane, 4.5, self.dark);
+        scheme.accent_usage = reach(accent, self.bg_track, 3.0, self.dark);
+        scheme
+    }
 
     /// A hairline in `border/default`.
     #[must_use]
@@ -340,6 +365,61 @@ pub const TEXT_CAPS: f32 = 11.0;
 /// A page title.
 pub const TEXT_HEADING: f32 = 18.0;
 
+/// White or [`Band::INK`], whichever contrasts more with `fill`: what is
+/// drawn on a filled accent.
+#[must_use]
+pub fn on_fill(fill: Color32) -> Color32 {
+    if Band::is_dark(fill) {
+        Color32::WHITE
+    } else {
+        Band::INK
+    }
+}
+
+/// `colour` moved in lightness, darker (`lighter` false) or lighter,
+/// keeping its hue and saturation, until it reaches `ratio` against `bg`;
+/// as far as black or white go where it never does.
+fn reach(colour: Color32, bg: Color32, ratio: f64, lighter: bool) -> Color32 {
+    if contrast(colour, bg) >= ratio {
+        return colour;
+    }
+    let hsla = egui::ecolor::Hsva::from(colour);
+    let mut step = colour;
+    for i in 1..=50 {
+        let t = i as f32 / 50.0;
+        let mut v = hsla;
+        if lighter {
+            // Towards white: less saturation, more value.
+            v.s = hsla.s * (1.0 - t);
+            v.v = hsla.v + (1.0 - hsla.v) * t;
+        } else {
+            v.v = hsla.v * (1.0 - t);
+        }
+        step = Color32::from(v);
+        if contrast(step, bg) >= ratio {
+            break;
+        }
+    }
+    step
+}
+
+/// The schemes with a system accent, made once per accent and kept: a
+/// scheme is drawn with by reference, and an accent changes rarely.
+fn accented(accent: Color32) -> (&'static Scheme, &'static Scheme) {
+    static MADE: std::sync::Mutex<Vec<(Color32, &'static Scheme, &'static Scheme)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut made = MADE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, light, dark)) = made.iter().find(|(a, ..)| *a == accent) {
+        return (light, dark);
+    }
+    let light: &'static Scheme = Box::leak(Box::new(Scheme::LIGHT.with_accent(accent)));
+    let dark: &'static Scheme = Box::leak(Box::new(Scheme::DARK.with_accent(accent)));
+    made.push((accent, light, dark));
+    (light, dark)
+}
+
 /// What a context shows: a scheme for each of egui's themes, and the
 /// metrics.
 #[derive(Debug, Clone, Copy)]
@@ -379,10 +459,24 @@ fn active(ctx: &egui::Context) -> Active {
 /// the light and for the dark scheme. Call it when the settings change;
 /// it is cheap enough to call every frame.
 pub fn apply(ctx: &egui::Context, density: Density, titlebar: (Color32, Color32)) {
+    apply_with_accent(ctx, density, titlebar, None);
+}
+
+/// [`apply`] with the system's accent colour, when Rick follows one
+/// (issue 339): the accent tokens of both schemes are derived from it
+/// ([`Scheme::with_accent`]); `None` keeps Rick's own blues.
+pub fn apply_with_accent(
+    ctx: &egui::Context,
+    density: Density,
+    titlebar: (Color32, Color32),
+    accent: Option<Color32>,
+) {
+    let (light, dark) = accent.map_or((&Scheme::LIGHT, &Scheme::DARK), accented);
     let active = Active {
+        light,
+        dark,
         metrics: Metrics::of(density),
         titlebar,
-        ..Active::default()
     };
     ctx.data_mut(|d| d.insert_temp(active_id(), active));
     for (theme, scheme) in [
@@ -1026,6 +1120,77 @@ mod tests {
         let grey = hex("#808080");
         let mid = Band::on(&Scheme::LIGHT, grey);
         assert!(contrast(mid.title, grey) >= contrast(over(Color32::WHITE, 0.78, grey), grey));
+    }
+
+    /// Issue 339: one system colour gives the three accent tokens of both
+    /// schemes, and nothing else changes.
+    #[test]
+    fn a_system_accent_derives_the_three_tokens_in_both_schemes() {
+        let orange = Color32::from_rgb(0xed, 0x5b, 0x00);
+        for base in [Scheme::LIGHT, Scheme::DARK] {
+            let accented = base.with_accent(orange);
+            assert_eq!(accented.accent_button, orange, "{}", base.name);
+            assert_ne!(accented.accent_focus, base.accent_focus, "{}", base.name);
+            assert_ne!(accented.accent_usage, base.accent_usage, "{}", base.name);
+            // Focus is text: 4.5:1 on the pane; usage a control: 3:1.
+            assert!(
+                contrast(accented.accent_focus, base.bg_pane) >= 4.5,
+                "{}",
+                base.name
+            );
+            assert!(
+                contrast(accented.accent_usage, base.bg_track) >= 3.0,
+                "{}",
+                base.name
+            );
+            // The hue is kept.
+            let hue = |c: Color32| egui::ecolor::Hsva::from(c).h;
+            assert!(
+                (hue(accented.accent_focus) - hue(orange)).abs() < 0.03,
+                "{}",
+                base.name
+            );
+            // Only the accent.
+            let mut back = accented;
+            back.accent_button = base.accent_button;
+            back.accent_focus = base.accent_focus;
+            back.accent_usage = base.accent_usage;
+            assert_eq!(back, base, "nothing else moves");
+        }
+    }
+
+    /// Issue 339: what is drawn on a button is chosen by contrast with it,
+    /// so a pale accent gets dark text and a dark one white; Rick's own
+    /// blues keep their white.
+    #[test]
+    fn the_text_on_a_button_stays_readable_for_a_pale_and_a_dark_accent() {
+        let pale = Scheme::LIGHT.with_accent(Color32::from_rgb(0xf0, 0xe6, 0x8c));
+        assert_eq!(pale.on_button(), Band::INK);
+        assert!(contrast(pale.on_button(), pale.accent_button) >= 4.5);
+        let dark = Scheme::DARK.with_accent(Color32::from_rgb(0x1e, 0x1e, 0x5a));
+        assert_eq!(dark.on_button(), Color32::WHITE);
+        assert!(contrast(dark.on_button(), dark.accent_button) >= 4.5);
+        assert_eq!(Scheme::LIGHT.on_button(), Scheme::ON_BUTTON);
+        assert_eq!(Scheme::DARK.on_button(), Scheme::ON_BUTTON);
+    }
+
+    /// Issue 339: with no accent the context draws with Rick's own
+    /// palette exactly; with one, with its tokens; and back.
+    #[test]
+    fn no_accent_keeps_the_own_palette_and_an_accent_replaces_it() {
+        let ctx = egui::Context::default();
+        let band = (Scheme::LIGHT.bg_titlebar, Scheme::DARK.bg_titlebar);
+        apply_with_accent(&ctx, Density::Comfortable, band, None);
+        ctx.set_theme(egui::Theme::Light);
+        assert_eq!(*scheme_of(&ctx), Scheme::LIGHT);
+        let green = Color32::from_rgb(0x3a, 0x94, 0x4a);
+        apply_with_accent(&ctx, Density::Comfortable, band, Some(green));
+        assert_eq!(scheme_of(&ctx).accent_button, green);
+        ctx.set_theme(egui::Theme::Dark);
+        assert_eq!(scheme_of(&ctx).accent_button, green);
+        assert_eq!(*scheme_of(&ctx), Scheme::DARK.with_accent(green));
+        apply(&ctx, Density::Comfortable, band);
+        assert_eq!(*scheme_of(&ctx), Scheme::DARK);
     }
 
     #[test]

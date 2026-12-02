@@ -9,6 +9,40 @@ the pull request that brought the change.
 
 ### Added
 
+- **Experimental: Rick follows the system's accent colour** where the
+  desktop reports one (the settings portal or GNOME on Linux, the system
+  settings on macOS and Windows), on by default. Buttons, focus and the
+  usage bars take it, with text on a button chosen to stay readable.
+  *Settings → Appearance → System accent colour (experimental)* turns it
+  off; off, Rick is blue (#351).
+
+### Fixed
+
+- Installer: a command-line tool without a `bin/` folder gets one command
+  named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
+  installs the command `gossip` (#341).
+- Installer: the app id no longer carries the platform. A name taken from
+  the archive's folder or file name loses its platform and architecture
+  words with its version, so `gossip-0.1.0-linux-arm64` is the app
+  `gossip` (#341).
+- `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+- *Install to the standard location* copies only Rick's own files: the
+  binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
+  of the archive. Started from the home folder or unpacked into a shared
+  folder, it used to fail with "the archive unpacks to far more than it
+  declares"; a folder that grows while it is copied is now refused in
+  words about a folder, and a failed install says why in the integration
+  dialog and is offered again (#344).
+- Text copied in Rick stays on the clipboard: on Wayland it takes the
+  compositor's direct route where there is one, and Rick stays the owner
+  of what it copied for as long as it runs, so the copy buttons and *Copy
+  path* work on Hyprland and on any desktop without a clipboard manager.
+  The File info card's copy buttons go the same way (#345).
+- *Theme* on *System* follows the desktop's light or dark on Linux, on
+  Wayland and X11 alike, at start and while Rick runs: through the
+  settings portal, or GNOME's own setting where there is no portal.
+  Thumbnails follow the scheme the window shows instead of taking
+  *System* for dark (#349).
 - *Settings → Appearance → Window buttons* (`controls` in `[window]`:
   `auto`, `shown`, `hidden`): where the desktop draws a title bar with
   its own buttons around Rick's window, as Omarchy does in floating mode,

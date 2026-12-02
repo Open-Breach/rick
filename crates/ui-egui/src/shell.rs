@@ -21,8 +21,7 @@ use ext::{ActionCtx, ActionId, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
-    SettingsChange, SidePanelChange, SortDir, Tab, TabId, TabKind, Theme, ViewMode, WindowId,
-    WorkspaceId,
+    SettingsChange, SidePanelChange, SortDir, Tab, TabId, TabKind, ViewMode, WindowId, WorkspaceId,
 };
 use platform::raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
 use platform::{ControlsSide, WindowRef};
@@ -638,7 +637,7 @@ fn paint_dock_cross(
         overlay.rect_filled(tile, 8.0, fill);
         overlay.rect_stroke(tile, 8.0, scheme.hairline(), egui::StrokeKind::Inside);
         let colour = if lit {
-            crate::theme::Scheme::ON_BUTTON
+            scheme.on_button()
         } else {
             scheme.icon_default
         };
@@ -964,6 +963,16 @@ fn own_controls(chrome: platform::WindowChrome, setting: model::WindowControls) 
     !chrome.native_controls && setting != model::WindowControls::Hidden
 }
 
+/// What `RickUi::apply_settings` last applied: the resolved scheme, the
+/// font size, the density, the title band's two colours and the accent.
+type Applied = (
+    Option<platform::ColorScheme>,
+    u8,
+    Density,
+    (model::Rgb, model::Rgb),
+    Option<model::Rgb>,
+);
+
 /// The eframe application: the app and every window.
 // The open flags are what they are: one per screen.
 #[allow(clippy::struct_excessive_bools)]
@@ -1037,7 +1046,7 @@ pub struct RickUi {
     /// Set while the inline editor commits through the action, so the shell
     /// runs the action instead of starting another edit.
     inline_commit: bool,
-    applied: Option<(Theme, u8, Density, (model::Rgb, model::Rgb))>,
+    applied: Option<Applied>,
     now: SystemTime,
     /// Each model window's state.
     windows: BTreeMap<WindowId, WindowUi>,
@@ -2024,8 +2033,8 @@ impl RickUi {
                 Event::IntegrationChecked { ask: true } => {
                     self.integration.open(&self.app.model().integration);
                 }
-                Event::IntegrationApplied { relaunch, .. } => {
-                    self.integration.applied();
+                Event::IntegrationApplied { failed, relaunch } => {
+                    self.integration.applied(!failed.is_empty());
                     if let Some(binary) = relaunch {
                         self.relaunch_from(&binary);
                     }
@@ -2179,30 +2188,52 @@ impl RickUi {
         // The copy buttons swap their glyph without a fade where the
         // system asks for reduced motion.
         crate::copy_button::set_still(ctx, self.app.platform().reduce_motion());
-        let settings = &self.app.model().settings;
+        let model = self.app.model();
+        let settings = &model.settings;
+        // The setting resolved with the desktop's answer, which on Linux
+        // only the platform reads; with no answer the window system
+        // decides, as before (issue 336).
+        let resolved = model.resolved_scheme();
+        let accent = model.accent();
         let key = (
-            settings.theme,
+            resolved,
             settings.font_size,
             settings.density,
             settings.titlebar(),
+            accent,
         );
         if self.applied != Some(key) {
-            ctx.set_theme(match settings.theme {
-                Theme::System => egui::ThemePreference::System,
-                Theme::Light => egui::ThemePreference::Light,
-                Theme::Dark => egui::ThemePreference::Dark,
+            ctx.set_theme(match resolved {
+                None => egui::ThemePreference::System,
+                Some(platform::ColorScheme::Light) => egui::ThemePreference::Light,
+                Some(platform::ColorScheme::Dark) => egui::ThemePreference::Dark,
             });
             ctx.set_zoom_factor(f32::from(settings.font_size) / crate::theme::TEXT_BODY);
             // The scheme and density tokens on both of egui's themes, so
             // following the system keeps working.
             let (light, dark) = settings.titlebar();
             let band = (crate::theme::rgb(light), crate::theme::rgb(dark));
-            crate::theme::apply(ctx, settings.density, band);
+            // The system's accent where Rick follows it (issue 339).
+            crate::theme::apply_with_accent(
+                ctx,
+                settings.density,
+                band,
+                accent.map(crate::theme::rgb),
+            );
             self.applied = Some(key);
         }
         if settings.shortcuts != self.keys_from {
             self.keys = KeyMap::of(&keys::rows_of(&self.app), settings);
             self.keys_from = settings.shortcuts.clone();
+        }
+        // What the window shows, for everything else that asks "dark or
+        // light": the thumbnails.
+        let shown = match ctx.theme() {
+            egui::Theme::Light => platform::ColorScheme::Light,
+            egui::Theme::Dark => platform::ColorScheme::Dark,
+        };
+        if self.app.model().shown_scheme != Some(shown) {
+            self.handle(Command::SchemeShown(shown));
         }
     }
 
@@ -2437,6 +2468,14 @@ impl RickUi {
     }
 
     fn apply_requests(&mut self, ctx: &egui::Context) {
+        // A copy button of a file information card: the system clipboard,
+        // as every other copy, its failure a toast.
+        if let Some(text) = crate::info_card::take_copy(ctx)
+            && let Err(error) = self.app.platform().set_text(&text)
+        {
+            self.requests
+                .push(Request::Toast(Level::Error, error.to_string()));
+        }
         let mut guard = 0;
         while !self.requests.is_empty() && guard < 16 {
             guard += 1;
@@ -4021,7 +4060,7 @@ impl RickUi {
                 egui::Align2::CENTER_CENTER,
                 t!("shell-drop-for-new-tab"),
                 egui::FontId::proportional(TEXT_BODY),
-                crate::theme::Scheme::ON_BUTTON,
+                scheme.on_button(),
             );
         };
         let run = tabs

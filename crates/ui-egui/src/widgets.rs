@@ -153,7 +153,7 @@ fn paint_check(ui: &egui::Ui, rect: Rect, on: bool) {
             Align2::CENTER_CENTER,
             icons::DONE,
             FontId::proportional(12.0),
-            Scheme::ON_BUTTON,
+            theme::on_fill(scheme.accent_focus),
         );
     } else {
         ui.painter().rect_stroke(
@@ -482,10 +482,11 @@ fn button_drawn(
     let scheme = theme::scheme(ui);
     let radius = theme::metrics(ui.ctx()).corner_radius();
     let (fill, fg) = match (kind, enabled) {
-        (ButtonKind::Primary, true) => (scheme.accent_button, Scheme::ON_BUTTON),
-        (ButtonKind::Primary, false) => {
-            (scheme.accent_button.gamma_multiply(0.45), Scheme::ON_BUTTON)
-        }
+        (ButtonKind::Primary, true) => (scheme.accent_button, scheme.on_button()),
+        (ButtonKind::Primary, false) => (
+            scheme.accent_button.gamma_multiply(0.45),
+            scheme.on_button(),
+        ),
         (ButtonKind::Secondary, true) => (scheme.bg_control, scheme.text_primary),
         (ButtonKind::Secondary, false) => (scheme.bg_control, scheme.text_secondary),
         (ButtonKind::Caution, true) => (scheme.trash_mid_bg, scheme.trash_mid_text),
