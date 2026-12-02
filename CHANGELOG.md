@@ -7,6 +7,14 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Added
+
+- *Settings → Appearance → Window buttons* (`controls` in `[window]`:
+  `auto`, `shown`, `hidden`): where the desktop draws a title bar with
+  its own buttons around Rick's window, as Omarchy does in floating mode,
+  *Hidden* takes Rick's minimise, maximise and close out of its title row
+  (#353).
+
 ## [0.6.1] - 2026-11-27
 
 An S3 connection works with a key that may not list buckets, such as a
