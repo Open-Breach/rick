@@ -84,6 +84,7 @@ mod ssh;
 mod startup;
 mod suggestions;
 mod svn;
+mod system_scheme;
 mod timeline;
 mod titlebar;
 mod tracker_missing;
