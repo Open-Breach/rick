@@ -40,7 +40,7 @@ Detection reads the archive index and, where needed, the headers of candidate fi
 
 ## Install locations
 
-The **app id** is a lowercase, hyphenated slug derived from the display name (editable in the dialog).
+The **app id** is a lowercase, hyphenated slug derived from the display name (editable in the dialog). When the name comes from the top-level folder or the archive's file name, its platform and architecture words are removed along with the version: whole words such as `linux`, `x64`, `amd64`, `arm64`, `aarch64`, `x86_64` and the other parts of a target triple (`unknown`, `gnu`, `musl`), in any order and with `-` or `_` between them, never leaving the name empty, so `gossip-0.1.0-linux-arm64` is `gossip`. A `Name` from a shipped desktop entry is taken as it is.
 
 |  | User space | System-wide |
 | --- | --- | --- |
@@ -66,10 +66,10 @@ Opened by the Action **Install as application** on an archive (context menu and 
 - Main executable (dropdown of candidates)
 - Icon: one list, `(none)` then every PNG and SVG in the archive with path and pixel size, best first, the best one preselected when detection trusts it
 - Category (short list; shown for GUI only)
-- Commands to link on the PATH (GUI: one, named after the app id; toolchain: the `bin/` contents, all ticked by default). For toolchains the alternative is "add the bin folder to PATH" (see PATH mode under Desktop integration)
+- Commands to link on the PATH (GUI: one, named after the app id; toolchain: the `bin/` contents, all ticked by default; a command-line tool without `bin/`: one, named after the main executable's file name, which is what the user types). For toolchains the alternative is "add the bin folder to PATH" (see PATH mode under Desktop integration)
 - Scope: user space (recommended) / system-wide
 
-Switching the kind recomputes the main executable, icon and command defaults. For a GUI application the default is one command named after the app id; for a toolchain the `bin/` contents.
+Switching the kind recomputes the main executable, icon and command defaults. For a GUI application the default is one command named after the app id; for a toolchain the `bin/` contents; for a command-line tool without `bin/` one command named after the main executable's file name.
 
 **Modes:** *New install* when nothing matches. *Update* when the archive matches an installed app (see Updates), showing "\<Name> \<old> is installed — update to \<new>?". If the detected version is lower than the installed one, the dialog says so and asks to confirm a **downgrade**. If matching fails but the user knows it is the same app, a dropdown "This is an update of…" lists installed apps.
 
