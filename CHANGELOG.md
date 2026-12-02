@@ -7,6 +7,14 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Fixed
+
+- *Theme* on *System* follows the desktop's light or dark on Linux, on
+  Wayland and X11 alike, at start and while Rick runs: through the
+  settings portal, or GNOME's own setting where there is no portal.
+  Thumbnails follow the scheme the window shows instead of taking
+  *System* for dark (#349).
+
 ## [0.6.1] - 2026-11-27
 
 An S3 connection works with a key that may not list buckets, such as a
