@@ -637,7 +637,7 @@ fn paint_dock_cross(
         overlay.rect_filled(tile, 8.0, fill);
         overlay.rect_stroke(tile, 8.0, scheme.hairline(), egui::StrokeKind::Inside);
         let colour = if lit {
-            crate::theme::Scheme::ON_BUTTON
+            scheme.on_button()
         } else {
             scheme.icon_default
         };
@@ -954,12 +954,13 @@ fn workspace_tab(
 }
 
 /// What `RickUi::apply_settings` last applied: the resolved scheme, the
-/// font size, the density and the title band's two colours.
+/// font size, the density, the title band's two colours and the accent.
 type Applied = (
     Option<platform::ColorScheme>,
     u8,
     Density,
     (model::Rgb, model::Rgb),
+    Option<model::Rgb>,
 );
 
 /// The eframe application: the app and every window.
@@ -2183,11 +2184,13 @@ impl RickUi {
         // only the platform reads; with no answer the window system
         // decides, as before (issue 336).
         let resolved = model.resolved_scheme();
+        let accent = model.accent();
         let key = (
             resolved,
             settings.font_size,
             settings.density,
             settings.titlebar(),
+            accent,
         );
         if self.applied != Some(key) {
             ctx.set_theme(match resolved {
@@ -2200,7 +2203,13 @@ impl RickUi {
             // following the system keeps working.
             let (light, dark) = settings.titlebar();
             let band = (crate::theme::rgb(light), crate::theme::rgb(dark));
-            crate::theme::apply(ctx, settings.density, band);
+            // The system's accent where Rick follows it (issue 339).
+            crate::theme::apply_with_accent(
+                ctx,
+                settings.density,
+                band,
+                accent.map(crate::theme::rgb),
+            );
             self.applied = Some(key);
         }
         if settings.shortcuts != self.keys_from {
@@ -4033,7 +4042,7 @@ impl RickUi {
                 egui::Align2::CENTER_CENTER,
                 t!("shell-drop-for-new-tab"),
                 egui::FontId::proportional(TEXT_BODY),
-                crate::theme::Scheme::ON_BUTTON,
+                scheme.on_button(),
             );
         };
         let run = tabs

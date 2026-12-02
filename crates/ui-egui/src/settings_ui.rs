@@ -665,10 +665,13 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
         Page::Appearance => vec![
             Group {
                 title: t!("settings-group-colours"),
-                rows: vec![Spec::described(
-                    t!("settings-theme"),
-                    t!("settings-theme-desc"),
-                )],
+                rows: vec![
+                    Spec::described(t!("settings-theme"), t!("settings-theme-desc")),
+                    Spec::described(
+                        t!("settings-system-accent"),
+                        t!("settings-system-accent-desc"),
+                    ),
+                ],
             },
             Group {
                 title: t!("settings-group-type"),
@@ -1222,6 +1225,10 @@ fn rows_of(page: &Page, index: usize, card: &mut Card<'_>, cx: &mut PageCx<'_>) 
                     }
                 },
             );
+            // The system's accent, experimental (issue 339).
+            switch_row(card, 1, settings.system_accent, |v| {
+                cx.change(SettingsChange::SystemAccent(v));
+            });
         }
         (Page::Appearance, 1) => {
             let densities = [Density::Comfortable, Density::Compact];

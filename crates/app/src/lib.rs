@@ -235,6 +235,8 @@ impl Mailbox {
 enum Msg {
     /// The desktop's light-or-dark answer, now or after a change.
     SystemScheme(Option<platform::ColorScheme>),
+    /// The desktop's accent colour, now or after a change.
+    SystemAccent(Option<[u8; 3]>),
     Batch {
         pane: PaneId,
         generation: u64,
@@ -1155,6 +1157,13 @@ impl App {
             let tx = mailbox.clone();
             platform.watch_color_scheme(Arc::new(move |scheme| {
                 tx.send(Msg::SystemScheme(scheme));
+            }));
+        }
+        // And its accent colour (issue 339, experimental).
+        {
+            let tx = mailbox.clone();
+            platform.watch_accent(Arc::new(move |accent| {
+                tx.send(Msg::SystemAccent(accent));
             }));
         }
         // An entry of the plugin record whose folder is gone is dropped.
@@ -4978,6 +4987,9 @@ impl App {
             }
             Msg::SystemScheme(scheme) => {
                 self.model.system_scheme = scheme;
+            }
+            Msg::SystemAccent(accent) => {
+                self.model.system_accent = accent.map(model::Rgb);
             }
             Msg::Conflicts => {
                 for conflict in self.conflicts.take_new() {

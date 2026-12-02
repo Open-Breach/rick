@@ -982,6 +982,9 @@ pub struct Model {
     /// (Linux: the settings portal or GNOME's setting); `None` where it
     /// gives none (specs/gui-look.md, the scheme follows the system).
     pub system_scheme: Option<platform::ColorScheme>,
+    /// The desktop's accent colour where the platform reports one (issue
+    /// 339); `None` where it reports none.
+    pub system_accent: Option<Rgb>,
     /// The scheme the window shows now, as the UI last reported it; `None`
     /// before the first frame.
     pub shown_scheme: Option<platform::ColorScheme>,
@@ -1014,6 +1017,13 @@ impl Model {
         self.shown_scheme
             .or_else(|| self.resolved_scheme())
             .is_none_or(|scheme| scheme == platform::ColorScheme::Dark)
+    }
+
+    /// The accent Rick draws with: the system's where the setting follows
+    /// it and the desktop reports one; `None` for Rick's own blues.
+    #[must_use]
+    pub fn accent(&self) -> Option<Rgb> {
+        self.system_accent.filter(|_| self.settings.system_accent)
     }
 
     /// A model with one window, one pane and one tab at `start`.
@@ -1049,6 +1059,7 @@ impl Model {
             index_search: IndexSearch::default(),
             search_indexes: Vec::new(),
             system_scheme: None,
+            system_accent: None,
             shown_scheme: None,
             preview_follows: None,
             next_pane: 1,
