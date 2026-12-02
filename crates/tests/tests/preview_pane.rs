@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::Extension;
 use model::SelectionChange;
 use platform::{Clipboard as _, ConfigDir, Fake};
@@ -2294,4 +2294,39 @@ fn an_svg_is_rasterised_at_the_pane_size_and_again_after_a_resize_and_copy_gives
             fake.clipboard_text()
         );
     }
+}
+
+/// Issue 338: the File info card's copy buttons put their text on the
+/// system clipboard through the platform, the one way every text copy of
+/// Rick takes, and not on egui's own clipboard, which the platform never
+/// sees.
+#[test]
+fn a_copy_button_of_the_file_info_card_goes_through_the_platform() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("empty.bin"), b"").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        previewers(),
+    );
+    select_unclaimed(&mut harness, "empty.bin");
+    for _ in 0..3 {
+        harness.step();
+    }
+    let name = harness
+        .query_all_by_label_contains("Copy ")
+        .map(|node| node.accesskit_node().label().unwrap_or_default())
+        .find(|label| label != "Copy path")
+        .unwrap_or_else(|| panic!("no copy button on the card"));
+    harness.get_by_label(&name).click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let copied = fake
+        .clipboard_text()
+        .unwrap_or_else(|| panic!("{name} put nothing on the platform's clipboard"));
+    assert!(!copied.is_empty(), "{name}");
 }
