@@ -1997,10 +1997,16 @@ fn unpacked_rick(folder: &Path) {
         "share/applications/rick.desktop",
         b"[Desktop Entry]\nName=Rick\nExec=rick %U\n",
     );
-    ext::platform::fs::symlink(Path::new("rick"), &folder.join("rick-again"))
-        .unwrap_or_else(|e| panic!("{e}"));
-    ext::platform::fs::symlink(Path::new("/etc/hostname"), &folder.join("outside"))
-        .unwrap_or_else(|e| panic!("{e}"));
+    ext::platform::fs::symlink(
+        Path::new("libext_git.so"),
+        &folder.join("plugins/git/libext_git.so.1"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    ext::platform::fs::symlink(
+        Path::new("/etc/hostname"),
+        &folder.join("plugins/git/outside"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// An unpacked folder reads as one more archive format: every file below
@@ -2011,6 +2017,11 @@ fn a_folder_reads_as_an_archive_of_its_files() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let folder = dir.path().join("rick-0.3.0-linux-x64");
     unpacked_rick(&folder);
+    // What is not Rick's is no entry, at the top: a file, a folder, a
+    // folder with one of Rick's file names (issue 335).
+    fs::write(folder.join("film.iso"), b"film").unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(folder.join("Photos/rick")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(folder.join("Photos/a.jpg"), b"jpg").unwrap_or_else(|e| panic!("{e}"));
     let index = archive::index(&folder, Format::Folder).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(index.top_level, None, "the folder is taken as it is");
     let paths: Vec<&str> = index.items.iter().map(|i| i.path.as_str()).collect();
@@ -2018,13 +2029,13 @@ fn a_folder_reads_as_an_archive_of_its_files() {
         paths,
         [
             "librick_kernel.so",
-            "outside",
             "plugins",
             "rick",
-            "rick-again",
             "share",
             "plugins/git",
             "plugins/git/libext_git.so",
+            "plugins/git/libext_git.so.1",
+            "plugins/git/outside",
             "plugins/git/plugin.toml",
             "share/applications",
             "share/applications/rick.desktop",
@@ -2032,9 +2043,11 @@ fn a_folder_reads_as_an_archive_of_its_files() {
     );
     assert!(index.has_file("rick") && index.has_file("plugins/git/plugin.toml"));
     assert_eq!(index.at("plugins").map(|i| i.kind), Some(ItemKind::Dir));
-    let link = index.at("rick-again").unwrap_or_else(|| panic!("the link"));
+    let link = index
+        .at("plugins/git/libext_git.so.1")
+        .unwrap_or_else(|| panic!("the link"));
     assert_eq!(link.kind, ItemKind::Symlink);
-    assert_eq!(link.link.as_deref(), Some("rick"));
+    assert_eq!(link.link.as_deref(), Some("libext_git.so"));
     // The files' bytes; links and folders weigh nothing.
     let files: u64 = index
         .items
@@ -2070,6 +2083,11 @@ fn install_rick_command(h: &Harness) -> (Arc<dyn ext::CliCommand>, impl Fn(&[&st
 
 /// Runs `rick install-rick <args>` and waits for its one job to succeed.
 fn install_rick(h: &Harness, args: &[&str]) {
+    install_rick_result(h, args).unwrap_or_else(|e| panic!("the install job: {e}"));
+}
+
+/// Runs `rick install-rick <args>` and gives what its one job ended with.
+fn install_rick_result(h: &Harness, args: &[&str]) -> Result<(), Error> {
     let (command, ctx) = install_rick_command(h);
     let outcome = command
         .run(ctx(args), &h.jobs, &h.ui)
@@ -2080,11 +2098,134 @@ fn install_rick(h: &Harness, args: &[&str]) {
     );
     h.settle();
     let mut events = h.events.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut ended = Ok(());
     while let Ok(event) = events.try_recv() {
         if let JobEvent::Finished { result, .. } = event {
-            result.unwrap_or_else(|e| panic!("the install job: {e}"));
+            ended = result;
         }
     }
+    ended
+}
+
+/// A file of `mib` MiB, written for real: the copy has to move its bytes.
+fn big_file(path: &Path, mib: usize) {
+    fs::write(path, vec![0x5au8; mib << 20]).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Issue 335, the first way: Rick started from the home folder, which
+/// holds `~/.local/opt/rick`. Before the fix the walk reached the staging
+/// folder it was writing and copied it into itself until the size guard
+/// stopped it with "the archive unpacks to far more than it declares".
+/// Now only Rick's own files are copied and the rest of the home is not
+/// even walked.
+#[test]
+fn rick_started_from_the_home_folder_installs_its_own_files_only() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let home = h.home();
+    unpacked_rick(&home);
+    big_file(&home.join("libbig.so"), 16);
+    fs::create_dir_all(home.join("Documents")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(home.join("Documents/letter.txt"), b"Dear").unwrap_or_else(|e| panic!("{e}"));
+    let home_arg = home.to_string_lossy().into_owned();
+    let result = install_rick_result(&h, &[&home_arg, "0.6.2"]);
+    result.unwrap_or_else(|e| panic!("the install from the home folder: {e}"));
+    let version = h.layout().app_dir("rick").join("0.6.2");
+    assert!(version.join("rick").is_file());
+    assert!(version.join("libbig.so").is_file());
+    assert!(version.join("plugins/git/plugin.toml").is_file());
+    for left in [".local", "Documents"] {
+        assert!(
+            fs::symlink_metadata(version.join(left)).is_err(),
+            "{left} is not Rick's"
+        );
+    }
+    assert!(!h.layout().staging("rick", "0.6.2").exists());
+}
+
+/// Issue 335, the second way: Rick unpacked straight into a shared folder
+/// such as Downloads, where a download grows between the scan and the
+/// copy. Before the fix it was taken for Rick's and its growth tripped
+/// the guard; now it is no entry at all.
+#[test]
+fn a_shared_folder_gives_only_ricks_files_and_ignores_what_grows_there() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = dir.path().join("Downloads");
+    unpacked_rick(&folder);
+    fs::write(folder.join("film.iso.part"), b"start").unwrap_or_else(|e| panic!("{e}"));
+    let cancel = CancelToken::new();
+    let index = archive::scan(
+        &folder,
+        Format::Folder,
+        &cancel,
+        &mut |_| {},
+        &mut |_, _| Ok(()),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    // The download goes on.
+    big_file(&folder.join("film.iso.part"), 80);
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap_or_else(|e| panic!("{e}"));
+    archive::extract(&folder, Format::Folder, &index, &dest, &cancel, &mut |_| {})
+        .unwrap_or_else(|e| panic!("a growing file of someone else's: {e}"));
+    assert!(dest.join("rick").is_file());
+    assert!(!dest.join("film.iso.part").exists());
+}
+
+/// Issue 335, task 3: when one of Rick's own files grows while it is
+/// copied, the refusal is about a folder, not about an archive.
+#[test]
+fn a_folder_that_grows_while_it_is_copied_is_refused_in_words_about_a_folder() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = dir.path().join("rick-0.6.2-linux-arm64");
+    unpacked_rick(&folder);
+    let cancel = CancelToken::new();
+    let index = archive::scan(
+        &folder,
+        Format::Folder,
+        &cancel,
+        &mut |_| {},
+        &mut |_, _| Ok(()),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    big_file(&folder.join("librick_kernel.so"), 80);
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap_or_else(|e| panic!("{e}"));
+    let error = archive::extract(&folder, Format::Folder, &index, &dest, &cancel, &mut |_| {})
+        .err()
+        .unwrap_or_else(|| panic!("the growth is refused"));
+    let text = text_of(&error);
+    assert!(text.contains("the folder"), "{text}");
+    assert!(text.contains("rick-0.6.2-linux-arm64"), "{text}");
+    assert!(!text.contains("archive"), "{text}");
+}
+
+/// Issue 335, task 5: an install that fails leaves no staging folder and
+/// no version behind, and the same folder can be installed once it is
+/// right.
+#[test]
+fn a_failed_install_of_rick_leaves_no_staging_folder() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let folder = h.dir.path().join("rick-0.6.2-linux-arm64");
+    unpacked_rick(&folder);
+    fs::write(folder.join("rick"), b"#!/bin/sh\n").unwrap_or_else(|e| panic!("{e}"));
+    let error = install_rick_result(&h, &["rick-0.6.2-linux-arm64", "0.6.2"])
+        .err()
+        .unwrap_or_else(|| panic!("a binary that is no program is refused"));
+    assert!(text_of(&error).contains("main executable"), "{error}");
+    let layout = h.layout();
+    assert!(!layout.staging("rick", "0.6.2").exists());
+    assert!(!layout.app_dir("rick").join("0.6.2").exists());
+    assert!(!layout.record_path("rick").exists());
+    // Offered again: the item works once the folder holds Rick.
+    fs::write(folder.join("rick"), tiny_elf(this_machine(), &[])).unwrap_or_else(|e| panic!("{e}"));
+    install_rick(&h, &["rick-0.6.2-linux-arm64", "0.6.2"]);
+    assert!(layout.app_dir("rick").join("0.6.2/rick").is_file());
 }
 
 /// `rick install-rick` takes a folder that holds the binary and a version
@@ -2154,11 +2295,13 @@ fn the_install_rick_command_copies_the_folder_to_the_standard_location() {
     assert!(version.join("plugins/git/libext_git.so").is_file());
     assert!(version.join("share/applications/rick.desktop").is_file());
     assert_eq!(
-        fs::read_link(version.join("rick-again")).ok().as_deref(),
-        Some(Path::new("rick"))
+        fs::read_link(version.join("plugins/git/libext_git.so.1"))
+            .ok()
+            .as_deref(),
+        Some(Path::new("libext_git.so"))
     );
     assert!(
-        fs::symlink_metadata(version.join("outside")).is_err(),
+        fs::symlink_metadata(version.join("plugins/git/outside")).is_err(),
         "a link out of the folder is left out"
     );
     assert_eq!(
@@ -2187,13 +2330,14 @@ fn the_install_rick_command_copies_the_folder_to_the_standard_location() {
     // The next version, unpacked elsewhere: an update with one kept.
     let newer = h.dir.path().join("rick-0.3.1-linux-x64");
     unpacked_rick(&newer);
-    fs::write(newer.join("NEW"), b"new").unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(newer.join("licenses")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(newer.join("licenses/NEW"), b"new").unwrap_or_else(|e| panic!("{e}"));
     install_rick(&h, &["rick-0.3.1-linux-x64", "0.3.1"]);
     assert_eq!(
         fs::read_link(layout.current("rick")).ok().as_deref(),
         Some(Path::new("0.3.1"))
     );
-    assert!(app.join("0.3.1/NEW").is_file());
+    assert!(app.join("0.3.1/licenses/NEW").is_file());
     assert!(
         app.join("0.3.0/rick").is_file(),
         "the previous version is kept"

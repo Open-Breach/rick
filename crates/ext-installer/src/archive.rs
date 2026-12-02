@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use types::{CancelToken, Error};
 
 use crate::error::{InstallError, err, io_read, io_write};
+use crate::own_files;
 
 /// The compression around a tar stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,11 +47,11 @@ pub enum Format {
     Tar(Codec),
     /// A zip file.
     Zip,
-    /// An unpacked folder on the disk, walked as an archive whose entries
-    /// are the files below it: the source of an application that is
-    /// unpacked already, as Rick is when it installs the folder it runs
-    /// from. No file name says it; a caller that has a folder names the
-    /// format itself.
+    /// The folder Rick runs from, walked as an archive whose entries are
+    /// Rick's own files in it ([`crate::own_files`]) and everything below
+    /// Rick's own folders: the source of *Install to the standard
+    /// location*. Anything else in the folder is no entry. No file name
+    /// says it; a caller that has the folder names the format itself.
     Folder,
     /// An AppImage: one file that is the application, taken as an archive
     /// whose only entry is the file itself. It is told by its name or its
@@ -413,9 +414,10 @@ impl Read for Lazy {
     }
 }
 
-/// Walks the folder at `root` as an archive: every entry below it, each
-/// folder before what it holds and the names in order, with paths
-/// relative to `root`. A link is an entry with its target and is not
+/// Walks the folder Rick runs from at `root` as an archive: at its top
+/// only the entries [`own_files::is_ricks`] names, and every entry below
+/// those, each folder before what it holds and the names in order, with
+/// paths relative to `root`. A link is an entry with its target and is not
 /// followed; a name that is not UTF-8 is marked like a hostile path and
 /// never written. The third argument of `f` is the bytes of the files
 /// passed so far.
@@ -465,6 +467,11 @@ fn visit_folder(root: &Path, f: &mut CountingVisitor<'_>) -> Result<(), Error> {
             } else {
                 ItemKind::Other
             };
+            // At the top, only what is Rick's: the rest of the folder is
+            // not walked, read or copied (issue 335).
+            if folder.is_empty() && !own_files::is_ricks(&path, kind == ItemKind::Dir) {
+                continue;
+            }
             let link = (kind == ItemKind::Symlink)
                 .then(|| std::fs::read_link(entry.path()).ok())
                 .flatten()
@@ -771,9 +778,17 @@ pub fn extract(
                     }
                     written_bytes += got as u64;
                     if written_bytes > budget {
-                        return Err(err(InstallError::Corrupt(
-                            "the archive unpacks to far more than it declares".to_owned(),
-                        )));
+                        // A folder that grows while it is copied is no
+                        // damaged archive: the refusal says so (issue 335).
+                        return Err(err(if format == Format::Folder {
+                            InstallError::FolderGrew {
+                                folder: path.display().to_string(),
+                            }
+                        } else {
+                            InstallError::Corrupt(
+                                "the archive unpacks to far more than it declares".to_owned(),
+                            )
+                        }));
                     }
                     io::Write::write_all(&mut file, &buf[..got]).map_err(io_write)?;
                     if cancel.is_cancelled() {
