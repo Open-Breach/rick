@@ -731,8 +731,8 @@ impl SessionSettings {
     }
 }
 
-/// The `[window]` table. Its keys are in the config file only, with no
-/// entry in Settings.
+/// The `[window]` table. `frame` is in the config file only; `controls`
+/// has its row in *Settings → Appearance*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct WindowSettings {
@@ -740,6 +740,43 @@ pub struct WindowSettings {
     /// when Rick starts.
     #[serde(deserialize_with = "lenient_frame")]
     pub frame: WindowFrame,
+    /// Whether Rick draws its own minimise, maximise and close where it
+    /// draws the title row (issue 337).
+    #[serde(deserialize_with = "lenient_controls")]
+    pub controls: WindowControls,
+}
+
+/// `controls` in the `[window]` table (specs/gui-title-row.md, *Window
+/// group*): Rick's own window buttons, for a desktop that draws a frame
+/// with its own controls around Rick's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowControls {
+    /// Hidden where Rick can tell the desktop draws its own controls;
+    /// shown everywhere else.
+    #[default]
+    Auto,
+    /// Always shown.
+    Shown,
+    /// Always hidden: the layout toggles end the row, as on macOS.
+    Hidden,
+}
+
+/// The `controls` key: a value that is none of the three reads as `auto`
+/// instead of failing the whole file.
+fn lenient_controls<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<WindowControls, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Known(WindowControls),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Known(controls) => controls,
+        Value::Other(_) => WindowControls::default(),
+    })
 }
 
 /// `frame` in the `[window]` table (specs/gui-title-row.md, *Window
@@ -841,6 +878,8 @@ pub enum SettingsChange {
     Sort(Column, SortDir),
     /// Theme.
     Theme(Theme),
+    /// Rick's own window buttons: `auto`, `shown` or `hidden`.
+    WindowControls(WindowControls),
     /// Font size in points.
     FontSize(u8),
     /// The density of the interface.
@@ -956,6 +995,7 @@ impl Settings {
                 self.sort_dir = dir;
             }
             SettingsChange::Theme(v) => self.theme = v,
+            SettingsChange::WindowControls(v) => self.window.controls = v,
             SettingsChange::FontSize(v) => self.font_size = v,
             SettingsChange::Density(v) => self.density = v,
             SettingsChange::IconSize(v) => self.icon_size = v,
@@ -1343,6 +1383,31 @@ mod tests {
         s.apply(SettingsChange::RenameOnClick(true));
         assert_eq!(s.date_format, DateFormat::Iso);
         assert!(s.rename_on_click);
+    }
+
+    /// Issue 337: `window.controls` reads its three values, an unknown one
+    /// as `auto`, and a file without it loads unchanged with the default.
+    #[test]
+    fn the_window_controls_key_reads_like_the_frame_key() {
+        for (text, controls) in [
+            ("", WindowControls::Auto),
+            ("[window]\ncontrols = \"auto\"\n", WindowControls::Auto),
+            ("[window]\ncontrols = \"shown\"\n", WindowControls::Shown),
+            ("[window]\ncontrols = \"hidden\"\n", WindowControls::Hidden),
+            ("[window]\ncontrols = \"sideways\"\n", WindowControls::Auto),
+            ("[window]\ncontrols = 3\n", WindowControls::Auto),
+        ] {
+            let s: Settings = toml::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(s.window.controls, controls, "{text}");
+        }
+        let s: Settings =
+            toml::from_str("[window]\nframe = \"plain\"\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s.window.frame, WindowFrame::Plain);
+        assert_eq!(s.window.controls, WindowControls::Auto);
+        let mut s = Settings::default();
+        s.apply(SettingsChange::WindowControls(WindowControls::Hidden));
+        let text = toml::to_string(&s).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("controls = \"hidden\""), "{text}");
     }
 
     #[test]

@@ -872,3 +872,54 @@ fn the_preview_toolbar_is_the_explorers_height_and_its_handle_drags_the_pane() {
         "the preview is left of the explorer"
     );
 }
+
+/// Issue 337: `window.controls` `hidden` takes Rick's minimise, maximise
+/// and close and their divider out of the title row, and the layout
+/// toggles end the row as on macOS; `shown` and `auto` keep them, as
+/// today. Rick's own frame does not change with it.
+#[test]
+fn the_window_buttons_follow_the_window_controls_setting() {
+    use model::{SettingsChange, WindowControls};
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path(), egui::vec2(1200.0, 800.0));
+    let buttons = ["Minimise", "Maximise", "Close window"];
+    let shown = |harness: &Harness<'_, RickUi>| {
+        buttons
+            .iter()
+            .filter(|name| harness.query_by_label(name).is_some())
+            .count()
+    };
+    let toggle_right =
+        |harness: &Harness<'_, RickUi>| harness.get_by_label("Toggle side panel").rect().right();
+    let frame = |harness: &Harness<'_, RickUi>| harness.state().framed_content();
+    assert_eq!(shown(&harness), 3, "auto: shown as today");
+    let with_buttons = toggle_right(&harness);
+    let frame_before = frame(&harness);
+
+    let set = |harness: &mut Harness<'_, RickUi>, controls| {
+        harness.state_mut().app_mut().handle(
+            app::Command::Settings(SettingsChange::WindowControls(controls)),
+            &mut Vec::new(),
+        );
+        settle(harness);
+    };
+    set(&mut harness, WindowControls::Hidden);
+    assert_eq!(shown(&harness), 0, "hidden");
+    let without = toggle_right(&harness);
+    assert!(
+        without > with_buttons + 60.0,
+        "the row closes up: the toggles end it ({with_buttons} → {without})"
+    );
+    // Nothing is left to the right of the toggles: they end the row.
+    let right_of = harness
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .filter(|n| n.rect().top() < 40.0 && n.rect().left() >= without)
+        .count();
+    assert_eq!(right_of, 0, "a control right of the toggles");
+    assert_eq!(frame(&harness), frame_before, "the frame is left alone");
+
+    set(&mut harness, WindowControls::Shown);
+    assert_eq!(shown(&harness), 3, "shown");
+    assert_eq!(toggle_right(&harness), with_buttons);
+}

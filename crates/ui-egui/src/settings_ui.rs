@@ -7,7 +7,7 @@ use egui::{Align, Align2, FontId, Rect, Sense, pos2, vec2};
 use ext::t;
 use model::{
     AfterDrag, Column, DateFormat, Density, OnOpen, PanelSide, Rgb, SettingsChange,
-    SidePanelChange, SortDir, Theme, TitlebarColour, WindowId,
+    SidePanelChange, SortDir, Theme, TitlebarColour, WindowControls, WindowId,
 };
 use platform::integration::Item;
 
@@ -686,6 +686,13 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
                     t!("settings-titlebar-colour-desc"),
                 )],
             },
+            Group {
+                title: t!("settings-group-window"),
+                rows: vec![Spec::described(
+                    t!("settings-window-controls"),
+                    t!("settings-window-controls-desc"),
+                )],
+            },
         ],
         Page::Behaviour => vec![
             Group {
@@ -1282,6 +1289,35 @@ fn rows_of(page: &Page, index: usize, card: &mut Card<'_>, cx: &mut PageCx<'_>) 
             );
         }
         (Page::Appearance, 2) => card.block(0, |ui| titlebar_colour(ui, cx)),
+        (Page::Appearance, 3) => {
+            // Rick's own window buttons (issue 337).
+            let values = [
+                WindowControls::Auto,
+                WindowControls::Shown,
+                WindowControls::Hidden,
+            ];
+            let options = [
+                t!("settings-window-controls-auto"),
+                t!("settings-window-controls-shown"),
+                t!("settings-window-controls-hidden"),
+            ];
+            let selected = values
+                .iter()
+                .position(|v| *v == settings.window.controls)
+                .unwrap_or(0);
+            segmented_row(
+                card,
+                0,
+                egui::Id::new("settings-window-controls"),
+                &options,
+                selected,
+                |i| {
+                    if let Some(value) = values.get(i) {
+                        cx.change(SettingsChange::WindowControls(*value));
+                    }
+                },
+            );
+        }
         (Page::Behaviour, 0) => {
             switch_row(card, 0, settings.rename_on_click, |v| {
                 cx.change(SettingsChange::RenameOnClick(v));
