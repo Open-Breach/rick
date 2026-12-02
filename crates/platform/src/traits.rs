@@ -894,6 +894,10 @@ pub enum ColorScheme {
 /// Called with each answer of the desktop: `None` where it gives none.
 pub type SchemeChanged = std::sync::Arc<dyn Fn(Option<ColorScheme>) + Send + Sync>;
 
+/// Called with each accent colour of the desktop, red, green and blue:
+/// `None` where it reports none.
+pub type AccentChanged = std::sync::Arc<dyn Fn(Option<[u8; 3]>) + Send + Sync>;
+
 /// The desktop's light-or-dark answer, where the window system does not
 /// carry it (specs/gui-look.md: the scheme follows the system). On Linux
 /// winit asks the desktop nothing, on Wayland or X11, so the answer comes
@@ -905,6 +909,13 @@ pub trait Appearance: Send + Sync {
     /// one for as long as Rick runs. Where the desktop gives no answer it
     /// is called with `None` or not at all; the default does nothing.
     fn watch_color_scheme(&self, changed: SchemeChanged) {
+        let _ = changed;
+    }
+
+    /// Starts following the desktop's accent colour (issue 339), as
+    /// [`watch_color_scheme`](Self::watch_color_scheme) follows its light
+    /// or dark; the default does nothing.
+    fn watch_accent(&self, changed: AccentChanged) {
         let _ = changed;
     }
 }
