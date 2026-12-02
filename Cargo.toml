@@ -203,7 +203,7 @@ egui_dock = "0.21"
 egui_extras = { version = "0.36", default-features = false }
 egui_kittest = { version = "0.36", features = ["eframe"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 async-trait = "0.1"
 bitflags = "2"
 futures = "0.3"

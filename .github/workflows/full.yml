@@ -119,6 +119,29 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xauth xdotool xclip mesa-vulkan-drivers libxkbcommon-x11-0
           xvfb-run -a -s "-screen 0 1400x900x24" cargo test --workspace ${{ env.RICK_WS_FEATURES }} --test main -- --nocapture real_chords::
         env: { RICK_REQUIRE_REAL_CHORDS: "1", WGPU_BACKEND: vulkan }
+      # Issue 338: text Rick copies is read back by another client of the
+      # same session after the call returned, and the other way round,
+      # over X11 (Xvfb, xclip) and over Wayland (sway headless, which has
+      # the data-control protocol, and wl-clipboard), with no clipboard
+      # manager. Each case runs in a process of its own.
+      - name: the system clipboard over X11 and over Wayland
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth xclip sway wl-clipboard
+          xvfb-run -a cargo test --workspace ${{ env.RICK_WS_FEATURES }} --test main -- --nocapture system_clipboard::text_round_trips_with_another_client_over_x11
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          printf 'xwayland disable\n' > "$XDG_RUNTIME_DIR/sway.conf"
+          WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c "$XDG_RUNTIME_DIR/sway.conf" &
+          for _ in $(seq 60); do
+            socket="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' | head -n 1)"
+            [ -n "$socket" ] && break
+            sleep 0.5
+          done
+          [ -n "$socket" ] || { echo "sway did not start"; exit 1; }
+          WAYLAND_DISPLAY="$socket" cargo test --workspace ${{ env.RICK_WS_FEATURES }} --test main -- --nocapture system_clipboard::text_round_trips_with_another_client_over_wayland
+          kill %1 || true
+        env: { RICK_REQUIRE_SYSTEM_CLIPBOARD: "1" }
       - run: cargo doc --no-deps ${{ env.RICK_WS_FEATURES }}
         env: { RUSTDOCFLAGS: "-D warnings" }
       # The two integration tests on the 200k fixture that are not timings:
