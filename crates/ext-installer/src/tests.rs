@@ -2862,6 +2862,59 @@ fn an_appimage_is_told_by_its_name_or_by_the_magic_in_its_header() {
     assert!(!appimage::is_appimage(&dir.path().join("gone"), "gone"));
 }
 
+/// Issue 369: inside the mount of a running AppImage *Run* is not
+/// offered, and does not start, even on a file that is an AppImage. The
+/// same file on a disc keeps it, and so does *Install as application…*
+/// in both places.
+#[test]
+fn run_is_not_offered_inside_the_mount_of_a_running_appimage() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let run = h.action(RUN);
+    let image = tiny_appimage(this_machine(), 2, &[]);
+    let volume = |name: &str, fs_type: &str| {
+        let mount_point = h.dir.path().join(name);
+        fs::create_dir(&mount_point).unwrap_or_else(|e| panic!("{e}"));
+        h.fake.add_volume(ext::platform::Volume {
+            name: name.to_owned(),
+            mount_point: mount_point.clone(),
+            kind: ext::platform::VolumeKind::Fixed,
+            fs_type: fs_type.to_owned(),
+            device: None,
+            total: None,
+            free: None,
+            read_only: true,
+            system: false,
+        });
+        mount_point
+    };
+    let mounted = volume(".mount_t3-codgOBDJn", "fuse.t3-code.AppImage");
+    let disc = volume("DISC", "iso9660");
+    let inside = h.file(".mount_t3-codgOBDJn/Nested.AppImage", &image, 0o755);
+    let on_disc = h.file("DISC/Setup.AppImage", &image, 0o755);
+    assert!(inside.starts_with(&mounted) && on_disc.starts_with(&disc));
+
+    assert_eq!(run.availability(&h.ctx_file(&inside)), Availability::Hidden);
+    let (outcome, _) = h.run(RUN, h.ctx_file(&inside));
+    assert!(
+        matches!(outcome, Err(Error::Unsupported(_))),
+        "not started either"
+    );
+    assert!(h.fake.ran().is_empty(), "nothing was run");
+    assert_eq!(
+        run.availability(&h.ctx_file(&on_disc)),
+        Availability::Enabled
+    );
+    for path in [&inside, &on_disc] {
+        assert_eq!(
+            h.action(INSTALL).availability(&h.ctx_file(path)),
+            Availability::Enabled
+        );
+    }
+}
+
 /// *Run* is in the menu of one AppImage on the local file system and of
 /// nothing else: not of another program, an archive, a folder, a
 /// selection of two, a file on another provider; and not at all outside

@@ -109,6 +109,10 @@ pub struct Installer {
     /// Whether the files asked about carry the AppImage magic: a menu asks
     /// on every frame, and a file's header is read once.
     appimages: Mutex<HashMap<PathBuf, (Listed, bool)>>,
+    /// Whether the files asked about are inside the mount of a running
+    /// AppImage: asked of the platform's volumes once for a file, where a
+    /// menu asks on every frame.
+    mounted: Mutex<HashMap<PathBuf, bool>>,
     /// The libraries a test puts in the place of the machine's; `None`
     /// everywhere else.
     libraries: Option<Libraries>,
@@ -134,6 +138,7 @@ impl Installer {
             provider,
             detections: Mutex::new(HashMap::new()),
             appimages: Mutex::new(HashMap::new()),
+            mounted: Mutex::new(HashMap::new()),
             libraries: None,
         }
     }
@@ -176,6 +181,30 @@ impl Installer {
             kept.clear();
         }
         kept.insert(path.to_path_buf(), (listed, answer));
+        answer
+    }
+
+    /// Whether the file at `path` is inside the mount of a running
+    /// AppImage, by the platform's volumes. The mount is there only while
+    /// that application runs, so *Run* is not offered on anything in it
+    /// (specs/gui-windows.md, *Executables and scripts*). A file's answer
+    /// is kept: a mount point is a folder of its own, made for the one
+    /// run, so a path does not come to be inside one later.
+    #[must_use]
+    pub fn in_appimage_mount(&self, path: &Path) -> bool {
+        let mut kept = lock(&self.mounted);
+        if let Some(answer) = kept.get(path) {
+            return *answer;
+        }
+        let answer = self.provider.platform().volumes().is_ok_and(|volumes| {
+            volumes
+                .iter()
+                .any(|volume| volume.is_app_image() && path.starts_with(&volume.mount_point))
+        });
+        if kept.len() >= APPIMAGES_KEPT {
+            kept.clear();
+        }
+        kept.insert(path.to_path_buf(), answer);
         answer
     }
 
@@ -1462,8 +1491,17 @@ impl Action for Install {
 /// [`appimage::run`]. Nothing is installed. Where the file needs FUSE 2
 /// and the machine does not have it, nothing is started and the warning
 /// is shown: what is missing, the install line of each distribution and
-/// where to read more.
+/// where to read more. It is not offered on a file inside the mount of a
+/// running AppImage, from where nothing is started.
 pub struct Run(Arc<Installer>);
+
+impl Run {
+    /// The AppImage *Run* would start: the one selected, unless it is
+    /// inside the mount of a running AppImage.
+    fn runnable(&self, ctx: &ActionCtx) -> Option<PathBuf> {
+        selected_appimage(&self.0, ctx).filter(|path| !self.0.in_appimage_mount(path))
+    }
+}
 
 impl Action for Run {
     fn id(&self) -> ActionId {
@@ -1479,7 +1517,7 @@ impl Action for Run {
         None
     }
     fn availability(&self, ctx: &ActionCtx) -> Availability {
-        if !crate::supported() || selected_appimage(&self.0, ctx).is_none() {
+        if !crate::supported() || self.runnable(ctx).is_none() {
             Availability::Hidden
         } else {
             Availability::Enabled
@@ -1494,7 +1532,8 @@ impl Action for Run {
         if !crate::supported() {
             return Err(err(InstallError::Unsupported));
         }
-        let path = selected_appimage(&self.0, &ctx)
+        let path = self
+            .runnable(&ctx)
             .ok_or(Error::Unsupported("select one AppImage on the local disk"))?;
         let platform = self.0.provider.platform();
         match appimage::run(&**platform, &self.0.libraries(), &path)? {
