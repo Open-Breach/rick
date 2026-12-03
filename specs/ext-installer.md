@@ -158,7 +158,7 @@ An AppImage is an application in one file: a small ELF program, the *runtime*, w
 
 **Detection.** A file is an AppImage when its name ends in `.AppImage`, in any case, or its ELF header carries the AppImage magic: the bytes `AI` and then `0x01` (type 1) or `0x02` (type 2) at offset 8. An AppImage never goes through the archive detection of *Detection*.
 
-**Actions.** An AppImage on the local file system has two entries in its context menu, and so in the command palette, side by side where an archive has *Install as application…*: **Run** and **Install as application…**. Neither appears on a remote location or on a file that is not an AppImage.
+**Actions.** An AppImage on the local file system has two entries in its context menu, and so in the command palette, side by side where an archive has *Install as application…*: **Run** and **Install as application…**. Neither appears on a remote location or on a file that is not an AppImage. *Run* does not appear on a file inside the mount of a running AppImage either, from where nothing is started (*Executables and scripts*, specs/gui-windows.md).
 
 **Run** starts the AppImage as it is; nothing is installed. In this order:
 
