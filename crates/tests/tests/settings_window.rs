@@ -88,6 +88,40 @@ fn click_role(harness: &mut Harness<'_, RickUi>, role: Role, label: &str) {
     click_at(harness, at);
 }
 
+/// Issue 359: *Show system volumes* is the last switch of the View page's
+/// Side panel group, off until it is switched on.
+#[test]
+fn show_system_volumes_is_a_switch_of_the_view_page() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path());
+    harness.state_mut().open_settings();
+    for _ in 0..3 {
+        harness.step();
+    }
+    click_role(&mut harness, Role::RadioButton, "View");
+    let side_panel = harness
+        .get_by_role_and_label(Role::CheckBox, "Show side panel")
+        .rect();
+    let switch = harness
+        .get_by_role_and_label(Role::CheckBox, "Show system volumes")
+        .rect();
+    assert!(
+        switch.top() > side_panel.bottom(),
+        "in the Side panel group"
+    );
+    assert!(!harness.state().app().model().settings.show_system_volumes);
+    // The row is the last of the page and under its fold here, so the
+    // switch is pressed as a screen reader presses it.
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Show system volumes")
+        .click_accesskit();
+    harness.step();
+    assert!(
+        harness.state().app().model().settings.show_system_volumes,
+        "the switch turned Show system volumes on"
+    );
+}
+
 #[test]
 fn the_window_has_the_columns_the_pages_the_search_and_a_working_switch() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
