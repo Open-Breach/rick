@@ -213,8 +213,13 @@ use crate::search::SearchIndex;
 /// its dialogue a *Test* button, and `test`, which runs the checks on a
 /// [`ConnectionTestForm`](crate::ConnectionTestForm) and answers with a
 /// [`ConnectionTest`](crate::ConnectionTest); both are defaulted, and a
-/// connector without a test is saved as before.
-pub const API_VERSION: u32 = 25;
+/// connector without a test is saved as before; 26 a problem of a form's
+/// preview can be one the user may override (#377):
+/// [`PreviewRow`](crate::PreviewRow) gained `overridable`, `false` by
+/// default, and a form's [`Values`](crate::Values) answer `anyway` once
+/// the user confirmed with the caution button the UI offers for such
+/// problems.
+pub const API_VERSION: u32 = 26;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares

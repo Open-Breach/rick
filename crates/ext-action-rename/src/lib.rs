@@ -119,6 +119,7 @@ fn preview(entries: &[Entry], folder: Option<&Path>, values: &Values) -> Vec<Pre
                 from: p.entry.name.clone(),
                 to: p.to,
                 problem: p.problem,
+                overridable: false,
             })
             .collect(),
         Err(error) => entries
@@ -127,6 +128,7 @@ fn preview(entries: &[Entry], folder: Option<&Path>, values: &Values) -> Vec<Pre
                 from: e.name.clone(),
                 to: e.name.clone(),
                 problem: Some(format!("the pattern does not parse: {error}")),
+                overridable: false,
             })
             .collect(),
     }

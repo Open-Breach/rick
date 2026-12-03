@@ -26,6 +26,7 @@
 //!             from: "3 items".into(),
 //!             to: values.text("name").to_owned(),
 //!             problem: None,
+//!             overridable: false,
 //!         }]
 //!     }));
 //!
@@ -35,6 +36,41 @@
 //! assert_eq!(values.choice("format"), 0);
 //! let rows = form.preview_rows(&values);
 //! assert_eq!(rows[0].to, "photos.zip");
+//! ```
+//!
+//! # Problems, and the ones that can be overridden
+//!
+//! A row of the preview that carries a `problem` holds the confirming
+//! button back: the UI disables it and says why. A row may say its problem
+//! can be overridden ([`PreviewRow::overridable`]): a warning the user may
+//! decide to pass, such as a program built for another machine that an
+//! emulator may run. Where nothing else holds the form back the UI then
+//! offers the caution button *Install anyway* — the confirming label and
+//! *anyway* — in place of the disabled one, and the values it returns
+//! answer [`Values::anyway`] with `true`. The action reads that and does
+//! what it would have refused.
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use ext::{ANYWAY, Form, PreviewRow, Value, Values};
+//!
+//! let form = Form::new("Install", "Install").preview(Arc::new(|values: &Values| {
+//!     // Once the user chose *Install anyway* the row is fine.
+//!     let problem = (!values.anyway()).then(|| "built for x86-64".to_owned());
+//!     vec![PreviewRow {
+//!         from: "Archive".into(),
+//!         to: "app.tar.gz".into(),
+//!         problem,
+//!         overridable: true,
+//!     }]
+//! }));
+//!
+//! let mut values = form.defaults();
+//! assert!(form.preview_rows(&values)[0].problem.is_some());
+//! // What the UI does when the caution button is clicked.
+//! values.set(ANYWAY, Value::Check(true));
+//! assert!(form.preview_rows(&values)[0].problem.is_none());
 //! ```
 
 use std::fmt;
@@ -63,7 +99,9 @@ pub struct Form {
     /// a from → to table.
     pub preview_title: Option<String>,
     /// The live preview, if the form has one: computed again whenever a
-    /// value changes; a row with a problem disables the confirming button.
+    /// value changes; a row with a problem disables the confirming button,
+    /// unless every problem can be overridden
+    /// ([`PreviewRow::overridable`]).
     pub preview: Option<Preview>,
 }
 
@@ -518,6 +556,12 @@ pub enum Value {
     Choice(usize),
 }
 
+/// The key under which a form's values say that the user confirmed with
+/// the caution button *… anyway*, in spite of problems that can be
+/// overridden ([`PreviewRow::overridable`]). No field carries it: the UI
+/// sets it when that button is clicked, and [`Values::anyway`] reads it.
+pub const ANYWAY: &str = "form.anyway";
+
 /// The values of a form, by field key.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Values(pub Vec<(&'static str, Value)>);
@@ -560,10 +604,19 @@ impl Values {
             _ => 0,
         }
     }
+
+    /// Whether the user confirmed with the caution button *… anyway*: the
+    /// problems that can be overridden ([`PreviewRow::overridable`]) are
+    /// to be passed. `false` for a form confirmed with its own button,
+    /// with Enter, or answered by a host without a dialogue.
+    #[must_use]
+    pub fn anyway(&self) -> bool {
+        self.check(ANYWAY)
+    }
 }
 
 /// One row of a form's live preview.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PreviewRow {
     /// What is there now.
     pub from: String,
@@ -572,6 +625,13 @@ pub struct PreviewRow {
     /// Why this row cannot be applied, if it cannot: a clash with another
     /// row, an existing name, an empty result.
     pub problem: Option<String>,
+    /// The problem can be overridden: it is a warning the user may decide
+    /// to pass, not a row that cannot be applied. The UI draws it in
+    /// `status/warning` and, where every problem of the form is of this
+    /// kind, offers the caution button *… anyway*, after which the values
+    /// answer [`Values::anyway`]. Means nothing without a `problem`;
+    /// `false`, the default, is a problem that always holds the form back.
+    pub overridable: bool,
 }
 
 #[cfg(test)]
@@ -599,5 +659,18 @@ mod tests {
         assert!(values.check("e"));
         assert_eq!(form.preview_rows(&values), Vec::<PreviewRow>::new());
         assert!(format!("{form:?}").contains("preview: false"));
+    }
+
+    /// Issue 377: a form's values say that the caution button was chosen
+    /// only once the UI has set [`ANYWAY`]; a row is a hard problem unless
+    /// it says otherwise.
+    #[test]
+    fn the_values_say_anyway_only_when_the_ui_set_it() {
+        let form = Form::new("Test", "OK").field(Field::check("b", "B", true));
+        let mut values = form.defaults();
+        assert!(!values.anyway(), "confirmed as it is");
+        values.set(ANYWAY, Value::Check(true));
+        assert!(values.anyway());
+        assert!(!PreviewRow::default().overridable);
     }
 }

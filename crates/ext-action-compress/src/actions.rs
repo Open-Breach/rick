@@ -301,6 +301,7 @@ impl Action for CompressAs {
                     to: format!("{stem}.{ext}"),
                     problem: (stem.is_empty() || stem.contains(['/', '\\']))
                         .then(|| "name the archive".to_owned()),
+                    overridable: false,
                 }]
             }));
         let Some(values) = ui.form(form) else {

@@ -461,6 +461,7 @@ pub fn assemble(
             from: from.to_owned(),
             to,
             problem,
+            overridable: false,
         });
     };
 
