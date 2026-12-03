@@ -194,6 +194,15 @@ jobs:
   # the bad-free set), and the libraries the user interface loads by name
   # once it opens a window, for X11 and for Wayland, with Vulkan and EGL to
   # draw with.
+  # The `arch` entry is the same list under Arch's names, and asks for the
+  # AUR package `rick-bin` (Open-Breach/trebuchet, docs/aur.md). Nothing is
+  # built for Arch: the two jobs that make the archives each write
+  # rick-<version>-linux-<arch>.aur.json beside theirs, with these names
+  # and the archive's checksum, and Trebuchet's publisher makes the
+  # package of the archives once the release is out. The package installs
+  # the archive's desktop entry and icons, hence the icon theme at the end
+  # of the list. Every name is a package of Arch's core or extra
+  # repository.
   linux:
     needs: licenses
     # contents: write to attach to the release; the other two for the
@@ -284,6 +293,15 @@ jobs:
             "libxkbcommon", "libxkbcommon-x11", "libwayland-client", "libwayland-egl",
             "libxcb", "libX11", "libX11-xcb", "libXcursor", "libXi",
             "vulkan-loader", "libglvnd-egl"
+          ],
+          "arch": [
+            "glibc", "libgcc", "libstdc++", "glib2",
+            "gstreamer", "gst-plugins-base-libs",
+            "gst-plugins-base", "gst-plugins-good", "gst-libav",
+            "libxkbcommon", "libxkbcommon-x11", "wayland",
+            "libxcb", "libx11", "libxcursor", "libxi",
+            "vulkan-icd-loader", "libglvnd",
+            "hicolor-icon-theme"
           ]
         }
 
@@ -909,7 +927,8 @@ jobs:
         with: { pattern: "archive-*", path: dist, merge-multiple: true }
       # The Linux files, one artifact per target and architecture: the deb
       # or rpm of each, and from one target per architecture the archive
-      # with its plugin packages and their list.
+      # with its plugin packages, their list, and the details for the AUR
+      # package.
       - uses: actions/download-artifact@v4
         with: { pattern: "linux_rick_*", path: dist, merge-multiple: true }
       - name: checksums and body
@@ -963,7 +982,7 @@ jobs:
       # a run repeated for a release that is out already leaves it out.
       # The Linux files are uploaded once more, the same bytes, so that the
       # release holds what SHA256SUMS.txt names even where Trebuchet's job
-      # attached nothing.
+      # attached nothing; the details for the AUR package are two of them.
       - name: draft
         shell: bash
         env:
@@ -976,7 +995,8 @@ jobs:
             gh release create "$TAG" --draft --title "Rick $TAG" --notes-file body.md --target "$GITHUB_SHA"
           fi
           gh release upload "$TAG" --clobber \
-            dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.rkp dist/plugins-*.json dist/SHA256SUMS.txt
+            dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.rkp dist/plugins-*.json dist/*.aur.json \
+            dist/SHA256SUMS.txt
           gh release edit "$TAG" --title "Rick $TAG" --notes-file body.md --target "$GITHUB_SHA" \
             --prerelease="$PRERELEASE"
           gh release view "$TAG" --json name,isDraft,isPrerelease,assets \
