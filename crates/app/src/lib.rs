@@ -6358,6 +6358,12 @@ impl PreviewRun {
     /// Sniffs the file, chooses its previewer and opens it, answering
     /// through the mailbox: a document or its error, nobody's file, or a
     /// file held behind the size limit.
+    ///
+    /// A link that is not broken is previewed as what it leads to (SPEC.md
+    /// *A symbolic link*): the previewer is chosen for the target's entry
+    /// — a file, with the target's name and size, where the link's own
+    /// kind is one no previewer scores — and opens the target. The pane's
+    /// entry stays the link, and with it the row and the card's facts.
     async fn open(self, cancel: CancelToken) -> Result<(), Error> {
         let Self {
             pane,
@@ -6375,11 +6381,19 @@ impl PreviewRun {
             local,
             tx,
         } = self;
+        let target = link_end(&provider, &entry, local.clone()).await;
+        let (shown, loc) = match target {
+            Some(target) => {
+                let at = Location::new(loc.provider, target.path.clone());
+                (target, at)
+            }
+            None => (entry.clone(), loc),
+        };
         let sniff = ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
         // An empty file is given to no previewer (SPEC.md *An empty
         // file*). The size alone does not decide: a file of 0 bytes that
         // reads content, as the files of /proc do, has its previewer.
-        if entry.kind == EntryKind::File && entry.size == Some(0) && sniff.is_empty() {
+        if shown.kind == EntryKind::File && shown.size == Some(0) && sniff.is_empty() {
             let permissions = permissions_of(platform, local, entry.kind.clone()).await;
             tx.send(Msg::PreviewEmpty {
                 pane,
@@ -6388,7 +6402,7 @@ impl PreviewRun {
             });
             return Ok(());
         }
-        let Some(previewer) = choose_previewer(&previewers, with, &entry, &sniff) else {
+        let Some(previewer) = choose_previewer(&previewers, with, &shown, &sniff) else {
             let permissions = permissions_of(platform, local, entry.kind.clone()).await;
             tx.send(Msg::PreviewNone {
                 pane,
@@ -6400,12 +6414,12 @@ impl PreviewRun {
         // The hex view takes what no other previewer recognises: a plugin
         // that is not there may then be suggested for the file. A
         // previewer that was asked for by name was chosen, not left over.
-        let last_resort = with.is_none() && previewer.score(&entry, &sniff) <= ext::FALLBACK_SCORE;
+        let last_resort = with.is_none() && previewer.score(&shown, &sniff) <= ext::FALLBACK_SCORE;
         let mut prefix = None;
         let result = if remote && previewer.reads() == Reads::Prefix {
             let limit = REMOTE_PREFIX_CHUNK * (u64::from(more) + 1);
-            if entry.size.is_none_or(|size| size > limit) {
-                prefix = Some((entry.size.map_or(limit, |s| s.min(limit)), entry.size));
+            if shown.size.is_none_or(|size| size > limit) {
+                prefix = Some((shown.size.map_or(limit, |s| s.min(limit)), shown.size));
             }
             let limited: Arc<dyn ext::Provider> = Arc::new(Prefixed {
                 inner: provider,
@@ -6413,11 +6427,11 @@ impl PreviewRun {
                 meter: None,
             });
             previewer.open(&loc, limited, cancel.clone()).await
-        } else if capped && entry.size.is_some_and(|size| size > cap) {
+        } else if capped && shown.size.is_some_and(|size| size > cap) {
             tx.send(Msg::PreviewCapped {
                 pane,
                 generation,
-                size: entry.size.unwrap_or(0),
+                size: shown.size.unwrap_or(0),
                 cap,
             });
             return Ok(());
@@ -6427,7 +6441,7 @@ impl PreviewRun {
             let metered: Arc<dyn ext::Provider> = Arc::new(Prefixed {
                 inner: provider,
                 limit: u64::MAX,
-                meter: Some(Meter::new(tx.clone(), pane, generation, entry.size)),
+                meter: Some(Meter::new(tx.clone(), pane, generation, shown.size)),
             });
             previewer.open(&loc, metered, cancel.clone()).await
         } else {
@@ -6446,6 +6460,59 @@ impl PreviewRun {
         });
         Ok(())
     }
+}
+
+/// How many links [`link_end`] follows on a provider that is not the
+/// local one before it gives up: a chain longer than this is a loop.
+const LINK_HOPS: usize = 8;
+
+/// What the link `entry` leads to, at the end of its chain of links:
+/// `None` for an entry that is no link, for a broken link, and where the
+/// target cannot be examined. A local link is resolved by the system
+/// ([`link_target`]); on another provider each link's target is asked of
+/// the provider, a relative one from the link's folder.
+async fn link_end(
+    provider: &Arc<dyn ext::Provider>,
+    entry: &Entry,
+    local: Option<PathBuf>,
+) -> Option<Entry> {
+    let EntryKind::Symlink {
+        target,
+        broken: false,
+    } = &entry.kind
+    else {
+        return None;
+    };
+    if let Some(path) = local {
+        let held = target.clone();
+        return runtime::handle()
+            .spawn_blocking(move || link_target(&path, &held))
+            .await
+            .ok()
+            .flatten();
+    }
+    let mut at = entry.clone();
+    for _ in 0..LINK_HOPS {
+        let target = match &at.kind {
+            EntryKind::Symlink {
+                target,
+                broken: false,
+            } => target,
+            EntryKind::Symlink { .. } => return None,
+            _ => return Some(at),
+        };
+        let absolute = matches!(target.as_bytes().first(), Some(b'/' | b'\\'));
+        let path = if absolute {
+            target.clone()
+        } else {
+            at.path.parent()?.join(target.as_bytes())
+        };
+        at = provider
+            .stat(&Location::new(entry.id.provider, path))
+            .await
+            .ok()?;
+    }
+    None
 }
 
 /// Where a typed path leads ([`reach`]).
