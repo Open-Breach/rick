@@ -900,8 +900,19 @@ impl Previews {
         slot.placeholder = Some(Placeholder {
             empty: false,
             special: None,
+            folder: false,
             permissions,
         });
+    }
+
+    /// `pane`'s selection is a link that leads to a folder, whose tree is
+    /// not followed: the pane shows the File info card with *Folder* as
+    /// what the link leads to, and no button.
+    pub fn folder(&mut self, pane: PaneId, permissions: Option<String>, entry: Option<EntryId>) {
+        self.none(pane, permissions, entry);
+        if let Some(placeholder) = &mut self.slot(pane).placeholder {
+            placeholder.folder = true;
+        }
     }
 
     /// `pane`'s selection is a socket, a pipe or a device, or a link to
@@ -1285,6 +1296,9 @@ pub struct Placeholder {
     /// *Special file* where the platform does not say, and the card has
     /// no button.
     pub special: Option<Option<SpecialKind>>,
+    /// The entry is a link that leads to a folder (SPEC.md *A symbolic
+    /// link*): the head names *Folder*, and the card has no button.
+    pub folder: bool,
     /// The file's mode string and `owner:group`, where they could be read.
     pub permissions: Option<String>,
 }
@@ -1351,6 +1365,9 @@ fn no_previewer_card(
 ) -> Option<PreviewAct> {
     if let Some(kind) = placeholder.special {
         return special_card(ui, entry, kind, placeholder, around, state);
+    }
+    if placeholder.folder {
+        return folder_card(ui, entry, placeholder, around, state);
     }
     let extension = entry
         .name
@@ -1465,6 +1482,33 @@ fn special_card(
     }
     let card = Card {
         glyph: icons::for_entry(entry),
+        name: &entry.name,
+        line: &line,
+        rows: &rows,
+        ..Card::default()
+    };
+    info_card::show_centred(ui, &card, state, info_card::CENTRED);
+    None
+}
+
+/// The card of a link that leads to a folder (SPEC.md *A symbolic link*):
+/// the name and, under it, *Folder*, what the link leads to; *Location*,
+/// *Modified* and *Permissions*, the link's own. It has no button: Enter
+/// and a double-click go into the folder.
+fn folder_card(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    placeholder: &Placeholder,
+    around: &Around<'_>,
+    state: &mut info_card::State,
+) -> Option<PreviewAct> {
+    let line = t!("type-folder");
+    let mut rows = file_rows(entry, around.home, around.dates);
+    if let Some(permissions) = &placeholder.permissions {
+        rows.push(Row::new(t!("permissions"), permissions).mono());
+    }
+    let card = Card {
+        glyph: icons::FOLDER,
         name: &entry.name,
         line: &line,
         rows: &rows,

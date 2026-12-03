@@ -358,6 +358,14 @@ enum Msg {
         /// read.
         permissions: Option<String>,
     },
+    /// The pane's entry is a link to a folder: nothing was read.
+    PreviewFolder {
+        pane: PaneId,
+        generation: u64,
+        /// The link's mode string and `owner:group`, where they could be
+        /// read.
+        permissions: Option<String>,
+    },
     /// The pane's *Copy* read the file: its text, for the clipboard.
     PreviewText {
         result: Result<String, Error>,
@@ -420,6 +428,14 @@ enum Msg {
         tab: TabId,
         entry: Entry,
         location: Option<Location>,
+    },
+    /// Open's job answered for a link: it leads to a folder (navigate to
+    /// the link's own path), or it does not (open it as a file).
+    OpenedLink {
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        folder: bool,
     },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
@@ -3141,14 +3157,11 @@ impl App {
     }
 
     /// Opens an entry as *Opening files* says (SPEC.md): a folder
-    /// navigates; a local AppImage is run by the installer's *Run*, where
-    /// that plugin is loaded; a local archive enters as a read-only
-    /// location through the archive provider, which says in an internal
-    /// job whether it browses the file, unless `archives.on_open` is
-    /// `system`; every other file goes to the system default application.
-    /// Nothing opens a viewer: the preview pane is the only one. Inside
-    /// the mount of a running AppImage nothing is started: a program
-    /// there opens as a file without the execute bit does.
+    /// navigates, and so does a link that leads to one, to the link's own
+    /// path; everything else is a file ([`Self::open_file`]). A link
+    /// holds its target's path and not its kind, so what a link that is
+    /// not broken leads to is asked of its provider in an internal job,
+    /// answered by [`Msg::OpenedLink`].
     fn open(&mut self, pane: PaneId, id: EntryId, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
@@ -3164,6 +3177,48 @@ impl App {
             self.dispatch(Command::Navigate { pane, to }, events);
             return;
         }
+        let linked = matches!(entry.kind, EntryKind::Symlink { broken: false, .. })
+            .then(|| self.mounts.resolve(&tab.location_of(&entry)).ok())
+            .flatten();
+        let Some(provider) = linked else {
+            self.open_file(pane, entry, events);
+            return;
+        };
+        let tx = self.mailbox.clone();
+        let local = local_path(&entry);
+        let handle = self
+            .jobs
+            .spawn_named(format!("Open {}", entry.name), move |job| async move {
+                let folder = link_end(&provider, &entry, local)
+                    .await
+                    .is_some_and(|end| end.kind == EntryKind::Dir);
+                if job.cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                tx.send(Msg::OpenedLink {
+                    pane,
+                    tab: tab_id,
+                    entry,
+                    folder,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Opens an entry that is no folder and leads to none: a local
+    /// AppImage is run by the installer's *Run*, where that plugin is
+    /// loaded; a local archive enters as a read-only location through the
+    /// archive provider, which says in an internal job whether it browses
+    /// the file, unless `archives.on_open` is `system`; every other file
+    /// goes to the system default application. Nothing opens a viewer:
+    /// the preview pane is the only one. Inside the mount of a running
+    /// AppImage nothing is started: a program there opens as a file
+    /// without the execute bit does.
+    fn open_file(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
+        let Some((tab_id, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
         // The mount of an AppImage is there only while that application
         // runs: nothing is started from inside it, and no question is
         // asked (SPEC.md *Executables and scripts*).
@@ -4894,6 +4949,19 @@ impl App {
                     });
                 }
             }
+            Msg::PreviewFolder {
+                pane,
+                generation,
+                permissions,
+            } => {
+                if self
+                    .preview
+                    .get(&pane)
+                    .is_some_and(|job| job.generation == generation)
+                {
+                    events.push(Event::PreviewFolder { pane, permissions });
+                }
+            }
             Msg::PreviewCapped {
                 pane,
                 generation,
@@ -5166,6 +5234,30 @@ impl App {
                         self.dispatch(Command::Navigate { pane, to }, events);
                     }
                     None => self.open_default(pane, entry, events),
+                }
+            }
+            Msg::OpenedLink {
+                pane,
+                tab,
+                entry,
+                folder,
+            } => {
+                // The pane may have moved on since, or gone into the link
+                // already; then the answer is moot.
+                let Some((_, shown)) = self
+                    .model
+                    .active_tab(pane)
+                    .filter(|(id, shown)| *id == tab && shown.entry(entry.id).is_some())
+                else {
+                    return;
+                };
+                if folder {
+                    // The link's own path, not what it resolves to: Back
+                    // and the breadcrumbs stay where the user came from.
+                    let to = shown.location_of(&entry);
+                    self.dispatch(Command::Navigate { pane, to }, events);
+                } else {
+                    self.open_file(pane, entry, events);
                 }
             }
             Msg::WentTo {
@@ -6407,6 +6499,9 @@ impl PreviewRun {
     /// kind is one no previewer scores — and opens the target. The pane's
     /// entry stays the link, and with it the row and the card's facts.
     ///
+    /// A link to a folder is shown as a folder, with its card: nothing is
+    /// read and the folder's tree is not walked.
+    ///
     /// A socket, a pipe or a device, and a link to one, is not read at
     /// all: the answer is what it is and its permissions.
     async fn open(self, cancel: CancelToken) -> Result<(), Error> {
@@ -6434,18 +6529,17 @@ impl PreviewRun {
             }
             None => (entry.clone(), loc),
         };
-        // A socket, a pipe or a device is never read (SPEC.md *A socket, a
-        // pipe or a device*), and neither is a link to one: the read would
-        // wait for whoever writes to it, or take what another program was
-        // to receive. Not one byte: the sniff is a read too.
-        if shown.kind == EntryKind::Other {
-            let (kind, permissions) = special_facts(platform, local, entry.kind.clone()).await;
-            tx.send(Msg::PreviewSpecial {
-                pane,
-                generation,
-                kind,
-                permissions,
-            });
+        // What is never read answers here. Not one byte: the sniff is a
+        // read too.
+        let unread = not_read(
+            (pane, generation),
+            &shown.kind,
+            &entry.kind,
+            &platform,
+            local.as_deref(),
+        );
+        if let Some(answer) = unread.await {
+            tx.send(answer);
             return Ok(());
         }
         let sniff = ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
@@ -6518,6 +6612,48 @@ impl PreviewRun {
             prefix,
         });
         Ok(())
+    }
+}
+
+/// The answer for what is never read for a preview, `shown` being the
+/// kind of the entry or of what its link leads to, and `None` for
+/// anything else. The facts are those of `entry`, the pane's own entry
+/// with its path `local` on this machine.
+///
+/// A link to a folder (SPEC.md *A symbolic link*): a folder has no bytes
+/// to choose a previewer by, and its tree is not followed.
+///
+/// A socket, a pipe or a device (SPEC.md *A socket, a pipe or a device*),
+/// and a link to one: the read would wait for whoever writes to it, or
+/// take what another program was to receive.
+async fn not_read(
+    (pane, generation): (PaneId, u64),
+    shown: &EntryKind,
+    entry: &EntryKind,
+    platform: &Arc<dyn Platform>,
+    local: Option<&Path>,
+) -> Option<Msg> {
+    let platform = Arc::clone(platform);
+    let local = local.map(Path::to_path_buf);
+    match shown {
+        EntryKind::Dir => {
+            let permissions = permissions_of(platform, local, entry.clone()).await;
+            Some(Msg::PreviewFolder {
+                pane,
+                generation,
+                permissions,
+            })
+        }
+        EntryKind::Other => {
+            let (kind, permissions) = special_facts(platform, local, entry.clone()).await;
+            Some(Msg::PreviewSpecial {
+                pane,
+                generation,
+                kind,
+                permissions,
+            })
+        }
+        EntryKind::File | EntryKind::Symlink { .. } => None,
     }
 }
 

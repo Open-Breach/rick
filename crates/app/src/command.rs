@@ -839,6 +839,18 @@ pub enum Event {
         /// place: `srw-rw---- root:docker`.
         permissions: Option<String>,
     },
+    /// The pane's selection is a link that leads to a folder (SPEC.md *A
+    /// symbolic link*): nothing is read and the folder's tree is not
+    /// followed; the pane shows the File info card, centred, with *Folder*
+    /// as what the link leads to and no button. No plugin is suggested
+    /// for it.
+    PreviewFolder {
+        /// The pane.
+        pane: PaneId,
+        /// The link's mode string and `owner:group`, as in
+        /// [`Event::PreviewNone`].
+        permissions: Option<String>,
+    },
     /// The preview just opened for the pane shows a prefix of a file on a
     /// remote provider; the pane offers *Load more*
     /// (`specs/ext-ssh.md`, "Previews over SSH").
@@ -1119,6 +1131,9 @@ impl fmt::Debug for Event {
             }
             Self::PreviewEmpty { pane, permissions } => {
                 pane_struct(f, "PreviewEmpty", *pane, "permissions", permissions)
+            }
+            Self::PreviewFolder { pane, permissions } => {
+                pane_struct(f, "PreviewFolder", *pane, "permissions", permissions)
             }
             Self::PreviewSpecial {
                 pane,
