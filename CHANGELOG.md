@@ -66,6 +66,13 @@ colour, and on Omarchy the whole theme.
   their mount points, *boot (/boot)* and *boot (/var/lib/omarchy/boot)*.
   On macOS the volumes Finder hides are the system volumes; Windows lists
   drive letters as before (#360, #367).
+- *This Machine* no longer lists the image an application mounts for
+  itself: a read-only packaged image (erofs, or one mounted through
+  `erofsfuse` or `squashfuse`) is a system volume wherever it is mounted,
+  a home folder included, like the mount of a running AppImage. It is a
+  row of the *This Machine* tab only while hidden files are shown. A
+  cloud or network drive mounted through FUSE (Tresorit, sshfs, rclone)
+  is a drive and stays listed (#381).
 - Installer: when a command path is already taken by something Rick did
   not create, the install dialog says what is there (a link and where it
   points, a program, a file or a folder) and how to go on: replace it, or
