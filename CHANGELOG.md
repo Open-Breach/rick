@@ -19,9 +19,10 @@ the pull request that brought the change.
 
 ### Fixed
 
-- A dropdown in a form's dialogue keeps the width of its field: a long
-  option is cut inside it and no longer pushes the dropdown past the
-  dialogue's edge (#378).
+- A dropdown keeps the width of its field, in the dialogues, the
+  settings window and About: a long option is cut inside it and no
+  longer pushes the dropdown past the dialogue's edge. Its open list is
+  as wide as its longest option, inside the window (#378).
 
 ## [0.6.2] - 2026-12-03
 
