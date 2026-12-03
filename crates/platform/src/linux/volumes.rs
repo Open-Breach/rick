@@ -10,8 +10,10 @@
 //! drive, and the others are flagged as system volumes with the system's
 //! own mount points, the virtual file systems and the mounts of running
 //! `AppImage`s; what is removable or mounted where users mount is never
-//! one. The system disk itself is listed as `System`; network file
-//! systems and anything the kernel calls removable are marked as such.
+//! one, except the mount of an `AppImage` or of another packaged image
+//! (erofs, squashfuse), which is one wherever it is. The system disk
+//! itself is listed as `System`; network file systems and anything the
+//! kernel calls removable are marked as such.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,6 +61,17 @@ const MEMORY: &[&str] = &["ramfs", "tmpfs"];
 
 /// Virtual file systems, with no disk behind them: system volumes.
 const VIRTUAL: &[&str] = &["overlay", "squashfs"];
+
+/// Read-only packaged images an application mounts, the kernel's erofs
+/// and the FUSE readers of erofs and squashfs: system volumes wherever
+/// they are mounted, like the mount of an `AppImage`. No other FUSE type
+/// is here: a cloud or network drive mounted through FUSE is a drive.
+const IMAGE: &[&str] = &[
+    "erofs",
+    "fuse.erofsfuse",
+    "fuse.squashfuse",
+    "fuse.squashfuse_ll",
+];
 
 /// The system's own mount points, each with everything under it.
 const SYSTEM_DIRS: &[&str] = &[
@@ -220,15 +233,16 @@ fn app_image(line: &MountLine) -> bool {
 }
 
 /// Whether the mount is a system volume on its own account, whatever else
-/// is mounted: the mount of an `AppImage`, a virtual file system, a loop
-/// device, or one of the system's own mount points. The root never is, nor
-/// what is removable or mounted where users mount.
+/// is mounted: the mount of an `AppImage` or of a packaged image, a
+/// virtual file system, a loop device, or one of the system's own mount
+/// points. The root never is, nor what is removable or mounted where users
+/// mount, the `AppImage` and the packaged image apart.
 fn system_mount(line: &MountLine, kind: VolumeKind, home: Option<&Path>) -> bool {
     let mount_point = line.mount_point.as_path();
     if mount_point == Path::new("/") {
         return false;
     }
-    if app_image(line) {
+    if app_image(line) || IMAGE.contains(&line.fs_type.as_str()) {
         return true;
     }
     if user_mounted(mount_point, home)
@@ -918,6 +932,46 @@ gocryptfs /opt/vault fuse.gocryptfs rw,nosuid,nodev,relatime 0 0
                 "/opt/image",
                 "/snap/core22/1380",
                 "/var/lib/docker/overlay2/abc/merged",
+            ]
+        );
+    }
+
+    /// Issue 381: the A16 listed `rootfs`, the erofs image an application
+    /// mounts through FUSE, as a drive without a size. A packaged image is
+    /// a system volume wherever it is mounted, the home folder and `/mnt`
+    /// included; a cloud or network drive mounted through FUSE stays a
+    /// drive.
+    #[test]
+    fn image_mounts_are_system_volumes_wherever_they_are_and_fuse_drives_are_not() {
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+erofsfuse /home/serge/.local/share/app/rootfs fuse.erofsfuse ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+squashfuse /home/serge/.cache/tool/image fuse.squashfuse ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+squashfuse_ll /mnt/image fuse.squashfuse_ll ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+/dev/loop4 /run/media/serge/image erofs ro,relatime 0 0
+/dev/loop5 /opt/app/rootfs erofs ro,relatime 0 0
+tresorit-fuse /home/serge/Tresorit fuse.tresorit rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+serge@box:/srv /home/serge/box fuse.sshfs rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+remote:photos /home/serge/Photos fuse.rclone rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+",
+        );
+        assert_eq!(
+            drives,
+            [
+                "/",
+                "/home/serge/Photos",
+                "/home/serge/Tresorit",
+                "/home/serge/box",
+            ]
+        );
+        assert_eq!(
+            system,
+            [
+                "/home/serge/.cache/tool/image",
+                "/home/serge/.local/share/app/rootfs",
+                "/mnt/image",
+                "/opt/app/rootfs",
+                "/run/media/serge/image",
             ]
         );
     }
