@@ -378,6 +378,7 @@ fn name_form(title: String, ok: String, dataset: &str, name: String, extra: Opti
             from: dataset.clone(),
             to: format!("{dataset}@{name}"),
             problem: check_name(&dataset, name).err().map(NameProblem::text),
+            overridable: false,
         }]
     }))
 }

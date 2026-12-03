@@ -11,6 +11,7 @@ use model::{
 };
 use platform::integration::Item;
 
+use crate::row::{self, Slot};
 use crate::shell::Request;
 use crate::{dialog, icons, integration, theme, widgets};
 
@@ -31,11 +32,22 @@ const PAGE_PAD: f32 = 32.0;
 /// A setting row without a description, and with one.
 const ROW: f32 = 44.0;
 const ROW_DESCRIBED: f32 = 58.0;
-/// The width of a dropdown and of a text field in a row.
-const DROPDOWN: f32 = 180.0;
-const FIELD: f32 = 260.0;
+/// The width of a page's control column, which its dropdowns, text fields
+/// and segmented controls fill, where their options need no more: in
+/// Inter at the default font size the longest option of the built-in
+/// dropdowns needs 247 px. A page with an option that needs more has a
+/// wider column, for every control of the page: a saved layout's name, a
+/// plugin's choice, or a built-in option in a wider system font or a
+/// larger font size.
+const CONTROLS: f32 = 250.0;
+/// The insets of a row's text and of its control from the card's edges.
+const ROW_LEFT: f32 = 16.0;
+const ROW_RIGHT: f32 = 14.0;
 /// The height of a segmented control in a row.
 const SEGMENT_HEIGHT: f32 = 28.0;
+/// The least a segment keeps around its option's text: the track's 2 px
+/// and 8 px, at each side. What a segmented control needs of the column.
+const SEGMENT_PAD: f32 = 20.0;
 /// The round close button.
 const CLOSE_BUTTON: f32 = 28.0;
 /// The spring-loading delays the General page offers, in milliseconds.
@@ -516,13 +528,31 @@ impl SettingsWindow {
                             integration_status(ui, &mut cx);
                             ui.add_space(20.0);
                         }
-                        for (index, group) in groups.iter().enumerate() {
-                            let visible: Vec<bool> =
-                                group.rows.iter().map(|row| row.matches(&search)).collect();
+                        let shown: Vec<Vec<bool>> = groups
+                            .iter()
+                            .map(|group| {
+                                group.rows.iter().map(|row| row.matches(&search)).collect()
+                            })
+                            .collect();
+                        // The page's control column: as wide as the widest
+                        // of its controls needs, found before any is drawn.
+                        let mut column = CONTROLS;
+                        for (index, (group, visible)) in groups.iter().zip(&shown).enumerate() {
+                            let mut card = Card {
+                                ui,
+                                rows: &group.rows,
+                                visible,
+                                drawn: 0,
+                                column: Controls::Measured(CONTROLS),
+                            };
+                            rows_of(&page, index, &mut card, &mut cx);
+                            column = column.max(card.column.width());
+                        }
+                        for (index, (group, visible)) in groups.iter().zip(&shown).enumerate() {
                             if !visible.iter().any(|v| *v) {
                                 continue;
                             }
-                            group_ui(ui, group, &visible, |card| {
+                            group_ui(ui, group, visible, column, |card| {
                                 rows_of(&page, index, card, &mut cx);
                             });
                             ui.add_space(20.0);
@@ -749,7 +779,13 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
 
 /// A group: its title in `text/secondary` over a `bg/card` card whose rows
 /// are separated by hairlines; `draw` adds the rows through the card.
-fn group_ui(ui: &mut egui::Ui, group: &Group, visible: &[bool], draw: impl FnOnce(&mut Card<'_>)) {
+fn group_ui(
+    ui: &mut egui::Ui,
+    group: &Group,
+    visible: &[bool],
+    column: f32,
+    draw: impl FnOnce(&mut Card<'_>),
+) {
     let scheme = theme::scheme(ui);
     // A group without a title is a card that carries its own inside.
     if !group.title.is_empty() {
@@ -784,9 +820,28 @@ fn group_ui(ui: &mut egui::Ui, group: &Group, visible: &[bool], draw: impl FnOnc
                 rows: &group.rows,
                 visible,
                 drawn: 0,
+                column: Controls::Drawn(column),
             };
             draw(&mut card);
         });
+}
+
+/// The control column of a page's rows.
+#[derive(Debug, Clone, Copy)]
+enum Controls {
+    /// The page is being measured: nothing is drawn, and the width grows
+    /// to what the widest control of the rows the search left needs.
+    Measured(f32),
+    /// The page is drawn with a column this wide.
+    Drawn(f32),
+}
+
+impl Controls {
+    fn width(self) -> f32 {
+        match self {
+            Self::Measured(width) | Self::Drawn(width) => width,
+        }
+    }
 }
 
 /// A card being filled: `row` draws a setting's row when the search left
@@ -796,6 +851,7 @@ struct Card<'a> {
     rows: &'a [Spec],
     visible: &'a [bool],
     drawn: usize,
+    column: Controls,
 }
 
 impl Card<'_> {
@@ -803,48 +859,59 @@ impl Card<'_> {
     /// it the description over the card's width, then whatever `content`
     /// lays out — the *Title bar colour* card.
     fn block(&mut self, index: usize, content: impl FnOnce(&mut egui::Ui)) {
-        if !self.visible.get(index).copied().unwrap_or(false) {
+        if matches!(self.column, Controls::Measured(_))
+            || !self.visible.get(index).copied().unwrap_or(false)
+        {
             return;
         }
         let Some(spec) = self.rows.get(index) else {
             return;
         };
-        let scheme = theme::scheme(self.ui);
         self.drawn += 1;
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(19, 17))
             .show(self.ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&spec.label)
-                            .size(theme::TEXT_BODY)
-                            .color(scheme.text_primary),
-                    )
-                    .selectable(false),
-                );
-                if let Some(description) = &spec.description {
-                    ui.add_space(9.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(description)
-                                .size(theme::TEXT_SECONDARY)
-                                .color(scheme.text_secondary),
-                        )
-                        .wrap()
-                        .selectable(false),
-                    );
-                }
+                let text =
+                    row::Text::new(&spec.label, spec.description.as_deref()).wrapped_description();
+                let width = ui.available_width();
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(width, text.height(ui, width)), Sense::hover());
+                text.show(ui, rect);
                 ui.add_space(12.0);
                 content(ui);
             });
     }
 
-    /// Row `index` of the group, its control drawn by `control` in a
-    /// right-to-left child: the first widget sits at the right edge.
+    /// Row `index` of the group with a control that stands at the row's
+    /// right edge, as wide as it is: a switch, a button, a pill. `control`
+    /// draws it in a right-to-left child, the first widget at the edge.
     fn row(&mut self, index: usize, control: impl FnOnce(&mut egui::Ui)) {
-        if !self.visible.get(index).copied().unwrap_or(false) {
+        self.row_in(index, Slot::End, control);
+    }
+
+    /// Row `index` of the group with a control that fills the page's
+    /// column, a dropdown, a text field or a segmented control: all of a
+    /// page's have one left edge and one width. `need` is the width this
+    /// one needs to show its options whole.
+    fn column_row(&mut self, index: usize, need: f32, control: impl FnOnce(&mut egui::Ui)) {
+        match self.column {
+            Controls::Measured(width) => {
+                if self.visible.get(index).copied().unwrap_or(false) {
+                    self.column = Controls::Measured(width.max(need));
+                }
+            }
+            Controls::Drawn(width) => self.row_in(index, Slot::Column(width), control),
+        }
+    }
+
+    /// Row `index` of the group, drawn when the search left it: a hairline
+    /// over it unless it is the card's first, then the shared row.
+    fn row_in(&mut self, index: usize, slot: Slot, control: impl FnOnce(&mut egui::Ui)) {
+        if matches!(self.column, Controls::Measured(_))
+            || !self.visible.get(index).copied().unwrap_or(false)
+        {
             return;
         }
         let Some(spec) = self.rows.get(index) else {
@@ -867,52 +934,16 @@ impl Card<'_> {
             );
         }
         self.drawn += 1;
-        let text_left = rect.left() + 16.0;
-        let mut control_ui = self.ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(
-                    pos2(text_left + 120.0, rect.top()),
-                    pos2(rect.right() - 14.0, rect.bottom()),
-                ))
-                .layout(egui::Layout::right_to_left(Align::Center)),
+        row::trailing(
+            self.ui,
+            Rect::from_min_max(
+                pos2(rect.left() + ROW_LEFT, rect.top()),
+                pos2(rect.right() - ROW_RIGHT, rect.bottom()),
+            ),
+            &row::Text::new(&spec.label, spec.description.as_deref()),
+            slot,
+            control,
         );
-        control_ui.spacing_mut().item_spacing.x = 8.0;
-        control(&mut control_ui);
-        let text_right = control_ui.min_rect().left().min(rect.right() - 14.0) - 16.0;
-        let text_rect =
-            Rect::from_min_max(pos2(text_left, rect.top()), pos2(text_right, rect.bottom()));
-        let mut text = self.ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(text_rect)
-                .layout(egui::Layout::top_down(Align::Min)),
-        );
-        text.spacing_mut().item_spacing = vec2(0.0, 2.0);
-        let pad = if spec.description.is_some() {
-            11.0
-        } else {
-            (height - 18.0) / 2.0
-        };
-        text.add_space(pad);
-        text.add(
-            egui::Label::new(
-                egui::RichText::new(&spec.label)
-                    .size(theme::TEXT_BODY)
-                    .color(scheme.text_primary),
-            )
-            .truncate()
-            .selectable(false),
-        );
-        if let Some(description) = &spec.description {
-            text.add(
-                egui::Label::new(
-                    egui::RichText::new(description)
-                        .size(theme::TEXT_SECONDARY)
-                        .color(scheme.text_secondary),
-                )
-                .truncate()
-                .selectable(false),
-            );
-        }
     }
 }
 
@@ -926,7 +957,9 @@ fn switch_row(card: &mut Card<'_>, index: usize, on: bool, set: impl FnOnce(bool
     });
 }
 
-/// A dropdown in a row.
+/// A dropdown in a row, as wide as the page's column, which is as wide as
+/// its options need: every option shows whole while the dropdown is
+/// closed, up to the room the row gives its control.
 fn dropdown_row(
     card: &mut Card<'_>,
     index: usize,
@@ -935,14 +968,17 @@ fn dropdown_row(
     selected: usize,
     set: impl FnOnce(usize),
 ) {
-    card.row(index, |ui| {
-        if let Some(picked) = widgets::dropdown(ui, id, DROPDOWN, options, selected, false) {
+    let need = widgets::dropdown_width(card.ui, options, false);
+    card.column_row(index, need, |ui| {
+        let width = ui.available_width();
+        if let Some(picked) = widgets::dropdown(ui, id, width, options, selected, false) {
             set(picked);
         }
     });
 }
 
-/// A segmented control in a row, as wide as its options need.
+/// A segmented control in a row, as wide as the page's column, which is
+/// as wide as its options need.
 fn segmented_row(
     card: &mut Card<'_>,
     index: usize,
@@ -951,20 +987,21 @@ fn segmented_row(
     selected: usize,
     set: impl FnOnce(usize),
 ) {
-    card.row(index, |ui| {
-        let font = FontId::proportional(theme::TEXT_BODY);
-        let widest = options
-            .iter()
-            .map(|o| {
-                ui.painter()
-                    .layout_no_wrap(o.clone(), font.clone(), egui::Color32::BLACK)
-                    .size()
-                    .x
-            })
-            .fold(0.0_f32, f32::max);
-        #[allow(clippy::cast_precision_loss)]
-        let width = (widest + 28.0) * options.len() as f32;
-        let (rect, _) = ui.allocate_exact_size(vec2(width, SEGMENT_HEIGHT), Sense::hover());
+    let font = FontId::proportional(theme::TEXT_BODY);
+    let widest = options
+        .iter()
+        .map(|o| {
+            card.ui
+                .painter()
+                .layout_no_wrap(o.clone(), font.clone(), egui::Color32::BLACK)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    #[allow(clippy::cast_precision_loss)]
+    let need = (widest + SEGMENT_PAD) * options.len() as f32;
+    card.column_row(index, need, |ui| {
+        let (rect, _) = ui.allocate_exact_size(row::fill(ui, SEGMENT_HEIGHT), Sense::hover());
         if let Some(picked) = widgets::segmented(ui, rect, id, options, selected) {
             set(picked);
         }
@@ -982,7 +1019,8 @@ fn field_row(
     hinted_field_row(card, index, id, text, "", set);
 }
 
-/// [`field_row`] with `hint` shown while the field is empty.
+/// [`field_row`] with `hint` shown while the field is empty. The field
+/// is as wide as the page's column.
 fn hinted_field_row(
     card: &mut Card<'_>,
     index: usize,
@@ -991,8 +1029,9 @@ fn hinted_field_row(
     hint: &str,
     set: impl FnOnce(String),
 ) {
-    card.row(index, |ui| {
-        let (slot, _) = ui.allocate_exact_size(vec2(FIELD, widgets::FIELD_HEIGHT), Sense::hover());
+    card.column_row(index, CONTROLS, |ui| {
+        let (slot, _) =
+            ui.allocate_exact_size(row::fill(ui, widgets::FIELD_HEIGHT), Sense::hover());
         let mut field_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(slot)

@@ -312,19 +312,26 @@ impl Current {
                     Some(t!("zfs-edit-not-a-size", value = text.clone())),
                 ),
             };
-            rows.push(PreviewRow { from, to, problem });
+            rows.push(PreviewRow {
+                from,
+                to,
+                problem,
+                overridable: false,
+            });
         }
         if rows.is_empty() {
             rows.push(PreviewRow {
                 from: String::new(),
                 to: t!("zfs-edit-nothing-changed"),
                 problem: Some(t!("zfs-edit-nothing-changed")),
+                overridable: false,
             });
         } else if forward {
             rows.push(PreviewRow {
                 from: String::new(),
                 to: t!("zfs-edit-written-from-now-on"),
                 problem: None,
+                overridable: false,
             });
         }
         rows

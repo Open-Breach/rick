@@ -60,6 +60,7 @@ pub mod portal;
 pub mod preview;
 pub mod properties;
 pub mod question;
+pub mod row;
 pub mod search;
 pub mod settings_ui;
 pub mod shell;

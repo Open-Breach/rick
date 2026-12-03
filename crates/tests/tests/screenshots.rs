@@ -5725,6 +5725,8 @@ fn screenshots_of_the_settings_window() {
     shoot(&mut harness, "settings-window-general");
     click(&mut harness, Role::RadioButton, "Appearance");
     shoot(&mut harness, "settings-window-appearance");
+    click(&mut harness, Role::RadioButton, "Behaviour");
+    shoot(&mut harness, "settings-window-behaviour");
     click(&mut harness, Role::RadioButton, "PDF preview");
     shoot(&mut harness, "settings-window-plugin");
     click(&mut harness, Role::RadioButton, "View");

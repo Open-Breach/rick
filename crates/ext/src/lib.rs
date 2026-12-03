@@ -76,7 +76,9 @@ pub use decorator::{
     Badge, CellValue, Color, ColumnDef, ColumnId, DecorateCtx, Decoration, Decorator, PanelSection,
     TimePoint, Timeline,
 };
-pub use form::{Field, FieldKind, Form, Header, HeaderIcon, Preview, PreviewRow, Value, Values};
+pub use form::{
+    ANYWAY, Field, FieldKind, Form, Header, HeaderIcon, Preview, PreviewRow, Value, Values,
+};
 pub use futures::stream::BoxStream;
 pub use hash::{Algorithm, Digests, Hashes};
 pub use i18n::Text;

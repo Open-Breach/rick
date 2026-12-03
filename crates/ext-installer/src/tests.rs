@@ -915,9 +915,9 @@ fn the_single_command_of_a_tool_follows_the_binary_not_the_app_id() {
     detected.name = "gossip-linux-arm64".to_owned();
     let detected = Arc::new(detected);
     let libraries = install::Libraries::default();
-    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries);
+    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries, false);
     let plan_of = |values: &Values| {
-        actions::assemble(values, &detected, &scan, &layout, None, &libraries)
+        actions::assemble(values, &detected, &scan, &layout, None, &libraries, false)
             .plan
             .unwrap_or_else(|| panic!("no plan"))
     };
@@ -973,9 +973,9 @@ fn the_single_command_of_a_tool_follows_the_binary_not_the_app_id() {
     .unwrap_or_else(|e| panic!("{e}"));
     let detected = Arc::new(detect::detect(&path).unwrap_or_else(|e| panic!("{e}")));
     assert_eq!(detected.kind, Kind::Gui);
-    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries);
+    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries, false);
     let assembled = |values: &Values| {
-        actions::assemble(values, &detected, &scan, &layout, None, &libraries)
+        actions::assemble(values, &detected, &scan, &layout, None, &libraries, false)
             .plan
             .unwrap_or_else(|| panic!("no plan"))
     };
@@ -1148,6 +1148,7 @@ fn the_icon_field_is_one_list_of_the_archives_icons() {
         None,
         false,
         &install::Libraries::default(),
+        false,
     );
     assert!(
         matches!(
@@ -1199,6 +1200,7 @@ fn the_icon_field_is_one_list_of_the_archives_icons() {
         None,
         false,
         &install::Libraries::default(),
+        false,
     );
     assert!(
         matches!(
@@ -1706,7 +1708,7 @@ fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
     fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
     let link = bin.join("gossip");
     let problem = || {
-        let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries);
+        let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries, false);
         let rows = form.preview_rows(&form.defaults());
         let row = rows
             .iter()
@@ -3586,6 +3588,249 @@ fn an_appimage_of_another_machine_is_refused_by_the_dialogue() {
         "{error:?}"
     );
     assert!(!h.layout().app_dir("fixarch").exists());
+}
+
+/// The summary rows that hold the last form back, as (label, whether the
+/// problem can be overridden).
+fn problems(h: &Harness) -> Vec<(String, bool)> {
+    h.ui.last_rows()
+        .into_iter()
+        .filter(|row| row.problem.is_some())
+        .map(|row| (row.from, row.overridable))
+        .collect()
+}
+
+/// Issue 377, settled 4: a program built for another machine is the one
+/// problem that can be overridden, for an archive and for an AppImage. A
+/// form confirmed as it is refuses it as before; confirmed with *Install
+/// anyway* — the values say [`ext::ANYWAY`] — it installs, the
+/// verification of the main executable included, and the summary keeps
+/// the mismatch as a warning that holds nothing back.
+#[test]
+fn an_architecture_mismatch_installs_only_when_it_is_overridden() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let anyway = || vec![(ext::ANYWAY, Value::Check(true))];
+
+    // The archive: refused, and the one problem is marked.
+    h.ui.answer_form(Vec::new());
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::WrongArch));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("built for")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h), [("Archive".to_owned(), true)]);
+    assert!(!h.layout().app_dir("fixarch").exists());
+    // Overridden: installed, with the mismatch still said.
+    h.install(Fixture::WrongArch, anyway());
+    assert_eq!(problems(&h), []);
+    let rows = h.ui.last_rows();
+    let warning = rows.iter().find(|row| row.from == "Warning");
+    assert!(
+        warning.is_some_and(|row| row.to.contains("built for") && row.to.contains("emulator")),
+        "{rows:?}"
+    );
+    let record = h.record("fixarch");
+    assert!(
+        h.layout()
+            .current("fixarch")
+            .join(&record.main_executable)
+            .is_file(),
+        "{record:?}"
+    );
+
+    // The AppImage, the case of the issue, on a home of its own: the two
+    // fixtures share an app id.
+    let h = harness();
+    let path = h.appimage(AppImageFixture::WrongArch);
+    let id = detect::detect(&path)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .app_id();
+    h.ui.answer_form(Vec::new());
+    let (outcome, _) = h.run(INSTALL, h.ctx_file(&path));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("this AppImage is built for")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h), [("AppImage".to_owned(), true)]);
+    assert!(!h.layout().app_dir(&id).exists());
+    h.install_file(&path, anyway());
+    assert_eq!(problems(&h), []);
+    assert!(
+        h.layout()
+            .current(&id)
+            .join(format!("{id}.AppImage"))
+            .is_file()
+    );
+}
+
+/// Issue 377, settled 4: every other problem is hard. A source archive and
+/// an empty name are refused whatever the values say, and an architecture
+/// mismatch beside a hard problem installs nothing either.
+#[test]
+fn a_hard_problem_is_never_overridden() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let anyway = (ext::ANYWAY, Value::Check(true));
+
+    h.ui.answer_form(vec![anyway.clone()]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::Source));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("source code")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h).first(), Some(&("Archive".to_owned(), false)));
+
+    let empty_name = ("name", Value::Text(String::new()));
+    h.ui.answer_form(vec![anyway.clone(), empty_name.clone()]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::GuiWithDesktop));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("the name is empty")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h), [("App files".to_owned(), false)]);
+    assert!(!h.layout().app_dir("fixture-gui").exists());
+
+    // Both at once, as the dialogue shows them before anything is chosen:
+    // one of the two can be overridden, so the form cannot be.
+    h.ui.answer_form(vec![empty_name.clone()]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::WrongArch));
+    assert!(outcome.is_err());
+    assert_eq!(
+        problems(&h),
+        [
+            ("Archive".to_owned(), true),
+            ("App files".to_owned(), false)
+        ]
+    );
+    // And with the override given the name still holds it back.
+    h.ui.answer_form(vec![anyway, empty_name]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::WrongArch));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("the name is empty")),
+        "{error:?}"
+    );
+    assert!(!h.layout().app_dir("fixarch").exists());
+}
+
+/// Issue 377, task 4: `rick install <archive>` refuses a program built for
+/// another machine as before, and `--force-arch`, before or after the
+/// archive, opens the form with that override given, so the form confirmed
+/// as it is installs. The flag overrides nothing else — a source archive
+/// stays refused — and there is no other flag.
+#[test]
+fn force_arch_on_the_command_line_overrides_the_architecture_and_nothing_else() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let command = h
+        .registry
+        .commands()
+        .iter()
+        .find(|c| c.name() == INSTALL_COMMAND)
+        .cloned()
+        .unwrap_or_else(|| panic!("the install command is registered"));
+    let cwd = h.dir.path().to_path_buf();
+    // Runs the command and answers the form it opens as it is.
+    let run = |args: &[&str]| -> Result<ActionOutcome, Error> {
+        let ctx = CliCtx {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: cwd.clone(),
+            pane: PaneId(1),
+            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        };
+        let outcome = command.run(ctx, &h.jobs, &h.ui)?;
+        let CliOutcome::Outcome(ActionOutcome::Later(later)) = outcome else {
+            panic!("the form comes later: {outcome:?}");
+        };
+        let (form, then) = runtime::block_on(later.wait())
+            .unwrap_or_else(|| panic!("the detection fills the form"));
+        h.ui.answer_form(Vec::new());
+        let outcome =
+            h.ui.form_later(PaneId(1), form, then)
+                .unwrap_or_else(|| panic!("the scripted host answers at once"));
+        h.settle();
+        outcome
+    };
+    let archive = Fixture::WrongArch.file_name();
+    h.appimage(AppImageFixture::WrongArch);
+    let appimage = AppImageFixture::WrongArch.file_name();
+
+    // Without the flag: refused, as before.
+    for name in [archive, appimage] {
+        let error = run(&[name]).err().map(|e| text_of(&e));
+        assert!(
+            error.as_deref().is_some_and(|e| e.contains("built for")),
+            "{name}: {error:?}"
+        );
+    }
+    assert!(!h.layout().app_dir("fixarch").exists());
+
+    // With it: the summary has no problem left, only the warning, and the
+    // install goes ahead.
+    run(&[actions::FORCE_ARCH, archive]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(problems(&h), []);
+    assert!(
+        h.ui.last_rows()
+            .iter()
+            .any(|row| row.from == "Warning" && row.to.contains("built for"))
+    );
+    assert_eq!(h.record("fixarch").main_executable, "fixarch");
+    // The AppImage of the same app id, the flag after the file: an update
+    // of what the archive installed.
+    run(&[appimage, actions::FORCE_ARCH]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(h.record("fixarch").main_executable, "fixarch.AppImage");
+
+    // A hard problem has no flag: the source archive is refused with it.
+    let source = Fixture::Source.file_name();
+    let error = run(&[actions::FORCE_ARCH, source])
+        .err()
+        .map(|e| text_of(&e));
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("source code")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h).first(), Some(&("Archive".to_owned(), false)));
+    // The flag changes nothing for a program of this machine.
+    run(&[actions::FORCE_ARCH, Fixture::GuiWithDesktop.file_name()])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(h.ui.last_rows().iter().all(|row| row.from != "Warning"));
+    // Any other flag is no flag: the usage.
+    for args in [
+        &["--force", archive][..],
+        &["--force-source", source][..],
+        &[actions::FORCE_ARCH][..],
+    ] {
+        let ctx = CliCtx {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: cwd.clone(),
+            pane: PaneId(1),
+            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        };
+        assert!(
+            matches!(
+                command.run(ctx, &h.jobs, &h.ui),
+                Err(Error::Unsupported(usage)) if usage.contains("--force-arch")
+            ),
+            "{args:?}"
+        );
+    }
 }
 
 /// `rick install <file>` and *Update from archive…* take an AppImage as

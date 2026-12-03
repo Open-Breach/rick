@@ -438,17 +438,20 @@ fn preview(target: &Path, values: &Values) -> Vec<PreviewRow> {
             from: t!("git-clone-creates"),
             to: creates(&name),
             problem: None,
+            overridable: false,
         },
         // Nothing typed yet: the field's own warning asks for the URL.
         None if url.is_empty() => PreviewRow {
             from: t!("git-clone-creates"),
             to: creates("…"),
             problem: None,
+            overridable: false,
         },
         None => PreviewRow {
             from: t!("git-clone-creates"),
             to: elided(url, REFUSED_WIDTH),
             problem: Some(t!("git-clone-not-a-git-url")),
+            overridable: false,
         },
     }];
     if depth_of(values.text(DEPTH)).is_err() {
@@ -456,6 +459,7 @@ fn preview(target: &Path, values: &Values) -> Vec<PreviewRow> {
             from: t!("git-clone-depth"),
             to: elided(values.text(DEPTH).trim(), DEPTH_WIDTH),
             problem: Some(t!("git-clone-depth-not-a-number")),
+            overridable: false,
         });
     }
     rows

@@ -97,7 +97,10 @@ label-left grid with cards, disclosure
 cards, segmented controls, switches, file pickers and the preview as a
 card of effects — the install dialogue's shape — taken by every form,
 prompt and confirmation an action asks), the shared controls in
-`widgets.rs`, the one copy button every copy control is
+`widgets.rs`, the one row every setting, form field and described switch
+is (`row.rs`: 4 px between the title and its description, the two centred
+on the row's control, and the controls of a card or page in one column),
+the one copy button every copy control is
 (`copy_button.rs`: after a click the tick in `status/success` and
 *Copied* for 1.5 s, then the button as it was), the paste-conflict dialogue (`conflict.rs`: *Replace file?* with its
 place among the job's conflicts, the existing and the arriving entry as two

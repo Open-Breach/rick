@@ -101,6 +101,11 @@ pub struct Plan {
     /// install. `false` for an app that sets its own up: Rick, whose
     /// launcher entry is an integration item with a switch of its own.
     pub launcher: bool,
+    /// Install a main executable built for another machine: the user
+    /// overrode the mismatch (*Install anyway*, `--force-arch`), so the
+    /// verification does not compare the machine. Everything else it
+    /// checks stays.
+    pub any_arch: bool,
 }
 
 /// What is at `path`, in the words the install dialog uses for a path in
@@ -205,6 +210,7 @@ pub fn rick_plan(
         overwrite: false,
         bins: Vec::new(),
         launcher: false,
+        any_arch: false,
     }
 }
 
@@ -622,7 +628,8 @@ pub fn install(
         .ok()
         .flatten()
         .ok_or_else(|| err(InstallError::NoMainExecutable(plan.main.clone())))?;
-    if let Some(running) = elf::current_machine()
+    if !plan.any_arch
+        && let Some(running) = elf::current_machine()
         && running != elf.machine
     {
         return Err(err(InstallError::Architecture {
