@@ -47,6 +47,28 @@ fn config_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Where the freedesktop databases are read from: the configuration and
+/// data directories in precedence order, and the desktops whose
+/// `<desktop>-mimeapps.list` comes before the plain one.
+#[derive(Debug, Clone)]
+pub(crate) struct Dirs {
+    config: Vec<PathBuf>,
+    data: Vec<PathBuf>,
+    desktops: Vec<String>,
+}
+
+impl Dirs {
+    /// The directories this process's environment names.
+    pub(crate) fn from_env() -> Self {
+        Self {
+            config: config_dirs(),
+            data: data_dirs(),
+            desktops: std::env::var("XDG_CURRENT_DESKTOP")
+                .map_or_default(|d| d.split(':').map(str::to_lowercase).collect()),
+        }
+    }
+}
+
 /// Whether `name` matches the shell-style `pattern` (`*`, `?`, `[…]`),
 /// ignoring case.
 pub(crate) fn glob_matches(pattern: &str, name: &str) -> bool {
@@ -94,9 +116,9 @@ pub(crate) fn glob_matches(pattern: &str, name: &str) -> bool {
 
 /// The MIME type of a file name from the `globs2` databases: the heaviest
 /// matching pattern wins, the longest on a tie.
-pub(crate) fn mime_by_name(name: &str) -> Option<String> {
+pub(crate) fn mime_by_name(dirs: &Dirs, name: &str) -> Option<String> {
     let mut best: Option<(u32, usize, String)> = None;
-    for dir in data_dirs() {
+    for dir in &dirs.data {
         let Ok(text) = std::fs::read_to_string(dir.join("mime/globs2")) else {
             continue;
         };
@@ -127,14 +149,192 @@ pub(crate) fn mime_by_name(name: &str) -> Option<String> {
     best.map(|(_, _, mime)| mime)
 }
 
+/// How much of a file is read to tell its type from its content: the
+/// 4 KiB that say whether it is text (SPEC.md *Executables and scripts*).
+const HEAD_LEN: u64 = 4096;
+
+/// One line of a `magic` section: `value` is looked for at the offsets
+/// `start..start + range`, under `mask` when there is one, and a line
+/// counts only if one of the lines indented under it does too.
+struct MagicRule {
+    indent: u32,
+    start: usize,
+    range: usize,
+    value: Vec<u8>,
+    mask: Option<Vec<u8>>,
+}
+
+impl MagicRule {
+    fn matches(&self, head: &[u8]) -> bool {
+        // An offset past what was read cannot match.
+        let end = self.start.saturating_add(self.range).min(head.len());
+        (self.start..end).any(|at| {
+            let Some(found) = at
+                .checked_add(self.value.len())
+                .and_then(|end| head.get(at..end))
+            else {
+                return false;
+            };
+            match &self.mask {
+                None => found == self.value,
+                Some(mask) => found
+                    .iter()
+                    .zip(&self.value)
+                    .zip(mask)
+                    .all(|((f, v), m)| f & m == v & m),
+            }
+        })
+    }
+}
+
+/// Whether one of `rules` at this level matches, with its children.
+fn magic_level_matches(rules: &[MagicRule], depth: u32, head: &[u8]) -> bool {
+    // The databases nest a handful of levels; a file that nests without
+    // end is not followed.
+    if depth > 32 {
+        return false;
+    }
+    let mut i = 0;
+    while i < rules.len() {
+        let children = rules[i + 1..]
+            .iter()
+            .take_while(|rule| rule.indent > depth)
+            .count();
+        let end = i + 1 + children;
+        if rules[i].matches(head)
+            && (children == 0 || magic_level_matches(&rules[i + 1..end], depth + 1, head))
+        {
+            return true;
+        }
+        i = end;
+    }
+    false
+}
+
+/// The decimal number at the front of `bytes`, and what follows it.
+fn magic_number(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    let number = std::str::from_utf8(&bytes[..digits]).ok()?.parse().ok()?;
+    Some((number, &bytes[digits..]))
+}
+
+/// One rule line of a `magic` file, and what follows it:
+/// `[indent]>start=<length><value>[&mask][~word][+range]\n`, the length two
+/// bytes big-endian, the value and the mask that many bytes of anything.
+fn magic_rule(line: &[u8]) -> Option<(MagicRule, &[u8])> {
+    let (indent, rest) = match line.first()? {
+        b'>' => (0, line),
+        _ => magic_number(line)?,
+    };
+    let (start, rest) = magic_number(rest.strip_prefix(b">")?)?;
+    let rest = rest.strip_prefix(b"=")?;
+    let (length, rest) = rest.split_first_chunk::<2>()?;
+    let length = usize::from(u16::from_be_bytes(*length));
+    let (value, mut rest) = rest.split_at_checked(length)?;
+    let mut value = value.to_vec();
+    let mut mask = None;
+    if let Some(after) = rest.strip_prefix(b"&") {
+        let (bytes, after) = after.split_at_checked(length)?;
+        mask = Some(bytes.to_vec());
+        rest = after;
+    }
+    let mut word = 1;
+    if let Some(after) = rest.strip_prefix(b"~") {
+        (word, rest) = magic_number(after)?;
+    }
+    let mut range = 1;
+    if let Some(after) = rest.strip_prefix(b"+") {
+        (range, rest) = magic_number(after)?;
+    }
+    // A number of the host's byte order is written big-endian.
+    if cfg!(target_endian = "little") && word > 1 {
+        for bytes in std::iter::once(&mut value).chain(&mut mask) {
+            bytes.chunks_exact_mut(word).for_each(<[u8]>::reverse);
+        }
+    }
+    let rule = MagicRule {
+        indent: u32::try_from(indent).ok()?,
+        start,
+        range,
+        value,
+        mask,
+    };
+    Some((rule, rest.strip_prefix(b"\n")?))
+}
+
+/// The heaviest type of one `magic` file whose rules match `head`, with
+/// its weight: sections `[weight:type]`, each followed by its rule lines.
+/// A file that does not read as one names nothing past where it stops.
+fn magic_match(magic: &[u8], head: &[u8]) -> Option<(u32, String)> {
+    let mut rest = magic.strip_prefix(b"MIME-Magic\0\n")?;
+    let mut best: Option<(u32, String)> = None;
+    while let Some(section) = rest.strip_prefix(b"[") {
+        let close = section.iter().position(|b| *b == b']')?;
+        let header = std::str::from_utf8(&section[..close]).ok()?;
+        let (weight, mime) = header.split_once(':')?;
+        let weight: u32 = weight.parse().ok()?;
+        rest = section[close + 1..].strip_prefix(b"\n")?;
+        let mut rules = Vec::new();
+        while !rest.is_empty() && !rest.starts_with(b"[") {
+            let Some((rule, after)) = magic_rule(rest) else {
+                return best;
+            };
+            rules.push(rule);
+            rest = after;
+        }
+        if best.as_ref().is_none_or(|(w, _)| weight > *w) && magic_level_matches(&rules, 0, head) {
+            best = Some((weight, mime.to_owned()));
+        }
+    }
+    best
+}
+
+/// The MIME type of a file's first bytes: what the heaviest matching rule
+/// of the `magic` databases says, and where none matches plain text for
+/// bytes without a NUL, as Rick tells a script from a binary.
+fn mime_by_content(dirs: &Dirs, head: &[u8]) -> Option<String> {
+    let mut best: Option<(u32, String)> = None;
+    for dir in &dirs.data {
+        let Ok(magic) = std::fs::read(dir.join("mime/magic")) else {
+            continue;
+        };
+        if let Some((weight, mime)) = magic_match(&magic, head)
+            && best.as_ref().is_none_or(|(w, _)| weight > *w)
+        {
+            best = Some((weight, mime));
+        }
+    }
+    best.map(|(_, mime)| mime)
+        .or_else(|| (!head.contains(&0)).then(|| "text/plain".to_owned()))
+}
+
+/// The first bytes of a regular file; nothing of a pipe or a device,
+/// which would not answer.
+fn head_of(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(HEAD_LEN)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(head)
+}
+
 /// The MIME type of an entry: a folder is `inode/directory`, a file is
-/// what its name says, `application/octet-stream` when nothing does.
-pub(crate) fn mime_of(path: &Path) -> String {
+/// what its name says, what its first bytes say where the name says
+/// nothing (`AppRun`, a script without an extension), and
+/// `application/octet-stream` when neither does.
+pub(crate) fn mime_of(dirs: &Dirs, path: &Path) -> String {
     if path.is_dir() {
         return "inode/directory".to_owned();
     }
     path.file_name()
-        .and_then(|n| mime_by_name(&n.to_string_lossy()))
+        .and_then(|n| mime_by_name(dirs, &n.to_string_lossy()))
+        .or_else(|| mime_by_content(dirs, &head_of(path)?))
         .unwrap_or_else(|| "application/octet-stream".to_owned())
 }
 
@@ -248,8 +448,8 @@ pub(crate) fn parse_desktop(text: &str) -> Option<DesktopEntry> {
 
 /// Where the desktop file `id` is, if anywhere: `applications/<id>` in a
 /// data directory, with a `-` standing for a subdirectory as well.
-fn find_desktop(id: &str) -> Option<PathBuf> {
-    for dir in data_dirs() {
+fn find_desktop(dirs: &Dirs, id: &str) -> Option<PathBuf> {
+    for dir in &dirs.data {
         let apps = dir.join("applications");
         let direct = apps.join(id);
         if direct.is_file() {
@@ -278,8 +478,9 @@ pub(crate) fn on_path(program: &str) -> Option<PathBuf> {
 /// The applications for `path`, the default first.
 pub(crate) fn applications(path: &Path) -> Result<Vec<Application>, Error> {
     std::fs::symlink_metadata(path).map_err(Error::from_io)?;
-    let mime = mime_of(path);
-    let mut out = registered(&candidates(&mime));
+    let dirs = Dirs::from_env();
+    let mime = mime_of(&dirs, path);
+    let mut out = registered(&dirs, &candidates(&mime));
     if out.is_empty() && on_path("xdg-open").is_some() {
         out.push(Application {
             name: "System default".to_owned(),
@@ -289,16 +490,27 @@ pub(crate) fn applications(path: &Path) -> Result<Vec<Application>, Error> {
     Ok(out)
 }
 
-/// The system's default text editor: the first application registered
-/// for plain text, as `mimeapps.list` and the MIME cache order them.
-pub(crate) fn text_editor() -> Option<Application> {
-    registered(&["text/plain".to_owned()]).into_iter().next()
+/// The application *Open in editor* starts for `path` where the user
+/// named no editor (SPEC.md *Open in editor*): the default application
+/// for the file's own MIME type, then for its parent types, and only
+/// where nothing is registered for any of them the first application
+/// registered for plain text.
+pub(crate) fn editor_for(dirs: &Dirs, path: &Path) -> Option<Application> {
+    let mime = mime_of(dirs, path);
+    registered(dirs, &candidates(&mime))
+        .into_iter()
+        .next()
+        .or_else(|| {
+            registered(dirs, &["text/plain".to_owned()])
+                .into_iter()
+                .next()
+        })
 }
 
 /// The applications registered for `mimes`, the default first: the
 /// defaults of `mimeapps.list`, then the added associations, then
 /// everything the MIME cache lists, less what the user removed.
-fn registered(mimes: &[String]) -> Vec<Application> {
+fn registered(dirs: &Dirs, mimes: &[String]) -> Vec<Application> {
     let mut ordered: Vec<String> = Vec::new();
     let mut removed: Vec<String> = Vec::new();
     let push = |id: String, ordered: &mut Vec<String>| {
@@ -308,16 +520,14 @@ fn registered(mimes: &[String]) -> Vec<Application> {
     };
     // mimeapps.list: the user's, then the system's; defaults first.
     let mut lists: Vec<PathBuf> = Vec::new();
-    let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
-        .map_or_default(|d| d.split(':').map(str::to_lowercase).collect());
-    for dir in config_dirs() {
-        for desktop in &desktops {
+    for dir in &dirs.config {
+        for desktop in &dirs.desktops {
             lists.push(dir.join(format!("{desktop}-mimeapps.list")));
         }
         lists.push(dir.join("mimeapps.list"));
     }
-    for dir in data_dirs() {
-        for desktop in &desktops {
+    for dir in &dirs.data {
+        for desktop in &dirs.desktops {
             lists.push(dir.join(format!("applications/{desktop}-mimeapps.list")));
         }
         lists.push(dir.join("applications/mimeapps.list"));
@@ -342,7 +552,7 @@ fn registered(mimes: &[String]) -> Vec<Application> {
         }
     }
     // mimeinfo.cache: everything registered for the type.
-    for dir in data_dirs() {
+    for dir in &dirs.data {
         let Ok(text) = std::fs::read_to_string(dir.join("applications/mimeinfo.cache")) else {
             continue;
         };
@@ -358,7 +568,7 @@ fn registered(mimes: &[String]) -> Vec<Application> {
         if removed.contains(&id) {
             continue;
         }
-        let Some(file) = find_desktop(&id) else {
+        let Some(file) = find_desktop(dirs, &id) else {
             continue;
         };
         if seen.contains(&file) {
@@ -568,10 +778,176 @@ mod tests {
 
     #[test]
     fn mime_types_come_from_the_databases_when_present() {
-        let mime = mime_of(Path::new("/"));
+        let dirs = Dirs::from_env();
+        let mime = mime_of(&dirs, Path::new("/"));
         assert_eq!(mime, "inode/directory");
         if Path::new("/usr/share/mime/globs2").is_file() {
-            assert_eq!(mime_by_name("notes.txt").as_deref(), Some("text/plain"));
+            assert_eq!(
+                mime_by_name(&dirs, "notes.txt").as_deref(),
+                Some("text/plain")
+            );
         }
+        if Path::new("/usr/share/mime/magic").is_file() {
+            let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+            let script = dir.path().join("AppRun");
+            std::fs::write(&script, "#!/bin/sh\necho hi\n").unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(mime_of(&dirs, &script), "application/x-shellscript");
+        }
+    }
+
+    /// A machine of the test's own: a data directory with the MIME
+    /// databases and two applications, a notepad and a word processor
+    /// that both take plain text, the word processor listed first, and a
+    /// configuration directory with the `mimeapps.list` given.
+    fn machine(root: &Path, mimeapps: &str) -> Dirs {
+        let write = |path: &str, bytes: &[u8]| {
+            let path = root.join(path);
+            let parent = path.parent().unwrap_or_else(|| panic!("a parent"));
+            std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{e}"));
+            std::fs::write(path, bytes).unwrap_or_else(|e| panic!("{e}"));
+        };
+        write(
+            "data/mime/globs2",
+            b"50:application/x-shellscript:*.sh\n50:text/plain:*.txt\n50:image/png:*.png\n",
+        );
+        // As `update-mime-database` writes it: a shebang is a shell
+        // script, the interpreter anywhere in the 15 bytes after it.
+        write(
+            "data/mime/magic",
+            b"MIME-Magic\0\n[50:application/x-shellscript]\n\
+              >2=\x00\x09/bin/bash+15\n>2=\x00\x07/bin/sh+15\n\
+              >2=\x00\x0d/bin/env bash+15\n\
+              [50:image/png]\n>0=\x00\x04\x89PNG\n\
+              [40:application/x-nested]\n>0=\x00\x01N\n1>4=\x00\x02ok\n",
+        );
+        for (id, name) in [("notepad", "Notepad"), ("writer", "Writer")] {
+            write(
+                &format!("data/applications/{id}.desktop"),
+                format!("[Desktop Entry]\nName={name}\nExec={id} %F\n").as_bytes(),
+            );
+        }
+        write(
+            "data/applications/mimeinfo.cache",
+            b"[MIME Cache]\ntext/plain=writer.desktop;notepad.desktop;\n",
+        );
+        write("config/mimeapps.list", mimeapps.as_bytes());
+        Dirs {
+            config: vec![root.join("config")],
+            data: vec![root.join("data")],
+            desktops: Vec::new(),
+        }
+    }
+
+    /// The name of the application *Open in editor* starts for a file of
+    /// this name and content.
+    fn editor_of(dirs: &Dirs, dir: &Path, name: &str, content: &[u8]) -> Option<String> {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap_or_else(|e| panic!("{e}"));
+        editor_for(dirs, &path).map(|app| app.name)
+    }
+
+    /// Issue 382: with no editor named, a shell script opens in the
+    /// default application of its own type, not in whatever is first for
+    /// plain text.
+    #[test]
+    fn the_editor_is_the_default_application_of_the_files_own_type() {
+        let root = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        // A default for shell scripts, none for plain text.
+        let dirs = machine(
+            root.path(),
+            "[Default Applications]\napplication/x-shellscript=notepad.desktop\n",
+        );
+        let files = root.path();
+        assert_eq!(
+            editor_of(&dirs, files, "test.sh", b"#!/bin/sh\necho hi\n").as_deref(),
+            Some("Notepad"),
+            "the default of application/x-shellscript"
+        );
+        // The same script without an extension, as an AppImage's AppRun:
+        // its first bytes name the type.
+        assert_eq!(
+            editor_of(&dirs, files, "AppRun", b"#!/usr/bin/env bash\necho hi\n").as_deref(),
+            Some("Notepad"),
+            "the type read from the content"
+        );
+        // Plain text has no default: the first application registered.
+        assert_eq!(
+            editor_of(&dirs, files, "notes.txt", b"notes").as_deref(),
+            Some("Writer")
+        );
+        // Nothing is registered for the type or a parent of it: the
+        // application for plain text.
+        assert_eq!(
+            editor_of(&dirs, files, "picture.png", b"\x89PNG\r\n").as_deref(),
+            Some("Writer")
+        );
+        assert_eq!(
+            editor_of(&dirs, files, "blob", b"\0\x01\x02").as_deref(),
+            Some("Writer")
+        );
+    }
+
+    /// A type without a default of its own takes the default of its
+    /// parent type before anything the MIME cache lists.
+    #[test]
+    fn the_editor_of_a_type_without_a_default_is_its_parents_default() {
+        let root = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let dirs = machine(
+            root.path(),
+            "[Default Applications]\ntext/plain=notepad.desktop\n",
+        );
+        assert_eq!(
+            editor_of(&dirs, root.path(), "test.sh", b"#!/bin/sh\n").as_deref(),
+            Some("Notepad")
+        );
+        // No application at all: nothing to start.
+        let empty = Dirs {
+            config: Vec::new(),
+            data: Vec::new(),
+            desktops: Vec::new(),
+        };
+        assert_eq!(
+            editor_of(&empty, root.path(), "test.sh", b"#!/bin/sh\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_content_names_the_type_where_the_name_does_not() {
+        let root = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let dirs = machine(root.path(), "");
+        let type_of = |name: &str, content: &[u8]| {
+            let path = root.path().join(name);
+            std::fs::write(&path, content).unwrap_or_else(|e| panic!("{e}"));
+            mime_of(&dirs, &path)
+        };
+        assert_eq!(type_of("run", b"#!/bin/sh\n"), "application/x-shellscript");
+        assert_eq!(
+            type_of("env", b"#!/usr/bin/env bash\n"),
+            "application/x-shellscript"
+        );
+        // The name comes first: a `.txt` is text whatever it holds.
+        assert_eq!(type_of("script.txt", b"#!/bin/sh\n"), "text/plain");
+        // A line counts only with one of the lines indented under it.
+        assert_eq!(type_of("nested", b"N...ok"), "application/x-nested");
+        assert_eq!(type_of("flat", b"N...no"), "text/plain");
+        // No rule matches: text without a NUL byte, a binary with one.
+        assert_eq!(type_of("README-like", b"read me"), "text/plain");
+        assert_eq!(type_of("empty", b""), "text/plain");
+        assert_eq!(type_of("blob", b"\x7f\0\0"), "application/octet-stream");
+        // A database cut short names what it read up to there.
+        assert_eq!(
+            magic_match(
+                b"MIME-Magic\0\n[50:a/b]\n>0=\x00\x01a\n[60:c/d]\n>0=\x00",
+                b"a"
+            ),
+            Some((50, "a/b".to_owned()))
+        );
+        assert_eq!(magic_match(b"not a magic file", b"a"), None);
+        // A mask: the bits it clears are not compared.
+        assert_eq!(
+            magic_match(b"MIME-Magic\0\n[50:a/b]\n>0=\x00\x01A&\xdf\n", b"a"),
+            Some((50, "a/b".to_owned()))
+        );
     }
 }

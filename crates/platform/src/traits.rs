@@ -535,13 +535,19 @@ pub trait OpenWith: Send + Sync {
             .map_err(Error::from_io)
     }
 
-    /// Opens `paths` in the system's default text editor, the application
-    /// registered for plain text (SPEC.md *Open in editor*).
+    /// Opens `paths` for editing where the user named no editor (SPEC.md
+    /// *Open in editor*), by the system's own rule. Linux: each file with
+    /// the default application for its own MIME type, then for its parent
+    /// types, and with the application registered for plain text only
+    /// where there is none, so files of different types may open in
+    /// different applications. macOS: all of them in the default text
+    /// editor (`open -t`). Windows: each in Notepad. On those two the
+    /// default application of a script's type would run it.
     ///
     /// # Errors
     ///
-    /// `Error::Unsupported` where the system names none; otherwise the
-    /// error from starting it.
+    /// `Error::Unsupported` where the system names no application for a
+    /// file; otherwise the error from starting it.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
         let _ = paths;
         Err(Error::Unsupported("no text editor is registered"))

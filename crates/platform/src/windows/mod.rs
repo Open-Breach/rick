@@ -967,7 +967,9 @@ impl OpenWith for Native {
             .map_err(Error::from_io)
     }
 
-    /// Notepad, which every Windows has: one window a file.
+    /// Notepad, which every Windows has: one window a file, whatever the
+    /// files' types. Not each file's own association, as on Linux: the
+    /// shell's `open` of a `.bat` or a `.cmd` runs it.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
         for path in paths {
             let dir = path.parent().unwrap_or(path);
