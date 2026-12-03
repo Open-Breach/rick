@@ -90,7 +90,6 @@ settings-titlebar-colour-desc = Das Band hinter den Arbeitsbereich-Tabs. Jede Vo
 settings-titlebar-follow-system = System folgen
 settings-titlebar-follow-system-tip = Das Band übernimmt seine Farbe aus dem Thema des Systems
 settings-titlebar-follow-system-none = Der Desktop hat kein Thema, dem Rick folgt: Das Band ist Ricks Altrosa
-settings-titlebar-follow-system-off = „Systemfarben folgen“ ist aus: Das Band ist Ricks Altrosa
 settings-titlebar-dusty-rose = Altrosa
 settings-titlebar-warm-grey = Warmgrau
 settings-titlebar-slate-teal = Schieferblau

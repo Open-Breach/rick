@@ -93,6 +93,13 @@ colour, and on Omarchy the whole theme.
   row of the *This Machine* tab only while hidden files are shown. A
   cloud or network drive mounted through FUSE (Tresorit, sshfs, rclone)
   is a drive and stays listed (#381).
+- *Settings → Appearance → Title bar colour* shows *Follow system* only
+  while *Follow system colours (experimental)* is on, and the switch sets
+  the choice: turned on, the choice becomes *Follow system* and the title
+  bar follows the desktop at once; turned off, the tile goes and a
+  *Follow system* choice becomes *Dusty rose*, while a preset or *Custom*
+  stays. Before, the tile stayed with the switch off and looked the same
+  as *Dusty rose* (#386).
 - Installer: when a command path is already taken by something Rick did
   not create, the install dialog says what is there (a link and where it
   points, a program, a file or a folder) and how to go on: replace it, or

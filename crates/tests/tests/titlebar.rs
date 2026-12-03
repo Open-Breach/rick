@@ -7,6 +7,12 @@
 //! a tile per preset named after it, then *Custom…* with its two colour fields,
 //! where a value that is not a colour is not taken — and what the title
 //! row draws on a band that does not agree with the scheme.
+//!
+//! Issue 386: *Follow system* is a tile only while *Follow system
+//! colours* is on. Turning the switch off takes the tile away and makes a
+//! *Follow system* choice *Dusty rose*; turning it on sets the choice to
+//! *Follow system*; and a file with the switch off that names no band, or
+//! *Follow system*, reads as *Dusty rose*.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -322,4 +328,179 @@ fn the_setting_is_a_tile_per_preset_and_custom_takes_two_colours() {
         harness.state().app().model().settings.titlebar_custom_light,
         Rgb([0x1d, 0x3a, 0x5f])
     );
+}
+
+/// Matte Black as Omarchy ships it, the keys Rick reads: a dark theme.
+const MATTE_BLACK: &str = r##"mode = "dark"
+accent = "#e68e0d"
+selection = "#2a2a2a"
+background = "#121212"
+foreground = "#bebebe"
+red = "#D35F5F"
+yellow = "#b91c1c"
+green = "#FFC107"
+"##;
+
+/// The switch of the Appearance page.
+const SWITCH: &str = "Follow system colours (experimental)";
+
+/// Whether the picker has a tile of this name, and whether it is the
+/// chosen one.
+fn tile(harness: &Harness<'_, RickUi>, name: &str) -> Option<bool> {
+    harness
+        .query_by_role_and_label(Role::RadioButton, name)
+        .map(|tile| tile.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+}
+
+fn choice(harness: &Harness<'_, RickUi>) -> TitlebarColour {
+    harness.state().app().model().settings.titlebar_colour
+}
+
+fn appearance(harness: &mut Harness<'_, RickUi>) {
+    harness.state_mut().open_settings();
+    steps(harness);
+    click(harness, Role::RadioButton, "Appearance");
+}
+
+/// Waits until `rick.toml` holds every one of `needles`.
+fn saved(harness: &mut Harness<'_, RickUi>, needles: &[&str]) -> String {
+    let path = harness.state().app().settings_path().to_path_buf();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        settle(harness);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if needles.iter().all(|needle| text.contains(needle)) {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "not saved: {text}");
+    }
+}
+
+/// Issue 386, the hand check: the switch off, no *Follow system* tile and
+/// *Dusty rose* chosen; Plum picked and the switch on, *Follow system*
+/// chosen and the title bar on the desktop theme's band; off again,
+/// *Dusty rose*.
+#[test]
+fn the_switch_takes_the_follow_system_tile_and_sets_the_choice() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let matte = platform::appearance::theme_of_omarchy(MATTE_BLACK, false)
+        .unwrap_or_else(|| panic!("the fixture reads"));
+    fake.set_theme(Some(matte));
+    fake.set_accent(matte.accent);
+    let mut harness = window(&fake, dir.path());
+    change(&mut harness, SettingsChange::Theme(Theme::Light));
+    appearance(&mut harness);
+
+    // On, out of the box: the tile is there, first, and chosen, and the
+    // band is the theme's.
+    assert_eq!(tile(&harness, "Follow system"), Some(true));
+    let first = harness.get_by_role_and_label(Role::RadioButton, "Follow system");
+    let second = harness.get_by_role_and_label(Role::RadioButton, "Dusty rose");
+    assert!(first.rect().left() < second.rect().left());
+    assert_eq!(theme::scheme_of(&harness.ctx).name, "Omarchy");
+    let themed = theme::scheme_of(&harness.ctx).bg_titlebar;
+    assert_eq!(band(&harness).fill, themed);
+    assert_ne!(themed, colour("#332c2c"));
+
+    // Off: no tile, and the choice it was is Dusty rose, in the settings
+    // and on the band.
+    click(&mut harness, Role::CheckBox, SWITCH);
+    assert!(!harness.state().app().model().settings.system_accent);
+    assert_eq!(tile(&harness, "Follow system"), None);
+    assert_eq!(tile(&harness, "Dusty rose"), Some(true));
+    assert_eq!(choice(&harness), TitlebarColour::DustyRose);
+    assert_eq!(band(&harness).fill, colour("#ece0db"));
+    // The six presets and Custom are all there, Dusty rose now first.
+    let mut lefts = Vec::new();
+    for name in PRESETS
+        .map(|preset| preset.1)
+        .into_iter()
+        .chain(["Custom…"])
+    {
+        let rect = harness
+            .get_by_role_and_label(Role::RadioButton, name)
+            .rect();
+        lefts.push((rect.top(), rect.left()));
+    }
+    assert!(
+        lefts.windows(2).all(|pair| pair[0] < pair[1]),
+        "in reading order: {lefts:?}"
+    );
+    saved(
+        &mut harness,
+        &["system_accent = false", "titlebar_colour = \"dusty-rose\""],
+    );
+
+    // Plum, then the switch on: Follow system, whatever it was, and the
+    // title bar follows the desktop at once.
+    click(&mut harness, Role::RadioButton, "Plum");
+    assert_eq!(choice(&harness), TitlebarColour::Plum);
+    assert_eq!(band(&harness).fill, colour("#e4dcea"));
+    click(&mut harness, Role::CheckBox, SWITCH);
+    assert!(harness.state().app().model().settings.system_accent);
+    assert_eq!(choice(&harness), TitlebarColour::FollowSystem);
+    assert_eq!(tile(&harness, "Follow system"), Some(true));
+    assert_eq!(tile(&harness, "Plum"), Some(false));
+    assert_eq!(band(&harness).fill, themed);
+    saved(
+        &mut harness,
+        &[
+            "system_accent = true",
+            "titlebar_colour = \"follow-system\"",
+        ],
+    );
+
+    // Another tile can still be picked while it is on, and stays when the
+    // switch goes off; from Follow system, off is Dusty rose again.
+    click(&mut harness, Role::RadioButton, "Sage");
+    click(&mut harness, Role::CheckBox, SWITCH);
+    assert_eq!(choice(&harness), TitlebarColour::Sage);
+    assert_eq!(tile(&harness, "Sage"), Some(true));
+    click(&mut harness, Role::CheckBox, SWITCH);
+    assert_eq!(choice(&harness), TitlebarColour::FollowSystem);
+    click(&mut harness, Role::CheckBox, SWITCH);
+    assert_eq!(tile(&harness, "Follow system"), None);
+    assert_eq!(tile(&harness, "Dusty rose"), Some(true));
+    assert_eq!(choice(&harness), TitlebarColour::DustyRose);
+    assert_eq!(band(&harness).fill, colour("#ece0db"));
+}
+
+/// Issue 386: a file with the switch off that names no band, or names
+/// *Follow system*, shows *Dusty rose* chosen and on the band, and is not
+/// rewritten until the user changes a setting.
+#[test]
+fn a_file_with_the_switch_off_shows_dusty_rose_and_is_left_as_it_is() {
+    for band_key in ["", "titlebar_colour = \"follow-system\"\n"] {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let path = {
+            let harness = window(&fake, dir.path());
+            harness.state().app().settings_path().to_path_buf()
+        };
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let file = format!("theme = \"light\"\nsystem_accent = false\n{band_key}");
+        std::fs::write(&path, &file).unwrap_or_else(|e| panic!("{e}"));
+
+        let mut harness = window(&fake, dir.path());
+        assert_eq!(band(&harness).fill, colour("#ece0db"), "{file}");
+        appearance(&mut harness);
+        assert_eq!(tile(&harness, "Follow system"), None, "{file}");
+        assert_eq!(tile(&harness, "Dusty rose"), Some(true), "{file}");
+        // Longer than the settings take to reach the disk.
+        std::thread::sleep(Duration::from_millis(600));
+        settle(&mut harness);
+        assert_eq!(std::fs::read_to_string(&path).ok(), Some(file.clone()));
+
+        // A change of any setting writes the whole of them, the band as
+        // it is shown.
+        change(&mut harness, SettingsChange::ShowHidden(true));
+        saved(
+            &mut harness,
+            &["show_hidden = true", "titlebar_colour = \"dusty-rose\""],
+        );
+        assert_eq!(tile(&harness, "Dusty rose"), Some(true), "{file}");
+    }
 }
