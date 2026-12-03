@@ -125,6 +125,15 @@ colour, and on Omarchy the whole theme.
   like every other dialogue: the question in the header, its text in the
   body, the answers as buttons at the right of the footer, the one Enter
   picks filled. It was still a plain window with small buttons (#370).
+- *Open in editor* (F4, and *Edit* in *Run script?*) with no editor
+  named in Settings opens each file with the default application for its
+  own type on Linux, as *Open* does: the default `mimeapps.list` names
+  for the file's MIME type, then for its parent types, and the
+  application registered for plain text only where there is none. A
+  shell script, with a `.sh` or without an extension, no longer opens in
+  LibreOffice where plain text has no default of its own. An editor
+  command set in Settings still wins; macOS and Windows open the files in
+  the system's text editor as before (#382).
 - *Theme* on *System* follows the desktop's light or dark on Linux, on
   Wayland and X11 alike, at start and while Rick runs: through the
   settings portal, or GNOME's own setting where there is no portal.

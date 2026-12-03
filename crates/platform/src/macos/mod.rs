@@ -642,7 +642,10 @@ impl OpenWith for Native {
         true
     }
 
-    /// `open -t`: the default text editor, whatever the files' types.
+    /// `open -t`: the default text editor, the application Launch Services
+    /// names for plain text, whatever the files' types. Not each file's
+    /// own default application, as on Linux: for an executable without an
+    /// extension that is Terminal, which runs it.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
         let mut args: Vec<&std::ffi::OsStr> = vec![std::ffi::OsStr::new("-t")];
         args.extend(paths.iter().map(|path| path.as_os_str()));
