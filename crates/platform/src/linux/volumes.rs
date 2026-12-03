@@ -719,9 +719,11 @@ server:/export /mnt/nfs nfs4 rw 0 0
     }
 
     /// Issue 359: the mount table of the A16 (Omarchy: btrfs on LUKS with
-    /// the subvolumes `@`, `@home`, `@log` and `@pkg`, a boot partition and
-    /// a running `AppImage`), with a stick plugged in. This Machine listed
-    /// System, home, pkg, log and `.mount_t3-codgOBDJn` as drives.
+    /// the subvolumes `@`, `@home`, `@log`, `@pkg` and `@omarchy-boot`, the
+    /// top of the file system mounted under `/run`, a boot partition and a
+    /// running `AppImage`), with a stick plugged in. This Machine listed
+    /// System, home, pkg, log, boot (`/var/lib/omarchy/boot`) and
+    /// `.mount_t3-codgOBDJn` as drives.
     const A16: &str = "\
 proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
 sys /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
@@ -738,6 +740,8 @@ tmpfs /tmp tmpfs rw,nosuid,nodev,nr_inodes=1048576 0 0
 /dev/mapper/root /home btrfs rw,noatime,compress=zstd:3,ssd,subvolid=257,subvol=/@home 0 0
 /dev/mapper/root /var/log btrfs rw,noatime,compress=zstd:3,ssd,subvolid=258,subvol=/@log 0 0
 /dev/mapper/root /var/cache/pacman/pkg btrfs rw,noatime,compress=zstd:3,ssd,subvolid=259,subvol=/@pkg 0 0
+/dev/mapper/root /var/lib/omarchy/boot btrfs rw,noatime,compress=zstd:3,ssd,subvolid=260,subvol=/@omarchy-boot 0 0
+/dev/mapper/root /run/omarchy-boot/top btrfs rw,noatime,compress=zstd:3,ssd,subvolid=5,subvol=/ 0 0
 /dev/nvme0n1p1 /boot vfat rw,relatime,fmask=0022,dmask=0022 0 0
 tmpfs /run/user/1000 tmpfs rw,nosuid,nodev,relatime,size=3G,mode=700,uid=1000,gid=1000 0 0
 portal /run/user/1000/doc fuse.portal rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
@@ -778,10 +782,12 @@ t3-code.AppImage /tmp/.mount_t3-codgOBDJn fuse.t3-code.AppImage ro,nosuid,nodev,
                 "/dev/shm",
                 "/home",
                 "/run",
+                "/run/omarchy-boot/top",
                 "/run/user/1000",
                 "/tmp",
                 "/tmp/.mount_t3-codgOBDJn",
                 "/var/cache/pacman/pkg",
+                "/var/lib/omarchy/boot",
                 "/var/log",
             ]
         );
