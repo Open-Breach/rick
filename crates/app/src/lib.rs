@@ -347,6 +347,17 @@ enum Msg {
         /// read.
         permissions: Option<String>,
     },
+    /// The pane's file is a socket, a pipe or a device, or a link to one:
+    /// nothing was read.
+    PreviewSpecial {
+        pane: PaneId,
+        generation: u64,
+        /// Which of them, where the platform says.
+        kind: Option<platform::fs::SpecialKind>,
+        /// The entry's mode string and `owner:group`, where they could be
+        /// read.
+        permissions: Option<String>,
+    },
     /// The pane's *Copy* read the file: its text, for the clipboard.
     PreviewText {
         result: Result<String, Error>,
@@ -4852,6 +4863,24 @@ impl App {
                     events.push(Event::PreviewEmpty { pane, permissions });
                 }
             }
+            Msg::PreviewSpecial {
+                pane,
+                generation,
+                kind,
+                permissions,
+            } => {
+                if self
+                    .preview
+                    .get(&pane)
+                    .is_some_and(|job| job.generation == generation)
+                {
+                    events.push(Event::PreviewSpecial {
+                        pane,
+                        kind,
+                        permissions,
+                    });
+                }
+            }
             Msg::PreviewCapped {
                 pane,
                 generation,
@@ -6364,6 +6393,9 @@ impl PreviewRun {
     /// — a file, with the target's name and size, where the link's own
     /// kind is one no previewer scores — and opens the target. The pane's
     /// entry stays the link, and with it the row and the card's facts.
+    ///
+    /// A socket, a pipe or a device, and a link to one, is not read at
+    /// all: the answer is what it is and its permissions.
     async fn open(self, cancel: CancelToken) -> Result<(), Error> {
         let Self {
             pane,
@@ -6389,6 +6421,20 @@ impl PreviewRun {
             }
             None => (entry.clone(), loc),
         };
+        // A socket, a pipe or a device is never read (SPEC.md *A socket, a
+        // pipe or a device*), and neither is a link to one: the read would
+        // wait for whoever writes to it, or take what another program was
+        // to receive. Not one byte: the sniff is a read too.
+        if shown.kind == EntryKind::Other {
+            let (kind, permissions) = special_facts(platform, local, entry.kind.clone()).await;
+            tx.send(Msg::PreviewSpecial {
+                pane,
+                generation,
+                kind,
+                permissions,
+            });
+            return Ok(());
+        }
         let sniff = ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
         // An empty file is given to no previewer (SPEC.md *An empty
         // file*). The size alone does not decide: a file of 0 bytes that
@@ -6635,6 +6681,44 @@ async fn permissions_of(
         .await
         .ok()
         .flatten()
+}
+
+/// What the special file at `path` is and its [`permission_line`], read
+/// off the UI thread and without opening it; nothing for an entry that is
+/// not on this machine. The line of a special file begins with the letter
+/// `ls -l` gives its kind, `srw-rw---- root:docker`; a link to one keeps
+/// the link's own line.
+async fn special_facts(
+    platform: Arc<dyn Platform>,
+    path: Option<PathBuf>,
+    kind: EntryKind,
+) -> (Option<platform::fs::SpecialKind>, Option<String>) {
+    use platform::fs::SpecialKind;
+    let Some(path) = path else {
+        return (None, None);
+    };
+    runtime::handle()
+        .spawn_blocking(move || {
+            let special = platform::fs::special_kind(&path).ok().flatten();
+            let read = platform.permissions(&path).ok();
+            let mut line = read.and_then(|read| permission_line(&read, &kind));
+            let letter = match special {
+                Some(SpecialKind::Socket) => "s",
+                Some(SpecialKind::Pipe) => "p",
+                Some(SpecialKind::CharDevice) => "c",
+                Some(SpecialKind::BlockDevice) => "b",
+                None => "-",
+            };
+            if kind == EntryKind::Other
+                && let Some(line) = &mut line
+                && line.starts_with('-')
+            {
+                line.replace_range(..1, letter);
+            }
+            (special, line)
+        })
+        .await
+        .unwrap_or((None, None))
 }
 
 /// An entry's mode as `ls -l` writes it and its `owner:group`,

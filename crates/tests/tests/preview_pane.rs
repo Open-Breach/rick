@@ -2330,3 +2330,122 @@ fn a_copy_button_of_the_file_info_card_goes_through_the_platform() {
         .unwrap_or_else(|| panic!("{name} put nothing on the platform's clipboard"));
     assert!(!copied.is_empty(), "{name}");
 }
+
+/// Acceptance (issue 371; SPEC.md *A socket, a pipe or a device*): a
+/// socket, a pipe and a link to one are never read for a preview. Nobody
+/// writes to the pipe here, so one read of it would wait for ever — with
+/// the hex view loaded, which takes every file. The pane shows the File
+/// info card at once: the name, what the entry is and its permissions,
+/// and no button.
+#[cfg(unix)]
+#[test]
+fn a_socket_and_a_pipe_show_the_card_and_are_never_read() {
+    use platform::fs::SpecialKind;
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let made = std::process::Command::new("mkfifo")
+        .arg(dir.path().join("pipe"))
+        .status()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(made.success(), "mkfifo");
+    let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("docker.sock"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("pipe", dir.path().join("to-pipe.txt"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("notes.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = previewers();
+    extensions.push(Arc::new(ext_preview_hex::HexPreview::new()));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        extensions,
+    );
+    let pane = harness.state().app().model().focused;
+
+    for (name, kind, head, mode) in [
+        ("pipe", SpecialKind::Pipe, "Pipe", Some("prw-")),
+        ("docker.sock", SpecialKind::Socket, "Socket", Some("srw")),
+        // A link to a pipe is not read either. Its rows stay the link's
+        // own, and a link has no mode of its own on every system.
+        ("to-pipe.txt", SpecialKind::Pipe, "Pipe", None),
+    ] {
+        let started = Instant::now();
+        select_unclaimed(&mut harness, name);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{name}: the card is there at once"
+        );
+        let slot = harness
+            .state()
+            .previews()
+            .get(pane)
+            .unwrap_or_else(|| panic!("slot"));
+        assert_eq!(
+            slot.placeholder().map(|p| p.special),
+            Some(Some(Some(kind))),
+            "{name}: {:?}",
+            slot.error()
+        );
+        assert!(!slot.has_frame(), "{name}: no hex dump, no frame");
+        assert!(slot.text_view().is_none(), "{name}: no text view");
+        for _ in 0..3 {
+            harness.step();
+        }
+        assert!(in_pane(&harness, name) >= 1, "the name of {name}");
+        assert_eq!(
+            harness
+                .query_all_by_label_contains(&format!("{head}  ·  not read for a preview"))
+                .count(),
+            1,
+            "the head of {name}"
+        );
+        if let Some(mode) = mode {
+            assert_eq!(in_pane(&harness, "Permissions"), 1, "{name}");
+            assert!(
+                harness.query_all_by_label_contains(mode).next().is_some(),
+                "the mode of {name} begins with {mode}"
+            );
+        }
+        for button in ["Open with…", "Move to trash"] {
+            assert!(
+                harness.query_all_by_label(button).next().is_none(),
+                "{name}: the card has no {button}"
+            );
+        }
+    }
+
+    // A file beside them is previewed as ever.
+    let id = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .and_then(|(_, t)| {
+            t.listing
+                .rows()
+                .find(|e| e.name == "notes.txt")
+                .map(|e| e.id)
+        })
+        .unwrap_or_else(|| panic!("no entry notes.txt"));
+    harness.state_mut().app_mut().handle(
+        app::Command::Select {
+            pane,
+            change: SelectionChange::Set(vec![id]),
+        },
+        &mut Vec::new(),
+    );
+    let started = Instant::now();
+    while harness
+        .state()
+        .previews()
+        .get(pane)
+        .is_none_or(|slot| slot.placeholder().is_some() || slot.text_view().is_none())
+    {
+        assert!(started.elapsed() < Duration::from_secs(20), "notes.txt");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
