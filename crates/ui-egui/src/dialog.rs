@@ -982,7 +982,7 @@ fn field_row(
         }
         FieldKind::Choice { options, .. } => {
             let selected = state.values.choice(field.key);
-            if let Some(picked) = widgets::dropdown(
+            if let Some(picked) = widgets::field_dropdown(
                 &mut control_ui,
                 egui::Id::new(("dialog-choice", field.key)),
                 control.width(),
@@ -1933,5 +1933,85 @@ mod tests {
         harness.step();
         assert_eq!(harness.state().decided, Some(true));
         assert!(!harness.state().values.anyway());
+    }
+
+    /// The dialogue's frame, from its buttons: *Cancel* stands [`PAD`]
+    /// from the left of the primary, which stands [`PAD`] from the right
+    /// edge and 16 px from the bottom.
+    fn frame(harness: &Harness<'_, Shown>) -> Rect {
+        let cancel = harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+            .rect();
+        let right = harness
+            .get_all_by_role(egui::accesskit::Role::Button)
+            .map(|button| button.rect().right())
+            .fold(cancel.right(), f32::max)
+            + PAD;
+        let centre = harness.ctx.content_rect().center();
+        let bottom = cancel.bottom() + 16.0;
+        Rect::from_min_max(
+            pos2(2.0 * centre.x - right, 2.0 * centre.y - bottom),
+            pos2(right, bottom),
+        )
+    }
+
+    const ICON_PATH: &str = "share/icons/hicolor/512x512/apps/tmog-task-manager.png · 512×512";
+
+    /// PR 378, round 2, point 1: a dropdown keeps the width of its field
+    /// whatever it shows. The chosen option is cut inside it and shows
+    /// whole under the pointer; the list is as wide as the dropdown and
+    /// cuts its options the same way.
+    #[test]
+    fn a_dropdown_keeps_the_width_of_its_field_and_cuts_its_text() {
+        let form = Form::new("Test", "Install")
+            .field(Field::text("name", "Name", "fixture", ""))
+            .field(Field::choice(
+                "kind",
+                "Kind",
+                vec!["GUI application".to_owned(), "Command-line tool".to_owned()],
+                0,
+            ))
+            .field(
+                Field::choice(
+                    "icon",
+                    "Icon",
+                    vec![ICON_PATH.to_owned(), "(none)".to_owned()],
+                    0,
+                )
+                .mono(),
+            );
+        let mut harness = shown(form);
+        let dialogue = frame(&harness);
+        let combos: Vec<Rect> = harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|combo| combo.rect())
+            .collect();
+        let [kind, icon] = combos.as_slice() else {
+            panic!("two dropdowns: {combos:?}");
+        };
+        let field = FORM_WIDTH - 2.0 * PAD - LABEL_COLUMN;
+        assert!((kind.width() - field).abs() < 1.0, "{kind:?}");
+        assert!((icon.width() - field).abs() < 1.0, "{icon:?}");
+        assert!((icon.left() - kind.left()).abs() < 0.5);
+        assert!(icon.right() <= dialogue.right() - PAD + 0.5, "{icon:?}");
+
+        // The whole text under the pointer, for the one that is cut only.
+        assert_eq!(count(&harness, ICON_PATH), 0);
+        rest_at(&mut harness, icon.center());
+        assert_eq!(count(&harness, ICON_PATH), 1, "the tooltip");
+        rest_at(&mut harness, kind.center());
+        assert_eq!(count(&harness, "GUI application"), 0, "it fits");
+
+        // Open, the list is no wider than the dropdown.
+        click(&mut harness, icon.center(), egui::PointerButton::Primary);
+        let options: Vec<Rect> = harness
+            .get_all_by_label(ICON_PATH)
+            .map(|option| option.rect())
+            .collect();
+        assert_eq!(options.len(), 1, "the option in the list");
+        for option in options {
+            assert!(option.left() >= icon.left() - 0.5, "{option:?}");
+            assert!(option.right() <= icon.right() + 0.5, "{option:?}");
+        }
     }
 }

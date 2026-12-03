@@ -183,9 +183,11 @@ pub fn check_at(ui: &mut egui::Ui, center: egui::Pos2, on: bool, name: &str) -> 
     response
 }
 
-/// A dropdown `width` wide: a `bg/pane` button with a `border/default`
-/// frame and `radius/control` corners showing the chosen option and a
-/// caret, the options listed when open. Returns the option clicked.
+/// A dropdown `width` wide at least: a `bg/pane` button with a
+/// `border/default` frame and `radius/control` corners showing the chosen
+/// option and a caret, the options listed when open. It grows for an
+/// option wider than that; [`field_dropdown`] does not. Returns the option
+/// clicked.
 pub fn dropdown(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -229,6 +231,86 @@ pub fn dropdown(
             }
         });
     (picked != selected).then_some(picked)
+}
+
+/// A [`dropdown`] that fills a field and keeps its width: `width` wide and
+/// never wider, the options listed when open in a list of the same width.
+/// An option that does not fit, chosen or listed, is cut with an ellipsis
+/// and shows whole under the pointer. Returns the option clicked.
+pub fn field_dropdown(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    width: f32,
+    options: &[String],
+    selected: usize,
+    mono: bool,
+) -> Option<usize> {
+    let scheme = theme::scheme(ui);
+    let radius = theme::metrics(ui.ctx()).corner_radius();
+    let current = options.get(selected).map_or("", String::as_str);
+    let font = if mono {
+        FontId::monospace(TEXT_BODY)
+    } else {
+        FontId::proportional(TEXT_BODY)
+    };
+    let padding = vec2(10.0, 8.0);
+    let mut picked = selected;
+    // Its own room, `width` wide: the combo box lays its text out for the
+    // room it is given and would take all there is.
+    ui.allocate_ui_with_layout(
+        vec2(width, FIELD_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            {
+                let visuals = ui.visuals_mut();
+                visuals.widgets.inactive.weak_bg_fill = scheme.bg_pane;
+                visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, scheme.border_default);
+                visuals.widgets.hovered.weak_bg_fill = scheme.bg_pane;
+                visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, scheme.border_strong);
+                visuals.widgets.open.weak_bg_fill = scheme.bg_pane;
+                visuals.widgets.inactive.corner_radius = radius;
+                visuals.widgets.hovered.corner_radius = radius;
+                visuals.widgets.open.corner_radius = radius;
+            }
+            ui.spacing_mut().interact_size.y = FIELD_HEIGHT;
+            ui.spacing_mut().button_padding = padding;
+            let caret = ui.spacing().icon_spacing + ui.spacing().icon_width;
+            let cut = !fits(ui, current, font.clone(), width - 2.0 * padding.x - caret);
+            let response = egui::ComboBox::from_id_salt(id)
+                .selected_text(
+                    egui::RichText::new(current)
+                        .font(font)
+                        .color(scheme.text_primary),
+                )
+                .width(width)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    // The list keeps the dropdown's width.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    for (i, option) in options.iter().enumerate() {
+                        let response = ui.selectable_value(&mut picked, i, option);
+                        if !fits(ui, option, font.clone(), room) {
+                            response.on_hover_text(option);
+                        }
+                    }
+                })
+                .response;
+            if cut {
+                response.on_hover_text(current);
+            }
+        },
+    );
+    (picked != selected).then_some(picked)
+}
+
+/// Whether `text` on one line in `font` is no wider than `room`.
+fn fits(ui: &egui::Ui, text: &str, font: FontId, room: f32) -> bool {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
+    galley.size().x <= room
 }
 
 /// A segmented control in `rect`: a `bg/control` track with `radius`
