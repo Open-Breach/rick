@@ -898,6 +898,36 @@ pub type SchemeChanged = std::sync::Arc<dyn Fn(Option<ColorScheme>) + Send + Syn
 /// `None` where it reports none.
 pub type AccentChanged = std::sync::Arc<dyn Fn(Option<[u8; 3]>) + Send + Sync>;
 
+/// The colours of the desktop's theme, where the desktop has one Rick
+/// reads: Omarchy's `colors.toml` (issue 362). Each colour is red, green
+/// and blue, and `None` where the theme does not name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ThemeColours {
+    /// Whether the theme is a light one: its `mode` (or `theme_type`),
+    /// else a `light.mode` file beside it, else a light `background`.
+    pub light: bool,
+    /// `background`.
+    pub background: Option<[u8; 3]>,
+    /// `foreground`.
+    pub foreground: Option<[u8; 3]>,
+    /// `accent`.
+    pub accent: Option<[u8; 3]>,
+    /// `selection`, or `selection_background` in an older theme.
+    pub selection: Option<[u8; 3]>,
+    /// `selection_foreground`, which only an older theme has.
+    pub selection_foreground: Option<[u8; 3]>,
+    /// `red`, or `color1` in an older theme.
+    pub red: Option<[u8; 3]>,
+    /// `green`, or `color2` in an older theme.
+    pub green: Option<[u8; 3]>,
+    /// `yellow`, or `color3` in an older theme.
+    pub yellow: Option<[u8; 3]>,
+}
+
+/// Called with the colours of the desktop's theme: `None` where it has
+/// none that reads.
+pub type ThemeChanged = std::sync::Arc<dyn Fn(Option<ThemeColours>) + Send + Sync>;
+
 /// The desktop's light-or-dark answer, where the window system does not
 /// carry it (specs/gui-look.md: the scheme follows the system). On Linux
 /// winit asks the desktop nothing, on Wayland or X11, so the answer comes
@@ -912,11 +942,13 @@ pub trait Appearance: Send + Sync {
         let _ = changed;
     }
 
-    /// Starts following the desktop's accent colour (issue 339), as
+    /// Starts following the desktop's colours, as
     /// [`watch_color_scheme`](Self::watch_color_scheme) follows its light
-    /// or dark; the default does nothing.
-    fn watch_accent(&self, changed: AccentChanged) {
-        let _ = changed;
+    /// or dark: `accent` hears its accent colour (issue 339), `theme` the
+    /// colours of its theme where it has one Rick reads (issue 362), each
+    /// now and with every change. The default does nothing.
+    fn watch_colours(&self, accent: AccentChanged, theme: ThemeChanged) {
+        let _ = (accent, theme);
     }
 }
 

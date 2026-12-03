@@ -125,14 +125,19 @@ impl Serialize for Rgb {
     }
 }
 
-/// The colour of the title row's band (SPEC.md *Title bar colour*): one
-/// of six presets, each a light and a dark value so that one choice works
-/// in both schemes, or the user's own pair.
+/// The colour of the title row's band (SPEC.md *Title bar colour*): the
+/// system's, one of six presets, each a light and a dark value so that
+/// one choice works in both schemes, or the user's own pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TitlebarColour {
-    /// `#ece0db` and `#332c2c`: the values of the `bg/titlebar` token.
+    /// The band of the scheme the window draws with (issue 362): the
+    /// desktop theme's where one is followed, Rick's own *Dusty rose*
+    /// where none is. The default, and what a file without the key reads
+    /// as; a file that names a preset keeps it.
     #[default]
+    FollowSystem,
+    /// `#ece0db` and `#332c2c`: the values of the `bg/titlebar` token.
     DustyRose,
     /// `#e6e2dc` and `#2c2a28`.
     WarmGrey,
@@ -149,9 +154,10 @@ pub enum TitlebarColour {
 }
 
 impl TitlebarColour {
-    /// The choices in the order the settings show them: the presets as
-    /// SPEC.md's table lists them, then *Custom*.
-    pub const ALL: [Self; 7] = [
+    /// The choices in the order the settings show them: *Follow system*,
+    /// the presets as SPEC.md's table lists them, then *Custom*.
+    pub const ALL: [Self; 8] = [
+        Self::FollowSystem,
         Self::DustyRose,
         Self::WarmGrey,
         Self::SlateTeal,
@@ -162,7 +168,8 @@ impl TitlebarColour {
     ];
 
     /// A preset's light and dark value; `None` for *Custom*, whose pair
-    /// the settings hold.
+    /// the settings hold, and for *Follow system*, whose band the scheme
+    /// holds.
     #[must_use]
     pub const fn preset(self) -> Option<(Rgb, Rgb)> {
         let pair = match self {
@@ -172,14 +179,14 @@ impl TitlebarColour {
             Self::Sage => ([0xdf, 0xe6, 0xd8], [0x28, 0x30, 0x27]),
             Self::Plum => ([0xe4, 0xdc, 0xea], [0x3a, 0x2e, 0x4a]),
             Self::DarkBand => ([0x2f, 0x32, 0x37], [0x2f, 0x32, 0x37]),
-            Self::Custom => return None,
+            Self::FollowSystem | Self::Custom => return None,
         };
         Some((Rgb(pair.0), Rgb(pair.1)))
     }
 }
 
-/// The default of `titlebar_custom_light`: the default preset's light
-/// value, so that *Custom* starts from the band the user knows.
+/// The default of `titlebar_custom_light`: the light value of *Dusty
+/// rose*, so that *Custom* starts from Rick's own band.
 const fn custom_light() -> Rgb {
     Rgb([0xec, 0xe0, 0xdb])
 }
@@ -255,9 +262,11 @@ pub struct Settings {
     pub sort_dir: SortDir,
     /// Light, dark or system.
     pub theme: Theme,
-    /// Whether the accent follows the system's accent colour where the
-    /// desktop reports one (experimental, issue 339); off, or with no
-    /// accent reported, Rick's own blues.
+    /// *Follow system colours* (experimental, issues 339 and 362): whether
+    /// Rick takes what the desktop gives of its colours, the whole theme
+    /// where it has one Rick reads and its accent colour where it reports
+    /// one. Off, the whole of Rick is its own scheme. The key keeps the
+    /// name it had while only the accent was followed.
     pub system_accent: bool,
     /// UI font size in points.
     pub font_size: u8,
@@ -278,7 +287,8 @@ pub struct Settings {
     /// files' paths are appended; empty for the system's default text
     /// editor (SPEC.md *Open in editor*).
     pub editor: String,
-    /// The colour of the title row's band: a preset, or `custom`.
+    /// The colour of the title row's band: `follow-system`, a preset, or
+    /// `custom`.
     #[serde(deserialize_with = "lenient_titlebar")]
     pub titlebar_colour: TitlebarColour,
     /// The band in the light scheme while `titlebar_colour` is `custom`.
@@ -818,13 +828,17 @@ fn lenient_frame<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Settings {
-    /// The band of the title row in the light and in the dark scheme: the
-    /// chosen preset's pair, or the custom one.
+    /// The band of the title row the user chose, in the light and in the
+    /// dark scheme: the chosen preset's pair, or the custom one. `None`
+    /// for *Follow system*: the band is then the scheme's own
+    /// `bg/titlebar`.
     #[must_use]
-    pub fn titlebar(&self) -> (Rgb, Rgb) {
-        self.titlebar_colour
-            .preset()
-            .unwrap_or((self.titlebar_custom_light, self.titlebar_custom_dark))
+    pub fn titlebar(&self) -> Option<(Rgb, Rgb)> {
+        match self.titlebar_colour {
+            TitlebarColour::FollowSystem => None,
+            TitlebarColour::Custom => Some((self.titlebar_custom_light, self.titlebar_custom_dark)),
+            preset => preset.preset(),
+        }
     }
 }
 
@@ -885,7 +899,8 @@ pub enum SettingsChange {
     Theme(Theme),
     /// Rick's own window buttons: `auto`, `shown` or `hidden`.
     WindowControls(WindowControls),
-    /// Whether the accent follows the system's (experimental).
+    /// *Follow system colours* (experimental): the desktop's theme and
+    /// accent, or Rick's own scheme.
     SystemAccent(bool),
     /// Font size in points.
     FontSize(u8),
@@ -1222,7 +1237,7 @@ mod tests {
             (TitlebarColour::DarkBand, "dark-band", "#2f3237", "#2f3237"),
         ];
         for (index, (preset, key, light, dark)) in table.into_iter().enumerate() {
-            assert_eq!(TitlebarColour::ALL[index], preset);
+            assert_eq!(TitlebarColour::ALL[index + 1], preset);
             let pair = preset.preset().map(|(l, d)| (l.text(), d.text()));
             assert_eq!(pair, Some((light.to_owned(), dark.to_owned())), "{key}");
             // The choice is written under its name and read back.
@@ -1235,18 +1250,25 @@ mod tests {
             );
             let back: Settings = toml::from_str(&text).unwrap_or_default();
             assert_eq!(back.titlebar_colour, preset);
-            assert_eq!(back.titlebar().0.text(), light);
+            assert_eq!(
+                back.titlebar().map(|(l, _)| l.text()),
+                Some(light.to_owned())
+            );
         }
-        assert_eq!(TitlebarColour::ALL[6], TitlebarColour::Custom);
+        assert_eq!(TitlebarColour::ALL[0], TitlebarColour::FollowSystem);
+        assert_eq!(TitlebarColour::FollowSystem.preset(), None);
+        assert_eq!(TitlebarColour::ALL[7], TitlebarColour::Custom);
         assert_eq!(TitlebarColour::Custom.preset(), None);
 
-        // The default is Dusty rose, and Custom starts from its pair.
+        // The default is Follow system, which chooses no band; Custom
+        // starts from Dusty rose's pair.
         let mut s = Settings::default();
-        assert_eq!(s.titlebar_colour, TitlebarColour::DustyRose);
+        assert_eq!(s.titlebar_colour, TitlebarColour::FollowSystem);
+        assert_eq!(s.titlebar(), None);
         s.apply(SettingsChange::TitlebarColour(TitlebarColour::Custom));
         assert_eq!(
             s.titlebar(),
-            (Rgb([0xec, 0xe0, 0xdb]), Rgb([0x33, 0x2c, 0x2c]))
+            Some((Rgb([0xec, 0xe0, 0xdb]), Rgb([0x33, 0x2c, 0x2c])))
         );
         s.apply(SettingsChange::TitlebarCustom {
             dark: false,
@@ -1258,7 +1280,7 @@ mod tests {
         });
         assert_eq!(
             s.titlebar(),
-            (Rgb([0x10, 0x20, 0x30]), Rgb([0xa0, 0xb0, 0xc0]))
+            Some((Rgb([0x10, 0x20, 0x30]), Rgb([0xa0, 0xb0, 0xc0])))
         );
         let text = toml::to_string(&s).unwrap_or_default();
         assert!(text.contains("titlebar_colour = \"custom\""), "{text}");
@@ -1274,7 +1296,10 @@ mod tests {
         assert_eq!(back, s);
         // A preset keeps the custom pair for the next time.
         s.apply(SettingsChange::TitlebarColour(TitlebarColour::Sage));
-        assert_eq!(s.titlebar().0.text(), "#dfe6d8");
+        assert_eq!(
+            s.titlebar().map(|(l, _)| l.text()),
+            Some("#dfe6d8".to_owned())
+        );
         assert_eq!(s.titlebar_custom_light, Rgb([0x10, 0x20, 0x30]));
 
         // What is no colour and no preset reads as the default, and the
@@ -1283,7 +1308,7 @@ mod tests {
                    titlebar_custom_light = \"blue\"\ntitlebar_custom_dark = 7\n";
         let read: Settings = toml::from_str(odd).unwrap_or_else(|e| panic!("{e}"));
         assert!(read.show_hidden);
-        assert_eq!(read.titlebar_colour, TitlebarColour::DustyRose);
+        assert_eq!(read.titlebar_colour, TitlebarColour::FollowSystem);
         assert_eq!(read.titlebar_custom_light, Rgb([0xec, 0xe0, 0xdb]));
         assert_eq!(read.titlebar_custom_dark, Rgb([0x33, 0x2c, 0x2c]));
         // A colour is six hex digits, the hash and the case free.
@@ -1443,6 +1468,42 @@ mod tests {
         let s: Settings =
             toml::from_str("accent = \"#ff0000\"\n").unwrap_or_else(|e| panic!("{e}"));
         assert!(s.system_accent);
+    }
+
+    /// Issue 362: *Follow system* is what a file without the key reads
+    /// as; a file Rick saved before names its band, and keeps it.
+    #[test]
+    fn an_old_file_keeps_its_saved_band_and_only_an_unset_one_follows_the_system() {
+        let unset: Settings =
+            toml::from_str("show_hidden = true\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(unset.titlebar_colour, TitlebarColour::FollowSystem);
+        assert_eq!(unset.titlebar(), None);
+        // What 0.6.1 wrote for a user who never touched the setting: the
+        // whole file is written, the default of then included.
+        let saved = "titlebar_colour = \"dusty-rose\"\n\
+                     titlebar_custom_light = \"#ece0db\"\ntitlebar_custom_dark = \"#332c2c\"\n";
+        let saved: Settings = toml::from_str(saved).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(saved.titlebar_colour, TitlebarColour::DustyRose);
+        assert_eq!(
+            saved.titlebar(),
+            Some((Rgb([0xec, 0xe0, 0xdb]), Rgb([0x33, 0x2c, 0x2c])))
+        );
+        for (key, colour) in [
+            ("plum", TitlebarColour::Plum),
+            ("custom", TitlebarColour::Custom),
+        ] {
+            let read: Settings = toml::from_str(&format!("titlebar_colour = \"{key}\"\n"))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(read.titlebar_colour, colour);
+        }
+        // The new choice is written under its own name and read back.
+        let text = toml::to_string(&Settings::default()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            text.contains("titlebar_colour = \"follow-system\""),
+            "{text}"
+        );
+        let back: Settings = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(back.titlebar_colour, TitlebarColour::FollowSystem);
     }
 
     #[test]

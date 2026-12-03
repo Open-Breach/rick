@@ -22,6 +22,16 @@ the pull request that brought the change.
   it, and follows a theme switch live. GNOME's accent comes after it and
   is read only on a GNOME desktop; with no accent anywhere, Rick is blue
   (#357, #361).
+- **Experimental: on Omarchy, Rick follows the whole theme**, not only
+  its accent. Every colour of the window comes from the current theme's
+  `colors.toml`, which Rick only reads; light or dark is the theme's own,
+  whatever the *Theme* setting says; and a theme switch is followed live.
+  The switch is now *Settings → Appearance → Follow system colours
+  (experimental)*, with the same key `system_accent`: off, Rick uses its
+  own colours everywhere, and no system accent either. *Title bar colour*
+  has a new first choice, *Follow system*, the default of a new
+  configuration; a preset or *Custom* still replaces the band alone, and
+  a configuration saved before keeps the band it names (#363).
 - *Settings → Appearance → Window buttons* (`controls` in `[window]`:
   `auto`, `shown`, `hidden`): where the desktop draws a title bar with
   its own buttons around Rick's window, as Omarchy does in floating mode,

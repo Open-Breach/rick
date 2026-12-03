@@ -985,6 +985,9 @@ pub struct Model {
     /// The desktop's accent colour where the platform reports one (issue
     /// 339); `None` where it reports none.
     pub system_accent: Option<Rgb>,
+    /// The colours of the desktop's theme where the platform reads one
+    /// (issue 362: Omarchy's); `None` where it reads none.
+    pub system_colours: Option<platform::ThemeColours>,
     /// The scheme the window shows now, as the UI last reported it; `None`
     /// before the first frame.
     pub shown_scheme: Option<platform::ColorScheme>,
@@ -997,11 +1000,22 @@ pub struct Model {
 }
 
 impl Model {
-    /// The scheme the `theme` setting resolves to: the one chosen by hand,
-    /// or with *System* the desktop's answer; `None` with *System* where
-    /// the desktop gives none, when the window system decides as before.
+    /// Light or dark as Rick resolves it. While a desktop theme is
+    /// followed ([`followed_theme`](Self::followed_theme)) the theme
+    /// says, whatever the `theme` setting and the desktop's own answer
+    /// (issue 362). Otherwise what the `theme` setting resolves to: the
+    /// one chosen by hand, or with *System* the desktop's answer; `None`
+    /// with *System* where the desktop gives none, when the window system
+    /// decides as before.
     #[must_use]
     pub fn resolved_scheme(&self) -> Option<platform::ColorScheme> {
+        if let Some(theme) = self.followed_theme() {
+            return Some(if theme.light {
+                platform::ColorScheme::Light
+            } else {
+                platform::ColorScheme::Dark
+            });
+        }
         match self.settings.theme {
             Theme::Light => Some(platform::ColorScheme::Light),
             Theme::Dark => Some(platform::ColorScheme::Dark),
@@ -1024,6 +1038,14 @@ impl Model {
     #[must_use]
     pub fn accent(&self) -> Option<Rgb> {
         self.system_accent.filter(|_| self.settings.system_accent)
+    }
+
+    /// The desktop theme Rick draws with (issue 362): the platform's
+    /// where the setting follows the system and the desktop has one;
+    /// `None` for Rick's own scheme.
+    #[must_use]
+    pub fn followed_theme(&self) -> Option<platform::ThemeColours> {
+        self.system_colours.filter(|_| self.settings.system_accent)
     }
 
     /// A model with one window, one pane and one tab at `start`.
@@ -1060,6 +1082,7 @@ impl Model {
             search_indexes: Vec::new(),
             system_scheme: None,
             system_accent: None,
+            system_colours: None,
             shown_scheme: None,
             preview_follows: None,
             next_pane: 1,

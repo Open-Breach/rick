@@ -1232,7 +1232,8 @@ fn rows_of(page: &Page, index: usize, card: &mut Card<'_>, cx: &mut PageCx<'_>) 
                     }
                 },
             );
-            // The system's accent, experimental (issue 339).
+            // *Follow system colours*, experimental: the desktop's theme
+            // and accent (issues 339 and 362).
             switch_row(card, 1, settings.system_accent, |v| {
                 cx.change(SettingsChange::SystemAccent(v));
             });
@@ -1611,6 +1612,7 @@ fn after_drag_name(after: AfterDrag) -> String {
 /// A choice of *Title bar colour* as its tile names it.
 fn titlebar_name(colour: TitlebarColour) -> String {
     match colour {
+        TitlebarColour::FollowSystem => t!("settings-titlebar-follow-system"),
         TitlebarColour::DustyRose => t!("settings-titlebar-dusty-rose"),
         TitlebarColour::WarmGrey => t!("settings-titlebar-warm-grey"),
         TitlebarColour::SlateTeal => t!("settings-titlebar-slate-teal"),
@@ -1626,20 +1628,35 @@ const SWATCH: egui::Vec2 = vec2(64.0, 40.0);
 /// A tile: the swatch with 4 px around it, over the name.
 const TILE: egui::Vec2 = vec2(72.0, 67.0);
 
-/// The choices of *Title bar colour* (SPEC.md *Settings window*): a tile
-/// per preset, in the order of the table, then *Custom…* — a swatch split
-/// into the choice's light half and its dark half over its name, the
-/// chosen one in a 2 px `accent/focus` ring — and, with *Custom* chosen,
-/// the two colour fields under the tiles. A click is the choice, which
-/// shows in the title row at once.
+/// The choices of *Title bar colour* (SPEC.md *Settings window*): *Follow
+/// system*, a tile per preset, in the order of the table, then *Custom…*
+/// — a swatch split into the choice's light half and its dark half over
+/// its name, the chosen one in a 2 px `accent/focus` ring — and, with
+/// *Custom* chosen, the two colour fields under the tiles. A click is the
+/// choice, which shows in the title row at once. *Follow system* shows
+/// the band it gives now, and its tooltip says where that comes from.
 fn titlebar_colour(ui: &mut egui::Ui, cx: &mut PageCx<'_>) {
     let scheme = theme::scheme(ui);
-    let settings = &cx.app.model().settings;
+    let model = cx.app.model();
+    let settings = &model.settings;
     let chosen = settings.titlebar_colour;
     let custom = (
         settings.titlebar_custom_light,
         settings.titlebar_custom_dark,
     );
+    // What *Follow system* gives now, and why.
+    let followed = {
+        let (light, dark) = theme::followed_band(ui.ctx());
+        let rgb = |c: egui::Color32| Rgb([c.r(), c.g(), c.b()]);
+        (rgb(light), rgb(dark))
+    };
+    let follows = if model.followed_theme().is_some() {
+        t!("settings-titlebar-follow-system-tip")
+    } else if settings.system_accent {
+        t!("settings-titlebar-follow-system-none")
+    } else {
+        t!("settings-titlebar-follow-system-off")
+    };
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
@@ -1656,8 +1673,18 @@ fn titlebar_colour(ui: &mut egui::Ui, cx: &mut PageCx<'_>) {
                 )
             });
             let swatch = Rect::from_min_size(tile.min + vec2(4.0, 4.0), SWATCH);
-            // A preset's pair; the custom pair once Custom is the choice.
-            swatch_ui(ui, swatch, colour.preset().or(is_chosen.then_some(custom)));
+            // A preset's pair; the custom pair once Custom is the choice;
+            // for Follow system, the band the scheme holds.
+            let pair = match colour {
+                TitlebarColour::FollowSystem => Some(followed),
+                _ => colour.preset().or(is_chosen.then_some(custom)),
+            };
+            swatch_ui(ui, swatch, pair);
+            let response = if colour == TitlebarColour::FollowSystem {
+                response.on_hover_text(&follows)
+            } else {
+                response
+            };
             ui.painter().text(
                 pos2(tile.center().x, tile.top() + 56.5),
                 Align2::CENTER_CENTER,
