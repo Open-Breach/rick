@@ -2339,6 +2339,8 @@ fn a_copy_button_of_the_file_info_card_goes_through_the_platform() {
 /// and no button.
 #[cfg(unix)]
 #[test]
+// Three entries through the same card, and a file after them.
+#[allow(clippy::too_many_lines)]
 fn a_socket_and_a_pipe_show_the_card_and_are_never_read() {
     use platform::fs::SpecialKind;
 
