@@ -142,10 +142,12 @@ fn open(harness: &mut Harness<'_, RickUi>, closed: egui::Rect) -> Vec<String> {
 /// its field and no wider; the field is what is as wide as its longest
 /// option needs. Walked here: every page, the built-in ones and a
 /// plugin's with a choice setting, and every dropdown on it, opened for
-/// its options and closed on the one it had. The built-in dropdowns are
-/// one width; the start-up dropdown, with a saved layout whose name is
-/// longer than that, is the wider one.
+/// its options and closed on the one it had. The dropdowns of a page are
+/// one width, 250 px; on the General page, where the start-up dropdown
+/// lists a saved layout whose name is longer than that, the page's
+/// column is the wider one, for every dropdown of the page.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let mut harness = harness_with(
@@ -184,6 +186,7 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
         click_role(&mut harness, Role::RadioButton, page);
         let count = harness.query_all_by_role(Role::ComboBox).count();
         let mut right = None;
+        let mut column = None;
         for index in 0..count {
             harness
                 .get_all_by_role(Role::ComboBox)
@@ -218,10 +221,16 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
             if options.iter().any(|o| o == "Continue where I left off") {
                 whole = true;
                 assert!(options.iter().any(|o| o == layout), "{options:?}");
+            }
+            // One column a page: the General page's is as wide as the
+            // saved layout's name needs, every other page's 250 px.
+            if page == "General" {
                 assert!(closed.width() > WIDTH + 1.0, "{closed:?}");
             } else {
                 assert!((closed.width() - WIDTH).abs() < 0.5, "{page}: {closed:?}");
             }
+            let width = *column.get_or_insert(closed.width());
+            assert!((closed.width() - width).abs() < 0.5, "{page} {index}");
 
             // Closed again on the option it had: nothing is changed, the
             // dropdown is as wide as before, and resting on it brings no
@@ -254,6 +263,195 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
         "a plugin's dropdown was not among them: {walked:?}"
     );
     assert!(walked.len() >= 8, "{walked:?}");
+}
+
+/// Where the open page of the settings stands: right of the column of
+/// categories, from the *Settings* title down. The main window's own
+/// fields are above it.
+fn page_of(harness: &Harness<'_, RickUi>) -> egui::Rect {
+    let title = harness.get_by_label("Settings").rect();
+    egui::Rect::from_min_size(
+        egui::pos2(title.left() + 200.0, title.top()),
+        egui::vec2(660.0, 4000.0),
+    )
+}
+
+/// The controls of the open page that fill its column, each with what it
+/// is: the dropdowns, the text fields and the segmented controls, a
+/// segmented control being the row of its options with the track's 2 px
+/// around them.
+fn column_controls(harness: &Harness<'_, RickUi>) -> Vec<(&'static str, egui::Rect)> {
+    let page = page_of(harness);
+    let on_page = |rect: &egui::Rect| page.contains(rect.center());
+    let mut controls: Vec<(&'static str, egui::Rect)> = Vec::new();
+    // A text field's node is the text in its frame, 10 px in from each
+    // side of it.
+    for (kind, role, frame) in [
+        ("dropdown", Role::ComboBox, 0.0),
+        ("field", Role::TextInput, 10.0),
+    ] {
+        controls.extend(
+            harness
+                .query_all_by_role(role)
+                .map(|node| node.rect())
+                .filter(on_page)
+                .map(|rect| (kind, rect.expand2(egui::vec2(frame, 0.0)))),
+        );
+    }
+    let mut segmented: Vec<egui::Rect> = Vec::new();
+    for tile in harness
+        .query_all_by_role(Role::RadioButton)
+        .map(|node| node.rect())
+        .filter(on_page)
+        // The tiles of the Title bar colour card are radio buttons too,
+        // 40 px swatches in a block of their own.
+        .filter(|tile| tile.height() < 30.0)
+    {
+        match segmented
+            .iter_mut()
+            .find(|track| (track.center().y - tile.center().y).abs() < 1.0)
+        {
+            Some(track) => *track = track.union(tile),
+            None => segmented.push(tile),
+        }
+    }
+    controls.extend(
+        segmented
+            .into_iter()
+            .map(|track| ("segmented", track.expand(2.0))),
+    );
+    controls
+}
+
+/// PR 378 (Serge's decision of 3 December, from a screenshot of the
+/// General page), in the real window at its default size, on every page,
+/// a plugin's included: (1) a row's description starts 4 px under its
+/// title; (2) the title and the description, as one block, are centred
+/// on the row's control, and a title alone is too; (3) the dropdowns, the
+/// text fields and the segmented controls of a page have one left edge
+/// and one width, 250 px.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn every_row_centres_its_text_on_its_control_and_a_pages_controls_are_one_column() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness_with(
+        dir.path(),
+        vec![
+            Arc::new(ext_preview_pdf::PdfPreview::new()),
+            Arc::new(ext_action_terminal::TerminalExtension::new()),
+        ],
+    );
+    harness.state_mut().open_settings();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let mut kinds = std::collections::BTreeSet::new();
+    let (mut described, mut alone, mut walked) = (0, 0, 0);
+    for page in [
+        "General",
+        "View",
+        "Appearance",
+        "Behaviour",
+        "Integration",
+        "PDF preview",
+        "Console",
+    ] {
+        if harness
+            .query_by_role_and_label(Role::RadioButton, page)
+            .is_none()
+        {
+            continue;
+        }
+        click_role(&mut harness, Role::RadioButton, page);
+        harness.run_steps(4);
+        walked += 1;
+        let on_page = page_of(&harness);
+
+        // Rule 3: one left edge and one width.
+        let controls = column_controls(&harness);
+        for (kind, rect) in &controls {
+            kinds.insert(*kind);
+            assert!(
+                (rect.width() - WIDTH).abs() < 0.5,
+                "{page}: a {kind} {} px wide, {rect:?}",
+                rect.width()
+            );
+            let first = controls[0].1;
+            assert!(
+                (rect.left() - first.left()).abs() < 0.5,
+                "{page}: a {kind} starts at {}, the page's column at {}",
+                rect.left(),
+                first.left()
+            );
+        }
+
+        // Rules 1 and 2: the text of each row against its control, the
+        // switches at the rows' ends included.
+        let mut rows: Vec<egui::Rect> = controls.iter().map(|(_, rect)| *rect).collect();
+        rows.extend(
+            harness
+                .query_all_by_role(Role::CheckBox)
+                .map(|node| node.rect())
+                .filter(|rect| on_page.contains(rect.center())),
+        );
+        // The rows' text starts 16 px inside the cards' 1 px border, and
+        // the cards' left edge is the page title's. The main window behind the settings has
+        // labels of its own.
+        let heading = harness
+            .query_all_by_role_and_label(Role::Label, page)
+            .map(|node| node.rect())
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap_or_else(|| panic!("no title on the {page} page"));
+        let labels: Vec<egui::Rect> = harness
+            .query_all_by_role(Role::Label)
+            .map(|node| node.rect())
+            .filter(|rect| (rect.left() - heading.left() - 17.0).abs() < 0.5)
+            .collect();
+        for control in rows {
+            let middle = control.center().y;
+            // A row is 44 px at least and its text 19 px from its middle
+            // at most, so the lines this near are the row's own.
+            let mut text: Vec<egui::Rect> = labels
+                .iter()
+                .copied()
+                .filter(|label| {
+                    label.right() <= control.left() && (label.center().y - middle).abs() < 20.0
+                })
+                .collect();
+            text.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            let (Some(title), Some(last)) = (text.first(), text.last()) else {
+                panic!("{page}: no text beside the control at {control:?}");
+            };
+            let block = title.union(*last);
+            assert!(
+                (block.center().y - middle).abs() < 0.75,
+                "{page}: the text {block:?} is not centred on its control {control:?}"
+            );
+            assert!((title.left() - last.left()).abs() < 0.5, "{page}: {text:?}");
+            match text.len() {
+                1 => alone += 1,
+                2 => {
+                    described += 1;
+                    let gap = last.top() - title.bottom();
+                    assert!(
+                        (gap - 4.0).abs() < 0.5,
+                        "{page}: {gap} px between a title and its description"
+                    );
+                }
+                lines => panic!("{page}: {lines} lines of text in one row, {text:?}"),
+            }
+        }
+    }
+    assert!(walked >= 6, "{walked} pages");
+    assert_eq!(
+        kinds.into_iter().collect::<Vec<_>>(),
+        ["dropdown", "field", "segmented"],
+        "every kind of control that fills the column was among them"
+    );
+    assert!(
+        described >= 8 && alone >= 8,
+        "{described} described, {alone} alone"
+    );
 }
 
 /// Issue 359: *Show system volumes* is the last switch of the View page's
