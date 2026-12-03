@@ -126,10 +126,9 @@ colour, and on Omarchy the whole theme.
 - A symbolic link to a folder opens and previews as a folder. Enter and
   a double-click go into it in Rick, at the link's own path, so Back
   returns to where you came from; it used to be handed to the system,
-  which opened the desktop's own file manager. A single click shows its
-  card in the preview pane, the name and *Folder*, where the pane had
-  nothing to show. A link to a file and a broken link are as before
-  (#380).
+  which opened the desktop's own file manager. In the preview pane it
+  is a folder too: a single click shows *No file selected*, as on any
+  folder. A link to a file and a broken link are as before (#380).
 - Preview: a socket, a named pipe or a device is never read, and neither
   is a link to one. Selecting `/run/docker.sock` or a FIFO used to start a
   read that waited for ever, or took what another program was to

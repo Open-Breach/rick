@@ -2001,8 +2001,10 @@ impl RickUi {
                     let entry = self.preview_entry(pane);
                     self.previews.none(pane, permissions, entry);
                 }
-                Event::PreviewEmpty { pane, permissions } => self.card(pane, permissions, false),
-                Event::PreviewFolder { pane, permissions } => self.card(pane, permissions, true),
+                Event::PreviewEmpty { pane, permissions } => {
+                    let entry = self.preview_entry(pane);
+                    self.previews.empty(pane, permissions, entry);
+                }
                 Event::PreviewSpecial {
                     pane,
                     kind,
@@ -2182,17 +2184,6 @@ impl RickUi {
     /// The entry the app is previewing in `pane`, if any: the Preview tab's.
     fn preview_entry(&self, pane: PaneId) -> Option<EntryId> {
         self.app.preview_entry(pane)
-    }
-
-    /// `pane`'s selection is an empty file or, with `folder`, a link to a
-    /// folder: its card, for the entry the app previews there.
-    fn card(&mut self, pane: PaneId, permissions: Option<String>, folder: bool) {
-        let entry = self.preview_entry(pane);
-        if folder {
-            self.previews.folder(pane, permissions, entry);
-        } else {
-            self.previews.empty(pane, permissions, entry);
-        }
     }
 
     /// `pane`'s selection is a socket, a pipe or a device, which is not
