@@ -4,12 +4,18 @@
 //! unmounted and powered off, a mounted disk image (a loop device the
 //! *Mount* action set up) is unmounted and its loop device deleted.
 //!
-//! Pseudo file systems and bind mounts of the system disk are left out; the
-//! system disk itself is listed as `System`; network file systems and
-//! anything the kernel calls removable are marked as such.
+//! A mount point is not a drive (SPEC.md *System volumes*). The kernel's
+//! own interfaces and the file systems that live in memory, tmpfs and
+//! ramfs, are left out. Of the rest, one mount per file system is the
+//! drive, and the others are flagged as system volumes with the system's
+//! own mount points, the virtual file systems and the mounts of running
+//! `AppImage`s; what is removable or mounted where users mount is never
+//! one, except the mount of an `AppImage` or of another packaged image
+//! (erofs, squashfuse), which is one wherever it is. The system disk
+//! itself is listed as `System`; network file systems and anything the
+//! kernel calls removable are marked as such.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -20,8 +26,9 @@ use types::Error;
 
 use crate::traits::{MountWatch, MountsChanged, Volume, VolumeKind};
 
-/// File system types that are not volumes a user browses.
-const PSEUDO: &[&str] = &[
+/// File system types that are the kernel's own interfaces and hold no
+/// files of the user's: never listed.
+const KERNEL: &[&str] = &[
     "autofs",
     "binfmt_misc",
     "bpf",
@@ -38,18 +45,47 @@ const PSEUDO: &[&str] = &[
     "hugetlbfs",
     "mqueue",
     "nsfs",
-    "overlay",
     "proc",
     "pstore",
-    "ramfs",
     "rpc_pipefs",
     "securityfs",
     "selinuxfs",
-    "squashfs",
     "sysfs",
-    "tmpfs",
     "tracefs",
 ];
+
+/// File systems that live in memory: `/run`, `/run/user/<uid>`, `/tmp`,
+/// `/dev/shm`, the credential mounts under `/run/credentials`. Never
+/// listed, like [`KERNEL`], wherever they are mounted.
+const MEMORY: &[&str] = &["ramfs", "tmpfs"];
+
+/// Virtual file systems, with no disk behind them: system volumes.
+const VIRTUAL: &[&str] = &["overlay", "squashfs"];
+
+/// Read-only packaged images an application mounts, the kernel's erofs
+/// and the FUSE readers of erofs and squashfs: system volumes wherever
+/// they are mounted, like the mount of an `AppImage`. No other FUSE type
+/// is here: a cloud or network drive mounted through FUSE is a drive.
+const IMAGE: &[&str] = &[
+    "erofs",
+    "fuse.erofsfuse",
+    "fuse.squashfuse",
+    "fuse.squashfuse_ll",
+];
+
+/// The system's own mount points, each with everything under it.
+const SYSTEM_DIRS: &[&str] = &[
+    "/boot", "/dev", "/efi", "/etc", "/gnu", "/nix", "/ostree", "/proc", "/root", "/run", "/snap",
+    "/sys", "/sysroot", "/tmp", "/usr", "/var",
+];
+
+/// The folders under [`SYSTEM_DIRS`] that are not the system's: where the
+/// desktop mounts what the user plugs in, and the home of an image-based
+/// system.
+const NOT_SYSTEM_DIRS: &[&str] = &["/run/media", "/var/home"];
+
+/// Where users mount, besides their own home folder.
+const USER_DIRS: &[&str] = &["/media", "/run/media", "/mnt", "/home", "/var/home"];
 
 /// File system types that are network mounts.
 const NETWORK: &[&str] = &[
@@ -177,70 +213,160 @@ fn name_of(line: &MountLine) -> String {
         .unwrap_or_else(|| line.device.clone())
 }
 
-/// The mounts of `text` that are user-browsable volumes, the system disk
-/// first, `root_dev` being the device id of `/`.
+/// Whether `path` is one of `dirs` or under one.
+fn within(path: &Path, dirs: &[&str]) -> bool {
+    dirs.iter().any(|dir| path.starts_with(dir))
+}
+
+/// Whether the mount is where users mount: under `/media`, `/run/media`,
+/// `/mnt` or a home folder, `home` being the user's own.
+fn user_mounted(mount_point: &Path, home: Option<&Path>) -> bool {
+    within(mount_point, USER_DIRS)
+        // A home of `/` would make every mount the user's.
+        || home.is_some_and(|home| home.components().count() > 1 && mount_point.starts_with(home))
+}
+
+/// Whether the mount is that of a running `AppImage`, or another FUSE
+/// mount in a folder named `.mount_*`.
+fn app_image(line: &MountLine) -> bool {
+    crate::traits::is_app_image_mount(&line.fs_type, &line.mount_point)
+}
+
+/// Whether the mount is a system volume on its own account, whatever else
+/// is mounted: the mount of an `AppImage` or of a packaged image, a
+/// virtual file system, a loop device, or one of the system's own mount
+/// points. The root never is, nor what is removable or mounted where users
+/// mount, the `AppImage` and the packaged image apart.
+fn system_mount(line: &MountLine, kind: VolumeKind, home: Option<&Path>) -> bool {
+    let mount_point = line.mount_point.as_path();
+    if mount_point == Path::new("/") {
+        return false;
+    }
+    if app_image(line) || IMAGE.contains(&line.fs_type.as_str()) {
+        return true;
+    }
+    if user_mounted(mount_point, home)
+        || matches!(kind, VolumeKind::Removable | VolumeKind::Optical)
+    {
+        return false;
+    }
+    VIRTUAL.contains(&line.fs_type.as_str())
+        || loop_device(&line.device).is_some()
+        || within(mount_point, SYSTEM_DIRS) && !within(mount_point, NOT_SYSTEM_DIRS)
+}
+
+/// What names the file system behind a mount, so that its further mounts
+/// are told: the block device, which the subvolumes of one btrfs file
+/// system and a bind mount share, or the pool of a ZFS dataset. `None`
+/// for a mount with neither, which is a file system of its own.
+fn file_system_of(line: &MountLine) -> Option<&str> {
+    if line.fs_type == "zfs" {
+        return line.device.split('/').next();
+    }
+    line.device.starts_with("/dev/").then_some(&line.device)
+}
+
+/// A mount that is listed, before it is a [`Volume`].
+struct Listed {
+    line: MountLine,
+    kind: VolumeKind,
+    /// A system volume: on its own account, or as a further mount of a
+    /// file system that is listed already.
+    system: bool,
+}
+
+/// Flags every mount of a file system but one as a system volume: the one
+/// kept is the mount at `/` where the file system has one, otherwise the
+/// one with the shortest mount point that is not a system volume already.
+fn one_per_file_system(listed: &mut [Listed]) {
+    // The rank of each mount among those of its file system, read before
+    // any is flagged; the least is kept.
+    let ranks: Vec<_> = listed
+        .iter()
+        .map(|entry| {
+            let mount_point = entry.line.mount_point.as_path();
+            (
+                mount_point != Path::new("/"),
+                entry.system,
+                mount_point.components().count(),
+                mount_point.to_path_buf(),
+            )
+        })
+        .collect();
+    for index in 0..listed.len() {
+        let Some(file_system) = file_system_of(&listed[index].line) else {
+            continue;
+        };
+        let further = listed.iter().zip(&ranks).any(|(other, rank)| {
+            file_system_of(&other.line) == Some(file_system) && *rank < ranks[index]
+        });
+        if further {
+            listed[index].system = true;
+        }
+    }
+}
+
+/// The mounts of `text` that are volumes, the system disk first and the
+/// system volumes last; `home` is the user's home folder.
 fn volumes_from(
     text: &str,
-    root_dev: Option<u64>,
+    home: Option<&Path>,
     space: &dyn Fn(&Path) -> Option<(u64, u64)>,
 ) -> Vec<Volume> {
-    let mut out: Vec<Volume> = Vec::new();
+    let mut listed: Vec<Listed> = Vec::new();
     for line in parse(text) {
-        if PSEUDO.contains(&line.fs_type.as_str()) {
-            continue;
-        }
-        let is_root = line.mount_point == Path::new("/");
-        if line.mount_point.starts_with("/proc")
-            || line.mount_point.starts_with("/sys")
-            || line.mount_point.starts_with("/dev")
-            || line.mount_point.starts_with("/run")
-                && !line.mount_point.starts_with("/run/media")
-                && !line.mount_point.starts_with("/run/mount")
-            || line.mount_point.starts_with("/boot")
-            || line.mount_point.starts_with("/snap")
-            || line.mount_point.starts_with("/var/lib/docker")
-            || line.mount_point.starts_with("/var/snap")
+        let fs_type = line.fs_type.as_str();
+        if KERNEL.contains(&fs_type)
+            || MEMORY.contains(&fs_type)
+            || listed
+                .iter()
+                .any(|l| l.line.mount_point == line.mount_point)
         {
             continue;
         }
-        // A bind mount of the system disk shows the root's device id.
-        let dev = fs::metadata(&line.mount_point).ok().map(|m| m.dev());
-        if !is_root && dev.is_some() && dev == root_dev {
-            continue;
-        }
-        if out.iter().any(|v| v.mount_point == line.mount_point) {
-            continue;
-        }
-        let (total, free) =
-            space(&line.mount_point).map_or((None, None), |(t, f)| (Some(t), Some(f)));
-        let device = line
-            .device
-            .starts_with("/dev/")
-            .then(|| line.device.clone());
-        out.push(Volume {
-            name: name_of(&line),
-            kind: if is_root {
-                VolumeKind::Fixed
-            } else {
-                kind_of(&line)
-            },
-            read_only: line.read_only(),
-            fs_type: line.fs_type,
-            device,
-            mount_point: line.mount_point,
-            total,
-            free,
-        });
+        let kind = if line.mount_point == Path::new("/") {
+            VolumeKind::Fixed
+        } else {
+            kind_of(&line)
+        };
+        let system = system_mount(&line, kind, home);
+        listed.push(Listed { line, kind, system });
     }
-    out.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+    one_per_file_system(&mut listed);
+    let mut out: Vec<Volume> = listed
+        .into_iter()
+        .map(|Listed { line, kind, system }| {
+            let (total, free) =
+                space(&line.mount_point).map_or((None, None), |(t, f)| (Some(t), Some(f)));
+            let device = line
+                .device
+                .starts_with("/dev/")
+                .then(|| line.device.clone());
+            Volume {
+                name: name_of(&line),
+                kind,
+                read_only: line.read_only(),
+                fs_type: line.fs_type,
+                device,
+                mount_point: line.mount_point,
+                total,
+                free,
+                system,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| (a.system, &a.mount_point).cmp(&(b.system, &b.mount_point)));
     out
 }
 
-/// Every mounted volume the user can browse, the system disk first.
+/// Every mounted volume the user can browse, the system disk first and the
+/// system volumes last.
 pub(super) fn list() -> Result<Vec<Volume>, Error> {
     let text = fs::read_to_string("/proc/mounts").map_err(Error::from_io)?;
-    let root_dev = fs::metadata("/").ok().map(|m| m.dev());
-    Ok(volumes_from(&text, root_dev, &crate::volumes::space))
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    Ok(volumes_from(&text, home.as_deref(), &crate::volumes::space))
 }
 
 /// Runs a command and turns a failure into an error carrying what it said.
@@ -521,40 +647,72 @@ server:/export /mnt/nfs nfs4 rw 0 0
 /dev/sda1 /data ext4 rw 0 0
 ";
 
-    #[test]
-    fn pseudo_mounts_are_left_out_and_the_system_disk_comes_first() {
-        let volumes = volumes_from(SAMPLE, None, &|p| {
-            (p == Path::new("/data")).then_some((100, 40))
-        });
-        let names: Vec<(&str, &Path, VolumeKind, &str)> = volumes
+    /// What a volume list comes to: name, mount point, kind, file system
+    /// and whether it is a system volume.
+    fn rows(volumes: &[Volume]) -> Vec<(&str, &str, VolumeKind, &str, bool)> {
+        volumes
             .iter()
             .map(|v| {
                 (
                     v.name.as_str(),
-                    v.mount_point.as_path(),
+                    v.mount_point.to_str().unwrap_or_default(),
                     v.kind,
                     v.fs_type.as_str(),
+                    v.system,
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    /// The mount points of `text` that are drives, and those that are
+    /// system volumes, for the user at `/home/serge`.
+    fn drives_and_system(text: &str) -> (Vec<String>, Vec<String>) {
+        let volumes = volumes_from(text, Some(Path::new("/home/serge")), &|_| None);
+        let of = |system: bool| {
+            volumes
+                .iter()
+                .filter(|v| v.system == system)
+                .map(|v| v.mount_point.display().to_string())
+                .collect()
+        };
+        (of(false), of(true))
+    }
+
+    #[test]
+    fn kernel_and_memory_mounts_are_left_out_and_the_system_volumes_come_last() {
+        let volumes = volumes_from(SAMPLE, None, &|p| {
+            (p == Path::new("/data")).then_some((100, 40))
+        });
         assert_eq!(
-            names,
+            rows(&volumes),
             [
-                ("System", Path::new("/"), VolumeKind::Fixed, "ext4"),
-                ("data", Path::new("/data"), VolumeKind::Fixed, "ext4"),
+                ("System", "/", VolumeKind::Fixed, "ext4", false),
+                ("data", "/data", VolumeKind::Fixed, "ext4", false),
                 (
                     "DISC",
-                    Path::new("/media/me/DISC"),
+                    "/media/me/DISC",
                     VolumeKind::Optical,
-                    "iso9660"
+                    "iso9660",
+                    false
                 ),
                 (
                     "USB STICK",
-                    Path::new("/media/me/USB STICK"),
+                    "/media/me/USB STICK",
                     VolumeKind::Removable,
-                    "vfat"
+                    "vfat",
+                    false
                 ),
-                ("nfs", Path::new("/mnt/nfs"), VolumeKind::Network, "nfs4"),
+                ("nfs", "/mnt/nfs", VolumeKind::Network, "nfs4", false),
+                // The system's own: the boot partition and a share mounted
+                // under `/run`. The tmpfs at `/run` is listed nowhere.
+                ("efi", "/boot/efi", VolumeKind::Fixed, "vfat", true),
+                (
+                    "smb",
+                    "/run/user/1000/gvfs/smb",
+                    VolumeKind::Network,
+                    "cifs",
+                    true
+                ),
             ]
         );
         let data = volumes
@@ -575,6 +733,274 @@ server:/export /mnt/nfs nfs4 rw 0 0
             eject(nfs.unwrap_or_else(|| panic!("nfs"))),
             Err(Error::Unsupported(_))
         ));
+    }
+
+    /// Issue 359: the mount table of the A16 (Omarchy: btrfs on LUKS with
+    /// the subvolumes `@`, `@home`, `@log`, `@pkg` and `@omarchy-boot`, the
+    /// top of the file system mounted under `/run`, a boot partition and a
+    /// running `AppImage`), with a stick plugged in. This Machine listed
+    /// System, home, pkg, log, boot (`/var/lib/omarchy/boot`) and
+    /// `.mount_t3-codgOBDJn` as drives.
+    const A16: &str = "\
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+sys /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+dev /dev devtmpfs rw,nosuid,relatime,size=15G,mode=755 0 0
+run /run tmpfs rw,nosuid,nodev,relatime,mode=755 0 0
+efivarfs /sys/firmware/efi/efivars efivarfs rw,nosuid,nodev,noexec,relatime 0 0
+/dev/mapper/root / btrfs rw,noatime,compress=zstd:3,ssd,subvolid=256,subvol=/@ 0 0
+securityfs /sys/kernel/security securityfs rw,nosuid,nodev,noexec,relatime 0 0
+tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0
+devpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620 0 0
+cgroup2 /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime 0 0
+systemd-1 /proc/sys/fs/binfmt_misc autofs rw,relatime,fd=40,pgrp=1 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev,nr_inodes=1048576 0 0
+/dev/mapper/root /home btrfs rw,noatime,compress=zstd:3,ssd,subvolid=257,subvol=/@home 0 0
+/dev/mapper/root /var/log btrfs rw,noatime,compress=zstd:3,ssd,subvolid=258,subvol=/@log 0 0
+/dev/mapper/root /var/cache/pacman/pkg btrfs rw,noatime,compress=zstd:3,ssd,subvolid=259,subvol=/@pkg 0 0
+/dev/mapper/root /var/lib/omarchy/boot btrfs rw,noatime,compress=zstd:3,ssd,subvolid=260,subvol=/@omarchy-boot 0 0
+/dev/mapper/root /run/omarchy-boot/top btrfs rw,noatime,compress=zstd:3,ssd,subvolid=5,subvol=/ 0 0
+/dev/nvme0n1p1 /boot vfat rw,relatime,fmask=0022,dmask=0022 0 0
+tmpfs /run/user/1000 tmpfs rw,nosuid,nodev,relatime,size=3G,mode=700,uid=1000,gid=1000 0 0
+portal /run/user/1000/doc fuse.portal rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+t3-code.AppImage /tmp/.mount_t3-codgOBDJn fuse.t3-code.AppImage ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+/dev/sda1 /run/media/serge/STICK exfat rw,nosuid,nodev,relatime,uid=1000,gid=1000 0 0
+";
+
+    #[test]
+    fn the_subvolumes_of_the_system_disk_are_one_drive() {
+        let volumes = volumes_from(A16, Some(Path::new("/home/serge")), &|_| None);
+        let drives: Vec<_> = rows(&volumes).into_iter().filter(|row| !row.4).collect();
+        assert_eq!(
+            drives,
+            [
+                ("System", "/", VolumeKind::Fixed, "btrfs", false),
+                (
+                    "STICK",
+                    "/run/media/serge/STICK",
+                    VolumeKind::Removable,
+                    "exfat",
+                    false
+                ),
+            ]
+        );
+        // The system volumes follow the drives: the subvolumes, both
+        // boots and the `AppImage`. What lives in memory is not among
+        // them (issue 367): `/run`, `/run/user/1000`, `/tmp`, `/dev/shm`.
+        let system: Vec<&str> = volumes
+            .iter()
+            .skip(drives.len())
+            .map(|v| {
+                assert!(v.system, "{} follows the drives", v.name);
+                v.mount_point.to_str().unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(
+            system,
+            [
+                "/boot",
+                "/home",
+                "/run/omarchy-boot/top",
+                "/tmp/.mount_t3-codgOBDJn",
+                "/var/cache/pacman/pkg",
+                "/var/lib/omarchy/boot",
+                "/var/log",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_partition_of_its_own_is_a_drive_wherever_users_mount() {
+        // A home and a data disk that are partitions of their own, a
+        // second disk mounted in the home folder, and the home of an
+        // image-based system.
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+/dev/nvme0n1p3 /home ext4 rw 0 0
+/dev/sda1 /data xfs rw 0 0
+/dev/nvme1n1p1 /home/serge/Games ext4 rw 0 0
+/dev/nvme0n1p4 /var ext4 rw 0 0
+/dev/nvme0n1p5 /var/home ext4 rw 0 0
+/dev/nvme0n1p1 /efi vfat rw 0 0
+",
+        );
+        assert_eq!(
+            drives,
+            ["/", "/data", "/home", "/home/serge/Games", "/var/home"]
+        );
+        assert_eq!(system, ["/efi", "/var"]);
+    }
+
+    #[test]
+    fn a_file_system_mounted_twice_is_listed_once() {
+        // Without a mount at `/`: the shortest mount point that is not the
+        // system's stands for the file system, here and for a ZFS pool; a
+        // bind mount is a further mount like a subvolume.
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+/dev/sdb1 /srv/pool/photos btrfs rw,subvol=/photos 0 0
+/dev/sdb1 /srv/pool btrfs rw,subvol=/ 0 0
+/dev/sdb1 /var/lib/backup btrfs rw,subvol=/backup 0 0
+/dev/nvme0n1p2 /srv/chroot/etc ext4 rw 0 0
+tank /tank zfs rw,xattr,noacl 0 0
+tank/media /tank/media zfs rw,xattr,noacl 0 0
+other/data /other zfs rw,xattr,noacl 0 0
+/dev/sdc1 /var/lib/one btrfs rw 0 0
+/dev/sdc1 /var/lib/one/two btrfs rw 0 0
+",
+        );
+        assert_eq!(drives, ["/", "/other", "/srv/pool", "/tank"]);
+        assert_eq!(
+            system,
+            [
+                "/srv/chroot/etc",
+                "/srv/pool/photos",
+                "/tank/media",
+                // Only at the system's own mount points: a system volume
+                // each, the further mount and the one it follows.
+                "/var/lib/backup",
+                "/var/lib/one",
+                "/var/lib/one/two",
+            ]
+        );
+    }
+
+    /// Issue 367: tmpfs and ramfs are listed nowhere, not as system
+    /// volumes and not where users mount either. The credential mounts
+    /// showed a full grey bar at 0 %, since Rick may not read them.
+    #[test]
+    fn memory_file_systems_are_never_listed() {
+        let volumes = volumes_from(A16, Some(Path::new("/home/serge")), &|_| None);
+        let in_memory: Vec<&str> = volumes
+            .iter()
+            .filter(|v| matches!(v.fs_type.as_str(), "tmpfs" | "ramfs"))
+            .map(|v| v.mount_point.to_str().unwrap_or_default())
+            .collect();
+        assert_eq!(in_memory, [""; 0]);
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+tmpfs /run tmpfs rw,nosuid,nodev 0 0
+tmpfs /run/user/1000 tmpfs rw,nosuid,nodev 0 0
+tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev 0 0
+none /run/credentials/systemd-journald.service ramfs ro,nosuid,nodev,noexec 0 0
+tmpfs /run/credentials/getty@tty1.service tmpfs ro,nosuid,nodev,noexec 0 0
+tmpfs /mnt/ramdisk tmpfs rw,size=1G 0 0
+tool.AppImage /tmp/.mount_toolAbCdEf fuse.tool.AppImage ro,nosuid,nodev 0 0
+/dev/sda1 /run/media/serge/STICK exfat rw,nosuid,nodev 0 0
+",
+        );
+        // What is mounted on a tmpfs is listed as before: the stick under
+        // `/run/media` and the `AppImage` under `/tmp`, which is FUSE.
+        assert_eq!(drives, ["/", "/run/media/serge/STICK"]);
+        assert_eq!(system, ["/tmp/.mount_toolAbCdEf"]);
+    }
+
+    #[test]
+    fn virtual_file_systems_are_system_volumes_unless_the_user_mounted_them() {
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+/dev/loop3 /snap/core22/1380 squashfs ro,nodev,relatime 0 0
+overlay /var/lib/docker/overlay2/abc/merged overlay rw,relatime 0 0
+/dev/loop7 /opt/image ext4 rw 0 0
+overlay /mnt/merged overlay rw,relatime 0 0
+/dev/loop8 /run/media/serge/Fedora iso9660 ro,nosuid,nodev,relatime 0 0
+/dev/loop9p1 /run/media/serge/disk ext4 rw,nosuid,nodev,relatime 0 0
+remote:photos /home/serge/Photos fuse.rclone rw,nosuid,nodev,relatime 0 0
+/dev/sdd1 /home/serge/ntfs fuseblk rw,nosuid,nodev,relatime 0 0
+tool.AppImage /home/serge/.cache/.mount_toolAbCdEf fuse.tool.AppImage ro,nosuid,nodev 0 0
+gocryptfs /opt/vault fuse.gocryptfs rw,nosuid,nodev,relatime 0 0
+",
+        );
+        assert_eq!(
+            drives,
+            [
+                "/",
+                "/home/serge/Photos",
+                "/home/serge/ntfs",
+                "/mnt/merged",
+                // A FUSE mount is a system volume by its folder's name only.
+                "/opt/vault",
+                // The disk images *Mount* set up.
+                "/run/media/serge/Fedora",
+                "/run/media/serge/disk",
+            ]
+        );
+        assert_eq!(
+            system,
+            [
+                "/home/serge/.cache/.mount_toolAbCdEf",
+                "/opt/image",
+                "/snap/core22/1380",
+                "/var/lib/docker/overlay2/abc/merged",
+            ]
+        );
+    }
+
+    /// Issue 381: the A16 listed `rootfs`, the erofs image an application
+    /// mounts through FUSE, as a drive without a size. A packaged image is
+    /// a system volume wherever it is mounted, the home folder and `/mnt`
+    /// included; a cloud or network drive mounted through FUSE stays a
+    /// drive.
+    #[test]
+    fn image_mounts_are_system_volumes_wherever_they_are_and_fuse_drives_are_not() {
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+erofsfuse /home/serge/.local/share/app/rootfs fuse.erofsfuse ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+squashfuse /home/serge/.cache/tool/image fuse.squashfuse ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+squashfuse_ll /mnt/image fuse.squashfuse_ll ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+/dev/loop4 /run/media/serge/image erofs ro,relatime 0 0
+/dev/loop5 /opt/app/rootfs erofs ro,relatime 0 0
+tresorit-fuse /home/serge/Tresorit fuse.tresorit rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+serge@box:/srv /home/serge/box fuse.sshfs rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+remote:photos /home/serge/Photos fuse.rclone rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+",
+        );
+        assert_eq!(
+            drives,
+            [
+                "/",
+                "/home/serge/Photos",
+                "/home/serge/Tresorit",
+                "/home/serge/box",
+            ]
+        );
+        assert_eq!(
+            system,
+            [
+                "/home/serge/.cache/tool/image",
+                "/home/serge/.local/share/app/rootfs",
+                "/mnt/image",
+                "/opt/app/rootfs",
+                "/run/media/serge/image",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_home_at_the_root_makes_no_mount_the_users() {
+        let home = Some(Path::new("/"));
+        assert!(!user_mounted(Path::new("/var/log"), home));
+        assert!(user_mounted(Path::new("/mnt/data"), home));
+        assert!(user_mounted(
+            Path::new("/root/data"),
+            Some(Path::new("/root"))
+        ));
+    }
+
+    /// Issue 369: the mount of a running `AppImage` is told by the volume
+    /// itself, so that nothing is started from inside it. A disc, a stick
+    /// and the system's own mounts are none.
+    #[test]
+    fn the_mount_of_an_appimage_says_so() {
+        let volumes = volumes_from(A16, Some(Path::new("/home/serge")), &|_| None);
+        let app_images: Vec<&str> = volumes
+            .iter()
+            .filter(|v| v.is_app_image())
+            .map(|v| v.mount_point.to_str().unwrap_or_default())
+            .collect();
+        assert_eq!(app_images, ["/tmp/.mount_t3-codgOBDJn"]);
+        let volumes = volumes_from(SAMPLE, None, &|_| None);
+        assert!(!volumes.iter().any(Volume::is_app_image), "{volumes:?}");
     }
 
     #[test]

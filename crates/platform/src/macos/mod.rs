@@ -165,23 +165,37 @@ impl Native {
 }
 
 impl Volumes for Native {
-    /// `mountedVolumeURLs` without hidden volumes, with `statvfs` for the
-    /// space and `statfs` for the file system; the system volume (`/`)
-    /// first as `System`. Everything under `/Volumes` that is not a network
-    /// or optical mount counts as removable.
+    /// `mountedVolumeURLs`, with `statvfs` for the space and `statfs` for
+    /// the file system; the system volume (`/`) first as `System`.
+    /// Everything under `/Volumes` that is not a network or optical mount
+    /// counts as removable. The volumes the system marks as not to be
+    /// browsed, which the list without hidden volumes leaves out and
+    /// Finder does not show, are the system volumes (SPEC.md *System
+    /// volumes*) and come last.
     fn volumes(&self) -> Result<Vec<Volume>, Error> {
         let manager = NSFileManager::defaultManager();
-        let urls = manager
-            .mountedVolumeURLsIncludingResourceValuesForKeys_options(
-                None,
-                NSVolumeEnumerationOptions::SkipHiddenVolumes,
+        let mounted = |options: NSVolumeEnumerationOptions| -> Option<Vec<PathBuf>> {
+            let urls =
+                manager.mountedVolumeURLsIncludingResourceValuesForKeys_options(None, options)?;
+            Some(
+                urls.to_vec()
+                    .iter()
+                    .filter_map(|url| url.path())
+                    .map(|path| PathBuf::from(path.to_string()))
+                    .collect(),
             )
+        };
+        let browsable = mounted(NSVolumeEnumerationOptions::SkipHiddenVolumes)
             .ok_or(Error::Unsupported("the volume list is unavailable"))?;
+        // Without the hidden ones where the full list is refused.
+        let all = mounted(NSVolumeEnumerationOptions(0)).unwrap_or_else(|| browsable.clone());
         let mut out = Vec::new();
-        for url in urls.to_vec() {
-            let Some(path) = url.path() else { continue };
-            let mount_point = PathBuf::from(path.to_string());
+        for mount_point in all {
             let is_root = mount_point == Path::new("/");
+            let fs_type = fs_type_of(&mount_point);
+            if KERNEL_FS.contains(&fs_type.as_str()) {
+                continue;
+            }
             let name = if is_root {
                 "System".to_owned()
             } else {
@@ -190,7 +204,6 @@ impl Volumes for Native {
                     |n| n.to_string_lossy().into_owned(),
                 )
             };
-            let fs_type = fs_type_of(&mount_point);
             let kind = if is_root {
                 VolumeKind::Fixed
             } else {
@@ -199,6 +212,7 @@ impl Volumes for Native {
             let (total, free) = crate::volumes::space(&mount_point)
                 .map_or((None, None), |(t, f)| (Some(t), Some(f)));
             let read_only = read_only_of(&mount_point);
+            let system = is_system_volume(&mount_point, &browsable);
             out.push(Volume {
                 name,
                 mount_point,
@@ -208,9 +222,10 @@ impl Volumes for Native {
                 total,
                 free,
                 read_only,
+                system,
             });
         }
-        out.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+        out.sort_by(|a, b| (a.system, &a.mount_point).cmp(&(b.system, &b.mount_point)));
         Ok(out)
     }
 
@@ -261,6 +276,17 @@ impl Volumes for Native {
 
 /// Where Disk Utility is on every macOS Rick supports.
 const DISK_UTILITY: &str = "/System/Applications/Utilities/Disk Utility.app";
+
+/// The file systems that are the kernel's own interfaces and hold no files
+/// of the user's, by the name `statfs` reports: never listed.
+const KERNEL_FS: &[&str] = &["autofs", "devfs"];
+
+/// Whether the volume at `mount_point` is a system volume: one the system
+/// marks as not to be browsed, so that it is not among the `browsable`
+/// ones. The root never is.
+fn is_system_volume(mount_point: &Path, browsable: &[PathBuf]) -> bool {
+    mount_point != Path::new("/") && !browsable.iter().any(|shown| shown == mount_point)
+}
 
 /// Network file systems by the name `statfs` reports.
 const NETWORK_FS: &[&str] = &[
@@ -404,6 +430,7 @@ impl Mount for Native {
             total,
             free,
             read_only: format == ImageFormat::Iso,
+            system: false,
         })
     }
 }
@@ -615,7 +642,10 @@ impl OpenWith for Native {
         true
     }
 
-    /// `open -t`: the default text editor, whatever the files' types.
+    /// `open -t`: the default text editor, the application Launch Services
+    /// names for plain text, whatever the files' types. Not each file's
+    /// own default application, as on Linux: for an executable without an
+    /// extension that is Terminal, which runs it.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
         let mut args: Vec<&std::ffi::OsStr> = vec![std::ffi::OsStr::new("-t")];
         args.extend(paths.iter().map(|path| path.as_os_str()));
@@ -853,6 +883,36 @@ impl DropTarget for Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 359: the volumes the system does not show are system
+    /// volumes, the root never is, and the machine's own list has the
+    /// drives first.
+    #[test]
+    fn the_volumes_the_system_hides_are_system_volumes() {
+        let browsable = [PathBuf::from("/"), PathBuf::from("/Volumes/STICK")];
+        assert!(!is_system_volume(Path::new("/"), &browsable));
+        assert!(!is_system_volume(Path::new("/"), &[]));
+        assert!(!is_system_volume(Path::new("/Volumes/STICK"), &browsable));
+        assert!(is_system_volume(
+            Path::new("/System/Volumes/Data"),
+            &browsable
+        ));
+        let volumes = Native.volumes().unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            volumes
+                .iter()
+                .any(|v| v.mount_point == Path::new("/") && !v.system),
+            "{volumes:?}"
+        );
+        let drives = volumes.iter().take_while(|v| !v.system).count();
+        assert!(volumes[drives..].iter().all(|v| v.system), "{volumes:?}");
+        assert!(
+            volumes
+                .iter()
+                .all(|v| !KERNEL_FS.contains(&v.fs_type.as_str())),
+            "{volumes:?}"
+        );
+    }
 
     #[test]
     fn hdiutil_property_lists_name_their_mount_points() {

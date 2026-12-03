@@ -1084,14 +1084,10 @@ fn paint_ghost(ctx: &egui::Context, drag: &Drag, pos: Pos2) {
         let centre = pos2(rect.right(), rect.top());
         let label = count.to_string();
         let scheme = crate::theme::scheme_of(ctx);
-        let badge = painter.layout_no_wrap(label, font, crate::theme::Scheme::ON_BUTTON);
+        let badge = painter.layout_no_wrap(label, font, scheme.on_button());
         let radius = (badge.size().x / 2.0 + 4.0).max(9.0);
         painter.circle_filled(centre, radius, scheme.accent_button);
-        painter.galley(
-            centre - badge.size() / 2.0,
-            badge,
-            crate::theme::Scheme::ON_BUTTON,
-        );
+        painter.galley(centre - badge.size() / 2.0, badge, scheme.on_button());
     }
     if let Some(indicator) = drag.indicator {
         let glyph = painter.layout_no_wrap(

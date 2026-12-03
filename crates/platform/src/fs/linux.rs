@@ -224,6 +224,10 @@ pub(super) fn unix_mode(path: &Path) -> io::Result<Option<u32>> {
     unix::unix_mode(path)
 }
 
+pub(super) fn special_kind(path: &Path) -> io::Result<Option<super::SpecialKind>> {
+    unix::special_kind(path)
+}
+
 pub(super) fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
     unix::set_unix_mode(path, mode)
 }

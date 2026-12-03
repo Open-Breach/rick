@@ -520,6 +520,11 @@ pub enum Command {
     /// folder's contents are counted in the background and follow with
     /// `Event::PropertiesCounted`.
     ShowProperties(PaneId),
+    /// The scheme the window shows now, light or dark, as the window
+    /// system resolved the `theme` setting: what everything else that asks
+    /// "dark or light" goes by (issue 336). The UI sends it when it
+    /// changes.
+    SchemeShown(platform::ColorScheme),
     /// The Properties dialogue closed: a later change does not report
     /// back, and a count still running is cancelled.
     PropertiesClosed,
@@ -819,6 +824,21 @@ pub enum Event {
         /// [`Event::PreviewNone`].
         permissions: Option<String>,
     },
+    /// The pane's selection is a socket, a pipe or a device, or a link to
+    /// one, which is never read (SPEC.md *A socket, a pipe or a device*);
+    /// the pane shows the File info card, centred, with what the entry is
+    /// and no button. No plugin is suggested for it.
+    PreviewSpecial {
+        /// The pane.
+        pane: PaneId,
+        /// What the entry is, or what its link leads to; `None` where the
+        /// platform does not say, as for an entry on another provider.
+        kind: Option<platform::fs::SpecialKind>,
+        /// The entry's mode string and `owner:group`, as in
+        /// [`Event::PreviewNone`], with the kind's letter in the first
+        /// place: `srw-rw---- root:docker`.
+        permissions: Option<String>,
+    },
     /// The preview just opened for the pane shows a prefix of a file on a
     /// remote provider; the pane offers *Load more*
     /// (`specs/ext-ssh.md`, "Previews over SSH").
@@ -1100,6 +1120,16 @@ impl fmt::Debug for Event {
             Self::PreviewEmpty { pane, permissions } => {
                 pane_struct(f, "PreviewEmpty", *pane, "permissions", permissions)
             }
+            Self::PreviewSpecial {
+                pane,
+                kind,
+                permissions,
+            } => f
+                .debug_struct("PreviewSpecial")
+                .field("pane", pane)
+                .field("kind", kind)
+                .field("permissions", permissions)
+                .finish(),
             Self::PreviewPrefix {
                 pane,
                 served,

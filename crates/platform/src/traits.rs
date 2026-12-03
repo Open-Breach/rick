@@ -105,9 +105,25 @@ pub struct Volume {
     /// Whether the operating system mounted the volume read-only: an
     /// optical disc, a live USB, a mounted ISO (SPEC.md *This Machine*).
     pub read_only: bool,
+    /// Whether this is a system volume, which the side panel never lists
+    /// and the This Machine overview only while hidden files are shown
+    /// (SPEC.md *System volumes*): a further mount of a file system that
+    /// is already listed, one of the system's own mount points, a virtual
+    /// file system, the mount of an `AppImage`.
+    pub system: bool,
 }
 
 impl Volume {
+    /// Whether this is the mount of a running `AppImage`: a FUSE mount in
+    /// a folder named `.mount_*`, which is where an `AppImage`'s runtime
+    /// mounts its image, usually under `/tmp`. The mount is there only
+    /// while the application runs, and nothing is started from inside it
+    /// (SPEC.md *Executables and scripts*).
+    #[must_use]
+    pub fn is_app_image(&self) -> bool {
+        is_app_image_mount(&self.fs_type, &self.mount_point)
+    }
+
     /// Bytes in use, when both the capacity and the free space are known.
     #[must_use]
     pub fn used(&self) -> Option<u64> {
@@ -131,6 +147,35 @@ impl Volume {
     pub fn is_removable(&self) -> bool {
         matches!(self.kind, VolumeKind::Removable | VolumeKind::Optical)
     }
+
+    /// The names `volumes` are shown under where they are listed together,
+    /// in their order (SPEC.md *System volumes*): each its own name, and
+    /// where two or more share a name, each of those with its mount point
+    /// after it, `boot (/boot)` and `boot (/var/lib/omarchy/boot)`, so
+    /// that no two rows of one list read alike.
+    #[must_use]
+    pub fn names_among(volumes: &[Self]) -> Vec<String> {
+        volumes
+            .iter()
+            .map(|volume| {
+                let shared = volumes.iter().filter(|v| v.name == volume.name).count() > 1;
+                if shared {
+                    format!("{} ({})", volume.name, volume.mount_point.display())
+                } else {
+                    volume.name.clone()
+                }
+            })
+            .collect()
+    }
+}
+
+/// Whether a mount of the file system type `fs_type` at `mount_point` is
+/// that of a running `AppImage` ([`Volume::is_app_image`]).
+pub(crate) fn is_app_image_mount(fs_type: &str, mount_point: &Path) -> bool {
+    (fs_type == "fuse" || fs_type.starts_with("fuse."))
+        && mount_point
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(".mount_"))
 }
 
 /// What [`Volumes::watch_mounts`] calls on each mount and unmount.
@@ -166,7 +211,10 @@ impl std::fmt::Debug for MountWatch {
 pub trait Volumes: Send + Sync {
     /// Every mounted volume the user can browse: the system disk, other
     /// internal disks, removable media and network mounts, each with its
-    /// name, mount point, file system and space.
+    /// name, mount point, file system and space. The system volumes are
+    /// among them, flagged [`Volume::system`] and after the others: the
+    /// side panel leaves them out, the This Machine overview lists them
+    /// while hidden files are shown.
     ///
     /// # Errors
     ///
@@ -487,13 +535,19 @@ pub trait OpenWith: Send + Sync {
             .map_err(Error::from_io)
     }
 
-    /// Opens `paths` in the system's default text editor, the application
-    /// registered for plain text (SPEC.md *Open in editor*).
+    /// Opens `paths` for editing where the user named no editor (SPEC.md
+    /// *Open in editor*), by the system's own rule. Linux: each file with
+    /// the default application for its own MIME type, then for its parent
+    /// types, and with the application registered for plain text only
+    /// where there is none, so files of different types may open in
+    /// different applications. macOS: all of them in the default text
+    /// editor (`open -t`). Windows: each in Notepad. On those two the
+    /// default application of a script's type would run it.
     ///
     /// # Errors
     ///
-    /// `Error::Unsupported` where the system names none; otherwise the
-    /// error from starting it.
+    /// `Error::Unsupported` where the system names no application for a
+    /// file; otherwise the error from starting it.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
         let _ = paths;
         Err(Error::Unsupported("no text editor is registered"))
@@ -882,6 +936,76 @@ pub trait Motion: Send + Sync {
     fn reduce_motion(&self) -> bool;
 }
 
+/// Light or dark: the desktop's preference for its apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorScheme {
+    /// Dark text on light backgrounds.
+    Light,
+    /// Light text on dark backgrounds.
+    Dark,
+}
+
+/// Called with each answer of the desktop: `None` where it gives none.
+pub type SchemeChanged = std::sync::Arc<dyn Fn(Option<ColorScheme>) + Send + Sync>;
+
+/// Called with each accent colour of the desktop, red, green and blue:
+/// `None` where it reports none.
+pub type AccentChanged = std::sync::Arc<dyn Fn(Option<[u8; 3]>) + Send + Sync>;
+
+/// The colours of the desktop's theme, where the desktop has one Rick
+/// reads: Omarchy's `colors.toml` (issue 362). Each colour is red, green
+/// and blue, and `None` where the theme does not name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ThemeColours {
+    /// Whether the theme is a light one: its `mode` (or `theme_type`),
+    /// else a `light.mode` file beside it, else a light `background`.
+    pub light: bool,
+    /// `background`.
+    pub background: Option<[u8; 3]>,
+    /// `foreground`.
+    pub foreground: Option<[u8; 3]>,
+    /// `accent`.
+    pub accent: Option<[u8; 3]>,
+    /// `selection`, or `selection_background` in an older theme.
+    pub selection: Option<[u8; 3]>,
+    /// `selection_foreground`, which only an older theme has.
+    pub selection_foreground: Option<[u8; 3]>,
+    /// `red`, or `color1` in an older theme.
+    pub red: Option<[u8; 3]>,
+    /// `green`, or `color2` in an older theme.
+    pub green: Option<[u8; 3]>,
+    /// `yellow`, or `color3` in an older theme.
+    pub yellow: Option<[u8; 3]>,
+}
+
+/// Called with the colours of the desktop's theme: `None` where it has
+/// none that reads.
+pub type ThemeChanged = std::sync::Arc<dyn Fn(Option<ThemeColours>) + Send + Sync>;
+
+/// The desktop's light-or-dark answer, where the window system does not
+/// carry it (specs/gui-look.md: the scheme follows the system). On Linux
+/// winit asks the desktop nothing, on Wayland or X11, so the answer comes
+/// from here; on macOS and Windows the window system already carries it
+/// and this answers nothing.
+pub trait Appearance: Send + Sync {
+    /// Starts following the desktop's answer: `changed` is called off the
+    /// calling thread with the answer as it is now, then with every later
+    /// one for as long as Rick runs. Where the desktop gives no answer it
+    /// is called with `None` or not at all; the default does nothing.
+    fn watch_color_scheme(&self, changed: SchemeChanged) {
+        let _ = changed;
+    }
+
+    /// Starts following the desktop's colours, as
+    /// [`watch_color_scheme`](Self::watch_color_scheme) follows its light
+    /// or dark: `accent` hears its accent colour (issue 339), `theme` the
+    /// colours of its theme where it has one Rick reads (issue 362), each
+    /// now and with every change. The default does nothing.
+    fn watch_colours(&self, accent: AccentChanged, theme: ThemeChanged) {
+        let _ = (accent, theme);
+    }
+}
+
 /// The single-instance endpoint (specs/system-integration.md §3): where
 /// the one Rick of this user and config directory listens for the command
 /// line of a second launch.
@@ -957,6 +1081,7 @@ pub trait Platform:
     + Secrets
     + SystemFonts
     + Motion
+    + Appearance
     + SingleInstance
     + Activation
     + Integration
@@ -984,10 +1109,58 @@ impl<
         + Secrets
         + SystemFonts
         + Motion
+        + Appearance
         + SingleInstance
         + Activation
         + Integration
         + DesktopBackground,
 > Platform for T
 {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn volume(name: &str, mount_point: &str) -> Volume {
+        Volume {
+            name: name.to_owned(),
+            mount_point: PathBuf::from(mount_point),
+            kind: VolumeKind::Fixed,
+            fs_type: "btrfs".to_owned(),
+            device: None,
+            total: None,
+            free: None,
+            read_only: false,
+            system: false,
+        }
+    }
+
+    /// Issue 367: on the A16 the boot partition and the subvolume at
+    /// `/var/lib/omarchy/boot` both read *boot*. Volumes that share a name
+    /// show their mount point after it; the others keep theirs.
+    #[test]
+    fn volumes_of_one_name_are_told_apart_by_their_mount_point() {
+        let volumes = [
+            volume("System", "/"),
+            volume("boot", "/boot"),
+            volume("log", "/var/log"),
+            volume("boot", "/var/lib/omarchy/boot"),
+        ];
+        assert_eq!(
+            Volume::names_among(&volumes),
+            [
+                "System",
+                "boot (/boot)",
+                "log",
+                "boot (/var/lib/omarchy/boot)"
+            ]
+        );
+        // Alone in its list, a volume has its name and nothing else.
+        assert_eq!(
+            Volume::names_among(&volumes[..3]),
+            ["System", "boot", "log"]
+        );
+        assert_eq!(Volume::names_among(&[]), [""; 0]);
+    }
 }

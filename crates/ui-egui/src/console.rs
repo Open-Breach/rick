@@ -317,11 +317,7 @@ pub fn show(
 
     // The screen: the background, then every row's cells, then the cursor.
     let visuals = ui.visuals();
-    let bg_default = if visuals.dark_mode {
-        Color32::from_rgb(0x1e, 0x1e, 0x1e)
-    } else {
-        Color32::from_rgb(0xfa, 0xfa, 0xfa)
-    };
+    let bg_default = crate::theme::scheme(ui).bg_pane;
     let fg_default = visuals.text_color();
     let painter = ui.painter_at(available);
     painter.rect_filled(available, 0.0, bg_default);

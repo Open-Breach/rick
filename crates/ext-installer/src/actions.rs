@@ -109,6 +109,10 @@ pub struct Installer {
     /// Whether the files asked about carry the AppImage magic: a menu asks
     /// on every frame, and a file's header is read once.
     appimages: Mutex<HashMap<PathBuf, (Listed, bool)>>,
+    /// Whether the files asked about are inside the mount of a running
+    /// AppImage: asked of the platform's volumes once for a file, where a
+    /// menu asks on every frame.
+    mounted: Mutex<HashMap<PathBuf, bool>>,
     /// The libraries a test puts in the place of the machine's; `None`
     /// everywhere else.
     libraries: Option<Libraries>,
@@ -134,6 +138,7 @@ impl Installer {
             provider,
             detections: Mutex::new(HashMap::new()),
             appimages: Mutex::new(HashMap::new()),
+            mounted: Mutex::new(HashMap::new()),
             libraries: None,
         }
     }
@@ -179,6 +184,30 @@ impl Installer {
         answer
     }
 
+    /// Whether the file at `path` is inside the mount of a running
+    /// AppImage, by the platform's volumes. The mount is there only while
+    /// that application runs, so *Run* is not offered on anything in it
+    /// (specs/gui-windows.md, *Executables and scripts*). A file's answer
+    /// is kept: a mount point is a folder of its own, made for the one
+    /// run, so a path does not come to be inside one later.
+    #[must_use]
+    pub fn in_appimage_mount(&self, path: &Path) -> bool {
+        let mut kept = lock(&self.mounted);
+        if let Some(answer) = kept.get(path) {
+            return *answer;
+        }
+        let answer = self.provider.platform().volumes().is_ok_and(|volumes| {
+            volumes
+                .iter()
+                .any(|volume| volume.is_app_image() && path.starts_with(&volume.mount_point))
+        });
+        if kept.len() >= APPIMAGES_KEPT {
+            kept.clear();
+        }
+        kept.insert(path.to_path_buf(), answer);
+        answer
+    }
+
     /// The detection kept from an earlier look at the file at `path`, when
     /// its size and modification time have not changed since.
     #[must_use]
@@ -213,8 +242,12 @@ impl Installer {
     }
 }
 
-/// The subcommand `rick install <archive>`.
+/// The subcommand `rick install [--force-arch] <archive>`.
 pub const INSTALL_COMMAND: &str = "install";
+
+/// The flag of `rick install` that installs a program built for another
+/// machine anyway. It is the only one: a hard problem has no flag.
+pub const FORCE_ARCH: &str = "--force-arch";
 
 /// The subcommand `rick install-rick <folder> <version>`: what the
 /// integration dialog's *Install to the standard location* runs
@@ -360,12 +393,22 @@ pub fn matching(scan: &Scan, detected: &Detected) -> Option<Installed> {
 
 /// The commands the archive offers to link for `kind`: one named after
 /// the app id pointing at the main executable for a GUI application, the
-/// `bin/` contents for a toolchain (or the same one command when it has
-/// no `bin/`).
-fn offered_commands(detected: &Detected, kind: Kind, id: &str, main: &str) -> Vec<CommandLink> {
+/// `bin/` contents for a toolchain, and for a command-line tool with no
+/// `bin/` one command named after the main executable's file name, which
+/// is what the user types.
+pub(crate) fn offered_commands(
+    detected: &Detected,
+    kind: Kind,
+    id: &str,
+    main: &str,
+) -> Vec<CommandLink> {
     if kind == Kind::Gui || detected.bins.is_empty() {
+        let name = match kind {
+            Kind::Gui => id,
+            Kind::Cli => command_name(main).unwrap_or(id),
+        };
         return vec![CommandLink {
-            name: id.to_owned(),
+            name: name.to_owned(),
             target: main.to_owned(),
         }];
     }
@@ -377,6 +420,19 @@ fn offered_commands(detected: &Detected, kind: Kind, id: &str, main: &str) -> Ve
             target: rel.clone(),
         })
         .collect()
+}
+
+/// The command a command-line tool's main executable is typed as: its
+/// file name, without the `.AppImage` ending an AppImage's copy carries.
+/// `None` while no main executable is chosen.
+fn command_name(main: &str) -> Option<&str> {
+    let file = main.rsplit('/').next().unwrap_or(main);
+    let file = if appimage::has_extension(file) {
+        &file[..file.len() - ".AppImage".len()]
+    } else {
+        file
+    };
+    (!file.is_empty()).then_some(file)
 }
 
 /// The text of an icon in the form's list: its path and pixel size.
@@ -422,6 +478,14 @@ fn chosen_main(values: &Values, detected: &Detected) -> Option<usize> {
 /// Builds the plan and the summary from the form's values. `libraries` is
 /// the machine's: an AppImage that needs FUSE 2 where there is none gets
 /// the warning as a row, which holds nothing back.
+///
+/// A main executable built for another machine is the one problem that can
+/// be overridden (issue 377): an emulator may run it. It holds the plan
+/// back until the override is given, by `force_arch` — `--force-arch` on
+/// the command line — or by the values, once the user chose *Install
+/// anyway* ([`Values::anyway`]). The plan is then built to install it, and
+/// the summary keeps the mismatch as a warning. Every other problem is
+/// hard: nothing overrides it.
 #[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn assemble(
@@ -431,15 +495,9 @@ pub fn assemble(
     layout: &Layout,
     forced_update_of: Option<&Installed>,
     libraries: &Libraries,
+    force_arch: bool,
 ) -> Assembled {
     let mut rows: Vec<PreviewRow> = Vec::new();
-    let mut row = |from: &str, to: String, problem: Option<String>| {
-        rows.push(PreviewRow {
-            from: from.to_owned(),
-            to,
-            problem,
-        });
-    };
 
     // The archive itself, or the AppImage: one file, copied as it is.
     let appimage = detected.format == Format::AppImage;
@@ -450,40 +508,61 @@ pub fn assemble(
                 .map_or_else(|| "unknown".to_owned(), crate::elf::machine_name),
         )
     };
-    let archive_problem = if detected.source {
-        Some(InstallError::Source.to_string())
-    } else if let Some(found) = detected.arch_mismatch {
+    // Built for another machine: the one problem the user may override.
+    let other_machine = detected.arch_mismatch.map(|found| {
         let (found, running) = machines(found);
-        Some(if appimage {
+        if appimage {
             InstallError::AppImageArchitecture { found, running }.to_string()
         } else {
             InstallError::Architecture { found, running }.to_string()
-        })
+        }
+    });
+    let any_arch = other_machine.is_some() && (force_arch || values.anyway());
+    let (archive_problem, overridable) = if detected.source {
+        (Some(InstallError::Source.to_string()), false)
+    } else if let Some(problem) = &other_machine {
+        ((!any_arch).then(|| problem.clone()), !any_arch)
     } else if detected.candidates.is_empty() {
-        Some("the archive holds no program this machine can run".to_owned())
+        let problem = "the archive holds no program this machine can run";
+        (Some(problem.to_owned()), false)
     } else {
-        None
+        (None, false)
     };
-    if appimage {
-        row(
+    let (archive_label, archive_text) = if appimage {
+        (
             "AppImage",
             format!(
                 "{}, copied as it is; nothing in it is run",
                 detected.archive_name()
             ),
-            archive_problem,
-        );
+        )
     } else {
-        let mut archive_text = format!("{} ({})", detected.archive_name(), detected.format.name());
+        let mut text = format!("{} ({})", detected.archive_name(), detected.format.name());
         if !detected.hostile.is_empty() {
             let _ = write!(
-                archive_text,
+                text,
                 "; {} entries with unsafe paths will be left out",
                 detected.hostile.len()
             );
         }
-        row("Archive", archive_text, archive_problem);
-    }
+        ("Archive", text)
+    };
+    rows.push(PreviewRow {
+        from: archive_label.to_owned(),
+        to: archive_text,
+        problem: archive_problem,
+        overridable,
+    });
+
+    // Every other row: its problem, where it has one, is hard.
+    let mut row = |from: &str, to: String, problem: Option<String>| {
+        rows.push(PreviewRow {
+            from: from.to_owned(),
+            to,
+            problem,
+            overridable: false,
+        });
+    };
 
     // Update or new install.
     let update_of: Option<Installed> = forced_update_of.cloned().or_else(|| {
@@ -588,20 +667,18 @@ pub fn assemble(
     let wm_class = values.text(K_WM_CLASS).trim().to_owned();
     if kind == Kind::Gui {
         let desktop_path = layout.desktop_path(if id.is_empty() { "<id>" } else { &id });
-        let own = update_of.as_ref().is_some_and(|u| {
-            u.record
-                .external_files
-                .iter()
-                .any(|f| layout.expand(&f.path) == desktop_path)
-        });
-        let collides =
-            std::fs::symlink_metadata(&desktop_path).is_ok() && !scan.owns(&desktop_path) && !own;
+        let collides = install::is_in_the_way(&desktop_path, scan, layout, update_of.as_ref());
         if collides {
             collisions.push(desktop_path.clone());
         }
         let problem = (collides && !values.check(K_OVERWRITE)).then(|| {
             InstallError::Collision {
                 what: desktop_path.display().to_string(),
+                holder: install::in_the_way(&desktop_path),
+                fix: format!(
+                    "Tick “{}” to replace it.",
+                    t!("installer-overwrite-command-links-and-desktop-entries")
+                ),
             }
             .to_string()
         });
@@ -665,20 +742,19 @@ pub fn assemble(
         PathMode::Symlinks => {
             for command in &commands {
                 let link = layout.bin_dir().join(&command.name);
-                let own = update_of.as_ref().is_some_and(|u| {
-                    u.record
-                        .external_files
-                        .iter()
-                        .any(|f| layout.expand(&f.path) == link)
-                });
-                let collides =
-                    std::fs::symlink_metadata(&link).is_ok() && !scan.owns(&link) && !own;
+                let collides = install::is_in_the_way(&link, scan, layout, update_of.as_ref());
                 if collides {
                     collisions.push(link.clone());
                 }
                 let problem = (collides && !values.check(K_OVERWRITE)).then(|| {
                     InstallError::Collision {
                         what: link.display().to_string(),
+                        holder: install::in_the_way(&link),
+                        fix: format!(
+                            "Tick “{}” to replace it, or untick “Link command {}” to install without this command.",
+                            t!("installer-overwrite-command-links-and-desktop-entries"),
+                            command.name
+                        ),
                     }
                     .to_string()
                 });
@@ -745,6 +821,15 @@ pub fn assemble(
     if detected.needs_fuse2 && !libraries.has(appimage::FUSE2) {
         row("Warning", appimage::FUSE2_WARNING.to_owned(), None);
     }
+    // Installed on the user's word: the summary still says what stands in
+    // the way of a start.
+    if let Some(problem) = other_machine.filter(|_| any_arch) {
+        row(
+            "Warning",
+            format!("{problem}; it needs an emulator to start"),
+            None,
+        );
+    }
 
     let plan = (rows.iter().all(|r| r.problem.is_none()) && main.is_some()).then(|| Plan {
         layout: layout.clone(),
@@ -783,6 +868,7 @@ pub fn assemble(
         overwrite: values.check(K_OVERWRITE) || collisions.is_empty(),
         bins: detected.bins.clone(),
         launcher: true,
+        any_arch,
     });
     Assembled { plan, rows }
 }
@@ -793,6 +879,8 @@ pub fn assemble(
 /// Icon; the *WHAT RICK WILL DO* card from the live summary; for a
 /// toolchain the *Commands to link* disclosure; the *Advanced options*
 /// disclosure with the rest. The archive is named in the footer.
+/// `force_arch` is [`assemble`]'s: the summary is drawn with the override
+/// of an architecture mismatch given.
 #[allow(clippy::too_many_lines)]
 pub fn install_form(
     detected: &Arc<Detected>,
@@ -801,6 +889,7 @@ pub fn install_form(
     update_of: Option<&Installed>,
     forced: bool,
     libraries: &Libraries,
+    force_arch: bool,
 ) -> Form {
     let matched = update_of;
     let id = matched.map_or_else(|| detected.app_id(), |m| m.record.id.clone());
@@ -984,15 +1073,39 @@ pub fn install_form(
             false,
         ));
     }
+    // What the defaults would replace: a command link or the launcher
+    // entry that something Rick did not create already holds. Then the
+    // way out is shown, not left in Advanced options: the replace box
+    // above them, and the commands to untick opened.
+    let bin_dir = layout.bin_dir();
+    let command_in_the_way = !appimage
+        && offered
+            .iter()
+            .any(|c| install::is_in_the_way(&bin_dir.join(&c.name), scan, layout, matched));
+    let entry_in_the_way = detected.kind == Kind::Gui
+        && install::is_in_the_way(&layout.desktop_path(&id), scan, layout, matched);
+    let in_the_way = command_in_the_way || entry_in_the_way;
     let toolchain = detected.kind == Kind::Cli;
     if toolchain && !command_fields.is_empty() {
         form = form.field(
-            Field::disclosure(K_COMMANDS_OPEN, t!("installer-commands-to-link"), "", false)
-                .counted(),
+            Field::disclosure(
+                K_COMMANDS_OPEN,
+                t!("installer-commands-to-link"),
+                "",
+                command_in_the_way,
+            )
+            .counted(),
         );
         for field in command_fields.drain(..) {
             form = form.field(field);
         }
+    }
+    if in_the_way {
+        form = form.field(Field::check(
+            K_OVERWRITE,
+            t!("installer-overwrite-command-links-and-desktop-entries"),
+            false,
+        ));
     }
     let category_index = detected
         .desktop
@@ -1067,17 +1180,18 @@ pub fn install_form(
             selected,
         ));
     }
-    form = form
-        .field(Field::check(
+    if !in_the_way {
+        form = form.field(Field::check(
             K_OVERWRITE,
             t!("installer-overwrite-command-links-and-desktop-entries"),
             false,
-        ))
-        .field(Field::check(
-            K_DOWNGRADE,
-            t!("installer-allow-downgrade"),
-            false,
         ));
+    }
+    form = form.field(Field::check(
+        K_DOWNGRADE,
+        t!("installer-allow-downgrade"),
+        false,
+    ));
     let preview_detected = Arc::clone(detected);
     let preview_scan = scan.clone();
     let preview_layout = layout.clone();
@@ -1091,6 +1205,7 @@ pub fn install_form(
             &preview_layout,
             preview_forced.as_ref(),
             &preview_libraries,
+            force_arch,
         )
         .rows
     }))
@@ -1166,10 +1281,13 @@ pub const READING_APPIMAGE: &str = "Reading AppImage…";
 /// an earlier look at the same file opens the form at once. The form and
 /// the rest of the action travel through the [`FormLater`] the outcome
 /// carries: the host shows the form, the application runs the rest.
+/// `force_arch` gives the override of an architecture mismatch before the
+/// form opens ([`assemble`]).
 fn install_through_form(
     installer: &Arc<Installer>,
     archive: &Path,
     update_of: Option<&Installed>,
+    force_arch: bool,
     jobs: &JobRunner,
 ) -> ActionOutcome {
     let (sender, later) = FormLater::channel();
@@ -1196,6 +1314,7 @@ fn install_through_form(
                 matched.as_ref(),
                 forced,
                 &libraries,
+                force_arch,
             );
             let then = Continuation::new(label, move |values| {
                 let Some(values) = values else {
@@ -1208,6 +1327,7 @@ fn install_through_form(
                     &layout,
                     update_of.as_ref(),
                     &libraries,
+                    force_arch,
                 );
                 if let Some(problem) = assembled.problem() {
                     return Err(err(InstallError::Invalid(problem.to_owned())));
@@ -1253,12 +1373,18 @@ fn install_through_form(
     ActionOutcome::Later(later)
 }
 
-/// `rick install <archive>`: *Install as application…* from the command
-/// line. The archive, resolved against the caller's working directory, is
-/// read by the job *Reading archive…* and the install form opens in the
-/// running Rick with every guess editable; the caller's terminal gets
-/// exit status zero at once, and an error (no such file, not an archive,
-/// another platform) with status 1.
+/// `rick install [--force-arch] <archive>`: *Install as application…*
+/// from the command line. The archive, resolved against the caller's
+/// working directory, is read by the job *Reading archive…* and the
+/// install form opens in the running Rick with every guess editable; the
+/// caller's terminal gets exit status zero at once, and an error (no such
+/// file, not an archive, another platform) with status 1.
+///
+/// A program built for another machine is refused as from the menu: the
+/// form holds the install back. With `--force-arch`, before or after the
+/// archive, the form opens with that override given, as if *Install
+/// anyway* had been chosen: the mismatch is a warning in the summary and
+/// the install goes ahead. The flag overrides nothing else.
 pub struct InstallCommand(Arc<Installer>);
 
 impl CliCommand for InstallCommand {
@@ -1270,8 +1396,12 @@ impl CliCommand for InstallCommand {
         if !crate::supported() {
             return Err(err(InstallError::Unsupported));
         }
-        let [archive] = ctx.args.as_slice() else {
-            return Err(Error::Unsupported("usage: rick install <archive>"));
+        let force_arch = ctx.args.iter().any(|arg| arg == FORCE_ARCH);
+        let rest: Vec<&String> = ctx.args.iter().filter(|arg| *arg != FORCE_ARCH).collect();
+        let [archive] = rest.as_slice() else {
+            return Err(Error::Unsupported(
+                "usage: rick install [--force-arch] <archive>",
+            ));
         };
         let path = Path::new(archive);
         let path = if path.is_absolute() {
@@ -1287,7 +1417,7 @@ impl CliCommand for InstallCommand {
             return Err(Error::Unsupported("the archive must be a file"));
         }
         Ok(CliOutcome::Outcome(install_through_form(
-            &self.0, &path, None, jobs,
+            &self.0, &path, None, force_arch, jobs,
         )))
     }
 }
@@ -1409,7 +1539,7 @@ impl Action for Install {
         let archive = selected_source(&self.0, &ctx).ok_or(Error::Unsupported(
             "select one tar or zip archive or one AppImage on the local disk",
         ))?;
-        Ok(install_through_form(&self.0, &archive, None, jobs))
+        Ok(install_through_form(&self.0, &archive, None, false, jobs))
     }
 }
 
@@ -1417,8 +1547,17 @@ impl Action for Install {
 /// [`appimage::run`]. Nothing is installed. Where the file needs FUSE 2
 /// and the machine does not have it, nothing is started and the warning
 /// is shown: what is missing, the install line of each distribution and
-/// where to read more.
+/// where to read more. It is not offered on a file inside the mount of a
+/// running AppImage, from where nothing is started.
 pub struct Run(Arc<Installer>);
+
+impl Run {
+    /// The AppImage *Run* would start: the one selected, unless it is
+    /// inside the mount of a running AppImage.
+    fn runnable(&self, ctx: &ActionCtx) -> Option<PathBuf> {
+        selected_appimage(&self.0, ctx).filter(|path| !self.0.in_appimage_mount(path))
+    }
+}
 
 impl Action for Run {
     fn id(&self) -> ActionId {
@@ -1434,7 +1573,7 @@ impl Action for Run {
         None
     }
     fn availability(&self, ctx: &ActionCtx) -> Availability {
-        if !crate::supported() || selected_appimage(&self.0, ctx).is_none() {
+        if !crate::supported() || self.runnable(ctx).is_none() {
             Availability::Hidden
         } else {
             Availability::Enabled
@@ -1449,7 +1588,8 @@ impl Action for Run {
         if !crate::supported() {
             return Err(err(InstallError::Unsupported));
         }
-        let path = selected_appimage(&self.0, &ctx)
+        let path = self
+            .runnable(&ctx)
             .ok_or(Error::Unsupported("select one AppImage on the local disk"))?;
         let platform = self.0.provider.platform();
         match appimage::run(&**platform, &self.0.libraries(), &path)? {
@@ -1635,6 +1775,7 @@ impl Action for Update {
             &self.0,
             &archive,
             Some(&installed),
+            false,
             jobs,
         ))
     }
@@ -1839,7 +1980,15 @@ impl Action for Uninstall {
         let name = format!("Uninstall {}", installed.record.name);
         let handle = jobs.spawn_named(name.clone(), move |job| async move {
             job.progress.report(Progress::Message(name));
-            ext::blocking(move || install::uninstall(&installed, &others, last_path_mode)).await
+            let layout = installed.layout.clone();
+            let left =
+                ext::blocking(move || install::uninstall(&installed, &others, last_path_mode))
+                    .await?;
+            if !left.is_empty() {
+                job.progress
+                    .report(Progress::Message(install::left_text(&layout, &left)));
+            }
+            Ok(())
         });
         Ok(ActionOutcome::Started(handle.id))
     }

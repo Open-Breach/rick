@@ -949,7 +949,14 @@ fn the_clone_dialogue_names_the_target_and_folds_the_options_away() {
     harness.get_by_label("Enter the repository's URL.");
     harness.get_by_label("DESTINATION");
     harness.get_by_label_contains("Creates ·");
-    harness.get_by_label("Runs as a job — progress in Operations");
+    // With no URL the footer says what holds Clone back, where its note
+    // stands otherwise (issue 377).
+    harness.get_by_label("Repository URL is required");
+    assert!(
+        harness
+            .query_by_label("Runs as a job — progress in Operations")
+            .is_none()
+    );
     harness.get_by_label("Cancel");
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Clone");
     // The options are folded away until their row is clicked.
@@ -1053,9 +1060,13 @@ fn the_clone_dialogue_opens_with_the_clipboards_url_and_starts_a_job() {
     harness.event(egui::Event::Text("not a url".to_owned()));
     harness.step();
     harness.step();
-    assert_eq!(creates(&harness), "Creates · not a url");
-    // What is not a Git URL says so, which holds Clone back.
-    harness.get_by_label_contains("not a Git URL");
+    // What is not a Git URL says so, in the row and in the footer, which
+    // holds Clone back (issue 377).
+    assert_eq!(
+        creates(&harness),
+        "Creates · not a url — not a Git URL or repository"
+    );
+    harness.get_by_label("Can't clone: not a Git URL or repository");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.step();
     harness.event(egui::Event::Text(

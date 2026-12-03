@@ -21,8 +21,7 @@ use ext::{ActionCtx, ActionId, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
-    SettingsChange, SidePanelChange, SortDir, Tab, TabId, TabKind, Theme, ViewMode, WindowId,
-    WorkspaceId,
+    SettingsChange, SidePanelChange, SortDir, Tab, TabId, TabKind, ViewMode, WindowId, WorkspaceId,
 };
 use platform::raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
 use platform::{ControlsSide, WindowRef};
@@ -344,6 +343,9 @@ struct Dialog {
     values: ext::Values,
     /// A form's preview rows for `values`.
     rows: Vec<ext::PreviewRow>,
+    /// A form's size, once the user dragged an edge of its dialogue; a
+    /// dialogue opens at its own size.
+    size: crate::dialog::Resized,
     /// A folder dialogue a Browse… button opened, for the field named.
     browse: Option<(
         &'static str,
@@ -638,7 +640,7 @@ fn paint_dock_cross(
         overlay.rect_filled(tile, 8.0, fill);
         overlay.rect_stroke(tile, 8.0, scheme.hairline(), egui::StrokeKind::Inside);
         let colour = if lit {
-            crate::theme::Scheme::ON_BUTTON
+            scheme.on_button()
         } else {
             scheme.icon_default
         };
@@ -954,6 +956,26 @@ fn workspace_tab(
     (response, closed)
 }
 
+/// Whether Rick draws its own minimise, maximise and close in the title
+/// row (specs/gui-title-row.md, *Window group*; issue 337): not where the
+/// system keeps its own (macOS), not where `window.controls` is `hidden`
+/// because the desktop draws a frame with controls around the window.
+/// `auto` shows them: nothing Rick can read tells it that the desktop
+/// draws such a frame. Rick's own frame is not affected.
+fn own_controls(chrome: platform::WindowChrome, setting: model::WindowControls) -> bool {
+    !chrome.native_controls && setting != model::WindowControls::Hidden
+}
+
+/// What `RickUi::apply_settings` last applied: the resolved scheme, the
+/// font size, the density, and the layers over Rick's own scheme (the
+/// followed theme, the accent and the title band's two colours).
+type Applied = (
+    Option<platform::ColorScheme>,
+    u8,
+    Density,
+    crate::theme::Layers,
+);
+
 /// The eframe application: the app and every window.
 // The open flags are what they are: one per screen.
 #[allow(clippy::struct_excessive_bools)]
@@ -1027,7 +1049,7 @@ pub struct RickUi {
     /// Set while the inline editor commits through the action, so the shell
     /// runs the action instead of starting another edit.
     inline_commit: bool,
-    applied: Option<(Theme, u8, Density, (model::Rgb, model::Rgb))>,
+    applied: Option<Applied>,
     now: SystemTime,
     /// Each model window's state.
     windows: BTreeMap<WindowId, WindowUi>,
@@ -1983,6 +2005,11 @@ impl RickUi {
                     let entry = self.preview_entry(pane);
                     self.previews.empty(pane, permissions, entry);
                 }
+                Event::PreviewSpecial {
+                    pane,
+                    kind,
+                    permissions,
+                } => self.preview_special(pane, kind, permissions),
                 Event::PreviewPrefix {
                     pane,
                     served,
@@ -2014,8 +2041,8 @@ impl RickUi {
                 Event::IntegrationChecked { ask: true } => {
                     self.integration.open(&self.app.model().integration);
                 }
-                Event::IntegrationApplied { relaunch, .. } => {
-                    self.integration.applied();
+                Event::IntegrationApplied { failed, relaunch } => {
+                    self.integration.applied(!failed.is_empty());
                     if let Some(binary) = relaunch {
                         self.relaunch_from(&binary);
                     }
@@ -2159,6 +2186,18 @@ impl RickUi {
         self.app.preview_entry(pane)
     }
 
+    /// `pane`'s selection is a socket, a pipe or a device, which is not
+    /// read: its card, for the entry the app previews there.
+    fn preview_special(
+        &mut self,
+        pane: PaneId,
+        kind: Option<platform::fs::SpecialKind>,
+        permissions: Option<String>,
+    ) {
+        let entry = self.preview_entry(pane);
+        self.previews.special(pane, kind, permissions, entry);
+    }
+
     fn handle(&mut self, command: Command) {
         let mut events = Vec::new();
         self.app.handle(command, &mut events);
@@ -2169,30 +2208,47 @@ impl RickUi {
         // The copy buttons swap their glyph without a fade where the
         // system asks for reduced motion.
         crate::copy_button::set_still(ctx, self.app.platform().reduce_motion());
-        let settings = &self.app.model().settings;
-        let key = (
-            settings.theme,
-            settings.font_size,
-            settings.density,
-            settings.titlebar(),
-        );
+        let model = self.app.model();
+        let settings = &model.settings;
+        // The setting resolved with the desktop's answer, which on Linux
+        // only the platform reads; with no answer the window system
+        // decides, as before (issue 336).
+        let resolved = model.resolved_scheme();
+        // Rick's own scheme, then what the desktop gives where Rick
+        // follows it (its theme, issue 362, and its accent, issue 339),
+        // then the band the user chose.
+        let layers = crate::theme::Layers {
+            theme: model.followed_theme(),
+            accent: model.accent().map(crate::theme::rgb),
+            titlebar: settings
+                .titlebar()
+                .map(|(light, dark)| (crate::theme::rgb(light), crate::theme::rgb(dark))),
+        };
+        let key = (resolved, settings.font_size, settings.density, layers);
         if self.applied != Some(key) {
-            ctx.set_theme(match settings.theme {
-                Theme::System => egui::ThemePreference::System,
-                Theme::Light => egui::ThemePreference::Light,
-                Theme::Dark => egui::ThemePreference::Dark,
+            ctx.set_theme(match resolved {
+                None => egui::ThemePreference::System,
+                Some(platform::ColorScheme::Light) => egui::ThemePreference::Light,
+                Some(platform::ColorScheme::Dark) => egui::ThemePreference::Dark,
             });
             ctx.set_zoom_factor(f32::from(settings.font_size) / crate::theme::TEXT_BODY);
             // The scheme and density tokens on both of egui's themes, so
             // following the system keeps working.
-            let (light, dark) = settings.titlebar();
-            let band = (crate::theme::rgb(light), crate::theme::rgb(dark));
-            crate::theme::apply(ctx, settings.density, band);
+            crate::theme::apply_layers(ctx, settings.density, &layers);
             self.applied = Some(key);
         }
         if settings.shortcuts != self.keys_from {
             self.keys = KeyMap::of(&keys::rows_of(&self.app), settings);
             self.keys_from = settings.shortcuts.clone();
+        }
+        // What the window shows, for everything else that asks "dark or
+        // light": the thumbnails.
+        let shown = match ctx.theme() {
+            egui::Theme::Light => platform::ColorScheme::Light,
+            egui::Theme::Dark => platform::ColorScheme::Dark,
+        };
+        if self.app.model().shown_scheme != Some(shown) {
+            self.handle(Command::SchemeShown(shown));
         }
     }
 
@@ -2427,6 +2483,14 @@ impl RickUi {
     }
 
     fn apply_requests(&mut self, ctx: &egui::Context) {
+        // A copy button of a file information card: the system clipboard,
+        // as every other copy, its failure a toast.
+        if let Some(text) = crate::info_card::take_copy(ctx)
+            && let Err(error) = self.app.platform().set_text(&text)
+        {
+            self.requests
+                .push(Request::Toast(Level::Error, error.to_string()));
+        }
         let mut guard = 0;
         while !self.requests.is_empty() && guard < 16 {
             guard += 1;
@@ -3076,6 +3140,7 @@ impl RickUi {
                 values,
                 rows,
                 browse: None,
+                size: crate::dialog::Resized::default(),
             });
         }
     }
@@ -4011,7 +4076,7 @@ impl RickUi {
                 egui::Align2::CENTER_CENTER,
                 t!("shell-drop-for-new-tab"),
                 egui::FontId::proportional(TEXT_BODY),
-                crate::theme::Scheme::ON_BUTTON,
+                scheme.on_button(),
             );
         };
         let run = tabs
@@ -4744,7 +4809,7 @@ impl RickUi {
         // 28 px step that answers over its whole width (SPEC.md *Title
         // row*).
         right.spacing_mut().item_spacing.x = 0.0;
-        if !chrome.native_controls {
+        if own_controls(chrome, self.app.model().settings.window.controls) {
             // Named apart from a dialogue's Close, which may be open.
             if window_control(right, icons::CLOSE, &t!("shell-close-window"), None).clicked() {
                 self.requests.push(Request::CloseWindow(window));
@@ -4928,8 +4993,17 @@ impl RickUi {
                 rows: &mut dialog.rows,
                 input: &mut dialog.input,
                 focus: &mut dialog.focus,
+                size: &mut dialog.size,
             },
         );
+        // *Copy* of a summary row: the system clipboard, as every other
+        // copy, its failure a toast.
+        if let Some(text) = &decided.copy
+            && let Err(error) = platform.set_text(text)
+        {
+            self.requests
+                .push(Request::Toast(Level::Error, error.to_string()));
+        }
         if let Some((key, browse)) = decided.browse
             && dialog.browse.is_none()
         {
@@ -5734,6 +5808,7 @@ impl RickUi {
                 values,
                 rows,
                 browse: None,
+                size: crate::dialog::Resized::default(),
             });
         }
         for (title, text) in self.host.take_shown() {
@@ -6120,6 +6195,28 @@ mod tests {
             let native = viewport_builder("Rick", chrome(true), None, mode.transparent());
             assert_eq!(native.transparent, None, "the system's frame");
             assert_eq!(native.decorations, None);
+        }
+    }
+
+    /// Issue 337: the three values of `window.controls` against both kinds
+    /// of chrome; the system's own controls always win.
+    #[test]
+    fn the_window_controls_follow_the_setting_where_rick_draws_them() {
+        use model::WindowControls;
+        let chrome = |native_controls| platform::WindowChrome {
+            controls: ControlsSide::Right,
+            native_controls,
+            native_controls_width: 0.0,
+        };
+        assert!(own_controls(chrome(false), WindowControls::Auto));
+        assert!(own_controls(chrome(false), WindowControls::Shown));
+        assert!(!own_controls(chrome(false), WindowControls::Hidden));
+        for setting in [
+            WindowControls::Auto,
+            WindowControls::Shown,
+            WindowControls::Hidden,
+        ] {
+            assert!(!own_controls(chrome(true), setting), "{setting:?}");
         }
     }
 

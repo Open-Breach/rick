@@ -215,13 +215,24 @@ impl OpenWith for Native {
         true
     }
 
-    /// With the application registered for `text/plain`.
+    /// Each file with the default application for its own MIME type, as
+    /// `mimeapps.list` and the MIME cache name it for the type and then
+    /// its parent types; with the application registered for `text/plain`
+    /// only where they name none. Files of different types may open in
+    /// different applications. Nothing is started unless every file has
+    /// one.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
-        let editor = apps::text_editor().ok_or(Error::Unsupported(
-            "no application is registered for plain text",
-        ))?;
-        for path in paths {
-            apps::open_with(path, &editor)?;
+        let dirs = apps::Dirs::from_env();
+        let editors = paths
+            .iter()
+            .map(|path| {
+                apps::editor_for(&dirs, path).ok_or(Error::Unsupported(
+                    "no application is registered for the file's type or for plain text",
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (path, editor) in paths.iter().zip(&editors) {
+            apps::open_with(path, editor)?;
         }
         Ok(())
     }

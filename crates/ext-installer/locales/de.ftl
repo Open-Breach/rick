@@ -41,3 +41,4 @@ installer-version-missing-appimage = Die Version konnte nicht aus dem AppImage g
 installer-archive-note = Archiv: { $name }
 installer-appimage-note = AppImage: { $name }
 installer-no-icon-generated = Kein Symbol gefunden · erzeugt
+installer-overwrite-command-links-and-desktop-entries = Befehle und Starter-Einträge ersetzen, die im Weg sind

@@ -406,6 +406,90 @@ fn the_app_opens_a_preview_for_the_selection() {
     drop(fixtures);
 }
 
+/// Issue 368: a symbolic link to a file showed as hex, or with no
+/// previewer at all: every previewer scores a regular file and a link is
+/// none. The preview follows the link: the previewer is chosen for the
+/// target, by the target's name and size, whatever the link is called.
+/// The link's row stays a link, and a broken link gets no preview.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_is_previewed_as_its_target() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fixtures = fixtures(dir.path());
+    // As the top of an AppImage's mount has them: an icon that is a link
+    // into a folder, under its own name and under one without extension.
+    let icons = dir.path().join("icons");
+    fs::create_dir(&icons).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(dir.path().join("pic.png"), icons.join("app.png")).unwrap_or_else(|e| panic!("{e}"));
+    for (held, link) in [
+        ("icons/app.png", "linked.png"),
+        ("icons/app.png", "DirIcon"),
+        // A link to a link.
+        ("linked.png", "twice"),
+        ("icons/gone.png", "broken.png"),
+    ] {
+        std::os::unix::fs::symlink(held, dir.path().join(link)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut app = App::new(Config {
+        platform: fake.clone(),
+        ui: Arc::new(Quiet),
+        extensions: extensions(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(dir.path())),
+    });
+    let pane = app.model().focused;
+    let mut events = Vec::new();
+    settle(&mut app, &mut events);
+    let select = |app: &mut App, name: &str| -> Vec<Event> {
+        let entry = app
+            .model()
+            .active_tab(pane)
+            .and_then(|(_, t)| t.listing.rows().find(|e| e.name == name).cloned())
+            .unwrap_or_else(|| panic!("no entry {name}"));
+        assert!(
+            matches!(entry.kind, types::EntryKind::Symlink { .. }),
+            "{name} is listed as the link it is"
+        );
+        let mut events = Vec::new();
+        app.handle(
+            Command::Select {
+                pane,
+                change: SelectionChange::Set(vec![entry.id]),
+            },
+            &mut events,
+        );
+        settle(app, &mut events);
+        events
+    };
+    for name in ["linked.png", "DirIcon", "twice"] {
+        let events = select(&mut app, name);
+        let dimensions = events.iter().find_map(|e| match e {
+            Event::PreviewReady { pane: p, doc, .. } if *p == pane => Some(
+                doc.sections()
+                    .into_iter()
+                    .flat_map(|section| section.rows)
+                    .find(|(key, _)| key == "Dimensions")
+                    .map(|(_, value)| value),
+            ),
+            _ => None,
+        });
+        assert_eq!(
+            dimensions,
+            Some(Some("64 × 32".to_owned())),
+            "{name} is shown as the image it leads to: {events:?}"
+        );
+    }
+    let events = select(&mut app, "broken.png");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::PreviewReady { .. })),
+        "a broken link has no preview: {events:?}"
+    );
+    drop(fixtures);
+}
+
 fn settle(app: &mut App, events: &mut Vec<Event>) {
     let deadline = Instant::now() + Duration::from_secs(20);
     runtime::block_on(async {

@@ -16,10 +16,17 @@
 //! The scheme is a value, not a palette baked into the widgets, so a
 //! further scheme is one more constant and a setting, not a change to a
 //! widget.
+//!
+//! What a window draws with is Rick's own scheme with up to three layers
+//! over it ([`Layers`], specs/gui-look.md): the desktop's theme where one
+//! is followed ([`Scheme::from_omarchy`]), the system's accent
+//! ([`Scheme::with_accent`]), and the band the user chose for the title
+//! row.
 
 use egui::style::{HandleShape, Selection, TextCursorStyle, WidgetVisuals, Widgets};
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Vec2, Visuals};
 use model::Density;
+use platform::ThemeColours;
 
 /// A `#rrggbb` literal as a colour, at compile time.
 const fn hex(text: &str) -> Color32 {
@@ -171,8 +178,120 @@ scheme! {
 }
 
 impl Scheme {
-    /// The text on a primary button.
+    /// The text on a primary button of Rick's own palette;
+    /// [`on_button`](Self::on_button) is what a button is drawn with.
     pub const ON_BUTTON: Color32 = Color32::WHITE;
+
+    /// The text and icons on `accent/button`, chosen by contrast with it
+    /// as on the title band ([`Band::is_dark`]): white on a dark accent,
+    /// [`Band::INK`] on a pale one. White for Rick's own blues.
+    #[must_use]
+    pub fn on_button(&self) -> Color32 {
+        on_fill(self.accent_button)
+    }
+
+    /// This scheme with the three accent tokens derived from the system's
+    /// accent colour `accent` (issue 339): `accent/button` is the colour
+    /// itself; `accent/focus` the same hue made darker in the light scheme
+    /// and lighter in the dark one until it reaches 4.5:1 on `bg/pane`, as
+    /// text must; `accent/usage` the same until it reaches 3:1 on
+    /// `bg/track`, as a control must. A colour that reaches its mark
+    /// already stays as it is.
+    #[must_use]
+    pub fn with_accent(&self, accent: Color32) -> Self {
+        let mut scheme = *self;
+        scheme.accent_button = accent;
+        scheme.accent_focus = reach(accent, self.bg_pane, 4.5, self.dark);
+        scheme.accent_usage = reach(accent, self.bg_track, 3.0, self.dark);
+        scheme
+    }
+
+    /// The scheme of an Omarchy theme (issue 362), named *Omarchy*: every
+    /// token from the theme's colours by the table of specs/gui-look.md,
+    /// with `accent` the accent Rick follows, the theme's own on Omarchy.
+    ///
+    /// The surfaces are the theme's `background` moved towards its
+    /// `foreground`, the texts its `foreground` moved towards its
+    /// `background`; the selection of the focused pane is its `selection`
+    /// moved towards the accent, that of the other pane its `selection`;
+    /// danger, success and warning are its `red`, `green` and `yellow`;
+    /// the accent tokens are derived as
+    /// [`with_accent`](Self::with_accent) derives them, on the theme's
+    /// surfaces. A colour the theme lacks is the same token
+    /// of Rick's own scheme of the theme's lightness: `bg/pane` for the
+    /// background, `text/primary` for the foreground, and the token
+    /// itself where it comes from one colour. The theme is drawn as it
+    /// is: nothing here is held to Rick's contrast rule.
+    #[must_use]
+    pub fn from_omarchy(theme: &ThemeColours, accent: Option<Color32>) -> Self {
+        let own = if theme.light { Self::LIGHT } else { Self::DARK };
+        let colour = |rgb: [u8; 3]| Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let bg = theme.background.map_or(own.bg_pane, colour);
+        let fg = theme.foreground.map_or(own.text_primary, colour);
+        let control = mix(bg, fg, 0.11);
+        let secondary = mix(fg, bg, 0.35);
+        let mut scheme = Self {
+            name: "Omarchy",
+            dark: !theme.light,
+            bg_pane: bg,
+            dialog_bg: bg,
+            bg_window: mix(bg, fg, 0.04),
+            // Twice the step of the proposal: the active tab, which is
+            // `bg/pane`, has to lift out of the band, as it does out of
+            // Dusty rose.
+            bg_titlebar: mix(bg, fg, 0.12),
+            bg_panel: mix(bg, fg, 0.03),
+            bg_card: mix(bg, fg, 0.02),
+            bg_subtle: mix(bg, fg, 0.07),
+            bg_control: control,
+            bg_selected_inactive: control,
+            bg_track: control,
+            bg_switch_off: mix(bg, fg, 0.45),
+            text_primary: fg,
+            text_secondary: secondary,
+            text_placeholder: mix(fg, bg, 0.45),
+            text_on_selected: theme.selection_foreground.map_or(fg, colour),
+            icon_default: mix(fg, bg, 0.2),
+            border_default: mix(bg, fg, 0.13),
+            border_strong: mix(bg, fg, 0.4),
+            trash_low_bg: control,
+            trash_low_text: secondary,
+            ..own
+        };
+        if let Some(red) = theme.red.map(colour) {
+            scheme.status_danger = red;
+            scheme.trash_high_text = red;
+            scheme.trash_high_bg = mix(bg, red, 0.2);
+        }
+        if let Some(green) = theme.green.map(colour) {
+            scheme.status_success = green;
+            scheme.status_success_bg = mix(bg, green, 0.2);
+            scheme.status_success_row = mix(bg, green, 0.1);
+        }
+        if let Some(yellow) = theme.yellow.map(colour) {
+            scheme.status_warning = yellow;
+            scheme.status_warning_border = mix(bg, yellow, 0.8);
+            scheme.trash_mid_text = yellow;
+            scheme.trash_mid_bg = mix(bg, yellow, 0.2);
+        }
+        // The selection. The theme's own `selection` is a grey a step
+        // from its background, which beside a hovered row and beside the
+        // pane without focus reads as neither: it is the selection of the
+        // pane without focus, and the focused pane's is the same grey
+        // moved towards the accent.
+        let selection = theme.selection.map(colour);
+        if let Some(accent) = accent {
+            let strong = mix(bg, accent, 0.45);
+            scheme.bg_selected = strong;
+            scheme.bg_active = strong;
+            scheme.bg_selected_soft = mix(selection.unwrap_or(bg), accent, 0.25);
+            scheme.bg_selected_inactive = selection.unwrap_or(control);
+            scheme = scheme.with_accent(accent);
+        } else if let Some(selection) = selection {
+            scheme.bg_selected_soft = selection;
+        }
+        scheme
+    }
 
     /// A hairline in `border/default`.
     #[must_use]
@@ -340,6 +459,102 @@ pub const TEXT_CAPS: f32 = 11.0;
 /// A page title.
 pub const TEXT_HEADING: f32 = 18.0;
 
+/// White or [`Band::INK`], whichever contrasts more with `fill`: what is
+/// drawn on a filled accent.
+#[must_use]
+pub fn on_fill(fill: Color32) -> Color32 {
+    if Band::is_dark(fill) {
+        Color32::WHITE
+    } else {
+        Band::INK
+    }
+}
+
+/// `colour` moved in lightness, darker (`lighter` false) or lighter,
+/// keeping its hue and saturation, until it reaches `ratio` against `bg`;
+/// as far as black or white go where it never does.
+fn reach(colour: Color32, bg: Color32, ratio: f64, lighter: bool) -> Color32 {
+    if contrast(colour, bg) >= ratio {
+        return colour;
+    }
+    let hsla = egui::ecolor::Hsva::from(colour);
+    let mut step = colour;
+    for i in 1..=50 {
+        let t = i as f32 / 50.0;
+        let mut v = hsla;
+        if lighter {
+            // Towards white: less saturation, more value.
+            v.s = hsla.s * (1.0 - t);
+            v.v = hsla.v + (1.0 - hsla.v) * t;
+        } else {
+            v.v = hsla.v * (1.0 - t);
+        }
+        step = Color32::from(v);
+        if contrast(step, bg) >= ratio {
+            break;
+        }
+    }
+    step
+}
+
+/// The layers over Rick's own scheme, lowest first (specs/gui-look.md):
+/// the desktop's theme where one is followed, the system's accent where
+/// Rick follows one, and the user's own choice of the title row's band.
+/// The default has none: Rick's own scheme with its *Dusty rose* band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Layers {
+    /// The colours of the desktop's theme (issue 362): the whole scheme
+    /// comes from them, in egui's light theme and in its dark one alike,
+    /// since the theme is one or the other.
+    pub theme: Option<ThemeColours>,
+    /// The system's accent colour (issue 339): the accent tokens are
+    /// derived from it.
+    pub accent: Option<Color32>,
+    /// The band the *Title bar colour* setting chose, in the light scheme
+    /// and in the dark one: it replaces `bg/titlebar` and nothing else.
+    /// `None` for *Follow system*: the scheme's own `bg/titlebar`.
+    pub titlebar: Option<(Color32, Color32)>,
+}
+
+/// The schemes for egui's light and dark theme under a theme and an
+/// accent, made once per pair and kept: a scheme is drawn with by
+/// reference, and either changes rarely.
+fn layered(
+    theme: Option<ThemeColours>,
+    accent: Option<Color32>,
+) -> (&'static Scheme, &'static Scheme) {
+    type Made = (
+        Option<ThemeColours>,
+        Option<Color32>,
+        &'static Scheme,
+        &'static Scheme,
+    );
+    static MADE: std::sync::Mutex<Vec<Made>> = std::sync::Mutex::new(Vec::new());
+    if theme.is_none() && accent.is_none() {
+        return (&Scheme::LIGHT, &Scheme::DARK);
+    }
+    let mut made = MADE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((.., light, dark)) = made.iter().find(|(t, a, ..)| *t == theme && *a == accent) {
+        return (light, dark);
+    }
+    let keep = |scheme: Scheme| -> &'static Scheme { Box::leak(Box::new(scheme)) };
+    let (light, dark) = match (theme, accent) {
+        (Some(theme), _) => {
+            let scheme = keep(Scheme::from_omarchy(&theme, accent));
+            (scheme, scheme)
+        }
+        (None, Some(accent)) => (
+            keep(Scheme::LIGHT.with_accent(accent)),
+            keep(Scheme::DARK.with_accent(accent)),
+        ),
+        (None, None) => (&Scheme::LIGHT, &Scheme::DARK),
+    };
+    made.push((theme, accent, light, dark));
+    (light, dark)
+}
+
 /// What a context shows: a scheme for each of egui's themes, and the
 /// metrics.
 #[derive(Debug, Clone, Copy)]
@@ -347,8 +562,8 @@ struct Active {
     light: &'static Scheme,
     dark: &'static Scheme,
     metrics: &'static Metrics,
-    /// What the *Title bar colour* setting wrote into `bg/titlebar`: the
-    /// band in the light scheme and in the dark one.
+    /// The band in the light scheme and in the dark one: what the *Title
+    /// bar colour* setting chose, or each scheme's own `bg/titlebar`.
     titlebar: (Color32, Color32),
 }
 
@@ -372,17 +587,35 @@ fn active(ctx: &egui::Context) -> Active {
         .unwrap_or_default()
 }
 
-/// Installs the tokens on a context: the light scheme on egui's light
-/// theme, the dark one on its dark theme, and the metrics of `density` on
-/// both, so following the system keeps working; `titlebar` is the pair
-/// the *Title bar colour* setting chose, written into `bg/titlebar` for
-/// the light and for the dark scheme. Call it when the settings change;
-/// it is cheap enough to call every frame.
+/// Installs Rick's own tokens on a context: the light scheme on egui's
+/// light theme, the dark one on its dark theme, and the metrics of
+/// `density` on both, so following the system keeps working; `titlebar`
+/// is the pair the *Title bar colour* setting chose, written into
+/// `bg/titlebar` for the light and for the dark scheme. Call it when the
+/// settings change; it is cheap enough to call every frame.
 pub fn apply(ctx: &egui::Context, density: Density, titlebar: (Color32, Color32)) {
+    let layers = Layers {
+        titlebar: Some(titlebar),
+        ..Layers::default()
+    };
+    apply_layers(ctx, density, &layers);
+}
+
+/// [`apply`] with the layers over Rick's own scheme ([`Layers`]): a
+/// followed theme gives the whole scheme ([`Scheme::from_omarchy`]) on
+/// both of egui's themes; without one the system's accent gives the
+/// accent tokens of both schemes ([`Scheme::with_accent`]); and the band
+/// the user chose goes over either. No layer at all is Rick's own scheme
+/// exactly.
+pub fn apply_layers(ctx: &egui::Context, density: Density, layers: &Layers) {
+    let (light, dark) = layered(layers.theme, layers.accent);
     let active = Active {
+        light,
+        dark,
         metrics: Metrics::of(density),
-        titlebar,
-        ..Active::default()
+        titlebar: layers
+            .titlebar
+            .unwrap_or((light.bg_titlebar, dark.bg_titlebar)),
     };
     ctx.data_mut(|d| d.insert_temp(active_id(), active));
     for (theme, scheme) in [
@@ -437,14 +670,28 @@ pub fn band(ui: &egui::Ui) -> Band {
     }
 }
 
+/// The band *Follow system* gives in the light scheme a context draws
+/// with and in the dark one: each scheme's own `bg/titlebar`, the followed
+/// theme's or Rick's *Dusty rose*, whatever the user chose.
+#[must_use]
+pub fn followed_band(ctx: &egui::Context) -> (Color32, Color32) {
+    let active = active(ctx);
+    (active.light.bg_titlebar, active.dark.bg_titlebar)
+}
+
 /// The title row's band in the theme a context shows now.
 #[must_use]
 pub fn band_of(ctx: &egui::Context) -> Band {
     let active = active(ctx);
-    match ctx.theme() {
-        egui::Theme::Dark => Band::on(active.dark, active.titlebar.1),
-        egui::Theme::Light => Band::on(active.light, active.titlebar.0),
-    }
+    let scheme = scheme_of(ctx);
+    // By the scheme's own lightness, as [`band`] goes by the visuals': a
+    // followed theme is one scheme on both of egui's themes.
+    let fill = if scheme.dark {
+        active.titlebar.1
+    } else {
+        active.titlebar.0
+    };
+    Band::on(scheme, fill)
 }
 
 /// A colour of the settings as egui's.
@@ -452,6 +699,13 @@ pub fn band_of(ctx: &egui::Context) -> Band {
 pub fn rgb(colour: model::Rgb) -> Color32 {
     let [r, g, b] = colour.0;
     Color32::from_rgb(r, g, b)
+}
+
+/// `from` moved towards `to` by `share`, 0 to 1: how a followed theme's
+/// colours become Rick's tokens (specs/gui-look.md).
+#[must_use]
+pub fn mix(from: Color32, to: Color32, share: f32) -> Color32 {
+    over(to, share, from)
 }
 
 /// `top` at `share` of its strength over `under`, as one opaque colour:
@@ -944,7 +1198,13 @@ mod tests {
         let mut presets = 0;
         for preset in TitlebarColour::ALL {
             let Some((light, dark)) = preset.preset() else {
-                assert_eq!(preset, TitlebarColour::Custom);
+                assert!(
+                    matches!(
+                        preset,
+                        TitlebarColour::FollowSystem | TitlebarColour::Custom
+                    ),
+                    "{preset:?}"
+                );
                 continue;
             };
             presets += 1;
@@ -988,9 +1248,12 @@ mod tests {
         }
         assert_eq!(presets, 6);
 
-        // The default preset is the token.
+        // *Follow system*, the default, has no pair of its own: where no
+        // theme is followed its band is the token, which is Dusty rose.
+        assert_eq!(TitlebarColour::default(), TitlebarColour::FollowSystem);
+        assert_eq!(TitlebarColour::default().preset(), None);
         assert_eq!(
-            TitlebarColour::default()
+            TitlebarColour::DustyRose
                 .preset()
                 .map(|(l, d)| (rgb(l), rgb(d))),
             Some((Scheme::LIGHT.bg_titlebar, Scheme::DARK.bg_titlebar))
@@ -1026,6 +1289,391 @@ mod tests {
         let grey = hex("#808080");
         let mid = Band::on(&Scheme::LIGHT, grey);
         assert!(contrast(mid.title, grey) >= contrast(over(Color32::WHITE, 0.78, grey), grey));
+    }
+
+    /// Issue 339: one system colour gives the three accent tokens of both
+    /// schemes, and nothing else changes.
+    #[test]
+    fn a_system_accent_derives_the_three_tokens_in_both_schemes() {
+        let orange = Color32::from_rgb(0xed, 0x5b, 0x00);
+        for base in [Scheme::LIGHT, Scheme::DARK] {
+            let accented = base.with_accent(orange);
+            assert_eq!(accented.accent_button, orange, "{}", base.name);
+            assert_ne!(accented.accent_focus, base.accent_focus, "{}", base.name);
+            assert_ne!(accented.accent_usage, base.accent_usage, "{}", base.name);
+            // Focus is text: 4.5:1 on the pane; usage a control: 3:1.
+            assert!(
+                contrast(accented.accent_focus, base.bg_pane) >= 4.5,
+                "{}",
+                base.name
+            );
+            assert!(
+                contrast(accented.accent_usage, base.bg_track) >= 3.0,
+                "{}",
+                base.name
+            );
+            // The hue is kept.
+            let hue = |c: Color32| egui::ecolor::Hsva::from(c).h;
+            assert!(
+                (hue(accented.accent_focus) - hue(orange)).abs() < 0.03,
+                "{}",
+                base.name
+            );
+            // Only the accent.
+            let mut back = accented;
+            back.accent_button = base.accent_button;
+            back.accent_focus = base.accent_focus;
+            back.accent_usage = base.accent_usage;
+            assert_eq!(back, base, "nothing else moves");
+        }
+    }
+
+    /// Issue 339: what is drawn on a button is chosen by contrast with it,
+    /// so a pale accent gets dark text and a dark one white; Rick's own
+    /// blues keep their white.
+    #[test]
+    fn the_text_on_a_button_stays_readable_for_a_pale_and_a_dark_accent() {
+        let pale = Scheme::LIGHT.with_accent(Color32::from_rgb(0xf0, 0xe6, 0x8c));
+        assert_eq!(pale.on_button(), Band::INK);
+        assert!(contrast(pale.on_button(), pale.accent_button) >= 4.5);
+        let dark = Scheme::DARK.with_accent(Color32::from_rgb(0x1e, 0x1e, 0x5a));
+        assert_eq!(dark.on_button(), Color32::WHITE);
+        assert!(contrast(dark.on_button(), dark.accent_button) >= 4.5);
+        assert_eq!(Scheme::LIGHT.on_button(), Scheme::ON_BUTTON);
+        assert_eq!(Scheme::DARK.on_button(), Scheme::ON_BUTTON);
+    }
+
+    /// Issue 339: with no accent the context draws with Rick's own
+    /// palette exactly; with one, with its tokens; and back.
+    #[test]
+    fn no_accent_keeps_the_own_palette_and_an_accent_replaces_it() {
+        let ctx = egui::Context::default();
+        let band = (Scheme::LIGHT.bg_titlebar, Scheme::DARK.bg_titlebar);
+        apply_layers(&ctx, Density::Comfortable, &Layers::default());
+        ctx.set_theme(egui::Theme::Light);
+        assert_eq!(*scheme_of(&ctx), Scheme::LIGHT);
+        let green = Color32::from_rgb(0x3a, 0x94, 0x4a);
+        let accented = Layers {
+            accent: Some(green),
+            ..Layers::default()
+        };
+        apply_layers(&ctx, Density::Comfortable, &accented);
+        assert_eq!(scheme_of(&ctx).accent_button, green);
+        ctx.set_theme(egui::Theme::Dark);
+        assert_eq!(scheme_of(&ctx).accent_button, green);
+        assert_eq!(*scheme_of(&ctx), Scheme::DARK.with_accent(green));
+        apply(&ctx, Density::Comfortable, band);
+        assert_eq!(*scheme_of(&ctx), Scheme::DARK);
+    }
+
+    /// Matte Black as Omarchy ships it: a dark theme, whose `green` is
+    /// an amber and whose `yellow` is a red.
+    const MATTE_BLACK: &str = r##"mode = "dark"
+
+accent = "#e68e0d"
+selection = "#2a2a2a"
+muted = "#333333"
+
+background = "#121212"
+dark_background = "#0d0d0d"
+darker_background = "#090909"
+lighter_background = "#1e1e1e"
+
+foreground = "#bebebe"
+dark_foreground = "#555555"
+light_foreground = "#8a8a8d"
+bright_foreground = "#bebebe"
+
+red = "#D35F5F"
+yellow = "#b91c1c"
+orange = "#c63d3d"
+green = "#FFC107"
+cyan = "#bebebe"
+blue = "#e68e0d"
+magenta = "#D35F5F"
+brown = "#631e1e"
+"##;
+
+    /// Flexoki Light as Omarchy ships it: a light theme.
+    const FLEXOKI_LIGHT: &str = r##"mode = "light"
+
+accent = "#205EA6"
+selection = "#CECDC3"
+muted = "#B7B5AC"
+
+background = "#FFFCF0"
+dark_background = "#f2efe4"
+darker_background = "#e5e2d8"
+lighter_background = "#E6E4D9"
+
+foreground = "#100F0F"
+dark_foreground = "#878580"
+light_foreground = "#403E3C"
+bright_foreground = "#100F0F"
+
+red = "#D14D41"
+yellow = "#D0A215"
+orange = "#d0772b"
+green = "#879A39"
+cyan = "#3AA99F"
+blue = "#205EA6"
+magenta = "#CE5D97"
+brown = "#683b15"
+"##;
+
+    /// A fixture `colors.toml` as the platform reads it, and its accent.
+    fn theme_of(text: &str) -> (ThemeColours, Option<Color32>) {
+        let theme = platform::appearance::theme_of_omarchy(text, false)
+            .unwrap_or_else(|| panic!("the fixture reads"));
+        let accent = theme.accent.map(|[r, g, b]| Color32::from_rgb(r, g, b));
+        (theme, accent)
+    }
+
+    /// Issue 362: every token of a dark and of a light theme, by the
+    /// table of specs/gui-look.md.
+    #[test]
+    fn an_omarchy_theme_gives_every_token_by_the_table() {
+        let fixtures = [
+            (
+                MATTE_BLACK,
+                true,
+                ["#121212", "#bebebe", "#e68e0d", "#2a2a2a"],
+                ["#d35f5f", "#ffc107", "#b91c1c"],
+            ),
+            (
+                FLEXOKI_LIGHT,
+                false,
+                ["#fffcf0", "#100f0f", "#205ea6", "#cecdc3"],
+                ["#d14d41", "#879a39", "#d0a215"],
+            ),
+        ];
+        for (text, dark, [bg, fg, accent, selection], [red, green, yellow]) in fixtures {
+            let (theme, followed) = theme_of(text);
+            let (bg, fg, accent, selection) = (hex(bg), hex(fg), hex(accent), hex(selection));
+            let (red, green, yellow) = (hex(red), hex(green), hex(yellow));
+            assert_eq!(followed, Some(accent));
+            let s = Scheme::from_omarchy(&theme, followed);
+            assert_eq!(s.name, "Omarchy");
+            assert_eq!(s.dark, dark);
+            let control = mix(bg, fg, 0.11);
+            let table = [
+                ("bg/pane", bg),
+                ("dialog/bg", bg),
+                ("bg/window", mix(bg, fg, 0.04)),
+                ("bg/titlebar", mix(bg, fg, 0.12)),
+                ("bg/panel", mix(bg, fg, 0.03)),
+                ("bg/card", mix(bg, fg, 0.02)),
+                ("bg/subtle", mix(bg, fg, 0.07)),
+                ("bg/control", control),
+                ("bg/track", control),
+                ("bg/switch-off", mix(bg, fg, 0.45)),
+                ("text/primary", fg),
+                ("text/secondary", mix(fg, bg, 0.35)),
+                ("text/placeholder", mix(fg, bg, 0.45)),
+                ("text/on-selected", fg),
+                ("icon/default", mix(fg, bg, 0.2)),
+                ("border/default", mix(bg, fg, 0.13)),
+                ("border/strong", mix(bg, fg, 0.4)),
+                ("bg/selected-soft", mix(selection, accent, 0.25)),
+                ("bg/selected-inactive", selection),
+                ("bg/selected", mix(bg, accent, 0.45)),
+                ("bg/active", mix(bg, accent, 0.45)),
+                ("accent/button", accent),
+                ("accent/focus", reach(accent, bg, 4.5, dark)),
+                ("accent/usage", reach(accent, control, 3.0, dark)),
+                ("status/danger", red),
+                ("trash/high-text", red),
+                ("trash/high-bg", mix(bg, red, 0.2)),
+                ("status/success", green),
+                ("status/success-bg", mix(bg, green, 0.2)),
+                ("status/success-row", mix(bg, green, 0.1)),
+                ("status/warning", yellow),
+                ("status/warning-border", mix(bg, yellow, 0.8)),
+                ("trash/mid-text", yellow),
+                ("trash/mid-bg", mix(bg, yellow, 0.2)),
+                ("trash/low-bg", control),
+                ("trash/low-text", mix(fg, bg, 0.35)),
+            ];
+            // The table names every token, each once.
+            let mut named: Vec<_> = table.iter().map(|row| row.0).collect();
+            named.sort_unstable();
+            let mut all = Scheme::NAMES.to_vec();
+            all.sort_unstable();
+            assert_eq!(named, all);
+            for (name, colour) in table {
+                assert_eq!(s.token(name), Some(colour), "{name} of {}", theme.light);
+            }
+            // The accent tokens are the ones `with_accent` derives.
+            assert_eq!(s, s.with_accent(accent));
+        }
+    }
+
+    /// A colour the theme lacks is Rick's own token of the theme's
+    /// lightness; what the theme has is still taken.
+    #[test]
+    fn a_colour_the_theme_lacks_is_ricks_own_token_of_its_lightness() {
+        // Nothing but the lightness, and no accent from anywhere.
+        for (light, own) in [(true, Scheme::LIGHT), (false, Scheme::DARK)] {
+            let bare = ThemeColours {
+                light,
+                ..ThemeColours::default()
+            };
+            let s = Scheme::from_omarchy(&bare, None);
+            assert_eq!(s.dark, !light);
+            assert_eq!(s.bg_pane, own.bg_pane);
+            assert_eq!(s.text_primary, own.text_primary);
+            for name in [
+                "accent/button",
+                "accent/focus",
+                "accent/usage",
+                "bg/selected",
+                "bg/active",
+                "bg/selected-soft",
+                "status/danger",
+                "status/success",
+                "status/success-bg",
+                "status/success-row",
+                "status/warning",
+                "status/warning-border",
+                "trash/mid-bg",
+                "trash/mid-text",
+                "trash/high-bg",
+                "trash/high-text",
+            ] {
+                assert_eq!(s.token(name), own.token(name), "{name}, light {light}");
+            }
+        }
+
+        // One key missing at a time: its tokens are Rick's own, the rest
+        // the theme's.
+        let (full, accent) = theme_of(MATTE_BLACK);
+        let whole = Scheme::from_omarchy(&full, accent);
+        let own = Scheme::DARK;
+        let no_red = Scheme::from_omarchy(&ThemeColours { red: None, ..full }, accent);
+        assert_eq!(no_red.status_danger, own.status_danger);
+        assert_eq!(no_red.trash_high_bg, own.trash_high_bg);
+        assert_eq!(no_red.status_success, whole.status_success);
+        let no_green = Scheme::from_omarchy(
+            &ThemeColours {
+                green: None,
+                ..full
+            },
+            accent,
+        );
+        assert_eq!(no_green.status_success, own.status_success);
+        assert_eq!(no_green.status_success_row, own.status_success_row);
+        assert_eq!(no_green.status_danger, whole.status_danger);
+        let no_yellow = Scheme::from_omarchy(
+            &ThemeColours {
+                yellow: None,
+                ..full
+            },
+            accent,
+        );
+        assert_eq!(no_yellow.status_warning, own.status_warning);
+        assert_eq!(no_yellow.trash_mid_bg, own.trash_mid_bg);
+        let no_background = Scheme::from_omarchy(
+            &ThemeColours {
+                background: None,
+                ..full
+            },
+            accent,
+        );
+        assert_eq!(no_background.bg_pane, own.bg_pane);
+        assert_eq!(no_background.text_primary, whole.text_primary);
+        let no_foreground = Scheme::from_omarchy(
+            &ThemeColours {
+                foreground: None,
+                ..full
+            },
+            accent,
+        );
+        assert_eq!(no_foreground.text_primary, own.text_primary);
+        assert_eq!(no_foreground.bg_pane, whole.bg_pane);
+
+        // No `selection`: the focused pane's is the background moved
+        // towards the accent, the other pane's the control grey.
+        let accent_colour = accent.unwrap_or_else(|| panic!("the fixture has an accent"));
+        let no_selection = Scheme::from_omarchy(
+            &ThemeColours {
+                selection: None,
+                ..full
+            },
+            accent,
+        );
+        assert_eq!(
+            no_selection.bg_selected_soft,
+            mix(whole.bg_pane, accent_colour, 0.25)
+        );
+        assert_eq!(no_selection.bg_selected_inactive, whole.bg_control);
+        // No accent: the theme's `selection` as it is, and Rick's blues.
+        let no_accent = Scheme::from_omarchy(&full, None);
+        assert_eq!(no_accent.bg_selected_soft, hex("#2a2a2a"));
+        assert_eq!(no_accent.bg_selected_inactive, whole.bg_control);
+        assert_eq!(no_accent.accent_focus, own.accent_focus);
+        // An older theme's text on the selection.
+        let older = Scheme::from_omarchy(
+            &ThemeColours {
+                selection_foreground: Some([1, 2, 3]),
+                ..full
+            },
+            accent,
+        );
+        assert_eq!(older.text_on_selected, Color32::from_rgb(1, 2, 3));
+    }
+
+    /// The layers: a followed theme is the scheme on both of egui's
+    /// themes, its lightness its own; a band the user chose goes over it
+    /// and changes nothing else; and with no layer the context is back on
+    /// Rick's own scheme exactly.
+    #[test]
+    fn a_theme_is_one_scheme_a_band_goes_over_it_and_no_layer_is_ricks_own() {
+        let ctx = egui::Context::default();
+        let sage = (hex("#dfe6d8"), hex("#283027"));
+        for (text, half) in [(MATTE_BLACK, sage.1), (FLEXOKI_LIGHT, sage.0)] {
+            let (theme, accent) = theme_of(text);
+            let want = Scheme::from_omarchy(&theme, accent);
+            let followed = Layers {
+                theme: Some(theme),
+                accent,
+                titlebar: None,
+            };
+            apply_layers(&ctx, Density::Comfortable, &followed);
+            for shown in [egui::Theme::Light, egui::Theme::Dark] {
+                ctx.set_theme(shown);
+                assert_eq!(*scheme_of(&ctx), want);
+                assert_eq!(ctx.style_of(shown).visuals.dark_mode, want.dark);
+                // *Follow system*: the theme's own band.
+                assert_eq!(band_of(&ctx).fill, want.bg_titlebar);
+            }
+            assert_eq!(followed_band(&ctx), (want.bg_titlebar, want.bg_titlebar));
+
+            // A preset: its half of the theme's lightness on the band, and
+            // every token as it was.
+            let picked = Layers {
+                titlebar: Some(sage),
+                ..followed
+            };
+            apply_layers(&ctx, Density::Comfortable, &picked);
+            for shown in [egui::Theme::Light, egui::Theme::Dark] {
+                ctx.set_theme(shown);
+                assert_eq!(*scheme_of(&ctx), want);
+                assert_eq!(band_of(&ctx).fill, half);
+            }
+        }
+
+        // No layer: Rick's own schemes, and Dusty rose on the band.
+        apply_layers(&ctx, Density::Comfortable, &Layers::default());
+        ctx.set_theme(egui::Theme::Light);
+        assert_eq!(*scheme_of(&ctx), Scheme::LIGHT);
+        assert_eq!(band_of(&ctx).fill, Scheme::LIGHT.bg_titlebar);
+        ctx.set_theme(egui::Theme::Dark);
+        assert_eq!(*scheme_of(&ctx), Scheme::DARK);
+        assert_eq!(band_of(&ctx).fill, Scheme::DARK.bg_titlebar);
+        assert_eq!(
+            followed_band(&ctx),
+            (Scheme::LIGHT.bg_titlebar, Scheme::DARK.bg_titlebar)
+        );
     }
 
     #[test]

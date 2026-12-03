@@ -51,8 +51,8 @@ pub use session::{
 pub use settings::{
     AfterDrag, Archives, ConnectionEntry, DateFormat, Density, Drag, LAST_SESSION, OnOpen,
     PanelSide, Plugins, Preview, RegistrySettings, Rgb, Search, Section, SessionSettings, Settings,
-    SettingsChange, SidePanel, SidePanelChange, TextPreview, Theme, TitlebarColour, WindowFrame,
-    WindowSettings, parse_location,
+    SettingsChange, SidePanel, SidePanelChange, TextPreview, Theme, TitlebarColour, WindowControls,
+    WindowFrame, WindowSettings, parse_location,
 };
 pub use timeline::{PaneTimeline, TimelineState};
 pub use tree::{Tree, TreeRow};
@@ -978,6 +978,19 @@ pub struct Model {
     /// the title-row search box queries. Empty when the platform has none;
     /// the box then searches the current location alone, as in 0.1.
     pub search_indexes: Vec<ExtId>,
+    /// The desktop's light-or-dark answer where the platform reads one
+    /// (Linux: the settings portal or GNOME's setting); `None` where it
+    /// gives none (specs/gui-look.md, the scheme follows the system).
+    pub system_scheme: Option<platform::ColorScheme>,
+    /// The desktop's accent colour where the platform reports one (issue
+    /// 339); `None` where it reports none.
+    pub system_accent: Option<Rgb>,
+    /// The colours of the desktop's theme where the platform reads one
+    /// (issue 362: Omarchy's); `None` where it reads none.
+    pub system_colours: Option<platform::ThemeColours>,
+    /// The scheme the window shows now, as the UI last reported it; `None`
+    /// before the first frame.
+    pub shown_scheme: Option<platform::ColorScheme>,
     /// The explorer tab the preview follows: the last one focused.
     preview_follows: Option<TabId>,
     next_pane: u64,
@@ -987,6 +1000,54 @@ pub struct Model {
 }
 
 impl Model {
+    /// Light or dark as Rick resolves it. While a desktop theme is
+    /// followed ([`followed_theme`](Self::followed_theme)) the theme
+    /// says, whatever the `theme` setting and the desktop's own answer
+    /// (issue 362). Otherwise what the `theme` setting resolves to: the
+    /// one chosen by hand, or with *System* the desktop's answer; `None`
+    /// with *System* where the desktop gives none, when the window system
+    /// decides as before.
+    #[must_use]
+    pub fn resolved_scheme(&self) -> Option<platform::ColorScheme> {
+        if let Some(theme) = self.followed_theme() {
+            return Some(if theme.light {
+                platform::ColorScheme::Light
+            } else {
+                platform::ColorScheme::Dark
+            });
+        }
+        match self.settings.theme {
+            Theme::Light => Some(platform::ColorScheme::Light),
+            Theme::Dark => Some(platform::ColorScheme::Dark),
+            Theme::System => self.system_scheme,
+        }
+    }
+
+    /// Whether Rick is dark: what the window shows, else what the setting
+    /// resolves to, else dark, egui's fallback. Everything that asks
+    /// "dark or light" asks this, never the setting (issue 336).
+    #[must_use]
+    pub fn dark(&self) -> bool {
+        self.shown_scheme
+            .or_else(|| self.resolved_scheme())
+            .is_none_or(|scheme| scheme == platform::ColorScheme::Dark)
+    }
+
+    /// The accent Rick draws with: the system's where the setting follows
+    /// it and the desktop reports one; `None` for Rick's own blues.
+    #[must_use]
+    pub fn accent(&self) -> Option<Rgb> {
+        self.system_accent.filter(|_| self.settings.system_accent)
+    }
+
+    /// The desktop theme Rick draws with (issue 362): the platform's
+    /// where the setting follows the system and the desktop has one;
+    /// `None` for Rick's own scheme.
+    #[must_use]
+    pub fn followed_theme(&self) -> Option<platform::ThemeColours> {
+        self.system_colours.filter(|_| self.settings.system_accent)
+    }
+
     /// A model with one window, one pane and one tab at `start`.
     #[must_use]
     pub fn new(settings: Settings, start: Location) -> Self {
@@ -1019,6 +1080,10 @@ impl Model {
             integration: Integration::default(),
             index_search: IndexSearch::default(),
             search_indexes: Vec::new(),
+            system_scheme: None,
+            system_accent: None,
+            system_colours: None,
+            shown_scheme: None,
             preview_follows: None,
             next_pane: 1,
             next_tab: 1,

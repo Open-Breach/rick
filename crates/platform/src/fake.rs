@@ -127,6 +127,19 @@ pub struct Fake {
     /// What [`Motion::reduce_motion`](crate::traits::Motion) answers; off
     /// unless a test turns it on.
     reduce_motion: Mutex<bool>,
+    /// What the fake desktop answers for light or dark; `None`, no answer,
+    /// at first.
+    color_scheme: Mutex<Option<crate::traits::ColorScheme>>,
+    /// Who follows that answer.
+    scheme_watchers: Mutex<SchemeWatchers>,
+    /// The fake desktop's accent colour; none at first.
+    accent: Mutex<Option<[u8; 3]>>,
+    /// Who follows that accent.
+    accent_watchers: Mutex<AccentWatchers>,
+    /// The colours of the fake desktop's theme; none at first.
+    theme: Mutex<Option<crate::traits::ThemeColours>>,
+    /// Who follows that theme.
+    theme_watchers: Mutex<ThemeWatchers>,
     /// The keychain: secrets by key.
     secrets: Mutex<std::collections::BTreeMap<String, String>>,
     /// Who answers [`Integration`]: a [`FakeIntegration`] without items
@@ -207,6 +220,12 @@ impl Fake {
             recent: Mutex::new(Vec::new()),
             unlistable: Mutex::new(false),
             reduce_motion: Mutex::new(false),
+            color_scheme: Mutex::new(None),
+            scheme_watchers: Mutex::new(SchemeWatchers::default()),
+            accent: Mutex::new(None),
+            accent_watchers: Mutex::new(AccentWatchers::default()),
+            theme: Mutex::new(None),
+            theme_watchers: Mutex::new(ThemeWatchers::default()),
             secrets: Mutex::new(std::collections::BTreeMap::new()),
             integration: Mutex::new(IntegrationSlot(Arc::new(FakeIntegration::new(
                 &crate::os_description(),
@@ -582,6 +601,7 @@ impl Mount for Fake {
             total: None,
             free: None,
             read_only: format == ImageFormat::Iso,
+            system: false,
         };
         lock(&self.mounted).push(path.to_path_buf());
         lock(&self.volumes).push(volume.clone());
@@ -920,6 +940,122 @@ impl Fake {
     }
 }
 
+/// The callers following the fake desktop's light-or-dark answer.
+#[derive(Default)]
+struct SchemeWatchers(Vec<crate::traits::SchemeChanged>);
+
+impl std::fmt::Debug for SchemeWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+/// The callers following the fake desktop's accent colour.
+#[derive(Default)]
+struct AccentWatchers(Vec<crate::traits::AccentChanged>);
+
+impl std::fmt::Debug for AccentWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+/// The callers following the fake desktop's theme.
+#[derive(Default)]
+struct ThemeWatchers(Vec<crate::traits::ThemeChanged>);
+
+impl std::fmt::Debug for ThemeWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+impl Fake {
+    /// Gives the fake desktop a theme with these colours, or none, now
+    /// and to every watcher, as a desktop switching its theme does.
+    pub fn set_theme(&self, theme: Option<crate::traits::ThemeColours>) {
+        *self.theme.lock().unwrap_or_else(PoisonError::into_inner) = theme;
+        let watchers = self
+            .theme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(theme);
+        }
+    }
+
+    /// Makes the fake desktop report `accent` as its accent colour, now
+    /// and to every watcher.
+    pub fn set_accent(&self, accent: Option<[u8; 3]>) {
+        *self.accent.lock().unwrap_or_else(PoisonError::into_inner) = accent;
+        let watchers = self
+            .accent_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(accent);
+        }
+    }
+
+    /// Makes the fake desktop answer `scheme` for light or dark, now and
+    /// to every watcher, as a desktop switching its theme does.
+    pub fn set_color_scheme(&self, scheme: Option<crate::traits::ColorScheme>) {
+        *self
+            .color_scheme
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = scheme;
+        let watchers = self
+            .scheme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(scheme);
+        }
+    }
+}
+
+impl crate::traits::Appearance for Fake {
+    fn watch_color_scheme(&self, changed: crate::traits::SchemeChanged) {
+        let now = *self
+            .color_scheme
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.scheme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&changed));
+        changed(now);
+    }
+
+    fn watch_colours(
+        &self,
+        accent: crate::traits::AccentChanged,
+        theme: crate::traits::ThemeChanged,
+    ) {
+        let now = *self.theme.lock().unwrap_or_else(PoisonError::into_inner);
+        self.theme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&theme));
+        theme(now);
+        let now = *self.accent.lock().unwrap_or_else(PoisonError::into_inner);
+        self.accent_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&accent));
+        accent(now);
+    }
+}
+
 impl crate::traits::Motion for Fake {
     fn reduce_motion(&self) -> bool {
         *self
@@ -1115,6 +1251,7 @@ mod tests {
             total: Some(10),
             free: Some(5),
             read_only: false,
+            system: false,
         };
         assert_eq!(usb.used(), Some(5));
         assert!(usb.utilisation().is_some_and(|u| (u - 0.5).abs() < 1e-6));

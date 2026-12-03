@@ -861,6 +861,122 @@ fn apply_with_the_install_row_leaves_rick_in_the_standard_location() {
     }
 }
 
+/// Issue 335, task 4: a plugin installed from the Extensions screen lives
+/// in the per-user folder `<config>/plugins/<id>`, not in the folder Rick
+/// runs from. The install copies Rick's own files only and leaves that
+/// folder alone, and the installed binary's host looks in it as the
+/// unpacked one did: the plugin is still there for it.
+#[test]
+fn a_plugin_from_the_extensions_screen_stays_with_the_installed_rick() {
+    let version = env!("CARGO_PKG_VERSION");
+    let scratch = Scratch::new("XFCE");
+    let home = scratch.env.home.clone();
+    let config = scratch.env.config_home.join("rick");
+    // Where the Extensions screen installs (`App::plugins_dir`) is where
+    // the host reads per-user plugins.
+    assert_eq!(app::plugins::PLUGINS_DIR, plugins_native::PLUGINS_DIR);
+    let user_plugins = config.join(app::plugins::PLUGINS_DIR);
+    let manifest = user_plugins.join("fake/plugin.toml");
+    fs::create_dir_all(manifest.parent().unwrap_or(&user_plugins))
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&manifest, b"id = \"fake\"\n").unwrap_or_else(|e| panic!("{e}"));
+    let unpacked_dirs = plugins_native::Options::dirs(&scratch.env.exe, &config);
+
+    let mut first = Start::with_installer(&scratch);
+    assert_eq!(first.startup_check(), Some(true));
+    let events = apply(&mut first, &[Item::InstallLocation], &[], &[]);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::IntegrationApplied { failed, .. } if failed.is_empty()
+        )),
+        "{events:?}"
+    );
+    let installed = home.join(".local/opt/rick").join(version).join("rick");
+    assert!(installed.is_file());
+    assert!(
+        manifest.is_file(),
+        "the per-user plugin is left where it is"
+    );
+    assert!(
+        !installed
+            .parent()
+            .is_some_and(|dir| dir.join("plugins/fake").exists()),
+        "and not copied: it is not Rick's"
+    );
+    let installed_dirs = plugins_native::Options::dirs(&installed, &config);
+    let per_user = |dirs: &[(plugins_native::Source, PathBuf)]| {
+        dirs.iter()
+            .find(|(source, _)| *source == plugins_native::Source::PerUser)
+            .map(|(_, dir)| dir.clone())
+    };
+    assert_eq!(per_user(&installed_dirs), Some(user_plugins.clone()));
+    assert_eq!(per_user(&installed_dirs), per_user(&unpacked_dirs));
+}
+
+/// Issue 335, task 5: an install that fails says why in the model the
+/// dialog reads, leaves no staging folder, sets up none of the rows that
+/// waited for it, and offers the install again.
+#[test]
+fn a_failed_install_says_why_and_is_offered_again() {
+    let scratch = Scratch::new("XFCE");
+    let home = scratch.env.home.clone();
+    // A binary that is no program of this machine: the install stops
+    // after the copy, when it verifies the main executable.
+    fs::write(&scratch.env.exe, b"#!/bin/sh\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut first = Start::with_installer(&scratch);
+    assert_eq!(first.startup_check(), Some(true));
+    let rows = [
+        Item::InstallLocation,
+        Item::LauncherEntry,
+        Item::RickCommand,
+    ];
+    let events = apply(&mut first, &rows, &[], &[]);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::IntegrationApplied { failed, relaunch: None }
+                if *failed == [Item::InstallLocation]
+        )),
+        "{events:?}"
+    );
+    let failures = &first.app.model().integration.failures;
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].0, Item::InstallLocation);
+    assert!(failures[0].1.contains("main executable"), "{failures:?}");
+    let app_dir = home.join(".local/opt/rick");
+    let leftovers: Vec<String> = fs::read_dir(&app_dir)
+        .map(|dir| {
+            dir.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(leftovers, Vec::<String>::new(), "nothing left behind");
+    // The rows after the install are left alone, and all three are asked
+    // about again.
+    assert!(!home.join(".local/bin/rick").exists());
+    let asked = first.asked();
+    for item in rows {
+        assert!(asked.contains(&item), "{item:?} in {asked:?}");
+    }
+    // The next apply starts clean.
+    fs::write(
+        &scratch.env.exe,
+        ext_installer::fixtures::tiny_elf(ext_installer::fixtures::this_machine(), &[]),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let events = apply(&mut first, &[Item::InstallLocation], &[], &[]);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::IntegrationApplied { failed, .. } if failed.is_empty()
+        )),
+        "{events:?}"
+    );
+    assert_eq!(first.app.model().integration.failures, []);
+}
+
 /// The installer plugin's command is the one the core asks for.
 #[test]
 fn the_core_and_the_installer_agree_on_the_command() {

@@ -27,7 +27,7 @@ use crate::fixtures::{
     tiny_elf, tiny_png,
 };
 use crate::provider::{KIND_COLUMN, STATE_COLUMN, VERSION_COLUMN};
-use crate::record::{Kind, Layout, PathMode, Record};
+use crate::record::{FileKind, Kind, Layout, PathMode, Record};
 
 /// A host whose form, prompt and confirm answers the test sets.
 #[derive(Default)]
@@ -459,7 +459,7 @@ fn version_parser_slug_and_comparison() {
     let (version, range) = split_version(&stem).unwrap_or_else(|| panic!("no version"));
     assert_eq!(version, "11.3.0");
     assert_eq!(&stem[range], "11.3.0");
-    assert_eq!(strip_version(&stem), "Postman-linux-x64");
+    assert_eq!(detect::base_name(&stem), "Postman");
     assert_eq!(
         split_version("app-v2.3").map(|(v, r)| (v, r.start)),
         Some(("2.3".to_owned(), 4))
@@ -766,29 +766,35 @@ fn detection_answers_the_five_questions_for_each_fixture() {
     assert_eq!(ide.arch_mismatch, None);
 }
 
-/// A gzip tar of `files` (path, mode, bytes) under the folder `top`, for
-/// a shape the fixtures do not cover.
+/// A gzip tar of `files` (path, mode, bytes) under the folder `top`, or
+/// at the top level when `top` is empty, for a shape the fixtures do not
+/// cover.
 fn gz_tar(top: &str, files: &[(&str, u32, &[u8])]) -> Vec<u8> {
     use std::io::Write as _;
     let mut builder = tar::Builder::new(Vec::new());
-    let mut dir = tar::Header::new_ustar();
-    dir.set_entry_type(tar::EntryType::Directory);
-    dir.set_mode(0o755);
-    dir.set_size(0);
-    dir.set_path(format!("{top}/"))
-        .unwrap_or_else(|e| panic!("{e}"));
-    dir.set_cksum();
-    builder
-        .append(&dir, std::io::empty())
-        .unwrap_or_else(|e| panic!("{e}"));
+    if !top.is_empty() {
+        let mut dir = tar::Header::new_ustar();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_mode(0o755);
+        dir.set_size(0);
+        dir.set_path(format!("{top}/"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        dir.set_cksum();
+        builder
+            .append(&dir, std::io::empty())
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
     for (path, mode, bytes) in files {
         let mut header = tar::Header::new_ustar();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_mode(*mode);
         header.set_size(bytes.len() as u64);
-        header
-            .set_path(format!("{top}/{path}"))
-            .unwrap_or_else(|e| panic!("{e}"));
+        let full = if top.is_empty() {
+            (*path).to_owned()
+        } else {
+            format!("{top}/{path}")
+        };
+        header.set_path(full).unwrap_or_else(|e| panic!("{e}"));
         header.set_cksum();
         builder
             .append(&header, *bytes)
@@ -798,6 +804,192 @@ fn gz_tar(top: &str, files: &[(&str, u32, &[u8])]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(&plain).unwrap_or_else(|e| panic!("{e}"));
     encoder.finish().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Platform and architecture tokens leave a name taken from a folder or a
+/// file name along with its version, only as whole words and never all
+/// of it (issue 334).
+#[test]
+fn platform_and_architecture_tokens_leave_the_name() {
+    for (name, expected) in [
+        ("gossip-0.1.0-linux-arm64", "gossip"),
+        ("Postman-linux-x64-11.3.0", "Postman"),
+        ("tool-1.2.0-aarch64-unknown-linux-gnu", "tool"),
+        ("ripgrep-14.1.0-x86_64-unknown-linux-musl", "ripgrep"),
+        ("fd-v10.2.0-x86-64-unknown-linux-gnu", "fd"),
+        ("tool_linux_amd64", "tool"),
+        ("Tool Linux X64", "Tool"),
+        ("DataGrip-2026.3.0.1", "DataGrip"),
+        ("Vendor Rider-2026.2.4.1", "Vendor Rider"),
+        // Only tokens: the name stays.
+        ("linux", "linux"),
+        ("x86_64", "x86_64"),
+        ("linux-arm64-1.0", "linux-arm64"),
+        // Only whole words.
+        ("linuxdeploy-1.0-x86_64", "linuxdeploy"),
+        ("arm64tool", "arm64tool"),
+        // A triple's ordinary words alone are part of the name.
+        ("unknown-horizons-2.0", "unknown-horizons"),
+        ("gnu-tar-1.35-linux-x64", "gnu-tar"),
+    ] {
+        assert_eq!(detect::base_name(name), expected, "{name}");
+    }
+    // The version alone keeps the platform; the doc comment's example.
+    assert_eq!(strip_version("DataGrip-2026.3.0.1"), "DataGrip");
+    assert_eq!(
+        strip_version("gossip-0.1.0-linux-arm64"),
+        "gossip-linux-arm64"
+    );
+}
+
+/// The Gossip archive of issue 334: one top-level binary, no `bin/`, no
+/// desktop entry, the platform in the file name.
+fn gossip_archive(dir: &Path) -> PathBuf {
+    let path = dir.join("gossip-0.1.0-linux-arm64.tar.gz");
+    fs::write(
+        &path,
+        gz_tar(
+            "",
+            &[
+                ("gossip", 0o755, &tiny_elf(this_machine(), &[])),
+                ("LICENSE", 0o644, b"MIT\n"),
+                ("README.md", 0o644, b"# gossip\n"),
+            ],
+        ),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    path
+}
+
+/// The Gossip archive installs untouched as the app `gossip` with the
+/// command `gossip` (issue 334).
+#[test]
+fn a_single_binary_tool_installs_with_the_command_named_after_its_binary() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = gossip_archive(dir.path());
+    let detected = detect::detect(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(detected.kind, Kind::Cli);
+    assert_eq!(detected.bins.len(), 0);
+    assert_eq!(detected.name, "gossip");
+    assert_eq!(detected.app_id(), "gossip");
+    assert_eq!(detected.version, "0.1.0");
+    h.install_file(&path, Vec::new());
+    let record = h.record("gossip");
+    assert_eq!(record.kind, Kind::Cli);
+    assert_eq!(record.main_executable, "gossip");
+    assert_eq!(record.commands(), vec!["gossip"]);
+    assert!(
+        layout
+            .version_dir("gossip", "0.1.0")
+            .join("gossip")
+            .is_file()
+    );
+    assert_eq!(
+        fs::read_link(layout.bin_dir().join("gossip")).ok(),
+        Some(layout.current("gossip").join("gossip"))
+    );
+    assert!(
+        fs::symlink_metadata(layout.bin_dir().join("gossip-linux-arm64")).is_err(),
+        "no command named after the platform"
+    );
+}
+
+/// The command follows the binary whatever the app id: with the
+/// platform still in the name (the stripping switched off) and with an id
+/// typed by hand. Switching the kind recomputes it: a GUI application's
+/// one command is named after the app id (issue 334).
+#[test]
+fn the_single_command_of_a_tool_follows_the_binary_not_the_app_id() {
+    let h = harness();
+    let scan = crate::record::Scan::default();
+    let layout = h.layout();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut detected =
+        detect::detect(&gossip_archive(dir.path())).unwrap_or_else(|e| panic!("{e}"));
+    // The name as detection gives it with the platform stripping off.
+    detected.name = "gossip-linux-arm64".to_owned();
+    let detected = Arc::new(detected);
+    let libraries = install::Libraries::default();
+    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries, false);
+    let plan_of = |values: &Values| {
+        actions::assemble(values, &detected, &scan, &layout, None, &libraries, false)
+            .plan
+            .unwrap_or_else(|| panic!("no plan"))
+    };
+    let commands = |plan: &install::Plan| -> Vec<(String, String)> {
+        plan.commands
+            .iter()
+            .map(|c| (c.name.clone(), c.target.clone()))
+            .collect()
+    };
+    let values = form.defaults();
+    let plan = plan_of(&values);
+    assert_eq!(plan.id, "gossip-linux-arm64");
+    assert_eq!(
+        commands(&plan),
+        vec![("gossip".to_owned(), "gossip".to_owned())]
+    );
+    // An id typed by hand leaves the command alone.
+    let mut typed = values.clone();
+    typed.set("id", Value::Text("my-gossip".to_owned()));
+    let plan = plan_of(&typed);
+    assert_eq!(plan.id, "my-gossip");
+    assert_eq!(
+        commands(&plan),
+        vec![("gossip".to_owned(), "gossip".to_owned())]
+    );
+    // Switched to a GUI application, the one command is the app id's.
+    let mut gui = values;
+    gui.set("kind", Value::Choice(0));
+    let plan = plan_of(&gui);
+    assert_eq!(plan.kind, Kind::Gui);
+    assert_eq!(
+        commands(&plan),
+        vec![("gossip-linux-arm64".to_owned(), "gossip".to_owned())]
+    );
+
+    // A GUI application without `bin/` switched to a command-line tool:
+    // the command is named after its binary.
+    let path = dir.path().join("Fix Viewer-2.0.tar.gz");
+    fs::write(
+        &path,
+        gz_tar(
+            "Fix Viewer-2.0",
+            &[
+                ("fixview", 0o755, &tiny_elf(this_machine(), &[])),
+                (
+                    "fixview.desktop",
+                    0o644,
+                    b"[Desktop Entry]\nType=Application\nName=Fix Viewer\nExec=fixview %F\n",
+                ),
+            ],
+        ),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let detected = Arc::new(detect::detect(&path).unwrap_or_else(|e| panic!("{e}")));
+    assert_eq!(detected.kind, Kind::Gui);
+    let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries, false);
+    let assembled = |values: &Values| {
+        actions::assemble(values, &detected, &scan, &layout, None, &libraries, false)
+            .plan
+            .unwrap_or_else(|| panic!("no plan"))
+    };
+    let values = form.defaults();
+    assert_eq!(
+        commands(&assembled(&values)),
+        vec![("fix-viewer".to_owned(), "fixview".to_owned())]
+    );
+    let mut cli = values;
+    cli.set("kind", Value::Choice(1));
+    assert_eq!(
+        commands(&assembled(&cli)),
+        vec![("fixview".to_owned(), "fixview".to_owned())]
+    );
 }
 
 /// The case that exposed the rule: a helper sorting before the launcher
@@ -956,6 +1148,7 @@ fn the_icon_field_is_one_list_of_the_archives_icons() {
         None,
         false,
         &install::Libraries::default(),
+        false,
     );
     assert!(
         matches!(
@@ -1007,6 +1200,7 @@ fn the_icon_field_is_one_list_of_the_archives_icons() {
         None,
         false,
         &install::Libraries::default(),
+        false,
     );
     assert!(
         matches!(
@@ -1275,6 +1469,23 @@ fn install_update_revert_and_uninstall_leave_the_home_clean() {
     assert_eq!(h.record("fixture-gui").name, "Fixture App");
     assert_eq!(h.rows()[0].name, "Fixture App");
 
+    // The record holds the stamps of what Rick wrote last, through the
+    // update, the downgrade, the revert and the edit.
+    let stamps: Vec<_> = h
+        .record("fixture-gui")
+        .external_files
+        .into_iter()
+        .map(|f| (f.kind, f.sha256.is_some()))
+        .collect();
+    assert_eq!(
+        stamps,
+        [
+            (FileKind::DesktopEntry, true),
+            (FileKind::Icon, true),
+            (FileKind::Symlink, false)
+        ]
+    );
+
     // Uninstall removes exactly the record's files and the app folder.
     let row = h.row("Fixture App");
     h.ok(UNINSTALL, h.ctx_view(vec![row]));
@@ -1284,6 +1495,86 @@ fn install_update_revert_and_uninstall_leave_the_home_clean() {
     let rows = h.rows();
     assert!(rows.is_empty(), "{rows:?}");
     assert_eq!(files_under(&h.home()), before, "nothing of Rick's remains");
+}
+
+#[test]
+fn uninstall_leaves_what_rick_did_not_create_and_says_so() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    h.install(Fixture::GuiWithDesktop, Vec::new());
+    let desktop_path = layout.desktop_path("fixture-gui");
+    let icon = layout.icon_path("fixture-gui", "64x64", "png");
+    let link = layout.bin_dir().join("fixture-gui");
+    // Since the install, the command is the user's own script and the
+    // launcher entry was edited by hand; the icon is as Rick wrote it.
+    fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut desktop = fs::read_to_string(&desktop_path).unwrap_or_else(|e| panic!("{e}"));
+    desktop.push_str("Keywords=mine;\n");
+    fs::write(&desktop_path, &desktop).unwrap_or_else(|e| panic!("{e}"));
+
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("Fixture GUI")]));
+    assert!(!layout.app_dir("fixture-gui").exists());
+    assert!(!icon.exists(), "the icon was still Rick's");
+    assert_eq!(
+        fs::read_to_string(&link).unwrap_or_else(|e| panic!("{e}")),
+        "#!/bin/sh\necho mine\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&desktop_path).unwrap_or_else(|e| panic!("{e}")),
+        desktop
+    );
+    let said = h
+        .messages
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        said,
+        format!(
+            "Left in place, as Rick did not create what is there now:\n  \
+             ~/.local/share/applications/fixture-gui.desktop: a file ({} bytes)\n  \
+             ~/.local/bin/fixture-gui: a file (20 bytes)",
+            desktop.len()
+        ),
+    );
+}
+
+#[test]
+fn uninstall_of_an_older_record_takes_a_link_into_the_app_folder_only() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    h.install(Fixture::GuiWithDesktop, Vec::new());
+    // A record written before the stamps: none of its files has one.
+    let mut record = h.record("fixture-gui");
+    for file in &mut record.external_files {
+        file.sha256 = None;
+    }
+    record
+        .write(&layout.record_path("fixture-gui"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    // The command link now points somewhere else.
+    let link = layout.bin_dir().join("fixture-gui");
+    let elsewhere = h.home().join("elsewhere");
+    fs::write(&elsewhere, "x").unwrap_or_else(|e| panic!("{e}"));
+    fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
+    ext::platform::fs::symlink(&elsewhere, &link).unwrap_or_else(|e| panic!("{e}"));
+
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("Fixture GUI")]));
+    assert!(
+        !layout.desktop_path("fixture-gui").exists(),
+        "it names the app folder"
+    );
+    assert!(!layout.icon_path("fixture-gui", "64x64", "png").exists());
+    assert_eq!(fs::read_link(&link).ok(), Some(elsewhere));
 }
 
 #[test]
@@ -1375,7 +1666,7 @@ fn collisions_are_refused_unless_overwrite_is_ticked() {
         .err()
         .unwrap_or_else(|| panic!("collision not refused"));
     assert!(
-        text_of(&error).contains("was not created by Rick"),
+        text_of(&error).contains("which Rick did not create"),
         "{error}"
     );
     assert_eq!(
@@ -1388,6 +1679,165 @@ fn collisions_are_refused_unless_overwrite_is_ticked() {
         vec![("overwrite", Value::Check(true))],
     );
     assert!(fs::read_link(&foreign).is_ok(), "replaced by the symlink");
+}
+
+/// The index of the field `key` in the form.
+fn position(form: &Form, key: &str) -> usize {
+    form.fields
+        .iter()
+        .position(|f| f.key == key)
+        .unwrap_or_else(|| panic!("no field {key}"))
+}
+
+/// A command path that something Rick did not create already holds: the
+/// summary says what is there and how to go on, and the way out is shown
+/// rather than left in Advanced options.
+#[test]
+fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    let scan = crate::record::Scan::default();
+    let libraries = install::Libraries::default();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let detected =
+        Arc::new(detect::detect(&gossip_archive(dir.path())).unwrap_or_else(|e| panic!("{e}")));
+    let bin = layout.bin_dir();
+    fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
+    let link = bin.join("gossip");
+    let problem = || {
+        let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries, false);
+        let rows = form.preview_rows(&form.defaults());
+        let row = rows
+            .iter()
+            .find(|r| r.from == "Command")
+            .unwrap_or_else(|| panic!("no Command row in {rows:?}"));
+        (form, row.problem.clone().unwrap_or_default())
+    };
+
+    // Nothing in the way: the replace box stays in Advanced options.
+    let (form, text) = problem();
+    assert_eq!(text, "");
+    assert!(position(&form, "overwrite") > position(&form, "advanced_open"));
+    assert!(matches!(
+        field(&form, "commands_open"),
+        ext::FieldKind::Disclosure { open: false, .. }
+    ));
+
+    // What is there, in words, for each kind of thing.
+    let cases: [(&str, &dyn Fn()); 5] = [
+        ("a program or script (", &|| {
+            fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
+            ext::platform::fs::set_unix_mode(&link, 0o755).unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a file (", &|| {
+            fs::write(&link, "notes").unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a folder", &|| {
+            fs::create_dir(&link).unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a link to /bin/sh", &|| {
+            ext::platform::fs::symlink(Path::new("/bin/sh"), &link)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a link to /nowhere/gossip, which no longer exists", &|| {
+            ext::platform::fs::symlink(Path::new("/nowhere/gossip"), &link)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }),
+    ];
+    for (holder, make) in cases {
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_file(&link);
+        make();
+        let (form, text) = problem();
+        assert!(text.contains(&link.display().to_string()), "{text}");
+        assert!(
+            text.contains(&format!("is already taken by {holder}")),
+            "{holder}: {text}"
+        );
+        assert!(text.contains("which Rick did not create"), "{text}");
+        assert!(
+            text.contains(
+                "Tick “Replace commands and launcher entries that are in the way” to replace it"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("untick “Link command gossip” to install without this command"),
+            "{text}"
+        );
+        // The way out is in sight: the replace box above Advanced options,
+        // the commands to untick opened.
+        assert!(
+            position(&form, "overwrite") < position(&form, "advanced_open"),
+            "{holder}"
+        );
+        assert!(matches!(
+            field(&form, "overwrite"),
+            ext::FieldKind::Check { on: false }
+        ));
+        assert!(matches!(
+            field(&form, "commands_open"),
+            ext::FieldKind::Disclosure { open: true, .. }
+        ));
+        let gossip = form
+            .fields
+            .iter()
+            .find(|f| f.key == "cmd0")
+            .unwrap_or_else(|| panic!("no command box"));
+        assert_eq!(gossip.label, "Link command gossip → current/gossip");
+    }
+}
+
+/// Both ways out work: unticking the command installs without it and
+/// leaves what was there alone; ticking the replace box replaces it.
+#[test]
+fn either_fix_for_a_command_in_the_way_installs() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = gossip_archive(dir.path());
+    let bin = layout.bin_dir();
+    fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
+    let link = bin.join("gossip");
+    fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
+
+    // As it is, the install is refused, and says why.
+    h.ui.answer_form(Vec::new());
+    let (outcome, _) = h.run(INSTALL, h.ctx_file(&path));
+    let error = outcome.err().unwrap_or_else(|| panic!("not refused"));
+    assert!(
+        text_of(&error).contains("is already taken by a file ("),
+        "{error}"
+    );
+
+    // Unticked: installed without the command, the file left alone.
+    h.install_file(&path, vec![("cmd0", Value::Check(false))]);
+    assert_eq!(h.record("gossip").commands(), Vec::<String>::new());
+    assert_eq!(
+        fs::read_to_string(&link).ok().as_deref(),
+        Some("#!/bin/sh\necho mine\n")
+    );
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("gossip")]));
+    assert!(link.is_file(), "uninstall leaves what it did not make");
+
+    // Replaced: the command is Rick's link.
+    h.install_file(&path, vec![("overwrite", Value::Check(true))]);
+    assert_eq!(
+        fs::read_link(&link).ok(),
+        Some(layout.current("gossip").join("gossip"))
+    );
+    assert_eq!(h.record("gossip").commands(), vec!["gossip"]);
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("gossip")]));
+    assert!(
+        fs::symlink_metadata(&link).is_err(),
+        "uninstall removes the link it made"
+    );
 }
 
 #[test]
@@ -1555,7 +2005,9 @@ fn a_tarbomb_lands_directly_in_the_version_folder() {
         fs::read_link(version_dir.join("fixbomb-link")).ok(),
         Some(PathBuf::from("fixbomb"))
     );
-    let link = layout.bin_dir().join("tarbomb");
+    // A command-line tool without `bin/`: the command is its binary's
+    // name (issue 334).
+    let link = layout.bin_dir().join("fixbomb");
     assert_eq!(
         fs::read_link(&link).ok(),
         Some(layout.current("tarbomb").join("fixbomb"))
@@ -1997,10 +2449,16 @@ fn unpacked_rick(folder: &Path) {
         "share/applications/rick.desktop",
         b"[Desktop Entry]\nName=Rick\nExec=rick %U\n",
     );
-    ext::platform::fs::symlink(Path::new("rick"), &folder.join("rick-again"))
-        .unwrap_or_else(|e| panic!("{e}"));
-    ext::platform::fs::symlink(Path::new("/etc/hostname"), &folder.join("outside"))
-        .unwrap_or_else(|e| panic!("{e}"));
+    ext::platform::fs::symlink(
+        Path::new("libext_git.so"),
+        &folder.join("plugins/git/libext_git.so.1"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    ext::platform::fs::symlink(
+        Path::new("/etc/hostname"),
+        &folder.join("plugins/git/outside"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// An unpacked folder reads as one more archive format: every file below
@@ -2011,6 +2469,11 @@ fn a_folder_reads_as_an_archive_of_its_files() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let folder = dir.path().join("rick-0.3.0-linux-x64");
     unpacked_rick(&folder);
+    // What is not Rick's is no entry, at the top: a file, a folder, a
+    // folder with one of Rick's file names (issue 335).
+    fs::write(folder.join("film.iso"), b"film").unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(folder.join("Photos/rick")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(folder.join("Photos/a.jpg"), b"jpg").unwrap_or_else(|e| panic!("{e}"));
     let index = archive::index(&folder, Format::Folder).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(index.top_level, None, "the folder is taken as it is");
     let paths: Vec<&str> = index.items.iter().map(|i| i.path.as_str()).collect();
@@ -2018,13 +2481,13 @@ fn a_folder_reads_as_an_archive_of_its_files() {
         paths,
         [
             "librick_kernel.so",
-            "outside",
             "plugins",
             "rick",
-            "rick-again",
             "share",
             "plugins/git",
             "plugins/git/libext_git.so",
+            "plugins/git/libext_git.so.1",
+            "plugins/git/outside",
             "plugins/git/plugin.toml",
             "share/applications",
             "share/applications/rick.desktop",
@@ -2032,9 +2495,11 @@ fn a_folder_reads_as_an_archive_of_its_files() {
     );
     assert!(index.has_file("rick") && index.has_file("plugins/git/plugin.toml"));
     assert_eq!(index.at("plugins").map(|i| i.kind), Some(ItemKind::Dir));
-    let link = index.at("rick-again").unwrap_or_else(|| panic!("the link"));
+    let link = index
+        .at("plugins/git/libext_git.so.1")
+        .unwrap_or_else(|| panic!("the link"));
     assert_eq!(link.kind, ItemKind::Symlink);
-    assert_eq!(link.link.as_deref(), Some("rick"));
+    assert_eq!(link.link.as_deref(), Some("libext_git.so"));
     // The files' bytes; links and folders weigh nothing.
     let files: u64 = index
         .items
@@ -2070,6 +2535,11 @@ fn install_rick_command(h: &Harness) -> (Arc<dyn ext::CliCommand>, impl Fn(&[&st
 
 /// Runs `rick install-rick <args>` and waits for its one job to succeed.
 fn install_rick(h: &Harness, args: &[&str]) {
+    install_rick_result(h, args).unwrap_or_else(|e| panic!("the install job: {e}"));
+}
+
+/// Runs `rick install-rick <args>` and gives what its one job ended with.
+fn install_rick_result(h: &Harness, args: &[&str]) -> Result<(), Error> {
     let (command, ctx) = install_rick_command(h);
     let outcome = command
         .run(ctx(args), &h.jobs, &h.ui)
@@ -2080,11 +2550,134 @@ fn install_rick(h: &Harness, args: &[&str]) {
     );
     h.settle();
     let mut events = h.events.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut ended = Ok(());
     while let Ok(event) = events.try_recv() {
         if let JobEvent::Finished { result, .. } = event {
-            result.unwrap_or_else(|e| panic!("the install job: {e}"));
+            ended = result;
         }
     }
+    ended
+}
+
+/// A file of `mib` MiB, written for real: the copy has to move its bytes.
+fn big_file(path: &Path, mib: usize) {
+    fs::write(path, vec![0x5au8; mib << 20]).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Issue 335, the first way: Rick started from the home folder, which
+/// holds `~/.local/opt/rick`. Before the fix the walk reached the staging
+/// folder it was writing and copied it into itself until the size guard
+/// stopped it with "the archive unpacks to far more than it declares".
+/// Now only Rick's own files are copied and the rest of the home is not
+/// even walked.
+#[test]
+fn rick_started_from_the_home_folder_installs_its_own_files_only() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let home = h.home();
+    unpacked_rick(&home);
+    big_file(&home.join("libbig.so"), 16);
+    fs::create_dir_all(home.join("Documents")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(home.join("Documents/letter.txt"), b"Dear").unwrap_or_else(|e| panic!("{e}"));
+    let home_arg = home.to_string_lossy().into_owned();
+    let result = install_rick_result(&h, &[&home_arg, "0.6.2"]);
+    result.unwrap_or_else(|e| panic!("the install from the home folder: {e}"));
+    let version = h.layout().app_dir("rick").join("0.6.2");
+    assert!(version.join("rick").is_file());
+    assert!(version.join("libbig.so").is_file());
+    assert!(version.join("plugins/git/plugin.toml").is_file());
+    for left in [".local", "Documents"] {
+        assert!(
+            fs::symlink_metadata(version.join(left)).is_err(),
+            "{left} is not Rick's"
+        );
+    }
+    assert!(!h.layout().staging("rick", "0.6.2").exists());
+}
+
+/// Issue 335, the second way: Rick unpacked straight into a shared folder
+/// such as Downloads, where a download grows between the scan and the
+/// copy. Before the fix it was taken for Rick's and its growth tripped
+/// the guard; now it is no entry at all.
+#[test]
+fn a_shared_folder_gives_only_ricks_files_and_ignores_what_grows_there() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = dir.path().join("Downloads");
+    unpacked_rick(&folder);
+    fs::write(folder.join("film.iso.part"), b"start").unwrap_or_else(|e| panic!("{e}"));
+    let cancel = CancelToken::new();
+    let index = archive::scan(
+        &folder,
+        Format::Folder,
+        &cancel,
+        &mut |_| {},
+        &mut |_, _| Ok(()),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    // The download goes on.
+    big_file(&folder.join("film.iso.part"), 80);
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap_or_else(|e| panic!("{e}"));
+    archive::extract(&folder, Format::Folder, &index, &dest, &cancel, &mut |_| {})
+        .unwrap_or_else(|e| panic!("a growing file of someone else's: {e}"));
+    assert!(dest.join("rick").is_file());
+    assert!(!dest.join("film.iso.part").exists());
+}
+
+/// Issue 335, task 3: when one of Rick's own files grows while it is
+/// copied, the refusal is about a folder, not about an archive.
+#[test]
+fn a_folder_that_grows_while_it_is_copied_is_refused_in_words_about_a_folder() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = dir.path().join("rick-0.6.2-linux-arm64");
+    unpacked_rick(&folder);
+    let cancel = CancelToken::new();
+    let index = archive::scan(
+        &folder,
+        Format::Folder,
+        &cancel,
+        &mut |_| {},
+        &mut |_, _| Ok(()),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    big_file(&folder.join("librick_kernel.so"), 80);
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&dest).unwrap_or_else(|e| panic!("{e}"));
+    let error = archive::extract(&folder, Format::Folder, &index, &dest, &cancel, &mut |_| {})
+        .err()
+        .unwrap_or_else(|| panic!("the growth is refused"));
+    let text = text_of(&error);
+    assert!(text.contains("the folder"), "{text}");
+    assert!(text.contains("rick-0.6.2-linux-arm64"), "{text}");
+    assert!(!text.contains("archive"), "{text}");
+}
+
+/// Issue 335, task 5: an install that fails leaves no staging folder and
+/// no version behind, and the same folder can be installed once it is
+/// right.
+#[test]
+fn a_failed_install_of_rick_leaves_no_staging_folder() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let folder = h.dir.path().join("rick-0.6.2-linux-arm64");
+    unpacked_rick(&folder);
+    fs::write(folder.join("rick"), b"#!/bin/sh\n").unwrap_or_else(|e| panic!("{e}"));
+    let error = install_rick_result(&h, &["rick-0.6.2-linux-arm64", "0.6.2"])
+        .err()
+        .unwrap_or_else(|| panic!("a binary that is no program is refused"));
+    assert!(text_of(&error).contains("main executable"), "{error}");
+    let layout = h.layout();
+    assert!(!layout.staging("rick", "0.6.2").exists());
+    assert!(!layout.app_dir("rick").join("0.6.2").exists());
+    assert!(!layout.record_path("rick").exists());
+    // Offered again: the item works once the folder holds Rick.
+    fs::write(folder.join("rick"), tiny_elf(this_machine(), &[])).unwrap_or_else(|e| panic!("{e}"));
+    install_rick(&h, &["rick-0.6.2-linux-arm64", "0.6.2"]);
+    assert!(layout.app_dir("rick").join("0.6.2/rick").is_file());
 }
 
 /// `rick install-rick` takes a folder that holds the binary and a version
@@ -2154,11 +2747,13 @@ fn the_install_rick_command_copies_the_folder_to_the_standard_location() {
     assert!(version.join("plugins/git/libext_git.so").is_file());
     assert!(version.join("share/applications/rick.desktop").is_file());
     assert_eq!(
-        fs::read_link(version.join("rick-again")).ok().as_deref(),
-        Some(Path::new("rick"))
+        fs::read_link(version.join("plugins/git/libext_git.so.1"))
+            .ok()
+            .as_deref(),
+        Some(Path::new("libext_git.so"))
     );
     assert!(
-        fs::symlink_metadata(version.join("outside")).is_err(),
+        fs::symlink_metadata(version.join("plugins/git/outside")).is_err(),
         "a link out of the folder is left out"
     );
     assert_eq!(
@@ -2187,13 +2782,14 @@ fn the_install_rick_command_copies_the_folder_to_the_standard_location() {
     // The next version, unpacked elsewhere: an update with one kept.
     let newer = h.dir.path().join("rick-0.3.1-linux-x64");
     unpacked_rick(&newer);
-    fs::write(newer.join("NEW"), b"new").unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(newer.join("licenses")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(newer.join("licenses/NEW"), b"new").unwrap_or_else(|e| panic!("{e}"));
     install_rick(&h, &["rick-0.3.1-linux-x64", "0.3.1"]);
     assert_eq!(
         fs::read_link(layout.current("rick")).ok().as_deref(),
         Some(Path::new("0.3.1"))
     );
-    assert!(app.join("0.3.1/NEW").is_file());
+    assert!(app.join("0.3.1/licenses/NEW").is_file());
     assert!(
         app.join("0.3.0/rick").is_file(),
         "the previous version is kept"
@@ -2266,6 +2862,59 @@ fn an_appimage_is_told_by_its_name_or_by_the_magic_in_its_header() {
         "notes.AppImage"
     ));
     assert!(!appimage::is_appimage(&dir.path().join("gone"), "gone"));
+}
+
+/// Issue 369: inside the mount of a running AppImage *Run* is not
+/// offered, and does not start, even on a file that is an AppImage. The
+/// same file on a disc keeps it, and so does *Install as application…*
+/// in both places.
+#[test]
+fn run_is_not_offered_inside_the_mount_of_a_running_appimage() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let run = h.action(RUN);
+    let image = tiny_appimage(this_machine(), 2, &[]);
+    let volume = |name: &str, fs_type: &str| {
+        let mount_point = h.dir.path().join(name);
+        fs::create_dir(&mount_point).unwrap_or_else(|e| panic!("{e}"));
+        h.fake.add_volume(ext::platform::Volume {
+            name: name.to_owned(),
+            mount_point: mount_point.clone(),
+            kind: ext::platform::VolumeKind::Fixed,
+            fs_type: fs_type.to_owned(),
+            device: None,
+            total: None,
+            free: None,
+            read_only: true,
+            system: false,
+        });
+        mount_point
+    };
+    let mounted = volume(".mount_t3-codgOBDJn", "fuse.t3-code.AppImage");
+    let disc = volume("DISC", "iso9660");
+    let inside = h.file(".mount_t3-codgOBDJn/Nested.AppImage", &image, 0o755);
+    let on_disc = h.file("DISC/Setup.AppImage", &image, 0o755);
+    assert!(inside.starts_with(&mounted) && on_disc.starts_with(&disc));
+
+    assert_eq!(run.availability(&h.ctx_file(&inside)), Availability::Hidden);
+    let (outcome, _) = h.run(RUN, h.ctx_file(&inside));
+    assert!(
+        matches!(outcome, Err(Error::Unsupported(_))),
+        "not started either"
+    );
+    assert!(h.fake.ran().is_empty(), "nothing was run");
+    assert_eq!(
+        run.availability(&h.ctx_file(&on_disc)),
+        Availability::Enabled
+    );
+    for path in [&inside, &on_disc] {
+        assert_eq!(
+            h.action(INSTALL).availability(&h.ctx_file(path)),
+            Availability::Enabled
+        );
+    }
 }
 
 /// *Run* is in the menu of one AppImage on the local file system and of
@@ -2939,6 +3588,249 @@ fn an_appimage_of_another_machine_is_refused_by_the_dialogue() {
         "{error:?}"
     );
     assert!(!h.layout().app_dir("fixarch").exists());
+}
+
+/// The summary rows that hold the last form back, as (label, whether the
+/// problem can be overridden).
+fn problems(h: &Harness) -> Vec<(String, bool)> {
+    h.ui.last_rows()
+        .into_iter()
+        .filter(|row| row.problem.is_some())
+        .map(|row| (row.from, row.overridable))
+        .collect()
+}
+
+/// Issue 377, settled 4: a program built for another machine is the one
+/// problem that can be overridden, for an archive and for an AppImage. A
+/// form confirmed as it is refuses it as before; confirmed with *Install
+/// anyway* — the values say [`ext::ANYWAY`] — it installs, the
+/// verification of the main executable included, and the summary keeps
+/// the mismatch as a warning that holds nothing back.
+#[test]
+fn an_architecture_mismatch_installs_only_when_it_is_overridden() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let anyway = || vec![(ext::ANYWAY, Value::Check(true))];
+
+    // The archive: refused, and the one problem is marked.
+    h.ui.answer_form(Vec::new());
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::WrongArch));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("built for")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h), [("Archive".to_owned(), true)]);
+    assert!(!h.layout().app_dir("fixarch").exists());
+    // Overridden: installed, with the mismatch still said.
+    h.install(Fixture::WrongArch, anyway());
+    assert_eq!(problems(&h), []);
+    let rows = h.ui.last_rows();
+    let warning = rows.iter().find(|row| row.from == "Warning");
+    assert!(
+        warning.is_some_and(|row| row.to.contains("built for") && row.to.contains("emulator")),
+        "{rows:?}"
+    );
+    let record = h.record("fixarch");
+    assert!(
+        h.layout()
+            .current("fixarch")
+            .join(&record.main_executable)
+            .is_file(),
+        "{record:?}"
+    );
+
+    // The AppImage, the case of the issue, on a home of its own: the two
+    // fixtures share an app id.
+    let h = harness();
+    let path = h.appimage(AppImageFixture::WrongArch);
+    let id = detect::detect(&path)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .app_id();
+    h.ui.answer_form(Vec::new());
+    let (outcome, _) = h.run(INSTALL, h.ctx_file(&path));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("this AppImage is built for")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h), [("AppImage".to_owned(), true)]);
+    assert!(!h.layout().app_dir(&id).exists());
+    h.install_file(&path, anyway());
+    assert_eq!(problems(&h), []);
+    assert!(
+        h.layout()
+            .current(&id)
+            .join(format!("{id}.AppImage"))
+            .is_file()
+    );
+}
+
+/// Issue 377, settled 4: every other problem is hard. A source archive and
+/// an empty name are refused whatever the values say, and an architecture
+/// mismatch beside a hard problem installs nothing either.
+#[test]
+fn a_hard_problem_is_never_overridden() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let anyway = (ext::ANYWAY, Value::Check(true));
+
+    h.ui.answer_form(vec![anyway.clone()]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::Source));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("source code")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h).first(), Some(&("Archive".to_owned(), false)));
+
+    let empty_name = ("name", Value::Text(String::new()));
+    h.ui.answer_form(vec![anyway.clone(), empty_name.clone()]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::GuiWithDesktop));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("the name is empty")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h), [("App files".to_owned(), false)]);
+    assert!(!h.layout().app_dir("fixture-gui").exists());
+
+    // Both at once, as the dialogue shows them before anything is chosen:
+    // one of the two can be overridden, so the form cannot be.
+    h.ui.answer_form(vec![empty_name.clone()]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::WrongArch));
+    assert!(outcome.is_err());
+    assert_eq!(
+        problems(&h),
+        [
+            ("Archive".to_owned(), true),
+            ("App files".to_owned(), false)
+        ]
+    );
+    // And with the override given the name still holds it back.
+    h.ui.answer_form(vec![anyway, empty_name]);
+    let (outcome, _) = h.run(INSTALL, h.ctx_archive(Fixture::WrongArch));
+    let error = outcome.err().map(|e| text_of(&e));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("the name is empty")),
+        "{error:?}"
+    );
+    assert!(!h.layout().app_dir("fixarch").exists());
+}
+
+/// Issue 377, task 4: `rick install <archive>` refuses a program built for
+/// another machine as before, and `--force-arch`, before or after the
+/// archive, opens the form with that override given, so the form confirmed
+/// as it is installs. The flag overrides nothing else — a source archive
+/// stays refused — and there is no other flag.
+#[test]
+fn force_arch_on_the_command_line_overrides_the_architecture_and_nothing_else() {
+    let h = harness();
+    if !supported() {
+        return;
+    }
+    let command = h
+        .registry
+        .commands()
+        .iter()
+        .find(|c| c.name() == INSTALL_COMMAND)
+        .cloned()
+        .unwrap_or_else(|| panic!("the install command is registered"));
+    let cwd = h.dir.path().to_path_buf();
+    // Runs the command and answers the form it opens as it is.
+    let run = |args: &[&str]| -> Result<ActionOutcome, Error> {
+        let ctx = CliCtx {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: cwd.clone(),
+            pane: PaneId(1),
+            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        };
+        let outcome = command.run(ctx, &h.jobs, &h.ui)?;
+        let CliOutcome::Outcome(ActionOutcome::Later(later)) = outcome else {
+            panic!("the form comes later: {outcome:?}");
+        };
+        let (form, then) = runtime::block_on(later.wait())
+            .unwrap_or_else(|| panic!("the detection fills the form"));
+        h.ui.answer_form(Vec::new());
+        let outcome =
+            h.ui.form_later(PaneId(1), form, then)
+                .unwrap_or_else(|| panic!("the scripted host answers at once"));
+        h.settle();
+        outcome
+    };
+    let archive = Fixture::WrongArch.file_name();
+    h.appimage(AppImageFixture::WrongArch);
+    let appimage = AppImageFixture::WrongArch.file_name();
+
+    // Without the flag: refused, as before.
+    for name in [archive, appimage] {
+        let error = run(&[name]).err().map(|e| text_of(&e));
+        assert!(
+            error.as_deref().is_some_and(|e| e.contains("built for")),
+            "{name}: {error:?}"
+        );
+    }
+    assert!(!h.layout().app_dir("fixarch").exists());
+
+    // With it: the summary has no problem left, only the warning, and the
+    // install goes ahead.
+    run(&[actions::FORCE_ARCH, archive]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(problems(&h), []);
+    assert!(
+        h.ui.last_rows()
+            .iter()
+            .any(|row| row.from == "Warning" && row.to.contains("built for"))
+    );
+    assert_eq!(h.record("fixarch").main_executable, "fixarch");
+    // The AppImage of the same app id, the flag after the file: an update
+    // of what the archive installed.
+    run(&[appimage, actions::FORCE_ARCH]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(h.record("fixarch").main_executable, "fixarch.AppImage");
+
+    // A hard problem has no flag: the source archive is refused with it.
+    let source = Fixture::Source.file_name();
+    let error = run(&[actions::FORCE_ARCH, source])
+        .err()
+        .map(|e| text_of(&e));
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("source code")),
+        "{error:?}"
+    );
+    assert_eq!(problems(&h).first(), Some(&("Archive".to_owned(), false)));
+    // The flag changes nothing for a program of this machine.
+    run(&[actions::FORCE_ARCH, Fixture::GuiWithDesktop.file_name()])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(h.ui.last_rows().iter().all(|row| row.from != "Warning"));
+    // Any other flag is no flag: the usage.
+    for args in [
+        &["--force", archive][..],
+        &["--force-source", source][..],
+        &[actions::FORCE_ARCH][..],
+    ] {
+        let ctx = CliCtx {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: cwd.clone(),
+            pane: PaneId(1),
+            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        };
+        assert!(
+            matches!(
+                command.run(ctx, &h.jobs, &h.ui),
+                Err(Error::Unsupported(usage)) if usage.contains("--force-arch")
+            ),
+            "{args:?}"
+        );
+    }
 }
 
 /// `rick install <file>` and *Update from archive…* take an AppImage as

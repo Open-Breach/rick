@@ -321,6 +321,7 @@ fn volume(name: &str, mount: &Path, kind: platform::VolumeKind) -> platform::Vol
         total: Some(100 << 20),
         free: Some(40 << 20),
         read_only: false,
+        system: false,
     }
 }
 
@@ -725,6 +726,100 @@ fn this_machine_shows_utilisation_the_header_opens_the_overview_and_eject_works(
     assert!(step_until(&mut harness, Duration::from_secs(5), |_| {
         fake.ejected().len() == 2
     }));
+}
+
+/// Issue 367, the redesign of issue 359: the side panel lists drives and
+/// nothing else, always. The system volumes — the subvolumes of the
+/// system disk, the mount of a running `AppImage` — are rows of the This
+/// Machine overview only while its tab shows hidden files, the toggle of
+/// the footer. No setting brings them back: *Show system volumes* is gone
+/// from the menus, and the key of a `rick.toml` that still has it is read
+/// and ignored.
+#[test]
+fn system_volumes_follow_hidden_files_in_the_overview_and_are_never_in_the_panel() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let stick = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mounts = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fake.add_volume(volume("System", dir.path(), platform::VolumeKind::Fixed));
+    fake.add_volume(volume(
+        "STICK",
+        stick.path(),
+        platform::VolumeKind::Removable,
+    ));
+    // As the platform lists them: the system volumes after the drives.
+    for name in ["home", "pkg", ".mount_t3-codgOBDJn"] {
+        let mount = mounts.path().join(name);
+        fs::create_dir(&mount).unwrap_or_else(|e| panic!("{e}"));
+        let mut system = volume(name, &mount, platform::VolumeKind::Fixed);
+        system.system = true;
+        fake.add_volume(system);
+    }
+    // A configuration of 0.6.2's first round, with the setting on.
+    let config = fake.config_dir();
+    fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(
+        config.join("rick.toml"),
+        "show_system_volumes = true\nfolders_first = false\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness_with(dir.path(), &config, fake.clone(), Vec::new());
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state().app().model().volumes.len() == 5
+    }));
+    assert!(
+        !harness.state().app().model().settings.folders_first,
+        "the file is read, the old key ignored"
+    );
+    let hidden = ["home", "pkg", ".mount_t3-codgOBDJn"];
+    let in_panel = |harness: &Harness<'_, RickUi>| -> Vec<&str> {
+        hidden
+            .into_iter()
+            .filter(|name| !panel_rects(harness, name).is_empty())
+            .collect()
+    };
+
+    // Hidden files off: one card per drive, and the overview shows the
+    // same as the panel.
+    panel_row(&harness, "System");
+    panel_row(&harness, "STICK");
+    assert_eq!(in_panel(&harness), Vec::<&str>::new());
+    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert_eq!(row_names(&harness), ["STICK", "System"]);
+
+    // The footer's toggle shows the system volumes in the overview, at
+    // once; the panel keeps to the drives.
+    harness.get_by_label("Show hidden files").click();
+    harness.step();
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        row_names(h).len() == 5
+    }));
+    assert_eq!(
+        row_names(&harness),
+        [".mount_t3-codgOBDJn", "home", "pkg", "STICK", "System"]
+    );
+    assert_eq!(in_panel(&harness), Vec::<&str>::new());
+    panel_row(&harness, "System");
+    panel_row(&harness, "STICK");
+
+    // No menu of the panel has the switch any more.
+    click_row(&mut harness, "This Machine", egui::PointerButton::Secondary);
+    card_entries(&harness, &["Open in new tab"]);
+    assert!(harness.query_by_label("Show system volumes").is_none());
+    close_menu(&mut harness);
+    click_row(&mut harness, "STICK", egui::PointerButton::Secondary);
+    card_entries(&harness, &["Open in new tab", "Properties"]);
+    assert!(harness.query_by_label("Show system volumes").is_none());
+    close_menu(&mut harness);
+
+    // Hidden files off again: the overview is back to the drives.
+    harness.get_by_label("Hide hidden files").click();
+    harness.step();
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        row_names(h) == ["STICK", "System"]
+    }));
+    assert_eq!(in_panel(&harness), Vec::<&str>::new());
 }
 
 #[test]

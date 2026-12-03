@@ -20,9 +20,11 @@ file hands nothing to the system: it copies the file into the Downloads
 folder as a job, and Download… (`download`) does the same for the whole
 selection, folders included, into a folder asked for first. Open in
 editor (F4) starts the command of the `editor` setting with the selected
-local files appended, split at spaces outside double quotes, or the
-system's default text editor where the setting is empty; the application
-hands the setting over as `OpenSettings`. Set as desktop background
+local files appended, split at spaces outside double quotes, or, where
+the setting is empty, hands the files to the platform, which opens each
+with the default application for its type and with the one for plain text
+where the type has none; the application hands the setting over as
+`OpenSettings`. Set as desktop background
 (`desktop`) is for exactly one selected image file of the local file
 system in a format `platform::DesktopBackground` says the desktop takes,
 hidden otherwise and on a desktop that takes none, and hands the desktop

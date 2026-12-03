@@ -62,6 +62,11 @@ use std::process::{Command, ExitCode};
 
 use xtask::{Result, package};
 
+/// The list of what is Rick's in the folder it runs from, the installer's
+/// own file: the bundle is held against it.
+#[path = "../../ext-installer/src/own_files.rs"]
+mod own_files;
+
 const KERNEL_DYLIBS: [&str; 3] = ["types", "runtime", "ext"];
 const PDFIUM_FILES: [&str; 3] = ["libpdfium.so", "libpdfium.dylib", "pdfium.dll"];
 /// The 7-Zip library's names, and the plugin it travels beside.
@@ -230,8 +235,38 @@ fn bundle(args: &[String]) -> Result<()> {
         Some(dir) => sevenzip(Path::new(&dir), &plugins_dir)?,
         None => println!("7-zip: RICK_SEVENZIP_DIR not set; the library is not bundled"),
     }
+    own_files_only(&out)?;
     println!("bundle: {}", out.display());
     Ok(())
+}
+
+/// On Linux, every entry at the top of the bundle is one the installer's
+/// list names (`crates/ext-installer/src/own_files.rs`): *Install to the
+/// standard location* copies only those, so a file a later version adds
+/// stops the bundle here until it is listed, instead of being left out of
+/// every install without a word (issue 335).
+fn own_files_only(out: &Path) -> Result<()> {
+    if std::env::consts::OS != "linux" {
+        return Ok(());
+    }
+    let mut unlisted = Vec::new();
+    for entry in std::fs::read_dir(out)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !own_files::is_ricks(&name, entry.file_type()?.is_dir()) {
+            unlisted.push(name);
+        }
+    }
+    if unlisted.is_empty() {
+        return Ok(());
+    }
+    unlisted.sort();
+    Err(format!(
+        "bundle: {} at the top of the bundle not on the list of Rick's own files in \
+         crates/ext-installer/src/own_files.rs; an install from the folder would leave it out",
+        unlisted.join(", ")
+    )
+    .into())
 }
 
 /// `cargo xtask package [--release]`: the packages of the separate plugins

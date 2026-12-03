@@ -153,7 +153,7 @@ fn paint_check(ui: &egui::Ui, rect: Rect, on: bool) {
             Align2::CENTER_CENTER,
             icons::DONE,
             FontId::proportional(12.0),
-            Scheme::ON_BUTTON,
+            theme::on_fill(scheme.accent_focus),
         );
     } else {
         ui.painter().rect_stroke(
@@ -183,9 +183,64 @@ pub fn check_at(ui: &mut egui::Ui, center: egui::Pos2, on: bool, name: &str) -> 
     response
 }
 
-/// A dropdown `width` wide: a `bg/pane` button with a `border/default`
-/// frame and `radius/control` corners showing the chosen option and a
-/// caret, the options listed when open. Returns the option clicked.
+/// The room an open dropdown's list leaves to the window's edges.
+const LIST_EDGE: f32 = 16.0;
+/// The padding of a dropdown's text, at its sides and above and below.
+const DROPDOWN_PADDING: egui::Vec2 = vec2(10.0, 8.0);
+
+/// The font of a dropdown's chosen option.
+fn dropdown_font(mono: bool) -> FontId {
+    if mono {
+        FontId::monospace(TEXT_BODY)
+    } else {
+        FontId::proportional(TEXT_BODY)
+    }
+}
+
+/// What a dropdown's width holds beside the text: the padding at both
+/// sides and the caret.
+fn dropdown_frame(spacing: &egui::Spacing) -> f32 {
+    2.0 * DROPDOWN_PADDING.x + spacing.icon_spacing + spacing.icon_width
+}
+
+/// The width a [`dropdown`] needs to show every one of `options` whole
+/// while it is closed: the widest of them with the padding and the caret.
+/// For a field that is sized to its dropdown, as a row of the settings
+/// window is; the dropdown itself never grows.
+#[must_use]
+pub fn dropdown_width(ui: &egui::Ui, options: &[String], mono: bool) -> f32 {
+    let widest = options
+        .iter()
+        .map(|option| width_of(ui, option, dropdown_font(mono)))
+        .fold(0.0, f32::max);
+    widest.ceil() + dropdown_frame(ui.spacing())
+}
+
+/// Whether a closed [`dropdown`] `width` wide shows `option` whole, by
+/// the measure the dropdown cuts by. For a check from outside a frame.
+#[must_use]
+pub fn dropdown_shows_whole(ctx: &egui::Context, width: f32, option: &str, mono: bool) -> bool {
+    let text = ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                option.to_owned(),
+                dropdown_font(mono),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x
+    });
+    text <= width - dropdown_frame(&ctx.global_style().spacing)
+}
+
+/// A dropdown `width` wide and never wider: a `bg/pane` button with a
+/// `border/default` frame and `radius/control` corners showing the chosen
+/// option and a caret. A chosen option that does not fit is cut with an
+/// ellipsis and shows whole under the pointer. The list that opens is as
+/// wide as its longest option, wider than the dropdown where that takes
+/// it, and stays inside the window: only an option longer than the window
+/// leaves room for is cut, and shows whole under the pointer then.
+/// Returns the option clicked.
 pub fn dropdown(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -196,39 +251,80 @@ pub fn dropdown(
 ) -> Option<usize> {
     let scheme = theme::scheme(ui);
     let radius = theme::metrics(ui.ctx()).corner_radius();
-    let current = options.get(selected).map_or("", String::as_str).to_owned();
-    let font = if mono {
-        FontId::monospace(TEXT_BODY)
-    } else {
-        FontId::proportional(TEXT_BODY)
-    };
-    {
-        let visuals = ui.visuals_mut();
-        visuals.widgets.inactive.weak_bg_fill = scheme.bg_pane;
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, scheme.border_default);
-        visuals.widgets.hovered.weak_bg_fill = scheme.bg_pane;
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, scheme.border_strong);
-        visuals.widgets.open.weak_bg_fill = scheme.bg_pane;
-        visuals.widgets.inactive.corner_radius = radius;
-        visuals.widgets.hovered.corner_radius = radius;
-        visuals.widgets.open.corner_radius = radius;
-    }
-    ui.spacing_mut().interact_size.y = FIELD_HEIGHT;
-    ui.spacing_mut().button_padding = vec2(10.0, 8.0);
+    let current = options.get(selected).map_or("", String::as_str);
+    let font = dropdown_font(mono);
     let mut picked = selected;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(
-            egui::RichText::new(current)
-                .font(font)
-                .color(scheme.text_primary),
-        )
-        .width(width)
-        .show_ui(ui, |ui| {
-            for (i, option) in options.iter().enumerate() {
-                ui.selectable_value(&mut picked, i, option);
+    // Its own room, `width` wide: the combo box lays its text out for the
+    // room it is given and would take all there is.
+    ui.allocate_ui_with_layout(
+        vec2(width, FIELD_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            {
+                let visuals = ui.visuals_mut();
+                visuals.widgets.inactive.weak_bg_fill = scheme.bg_pane;
+                visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, scheme.border_default);
+                visuals.widgets.hovered.weak_bg_fill = scheme.bg_pane;
+                visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, scheme.border_strong);
+                visuals.widgets.open.weak_bg_fill = scheme.bg_pane;
+                visuals.widgets.inactive.corner_radius = radius;
+                visuals.widgets.hovered.corner_radius = radius;
+                visuals.widgets.open.corner_radius = radius;
             }
-        });
+            ui.spacing_mut().interact_size.y = FIELD_HEIGHT;
+            ui.spacing_mut().button_padding = DROPDOWN_PADDING;
+            let room = width - dropdown_frame(ui.spacing());
+            let cut = !fits(ui, current, font.clone(), room);
+            let response = egui::ComboBox::from_id_salt(id)
+                .selected_text(
+                    egui::RichText::new(current)
+                        .font(font)
+                        .color(scheme.text_primary),
+                )
+                .width(width)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    // As wide as the longest option, within the window: an
+                    // option is cut only where the window ends.
+                    let own = ui.available_width();
+                    let widest = (ui.ctx().content_rect().width() - 2.0 * LIST_EDGE).max(own);
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    let inset = 2.0 * ui.spacing().button_padding.x;
+                    let longest = options
+                        .iter()
+                        .map(|option| width_of(ui, option, font.clone()))
+                        .fold(0.0, f32::max);
+                    let list = (longest.ceil() + inset).clamp(own, widest);
+                    ui.set_max_width(list);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    let room = list - inset;
+                    for (i, option) in options.iter().enumerate() {
+                        let response = ui.selectable_value(&mut picked, i, option);
+                        if !fits(ui, option, font.clone(), room) {
+                            response.on_hover_text(option);
+                        }
+                    }
+                })
+                .response;
+            if cut {
+                response.on_hover_text(current);
+            }
+        },
+    );
     (picked != selected).then_some(picked)
+}
+
+/// Whether `text` on one line in `font` is no wider than `room`.
+fn fits(ui: &egui::Ui, text: &str, font: FontId, room: f32) -> bool {
+    width_of(ui, text, font) <= room
+}
+
+/// How wide `text` is on one line in `font`.
+fn width_of(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+        .size()
+        .x
 }
 
 /// A segmented control in `rect`: a `bg/control` track with `radius`
@@ -482,10 +578,11 @@ fn button_drawn(
     let scheme = theme::scheme(ui);
     let radius = theme::metrics(ui.ctx()).corner_radius();
     let (fill, fg) = match (kind, enabled) {
-        (ButtonKind::Primary, true) => (scheme.accent_button, Scheme::ON_BUTTON),
-        (ButtonKind::Primary, false) => {
-            (scheme.accent_button.gamma_multiply(0.45), Scheme::ON_BUTTON)
-        }
+        (ButtonKind::Primary, true) => (scheme.accent_button, scheme.on_button()),
+        (ButtonKind::Primary, false) => (
+            scheme.accent_button.gamma_multiply(0.45),
+            scheme.on_button(),
+        ),
         (ButtonKind::Secondary, true) => (scheme.bg_control, scheme.text_primary),
         (ButtonKind::Secondary, false) => (scheme.bg_control, scheme.text_secondary),
         (ButtonKind::Caution, true) => (scheme.trash_mid_bg, scheme.trash_mid_text),
@@ -656,6 +753,32 @@ mod tests {
         });
         // No renderer takes the font atlas in a unit test.
         output.textures_delta.clear();
+    }
+
+    /// PR 378: the width a dropdown needs for its options is the one it
+    /// shows the longest of them whole in, by the measure it cuts by, and
+    /// anything narrower cuts that option.
+    #[test]
+    fn the_width_a_dropdown_needs_shows_its_longest_option_whole() {
+        let ctx = egui::Context::default();
+        let options = [
+            "Enter it".to_owned(),
+            "Open with the system application".to_owned(),
+        ];
+        let mut needed = [0.0; 2];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            needed = [false, true].map(|mono| dropdown_width(ui, &options, mono));
+            assert!(dropdown_width(ui, &options[..1], false) < needed[0]);
+        });
+        // No renderer takes the font atlas in a unit test.
+        output.textures_delta.clear();
+        for (mono, width) in [false, true].into_iter().zip(needed) {
+            for option in &options {
+                assert!(dropdown_shows_whole(&ctx, width, option, mono), "{option}");
+            }
+            assert!(!dropdown_shows_whole(&ctx, width - 2.0, &options[1], mono));
+            assert!(dropdown_shows_whole(&ctx, width - 2.0, &options[0], mono));
+        }
     }
 
     #[test]

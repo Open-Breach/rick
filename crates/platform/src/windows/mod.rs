@@ -425,7 +425,10 @@ fn system_drive() -> Option<char> {
 
 impl Volumes for Native {
     /// Every drive letter with the volume label, the drive type, the file
-    /// system and the free space; the system drive first.
+    /// system and the free space; the system drive first. None is a system
+    /// volume: a volume without a drive letter, the EFI or the recovery
+    /// partition, has no path to open and is not listed (SPEC.md *System
+    /// volumes*).
     fn volumes(&self) -> Result<Vec<Volume>, Error> {
         // SAFETY: a plain query with no pointers.
         let mask = unsafe { GetLogicalDrives() };
@@ -501,6 +504,7 @@ impl Volumes for Native {
                 total,
                 free,
                 read_only,
+                system: false,
             });
         }
         // The system drive first, the rest by letter.
@@ -743,6 +747,7 @@ impl Mount for Native {
             total: None,
             free: None,
             read_only: format == ImageFormat::Iso,
+            system: false,
         })
     }
 }
@@ -962,7 +967,9 @@ impl OpenWith for Native {
             .map_err(Error::from_io)
     }
 
-    /// Notepad, which every Windows has: one window a file.
+    /// Notepad, which every Windows has: one window a file, whatever the
+    /// files' types. Not each file's own association, as on Linux: the
+    /// shell's `open` of a `.bat` or a `.cmd` runs it.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
         for path in paths {
             let dir = path.parent().unwrap_or(path);

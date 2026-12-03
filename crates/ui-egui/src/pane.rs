@@ -669,7 +669,7 @@ fn check_row(
             egui::Align2::CENTER_CENTER,
             icons::DONE,
             egui::FontId::proportional(12.0),
-            theme::Scheme::ON_BUTTON,
+            theme::on_fill(scheme.accent_focus),
         );
     } else {
         ui.painter().rect_stroke(

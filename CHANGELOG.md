@@ -7,6 +7,166 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-03
+
+What turned up on a themed Wayland desktop, Omarchy on Linux arm64, is
+fixed: *Theme* on *System* follows the desktop's light or dark, copied
+text stays on the clipboard, *Install to the standard location* works
+from any folder, the installer names a tool's command after its binary,
+and *This Machine* lists drives, not mount points. Two experimental
+features ride along, both on by default: Rick follows the system's accent
+colour, and on Omarchy the whole theme.
+
+### Added
+
+- **Experimental: Rick follows the system's accent colour** where the
+  desktop reports one (the settings portal or GNOME on Linux, the system
+  settings on macOS and Windows), on by default. Buttons, focus and the
+  usage bars take it, with text on a button chosen to stay readable.
+  *Settings → Appearance → System accent colour (experimental)* turns it
+  off; off, Rick is blue (#351).
+- The system accent colour (experimental) follows Omarchy's theme where
+  the settings portal reports no accent: Rick reads the `accent` of
+  `omarchy/current/theme/colors.toml` in `$XDG_STATE_HOME`
+  (`~/.local/state`), or in `~/.config` for an older Omarchy, only reads
+  it, and follows a theme switch live. GNOME's accent comes after it and
+  is read only on a GNOME desktop; with no accent anywhere, Rick is blue
+  (#357, #361).
+- **Experimental: on Omarchy, Rick follows the whole theme**, not only
+  its accent. Every colour of the window comes from the current theme's
+  `colors.toml`, which Rick only reads; light or dark is the theme's own,
+  whatever the *Theme* setting says; and a theme switch is followed live.
+  The switch is now *Settings → Appearance → Follow system colours
+  (experimental)*, with the same key `system_accent`: off, Rick uses its
+  own colours everywhere, and no system accent either. *Title bar colour*
+  has a new first choice, *Follow system*, the default of a new
+  configuration; a preset or *Custom* still replaces the band alone, and
+  a configuration saved before keeps the band it names (#363).
+- *Settings → Appearance → Window buttons* (`controls` in `[window]`:
+  `auto`, `shown`, `hidden`): where the desktop draws a title bar with
+  its own buttons around Rick's window, as Omarchy does in floating mode,
+  *Hidden* takes Rick's minimise, maximise and close out of its title row
+  (#353).
+- The install dialogue says why *Install* is disabled, in its footer and
+  under the pointer, and a program built for another architecture can be
+  installed with *Install anyway*, or `rick install --force-arch`; the
+  reason stands above the button. In every form's dialogue a summary row
+  that is cut shows its whole text on hover, every row ends in a copy
+  button, and the dialogue is resized by its edges. The extension API is
+  26 (#378).
+
+### Fixed
+
+- *This Machine* lists drives, not mount points: one entry per disk or
+  partition. The subvolumes of one btrfs file system, the datasets of one
+  ZFS pool and bind mounts are one entry, so a system disk with `@`,
+  `@home`, `@log` and `@pkg` is *System* and nothing else. The side panel
+  shows only drives, always: the system disk, other internal partitions,
+  USB sticks, external disks and whatever is mounted under `/media`,
+  `/run/media`, `/mnt` or a home folder. The system's own volumes are
+  rows of the *This Machine* tab only, and only while it shows hidden
+  files (the eye in the footer, Ctrl+H): the system's mount points
+  (`/boot`, `/efi`, `/var/log`, `/var/cache/…`, `/var/lib/…` and the
+  like), the mount of a running AppImage (`.mount_*`), snaps, loop
+  devices and overlays. tmpfs and ramfs are never listed: `/run`, `/tmp`,
+  `/dev/shm` and the credential mounts. Two entries of one name show
+  their mount points, *boot (/boot)* and *boot (/var/lib/omarchy/boot)*.
+  On macOS the volumes Finder hides are the system volumes; Windows lists
+  drive letters as before (#360, #367).
+- *This Machine* no longer lists the image an application mounts for
+  itself: a read-only packaged image (erofs, or one mounted through
+  `erofsfuse` or `squashfuse`) is a system volume wherever it is mounted,
+  a home folder included, like the mount of a running AppImage. It is a
+  row of the *This Machine* tab only while hidden files are shown. A
+  cloud or network drive mounted through FUSE (Tresorit, sshfs, rclone)
+  is a drive and stays listed (#381).
+- *Settings → Appearance → Title bar colour* shows *Follow system* only
+  while *Follow system colours (experimental)* is on, and the switch sets
+  the choice: turned on, the choice becomes *Follow system* and the title
+  bar follows the desktop at once; turned off, the tile goes and a
+  *Follow system* choice becomes *Dusty rose*, while a preset or *Custom*
+  stays. Before, the tile stayed with the switch off and looked the same
+  as *Dusty rose* (#386).
+- Installer: when a command path is already taken by something Rick did
+  not create, the install dialog says what is there (a link and where it
+  points, a program, a file or a folder) and how to go on: replace it, or
+  untick that command. The replace box is shown above *Advanced options*
+  when it is needed (#358).
+- Installer: uninstall removes a command link, launcher entry or icon
+  only while it is still the one Rick created (a link into the app's
+  folder, or a file whose bytes match what the record stamped); whatever
+  else is at that path now is left in place and named in the result
+  (#358).
+- Installer: a command-line tool without a `bin/` folder gets one command
+  named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
+  installs the command `gossip` (#341).
+- Installer: the app id no longer carries the platform. A name taken from
+  the archive's folder or file name loses its platform and architecture
+  words with its version, so `gossip-0.1.0-linux-arm64` is the app
+  `gossip` (#341).
+- `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+- Preview: a symbolic link to a file is previewed as the file it points
+  to, so a link to a picture shows the picture, whatever the link is
+  named: the `.DirIcon` of a mounted AppImage is one. The link's own row
+  and its File info are unchanged, and a broken link has no preview, as
+  before (#368).
+- A symbolic link to a folder opens and previews as a folder. Enter and
+  a double-click go into it in Rick, at the link's own path, so Back
+  returns to where you came from; it used to be handed to the system,
+  which opened the desktop's own file manager. In the preview pane it
+  is a folder too: a single click shows *No file selected*, as on any
+  folder. A link to a file and a broken link are as before (#380).
+- Preview: a socket, a named pipe or a device is never read, and neither
+  is a link to one. Selecting `/run/docker.sock` or a FIFO used to start a
+  read that waited for ever, or took what another program was to
+  receive. The pane now shows the File info card at once: the name, what
+  the entry is (*Socket*, *Pipe*, *Character device*, *Block device*)
+  and its permissions (#371).
+- *Install to the standard location* copies only Rick's own files: the
+  binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
+  of the archive. Started from the home folder or unpacked into a shared
+  folder, it used to fail with "the archive unpacks to far more than it
+  declares"; a folder that grows while it is copied is now refused in
+  words about a folder, and a failed install says why in the integration
+  dialog and is offered again (#344).
+- Nothing is started from inside the mount of a running AppImage
+  (`/tmp/.mount_*`): Enter and a double-click on a program or a script
+  there run nothing and ask nothing, and the file opens as one without
+  the execute bit does. *Run* is not in its context menu. Browsing,
+  copying and the preview are as anywhere, and a disk image, a disc and
+  every other volume start programs as before (#369).
+- Text copied in Rick stays on the clipboard: on Wayland it takes the
+  compositor's direct route where there is one, and Rick stays the owner
+  of what it copied for as long as it runs, so the copy buttons and *Copy
+  path* work on Hyprland and on any desktop without a clipboard manager.
+  The File info card's copy buttons go the same way (#345).
+- *Run script?*, and every question Rick or a plugin asks while it works
+  (a host key to trust, a passphrase), is drawn in the dialogue frame
+  like every other dialogue: the question in the header, its text in the
+  body, the answers as buttons at the right of the footer, the one Enter
+  picks filled. It was still a plain window with small buttons (#370).
+- *Open in editor* (F4, and *Edit* in *Run script?*) with no editor
+  named in Settings opens each file with the default application for its
+  own type on Linux, as *Open* does: the default `mimeapps.list` names
+  for the file's MIME type, then for its parent types, and the
+  application registered for plain text only where there is none. A
+  shell script, with a `.sh` or without an extension, no longer opens in
+  LibreOffice where plain text has no default of its own. An editor
+  command set in Settings still wins; macOS and Windows open the files in
+  the system's text editor as before (#382).
+- *Theme* on *System* follows the desktop's light or dark on Linux, on
+  Wayland and X11 alike, at start and while Rick runs: through the
+  settings portal, or GNOME's own setting where there is no portal.
+  Thumbnails follow the scheme the window shows instead of taking
+  *System* for dark (#349).
+- A dropdown keeps the width of its field, in the dialogues, the
+  settings window and About: a long option is cut inside it and no
+  longer pushes the dropdown past the dialogue's edge. Its open list is
+  as wide as its longest option, inside the window. The settings
+  window's dropdowns are wider, 250 px and more where an option needs
+  it, so each shows every option whole while it is closed, *Continue
+  where I left off* among them (#378).
+
 ## [0.6.1] - 2026-11-27
 
 An S3 connection works with a key that may not list buckets, such as a
@@ -1961,7 +2121,8 @@ text, code, images and PDF, and Git, on Linux, macOS and Windows.
   in the middle of a write can no longer read a truncated file and lose
   the pinned folders (#14).
 
-[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/Open-Breach/rick/releases/tag/v0.6.2
 [0.6.1]: https://github.com/Open-Breach/rick/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Open-Breach/rick/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Open-Breach/rick/releases/tag/v0.5.0

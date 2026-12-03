@@ -34,13 +34,13 @@ Detection reads the archive index and, where needed, the headers of candidate fi
 4. **Icon.** From the `.desktop` file's `Icon` line if present; else a PNG or SVG named like the app, with the same name rule as the executable; else the largest raster icon under an `icons/`, `resources/` or `share/` folder; else none. Every PNG and SVG in the archive stays available as a choice; the rule only decides which one is preselected.
 5. **Name and version.** From the `.desktop` `Name`, the archive filename (version digits parsed with a conservative pattern), or the top-level folder name. The archive filename with version digits masked is kept as the *source pattern* for later update matching.
 
-**Bonus check:** the ELF machine type of the main executable is compared with the running machine. A mismatch (e.g. an aarch64 build on x86\_64) is flagged before anything is extracted.
+**Bonus check:** the ELF machine type of the main executable is compared with the running machine. A mismatch (e.g. an aarch64 build on x86\_64) is flagged before anything is extracted. It is the one problem of an install the user may override (*Install dialog*): such a program starts only through an emulator, which Rick neither looks for nor sets up.
 
 **Tarbombs:** if the archive has no single top-level folder, its contents go directly into the version folder.
 
 ## Install locations
 
-The **app id** is a lowercase, hyphenated slug derived from the display name (editable in the dialog).
+The **app id** is a lowercase, hyphenated slug derived from the display name (editable in the dialog). When the name comes from the top-level folder or the archive's file name, its platform and architecture words are removed along with the version: whole words such as `linux`, `x64`, `amd64`, `arm64`, `aarch64` and `x86_64`, in any order and with `-` or `_` between them, never leaving the name empty, so `gossip-0.1.0-linux-arm64` is `gossip`. The other parts of a target triple (`unknown`, `gnu`, `musl`) go only next to such a platform word, so `tool-1.2.0-aarch64-unknown-linux-gnu` is `tool` while `unknown-horizons` keeps its name. A `Name` from a shipped desktop entry is taken as it is.
 
 |  | User space | System-wide |
 | --- | --- | --- |
@@ -66,20 +66,22 @@ Opened by the Action **Install as application** on an archive (context menu and 
 - Main executable (dropdown of candidates)
 - Icon: one list, `(none)` then every PNG and SVG in the archive with path and pixel size, best first, the best one preselected when detection trusts it
 - Category (short list; shown for GUI only)
-- Commands to link on the PATH (GUI: one, named after the app id; toolchain: the `bin/` contents, all ticked by default). For toolchains the alternative is "add the bin folder to PATH" (see PATH mode under Desktop integration)
+- Commands to link on the PATH (GUI: one, named after the app id; toolchain: the `bin/` contents, all ticked by default; a command-line tool without `bin/`: one, named after the main executable's file name, which is what the user types). For toolchains the alternative is "add the bin folder to PATH" (see PATH mode under Desktop integration)
 - Scope: user space (recommended) / system-wide
 
-Switching the kind recomputes the main executable, icon and command defaults. For a GUI application the default is one command named after the app id; for a toolchain the `bin/` contents.
+Switching the kind recomputes the main executable, icon and command defaults. For a GUI application the default is one command named after the app id; for a toolchain the `bin/` contents; for a command-line tool without `bin/` one command named after the main executable's file name.
 
 **Modes:** *New install* when nothing matches. *Update* when the archive matches an installed app (see Updates), showing "\<Name> \<old> is installed — update to \<new>?". If the detected version is lower than the installed one, the dialog says so and asks to confirm a **downgrade**. If matching fails but the user knows it is the same app, a dropdown "This is an update of…" lists installed apps.
 
 The dialog ends with a plain-language summary of what will be written and where. Nothing is written before the user confirms.
 
+**Problems.** A row of the summary that cannot be carried out says why, and *Install* is disabled while there is one; the dialog's footer names the first ([`specs/gui-dialogues.md`](gui-dialogues.md), *A form's summary and its primary button*). Problems are of two kinds. *Hard:* a source archive, an archive with no program this machine can run, an empty name, an app id or version that cannot be used, a system-wide install where it is not available, a collision or a downgrade that was not confirmed, an archive with unsafe paths or a broken file. Nothing overrides these. *Overridable:* the program is built for another machine (*Bonus check*). It is the only one. The dialog then offers *Install anyway* (*Update anyway*, *Reinstall anyway*) in place of its button and says above it what the button overrides; chosen, the install runs as any other, its verification does not compare the architecture (*Failure handling*), and the summary keeps the mismatch as a warning, as it lists a missing library.
+
 **Collisions.** If a command symlink name or a desktop entry name already exists and was not created by Rick (not listed in any install record), the dialog says so and asks before overwriting. Rick never overwrites silently.
 
 **Checksum.** An optional "expected SHA-256" field accepts the hash vendors publish next to the download. When filled, Rick hashes the archive before extracting and refuses on a mismatch, naming both values.
 
-**Other ways in.** Dropping an archive onto the Installed Apps view opens the same dialog. With Rick's command line (0.3), `rick install <archive>` opens it too, so installs can be scripted later.
+**Other ways in.** Dropping an archive onto the Installed Apps view opens the same dialog. With Rick's command line (0.3), `rick install <archive>` opens it too, so installs can be scripted later. `rick install --force-arch <archive>` opens it with the architecture mismatch overridden already, so the button is *Install* and the summary carries the warning; without the flag the dialog holds the install back as it does from the menu. There is no flag for a hard problem.
 
 ## Desktop integration
 
@@ -158,7 +160,7 @@ An AppImage is an application in one file: a small ELF program, the *runtime*, w
 
 **Detection.** A file is an AppImage when its name ends in `.AppImage`, in any case, or its ELF header carries the AppImage magic: the bytes `AI` and then `0x01` (type 1) or `0x02` (type 2) at offset 8. An AppImage never goes through the archive detection of *Detection*.
 
-**Actions.** An AppImage on the local file system has two entries in its context menu, and so in the command palette, side by side where an archive has *Install as application…*: **Run** and **Install as application…**. Neither appears on a remote location or on a file that is not an AppImage.
+**Actions.** An AppImage on the local file system has two entries in its context menu, and so in the command palette, side by side where an archive has *Install as application…*: **Run** and **Install as application…**. Neither appears on a remote location or on a file that is not an AppImage. *Run* does not appear on a file inside the mount of a running AppImage either, from where nothing is started (*Executables and scripts*, specs/gui-windows.md).
 
 **Run** starts the AppImage as it is; nothing is installed. In this order:
 
@@ -169,14 +171,14 @@ An AppImage is an application in one file: a small ELF program, the *runtime*, w
 
 **Enter and a double-click** on an AppImage do exactly what *Run* does, with the execute bit or without it: the same four steps, the execute bit and the FUSE check included. Mod+Enter and *Open with…* stay what *Opening files* (specs/gui-windows.md) makes them.
 
-**Install.** *Install as application…* on an AppImage opens the install dialog in AppImage mode: new install or update, the scope, the collision rules and the checksum are those of an archive. Dropping an AppImage onto the Installed Apps view and `rick install <file>` open it too. What differs:
+**Install.** *Install as application…* on an AppImage opens the install dialog in AppImage mode: new install or update, the scope, the collision rules and the checksum are those of an archive. Dropping an AppImage onto the Installed Apps view and `rick install <file>` open it too, with `--force-arch` as for an archive. What differs:
 
 - *Nothing is run.* *Archive safety* holds for an AppImage as for an archive, so the file is never asked to unpack itself (`--appimage-extract`): the desktop entry, the icon and the version are read out of it. An AppImage of type 2 is its runtime followed by a SquashFS image that starts where the ELF ends. Rick reads from that image the `.desktop` file at its top, the icon — `.DirIcon`, or the one the entry names — and the AppStream metainfo, following links only inside the image. The reading is the detection job (*Detection is a job*), here *Reading AppImage…*.
 - *An image that cannot be read* — an AppImage of type 1, a compression the reader does not have, a damaged image — is not an error. The dialog opens with a minimal entry from the file name and the generic icon, as for an archive without one, and the version from the file name.
 - *Version.* Tried in this order, the first hit fills the field: `X-AppImage-Version` in the bundled desktop entry; the newest release in the AppStream metainfo (`usr/share/metainfo/*.xml`); the file name, on the usual `Name-<version>-<arch>.AppImage` pattern. With none of them the field stays empty and *Install* waits until the user has typed a version. Rick generates none and uses no date.
 - *The file.* The version folder `<app-id>/<version>/` holds the AppImage itself under the fixed name `<app-id>.AppImage`, with the execute bit set, and `current` points at the version folder as usual. The fixed name keeps the path through `current` the same after every update, whatever the downloaded files were called, so the desktop entry is never rewritten (*Avoiding the vanishing-launcher problem*). The copy is the job, with progress and cancel, through the staging folder of *Failure handling*. The downloaded file is left where it was and as it was: the same bytes and the same permissions.
 - *Desktop entry and icon.* The entry read from the image is reused as a vendor's is (*Desktop integration*): `Exec` goes through `current` and keeps its arguments (`%U`, `%F`), `TryExec` is dropped, and `Icon` is the installed icon's name. Entry, icon and install record are written exactly as for an archive, per user and system-wide; in the record `main_executable` is `<app-id>.AppImage` and `source_archive` the downloaded file's name.
-- *Architecture.* The *Bonus check* and the verification of *Failure handling* read the AppImage's own ELF header. The AppImage is the main executable, and the dialog has no list to pick one from.
+- *Architecture.* The *Bonus check* and the verification of *Failure handling* read the AppImage's own ELF header; an AppImage built for another machine is installed only through *Install anyway* or `--force-arch`. *Run* refuses it as before. The AppImage is the main executable, and the dialog has no list to pick one from.
 - *Commands.* No command symlink and no PATH mode by default; the dialog offers one command name, not ticked, as it offers them for a toolchain.
 - *Update, revert and uninstall* are unchanged: an AppImage with the id of an installed app is offered as an update, one previous version is kept, and uninstall removes exactly what the record lists.
 
@@ -200,7 +202,7 @@ An AppImage is an application in one file: a small ELF program, the *runtime*, w
 Every install and update is atomic from the user's point of view: either the app is fully installed, or nothing changed.
 
 1. Extract into a staging folder beside the destination (`<app-id>/.staging-<version>`), on the same filesystem, so the final step is a rename.
-2. Verify: the main executable exists, is ELF, and matches the running architecture.
+2. Verify: the main executable exists, is ELF, and matches the running architecture. The architecture is not compared when the user overrode the mismatch (*Install dialog*, *Problems*).
 3. Rename the staging folder to the version folder.
 4. Write (or rewrite) `rick-install.toml`.
 5. Flip `current` atomically (temporary name, then rename over the old link).
@@ -255,7 +257,7 @@ The plugin crate carries a `fixtures/` folder of small archives, generated by a 
 | `toolchain.tar.gz` | `bin/` with three ELF files, no icons | CLI; three symlinks offered, all ticked |
 | `tarbomb.zip` | no top-level folder | contents land directly in the version folder |
 | `source.tar.gz` | `Cargo.toml` + `src/`, no ELF | refused with the source-code message |
-| `wrong-arch.tar.gz` | ELF for the other architecture | refused with the architecture message |
+| `wrong-arch.tar.gz` | ELF for the other architecture | held back with the architecture message; installed through *Install anyway* or `--force-arch` |
 | `ambiguous.tar.gz` | two top-level ELF candidates | candidate list shown in the dialog |
 | `hostile.tar` | `..` entry, absolute path, symlink to `/etc`, set-uid bit, `install.sh` | entries rejected or skipped per Archive safety; nothing executed |
 | `update-v2.tar.gz` | same app id, higher version | update mode; `current` flipped; previous kept |
@@ -272,7 +274,7 @@ The AppImage fixtures are generated the same way and never committed: the tiny E
 | `type1.AppImage` | magic `AI` `0x01`, no SquashFS image | minimal entry from the file name; generic icon |
 | `magic-only` | the magic under a name without the extension | an AppImage all the same: *Run* and *Install as application…* offered |
 | `fuse2.AppImage` | a runtime that names `libfuse.so.2`; every other fixture's runtime does not | FUSE 2 needed: where the loader cache lacks it *Run* stops with the warning and the install summary carries it; the others are never held back |
-| `wrong-arch.AppImage` | ELF for the other architecture | *Run* and install refused with the architecture message |
+| `wrong-arch.AppImage` | ELF for the other architecture | *Run* refused with the architecture message; install held back with it, and done through *Install anyway* or `--force-arch` |
 | `outside-links.AppImage` | `.DirIcon` and the entry's icon are links that point out of the image | links not followed; generic icon |
 | `update-v2.AppImage` | the app of `entry.AppImage`, a higher version, another file name | update mode; `current` flipped; previous kept; desktop entry untouched |
 

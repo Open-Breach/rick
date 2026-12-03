@@ -385,7 +385,8 @@ fn install_launch_update_collide_path_mode_and_uninstall_through_the_app() {
     assert!(
         refused
             .iter()
-            .any(|e| e.contains("was not created by Rick")),
+            .any(|e| e.contains("is already taken by a file (20 bytes)")
+                && e.contains("which Rick did not create")),
         "{refused:?}"
     );
     assert!(!layout.app_dir("fixtool").exists());

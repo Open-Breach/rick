@@ -1975,6 +1975,7 @@ fn eject_goes_through_the_platform_and_the_list_follows() {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     });
     h.fake.add_volume(platform::Volume {
         name: "data".into(),
@@ -1985,6 +1986,7 @@ fn eject_goes_through_the_platform_and_the_list_follows() {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     });
     h.send(Command::RefreshVolumes);
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
@@ -2102,6 +2104,7 @@ fn stick(h: &Harness) -> platform::Volume {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     }
 }
 
@@ -2428,6 +2431,7 @@ fn the_volumes_reach_the_model() {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     });
     h.send(Command::RefreshVolumes);
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
@@ -2459,6 +2463,66 @@ fn open_navigates_into_a_folder_and_opens_a_file_with_the_default() {
         .map_or_else(|| panic!("tab"), |(_, tab)| tab.location.clone());
     assert_eq!(location, local(&h.root.path().join("sub")));
     assert_eq!(h.fake.opened().len(), 1, "a folder opens nothing outside");
+}
+
+/// Issue 380: a symbolic link that leads to a folder is a folder. Enter
+/// goes into it in the same tab, at the link's own path and not at what
+/// the link resolves to, so Back returns to where the user came from;
+/// nothing is handed to the system, which opened the desktop's own file
+/// manager. A link to a link to a folder is one too. A link to a file
+/// opens as the file it is, as before.
+#[cfg(unix)]
+#[test]
+fn open_on_a_link_to_a_folder_navigates_to_the_links_own_path() {
+    use std::os::unix::fs::symlink;
+
+    let mut h = harness();
+    // The folder is somewhere else, as the downloaded folders of a cloud
+    // drive are.
+    let elsewhere = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(elsewhere.path().join("inside.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    for (held, link) in [
+        (elsewhere.path(), "Privat"),
+        (Path::new("Privat"), "twice"),
+        (Path::new("a.txt"), "note"),
+    ] {
+        symlink(held, h.root.path().join(link)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    h.settle();
+    let pane = h.app.model().focused;
+    let location = |h: &Harness| {
+        h.app
+            .model()
+            .active_tab(pane)
+            .map_or_else(|| panic!("tab"), |(_, tab)| tab.location.clone())
+    };
+    let here = location(&h);
+
+    for link in ["Privat", "twice"] {
+        // Enter twice before the answer is there goes in once.
+        open_named(&mut h, link);
+        open_named(&mut h, link);
+        h.settle();
+        assert_eq!(
+            location(&h),
+            local(&h.root.path().join(link)),
+            "{link}: the link's own path, not what it resolves to"
+        );
+        assert_eq!(h.names(), ["inside.txt"], "{link}: inside the folder");
+        assert!(
+            h.fake.opened().is_empty(),
+            "{link}: not handed to the system"
+        );
+        h.send(Command::Back(pane));
+        h.settle();
+        assert_eq!(location(&h), here, "{link}: Back returns");
+    }
+
+    // A link to a file is a file.
+    open_named(&mut h, "note");
+    h.settle();
+    assert_eq!(h.fake.opened(), [h.root.path().join("note")]);
+    assert_eq!(location(&h), here, "a link to a file navigates nowhere");
 }
 
 /// A network provider stub for the connection tests: its root lists the
@@ -3752,6 +3816,80 @@ fn a_binary_with_the_execute_bit_runs_detached_in_its_folder() {
     h.settle();
     assert!(h.app.model().questions.is_empty(), "no question");
     assert!(h.fake.opened().is_empty(), "not handed to the system");
+}
+
+/// Issue 369: the mount of an AppImage is there only while that
+/// application runs, so nothing is started from inside it. Enter on a
+/// binary or on an executable script there starts nothing and asks
+/// nothing: the file opens as one without the execute bit does, with the
+/// system's default application. On a disc the same files run as
+/// anywhere, since running an installer from one is the point.
+#[cfg(unix)]
+#[test]
+fn nothing_is_started_inside_the_mount_of_an_appimage() {
+    const ELF: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0";
+    const SCRIPT: &[u8] = b"#!/bin/sh\nexec ./t3-code\n";
+    let mut h = harness();
+    let pane = h.app.model().focused;
+    let volume = |h: &Harness, name: &str, fs_type: &str| {
+        let mount_point = h.root.path().join(name);
+        fs::create_dir(&mount_point).unwrap_or_else(|e| panic!("{e}"));
+        h.fake.add_volume(platform::Volume {
+            name: name.to_owned(),
+            mount_point: mount_point.clone(),
+            kind: platform::VolumeKind::Fixed,
+            fs_type: fs_type.to_owned(),
+            device: None,
+            total: None,
+            free: None,
+            read_only: true,
+            system: false,
+        });
+        mount_point
+    };
+    let mounted = volume(&h, ".mount_t3-codgOBDJn", "fuse.t3-code.AppImage");
+    let disc = volume(&h, "DISC", "iso9660");
+    for folder in [".mount_t3-codgOBDJn", "DISC"] {
+        program(&h, &format!("{folder}/t3-code"), ELF, true);
+        program(&h, &format!("{folder}/AppRun"), SCRIPT, true);
+    }
+    assert!(
+        wait_until(&mut h, Duration::from_secs(5), |h| {
+            h.app.model().volumes.len() == 2
+        }),
+        "the volumes are known"
+    );
+
+    // In the mount: handed to the system, as a file without the bit is.
+    h.send(Command::Navigate {
+        pane,
+        to: local(&mounted),
+    });
+    h.settle();
+    open_named(&mut h, "t3-code");
+    open_named(&mut h, "AppRun");
+    h.settle();
+    assert!(h.fake.ran().is_empty(), "nothing is started");
+    assert!(h.app.model().questions.is_empty(), "nothing is asked");
+    assert!(h.fake.terminals().is_empty(), "no console is opened");
+    let mut opened = h.fake.opened();
+    opened.sort();
+    assert_eq!(opened, [mounted.join("AppRun"), mounted.join("t3-code")]);
+
+    // On the disc: the binary starts, the script asks.
+    h.send(Command::Navigate {
+        pane,
+        to: local(&disc),
+    });
+    h.settle();
+    open_named(&mut h, "t3-code");
+    assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
+        !h.fake.ran().is_empty()
+    }));
+    assert_eq!(h.fake.ran(), [(disc.join("t3-code"), Vec::new(), disc)]);
+    open_named(&mut h, "AppRun");
+    assert_eq!(question(&mut h).title, "Run script?");
+    assert_eq!(h.fake.opened().len(), 2, "nothing more went to the system");
 }
 
 /// An executable script asks first, *Run script?* with Cancel, Edit and

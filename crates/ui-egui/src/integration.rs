@@ -13,7 +13,8 @@
 //! it is set up only with *Replace* ticked, and left for the next start
 //! otherwise. A row switched off is stored as declined. While the rows
 //! are set up the footer shows which, and the dialog closes when the
-//! last is done; what failed is a toast of the app's.
+//! last is done; what failed is a toast of the app's, and a line in
+//! the dialog, which then stays open and offers the rows again.
 //!
 //! The shell asks for the check once, after the first frame, and opens
 //! the dialog when the answer says to.
@@ -35,7 +36,7 @@ use platform::integration::{Desktop, Item, Reason, Scope};
 
 use crate::shell::Request;
 use crate::theme::{self, CARD_RADIUS, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{dialog, icons, widgets};
+use crate::{dialog, icons, row, widgets};
 
 /// A row with a one-line description.
 const ROW: f32 = 57.0;
@@ -229,10 +230,17 @@ impl IntegrationDialog {
         });
     }
 
-    /// The rows were set up: the dialog that asked for them closes.
-    pub fn applied(&mut self) {
-        if self.open.as_ref().is_some_and(|open| open.applying) {
-            self.open = None;
+    /// The rows were set up: the dialog that asked for them closes. When
+    /// a row failed it stays open, says which and why, and offers the
+    /// rows again: a failed install leaves Rick where it was, and the
+    /// rows that waited for it untouched (issue 335).
+    pub fn applied(&mut self, failed: bool) {
+        if let Some(open) = self.open.as_mut().filter(|open| open.applying) {
+            if failed {
+                open.applying = false;
+            } else {
+                self.open = None;
+            }
         }
     }
 
@@ -248,6 +256,16 @@ impl IntegrationDialog {
             return;
         };
         let integration = &app.model().integration;
+        // After an apply with a failure, the rows the check no longer asks
+        // about were set up: only the others are offered again.
+        if !open.applying && !integration.failures.is_empty() && !integration.checking {
+            open.rows
+                .retain(|row| integration.asked().any(|asked| asked.item == row.item));
+            if open.rows.is_empty() {
+                self.open = None;
+                return;
+            }
+        }
         let home = app.platform().home_dir();
         let mut asked = Asked::default();
         let modal = dialog::modal(
@@ -271,6 +289,7 @@ impl IntegrationDialog {
                     ui.add_space(4.0);
                     rows_card(ui, integration, open, &home);
                     ui.add_space(4.0);
+                    failures(ui, integration);
                     note(ui);
                 });
                 footer(ui, integration, open, &mut asked);
@@ -390,6 +409,24 @@ fn one_line(ui: &egui::Ui, text: &str, size: f32) -> egui::Vec2 {
         .size()
 }
 
+/// The rows the last apply could not set up, one line each with why, in
+/// the danger colour.
+fn failures(ui: &mut egui::Ui, integration: &Integration) {
+    if integration.applying.is_some() {
+        return;
+    }
+    let colour = theme::scheme(ui).status_danger;
+    for (item, error) in &integration.failures {
+        let text = t!(
+            "integration-failed",
+            item = row_title(*item),
+            error = error.as_str()
+        );
+        line(ui, &text, TEXT_BODY, colour);
+        ui.add_space(4.0);
+    }
+}
+
 /// What the dialog is for.
 fn intro(ui: &mut egui::Ui) {
     let colour = theme::scheme(ui).text_secondary;
@@ -494,9 +531,8 @@ fn row_ui(
         .as_deref()
         .map_or(0.0, |text| one_line(ui, text, 11.0).x + 14.0 + ROW_GAP);
     let text_width = width - TEXT_INSET - ROW_GAP - pill_room - SWITCH - ROW_INSET;
-    let mut content = one_line(ui, &title, TEXT_BODY).y
-        + LINE_GAP
-        + measure(ui, &detail, TEXT_SECONDARY, text_width).y;
+    let text = row::Text::new(&title, Some(&detail)).wrapped_description();
+    let mut content = text.height(ui, text_width);
     if let Some(foreign) = &foreign {
         content +=
             LINE_GAP + measure(ui, foreign, TEXT_SECONDARY, text_width).y + REPLACE_GAP + ICON;
@@ -523,13 +559,7 @@ fn row_ui(
         pos2(rect.left() + TEXT_INSET, top),
         vec2(text_width, content),
     );
-    row_text(
-        ui,
-        text_rect,
-        row,
-        (&title, &detail, foreign.as_deref()),
-        enabled,
-    );
+    row_text(ui, text_rect, row, &text, foreign.as_deref(), enabled);
     let side = Rect::from_min_max(
         pos2(text_rect.right(), rect.top()),
         pos2(rect.right() - ROW_INSET, rect.bottom()),
@@ -537,40 +567,35 @@ fn row_ui(
     row_controls(ui, side, row, &title, pill.as_deref(), enabled);
 }
 
-/// A row's text in `rect`: the title, its line and, for a file of
-/// another origin in the item's way, which one and *Replace*.
+/// A row's text in `rect`: the title over its line, as every row's, and,
+/// for a file of another origin in the item's way, which one and
+/// *Replace*.
 fn row_text(
     ui: &mut egui::Ui,
     rect: Rect,
     row: &mut Row,
-    (title, detail, foreign): (&str, &str, Option<&str>),
+    text: &row::Text<'_>,
+    foreign: Option<&str>,
     enabled: bool,
 ) {
     let scheme = theme::scheme(ui);
-    let mut text = ui.new_child(
+    let mut below = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("integration-row", row.item))
             .max_rect(rect)
             .layout(egui::Layout::top_down(Align::Min)),
     );
     if !enabled {
-        text.disable();
+        below.disable();
     }
-    text.spacing_mut().item_spacing = vec2(0.0, LINE_GAP);
-    text.add(
-        egui::Label::new(
-            egui::RichText::new(title)
-                .size(TEXT_BODY)
-                .color(scheme.text_primary),
-        )
-        .truncate()
-        .selectable(false),
-    );
-    line(&mut text, detail, TEXT_SECONDARY, scheme.text_secondary);
+    below.spacing_mut().item_spacing = vec2(0.0, LINE_GAP);
+    let height = text.height(&below, rect.width());
+    let (block, _) = below.allocate_exact_size(vec2(rect.width(), height), Sense::hover());
+    text.show_at(&mut below, block.min, block.width());
     if let Some(foreign) = foreign {
-        line(&mut text, foreign, TEXT_SECONDARY, scheme.status_warning);
-        text.add_space(REPLACE_GAP - LINE_GAP);
-        if widgets::checkbox(&mut text, row.replace, &t!("integration-replace")).clicked() {
+        line(&mut below, foreign, TEXT_SECONDARY, scheme.status_warning);
+        below.add_space(REPLACE_GAP - LINE_GAP);
+        if widgets::checkbox(&mut below, row.replace, &t!("integration-replace")).clicked() {
             row.replace = !row.replace;
         }
     }
@@ -863,6 +888,35 @@ mod tests {
             status: ItemStatus::Missing,
             check,
         }
+    }
+
+    /// After an apply the dialog closes, unless a row failed: then it
+    /// stays, its controls live again, and offers the rows once more
+    /// (issue 335).
+    #[test]
+    fn the_dialog_stays_open_on_a_failed_apply() {
+        let integration = Integration {
+            items: vec![
+                listed(Item::InstallLocation, Check::default()),
+                listed(Item::LauncherEntry, Check::default()),
+            ],
+            ..Integration::default()
+        };
+        let mut dialog = IntegrationDialog::default();
+        dialog.open(&integration);
+        let applying = |dialog: &mut IntegrationDialog| {
+            if let Some(open) = dialog.open.as_mut() {
+                open.applying = true;
+            }
+        };
+        applying(&mut dialog);
+        dialog.applied(true);
+        assert!(dialog.is_open());
+        assert!(dialog.open.as_ref().is_some_and(|open| !open.applying));
+        assert_eq!(dialog.open.as_ref().map(|open| open.rows.len()), Some(2));
+        applying(&mut dialog);
+        dialog.applied(false);
+        assert!(!dialog.is_open());
     }
 
     /// The day an item was last checked reads `8 Nov`: the day without a

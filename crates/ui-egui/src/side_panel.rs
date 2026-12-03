@@ -1846,6 +1846,24 @@ fn edit_dialog(
     }
 }
 
+/// The volumes of `section` as the panel lists them (SPEC.md *System
+/// volumes*): the drives under This Machine and the mounted shares under
+/// Network, never a system volume, each under the name that tells it from
+/// the others listed with it.
+fn panel_volumes(volumes: &[Volume], section: Section) -> Vec<Volume> {
+    let mut listed: Vec<Volume> = volumes
+        .iter()
+        .filter(|v| (v.kind == VolumeKind::Network) == (section == Section::Network))
+        .filter(|v| !v.system)
+        .cloned()
+        .collect();
+    let names = Volume::names_among(&listed);
+    for (volume, name) in listed.iter_mut().zip(names) {
+        volume.name = name;
+    }
+    listed
+}
+
 /// A titled section (SPEC.md *Section headers*): the header with its caret
 /// and small capitals, itself the row of the section's overview, then the
 /// rows — drive cards under This Machine, network volumes and connections
@@ -1876,13 +1894,9 @@ fn titled_section(
         return;
     }
     let mut any = false;
-    let volumes: Vec<Volume> = app
-        .model()
-        .volumes
-        .iter()
-        .filter(|v| (v.kind == VolumeKind::Network) == (section == Section::Network))
-        .cloned()
-        .collect();
+    // The panel lists drives and never the system volumes, whatever the
+    // settings and the hidden-files toggle say (SPEC.md *System volumes*).
+    let volumes = panel_volumes(&app.model().volumes, section);
     let density = app.model().settings.density;
     let format_tool = app.model().format_tool;
     match section {

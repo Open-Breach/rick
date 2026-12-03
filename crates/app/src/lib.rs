@@ -233,6 +233,12 @@ impl Mailbox {
 
 /// A message from a background task to the loop.
 enum Msg {
+    /// The desktop's light-or-dark answer, now or after a change.
+    SystemScheme(Option<platform::ColorScheme>),
+    /// The desktop's accent colour, now or after a change.
+    SystemAccent(Option<[u8; 3]>),
+    /// The colours of the desktop's theme changed (issue 362).
+    SystemColours(Option<platform::ThemeColours>),
     Batch {
         pane: PaneId,
         generation: u64,
@@ -341,6 +347,22 @@ enum Msg {
         /// read.
         permissions: Option<String>,
     },
+    /// The pane's file is a socket, a pipe or a device, or a link to one:
+    /// nothing was read.
+    PreviewSpecial {
+        pane: PaneId,
+        generation: u64,
+        /// Which of them, where the platform says.
+        kind: Option<platform::fs::SpecialKind>,
+        /// The entry's mode string and `owner:group`, where they could be
+        /// read.
+        permissions: Option<String>,
+    },
+    /// The pane's entry is a link to a folder: nothing was read.
+    PreviewFolder {
+        pane: PaneId,
+        generation: u64,
+    },
     /// The pane's *Copy* read the file: its text, for the clipboard.
     PreviewText {
         result: Result<String, Error>,
@@ -403,6 +425,14 @@ enum Msg {
         tab: TabId,
         entry: Entry,
         location: Option<Location>,
+    },
+    /// Open's job answered for a link: it leads to a folder (navigate to
+    /// the link's own path), or it does not (open it as a file).
+    OpenedLink {
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        folder: bool,
     },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
@@ -783,6 +813,10 @@ pub struct App {
     /// The entry a pane previews through one previewer whatever the
     /// scores say, after [`Command::PreviewWith`].
     preview_with: BTreeMap<PaneId, (EntryId, ExtId)>,
+    /// The link a pane has selected that was found to lead to a folder:
+    /// it has no preview, as a folder has none, while it stays the
+    /// selection.
+    preview_folder: BTreeMap<PaneId, EntryId>,
     /// Thumbnails being rendered, so a cell asked for twice renders once.
     thumbnails: BTreeSet<(EntryId, u32)>,
     /// The time slider's reads, answers and travels.
@@ -1148,6 +1182,27 @@ impl App {
                 tx.send(Msg::Prompts);
             }));
         }
+        // The desktop's light or dark, now and live (issue 336).
+        {
+            let tx = mailbox.clone();
+            platform.watch_color_scheme(Arc::new(move |scheme| {
+                tx.send(Msg::SystemScheme(scheme));
+            }));
+        }
+        // And its colours: the accent (issue 339) and the theme where it
+        // has one (issue 362), both experimental.
+        {
+            let accent = mailbox.clone();
+            let theme = mailbox.clone();
+            platform.watch_colours(
+                Arc::new(move |colour| {
+                    accent.send(Msg::SystemAccent(colour));
+                }),
+                Arc::new(move |colours| {
+                    theme.send(Msg::SystemColours(colours));
+                }),
+            );
+        }
         // An entry of the plugin record whose folder is gone is dropped.
         let installed = plugins::Record::prune(&config_dir.join(plugins::PLUGINS_DIR));
         let plugin_registry = registry::RegistryRun::new(
@@ -1186,6 +1241,7 @@ impl App {
             preview_more: BTreeMap::new(),
             preview_force: BTreeMap::new(),
             preview_with: BTreeMap::new(),
+            preview_folder: BTreeMap::new(),
             thumbnails: BTreeSet::new(),
             pending,
             later: Vec::new(),
@@ -2039,6 +2095,7 @@ impl App {
                 self.model.question_closed(id);
             }
             Command::ShowProperties(pane) => self.show_properties(pane, events),
+            Command::SchemeShown(scheme) => self.model.shown_scheme = Some(scheme),
             Command::PropertiesClosed => {
                 self.properties_shown = None;
                 // A request still on its way is called off with it.
@@ -3102,12 +3159,11 @@ impl App {
     }
 
     /// Opens an entry as *Opening files* says (SPEC.md): a folder
-    /// navigates; a local AppImage is run by the installer's *Run*, where
-    /// that plugin is loaded; a local archive enters as a read-only
-    /// location through the archive provider, which says in an internal
-    /// job whether it browses the file, unless `archives.on_open` is
-    /// `system`; every other file goes to the system default application.
-    /// Nothing opens a viewer: the preview pane is the only one.
+    /// navigates, and so does a link that leads to one, to the link's own
+    /// path; everything else is a file ([`Self::open_file`]). A link
+    /// holds its target's path and not its kind, so what a link that is
+    /// not broken leads to is asked of its provider in an internal job,
+    /// answered by [`Msg::OpenedLink`].
     fn open(&mut self, pane: PaneId, id: EntryId, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
@@ -3123,11 +3179,57 @@ impl App {
             self.dispatch(Command::Navigate { pane, to }, events);
             return;
         }
+        let linked = matches!(entry.kind, EntryKind::Symlink { broken: false, .. })
+            .then(|| self.mounts.resolve(&tab.location_of(&entry)).ok())
+            .flatten();
+        let Some(provider) = linked else {
+            self.open_file(pane, entry, events);
+            return;
+        };
+        let tx = self.mailbox.clone();
+        let local = local_path(&entry);
+        let handle = self
+            .jobs
+            .spawn_named(format!("Open {}", entry.name), move |job| async move {
+                let folder = link_end(&provider, &entry, local)
+                    .await
+                    .is_some_and(|end| end.kind == EntryKind::Dir);
+                if job.cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                tx.send(Msg::OpenedLink {
+                    pane,
+                    tab: tab_id,
+                    entry,
+                    folder,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Opens an entry that is no folder and leads to none: a local
+    /// AppImage is run by the installer's *Run*, where that plugin is
+    /// loaded; a local archive enters as a read-only location through the
+    /// archive provider, which says in an internal job whether it browses
+    /// the file, unless `archives.on_open` is `system`; every other file
+    /// goes to the system default application. Nothing opens a viewer:
+    /// the preview pane is the only one. Inside the mount of a running
+    /// AppImage nothing is started: a program there opens as a file
+    /// without the execute bit does.
+    fn open_file(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
+        let Some((tab_id, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
+        // The mount of an AppImage is there only while that application
+        // runs: nothing is started from inside it, and no question is
+        // asked (SPEC.md *Executables and scripts*).
+        let runs = tab.location.provider == ProviderId::LOCAL && !self.in_app_image_mount(&entry);
         // An AppImage is run as its *Run* does, with the execute bit or
         // without it: the installer says whether the file is one, sets
         // the bit and makes its checks. Without the plugin an AppImage is
         // the binary it is, below.
-        if tab.location.provider == ProviderId::LOCAL {
+        if runs {
             let ctx = ActionCtx {
                 pane,
                 location: tab.location.clone(),
@@ -3146,10 +3248,7 @@ impl App {
         // A local file with the execute bit is a program, where that bit
         // means one: it is started, not handed to the system (SPEC.md
         // *Executables and scripts*).
-        if tab.location.provider == ProviderId::LOCAL
-            && entry.attrs.contains(Attrs::EXECUTABLE)
-            && self.platform.has_execute_bit()
-        {
+        if runs && entry.attrs.contains(Attrs::EXECUTABLE) && self.platform.has_execute_bit() {
             self.launch(pane, entry);
             return;
         }
@@ -3186,6 +3285,19 @@ impl App {
                 Ok(())
             });
         self.internal.insert(handle.id);
+    }
+
+    /// Whether the local `entry` is inside the mount of a running
+    /// AppImage, by the volumes the model knows: on one that says so
+    /// ([`Volume::is_app_image`](platform::Volume::is_app_image)).
+    fn in_app_image_mount(&self, entry: &Entry) -> bool {
+        let Ok(path) = platform::paths::to_path(&entry.path) else {
+            return false;
+        };
+        self.model
+            .volumes
+            .iter()
+            .any(|volume| volume.is_app_image() && path.starts_with(&volume.mount_point))
     }
 
     /// Starts a program the user opened (SPEC.md *Executables and
@@ -4821,6 +4933,36 @@ impl App {
                     events.push(Event::PreviewEmpty { pane, permissions });
                 }
             }
+            Msg::PreviewSpecial {
+                pane,
+                generation,
+                kind,
+                permissions,
+            } => {
+                if self
+                    .preview
+                    .get(&pane)
+                    .is_some_and(|job| job.generation == generation)
+                {
+                    events.push(Event::PreviewSpecial {
+                        pane,
+                        kind,
+                        permissions,
+                    });
+                }
+            }
+            // A folder has no preview, and neither has a link to one: the
+            // pane goes back to what it shows with no file selected.
+            Msg::PreviewFolder { pane, generation } => {
+                if let Some(job) = self
+                    .preview
+                    .get(&pane)
+                    .filter(|job| job.generation == generation)
+                {
+                    self.preview_folder.insert(pane, job.entry);
+                    self.preview.remove(&pane);
+                }
+            }
             Msg::PreviewCapped {
                 pane,
                 generation,
@@ -4966,6 +5108,15 @@ impl App {
                     done: true,
                 });
             }
+            Msg::SystemScheme(scheme) => {
+                self.model.system_scheme = scheme;
+            }
+            Msg::SystemAccent(accent) => {
+                self.model.system_accent = accent.map(model::Rgb);
+            }
+            Msg::SystemColours(colours) => {
+                self.model.system_colours = colours;
+            }
             Msg::Conflicts => {
                 for conflict in self.conflicts.take_new() {
                     self.model.conflict_opened(conflict.clone());
@@ -5084,6 +5235,30 @@ impl App {
                         self.dispatch(Command::Navigate { pane, to }, events);
                     }
                     None => self.open_default(pane, entry, events),
+                }
+            }
+            Msg::OpenedLink {
+                pane,
+                tab,
+                entry,
+                folder,
+            } => {
+                // The pane may have moved on since, or gone into the link
+                // already; then the answer is moot.
+                let Some((_, shown)) = self
+                    .model
+                    .active_tab(pane)
+                    .filter(|(id, shown)| *id == tab && shown.entry(entry.id).is_some())
+                else {
+                    return;
+                };
+                if folder {
+                    // The link's own path, not what it resolves to: Back
+                    // and the breadcrumbs stay where the user came from.
+                    let to = shown.location_of(&entry);
+                    self.dispatch(Command::Navigate { pane, to }, events);
+                } else {
+                    self.open_file(pane, entry, events);
                 }
             }
             Msg::WentTo {
@@ -5221,7 +5396,7 @@ impl App {
             return;
         }
         let previewers: Vec<Arc<dyn Previewer>> = self.registry.previewers().to_vec();
-        let dark = self.model.settings.theme != model::Theme::Light;
+        let dark = self.model.dark();
         let tx = self.mailbox.clone();
         let handle =
             self.jobs
@@ -5272,6 +5447,11 @@ impl App {
         {
             wanted.insert(pane, entry);
         }
+        // A link that leads to a folder is a folder here: once found to
+        // be one it is not opened again while it stays the selection.
+        self.preview_folder
+            .retain(|pane, id| wanted.get(pane).is_some_and(|entry| entry.id == *id));
+        wanted.retain(|pane, _| !self.preview_folder.contains_key(pane));
         let stale: Vec<PaneId> = self
             .preview
             .iter()
@@ -6318,6 +6498,18 @@ impl PreviewRun {
     /// Sniffs the file, chooses its previewer and opens it, answering
     /// through the mailbox: a document or its error, nobody's file, or a
     /// file held behind the size limit.
+    ///
+    /// A link that is not broken is previewed as what it leads to (SPEC.md
+    /// *A symbolic link*): the previewer is chosen for the target's entry
+    /// — a file, with the target's name and size, where the link's own
+    /// kind is one no previewer scores — and opens the target. The pane's
+    /// entry stays the link, and with it the row and the card's facts.
+    ///
+    /// A link to a folder has no preview, as a folder has none: nothing
+    /// is read and the folder's tree is not walked.
+    ///
+    /// A socket, a pipe or a device, and a link to one, is not read at
+    /// all: the answer is what it is and its permissions.
     async fn open(self, cancel: CancelToken) -> Result<(), Error> {
         let Self {
             pane,
@@ -6335,11 +6527,32 @@ impl PreviewRun {
             local,
             tx,
         } = self;
+        let target = link_end(&provider, &entry, local.clone()).await;
+        let (shown, loc) = match target {
+            Some(target) => {
+                let at = Location::new(loc.provider, target.path.clone());
+                (target, at)
+            }
+            None => (entry.clone(), loc),
+        };
+        // What is never read answers here. Not one byte: the sniff is a
+        // read too.
+        let unread = not_read(
+            (pane, generation),
+            &shown.kind,
+            &entry.kind,
+            &platform,
+            local.as_deref(),
+        );
+        if let Some(answer) = unread.await {
+            tx.send(answer);
+            return Ok(());
+        }
         let sniff = ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
         // An empty file is given to no previewer (SPEC.md *An empty
         // file*). The size alone does not decide: a file of 0 bytes that
         // reads content, as the files of /proc do, has its previewer.
-        if entry.kind == EntryKind::File && entry.size == Some(0) && sniff.is_empty() {
+        if shown.kind == EntryKind::File && shown.size == Some(0) && sniff.is_empty() {
             let permissions = permissions_of(platform, local, entry.kind.clone()).await;
             tx.send(Msg::PreviewEmpty {
                 pane,
@@ -6348,7 +6561,7 @@ impl PreviewRun {
             });
             return Ok(());
         }
-        let Some(previewer) = choose_previewer(&previewers, with, &entry, &sniff) else {
+        let Some(previewer) = choose_previewer(&previewers, with, &shown, &sniff) else {
             let permissions = permissions_of(platform, local, entry.kind.clone()).await;
             tx.send(Msg::PreviewNone {
                 pane,
@@ -6360,12 +6573,12 @@ impl PreviewRun {
         // The hex view takes what no other previewer recognises: a plugin
         // that is not there may then be suggested for the file. A
         // previewer that was asked for by name was chosen, not left over.
-        let last_resort = with.is_none() && previewer.score(&entry, &sniff) <= ext::FALLBACK_SCORE;
+        let last_resort = with.is_none() && previewer.score(&shown, &sniff) <= ext::FALLBACK_SCORE;
         let mut prefix = None;
         let result = if remote && previewer.reads() == Reads::Prefix {
             let limit = REMOTE_PREFIX_CHUNK * (u64::from(more) + 1);
-            if entry.size.is_none_or(|size| size > limit) {
-                prefix = Some((entry.size.map_or(limit, |s| s.min(limit)), entry.size));
+            if shown.size.is_none_or(|size| size > limit) {
+                prefix = Some((shown.size.map_or(limit, |s| s.min(limit)), shown.size));
             }
             let limited: Arc<dyn ext::Provider> = Arc::new(Prefixed {
                 inner: provider,
@@ -6373,11 +6586,11 @@ impl PreviewRun {
                 meter: None,
             });
             previewer.open(&loc, limited, cancel.clone()).await
-        } else if capped && entry.size.is_some_and(|size| size > cap) {
+        } else if capped && shown.size.is_some_and(|size| size > cap) {
             tx.send(Msg::PreviewCapped {
                 pane,
                 generation,
-                size: entry.size.unwrap_or(0),
+                size: shown.size.unwrap_or(0),
                 cap,
             });
             return Ok(());
@@ -6387,7 +6600,7 @@ impl PreviewRun {
             let metered: Arc<dyn ext::Provider> = Arc::new(Prefixed {
                 inner: provider,
                 limit: u64::MAX,
-                meter: Some(Meter::new(tx.clone(), pane, generation, entry.size)),
+                meter: Some(Meter::new(tx.clone(), pane, generation, shown.size)),
             });
             previewer.open(&loc, metered, cancel.clone()).await
         } else {
@@ -6406,6 +6619,94 @@ impl PreviewRun {
         });
         Ok(())
     }
+}
+
+/// The answer for what is never read for a preview, `shown` being the
+/// kind of the entry or of what its link leads to, and `None` for
+/// anything else. The facts are those of `entry`, the pane's own entry
+/// with its path `local` on this machine.
+///
+/// A link to a folder (SPEC.md *A symbolic link*): it is previewed as a
+/// folder, which has no preview, and its tree is not followed.
+///
+/// A socket, a pipe or a device (SPEC.md *A socket, a pipe or a device*),
+/// and a link to one: the read would wait for whoever writes to it, or
+/// take what another program was to receive.
+async fn not_read(
+    (pane, generation): (PaneId, u64),
+    shown: &EntryKind,
+    entry: &EntryKind,
+    platform: &Arc<dyn Platform>,
+    local: Option<&Path>,
+) -> Option<Msg> {
+    let platform = Arc::clone(platform);
+    let local = local.map(Path::to_path_buf);
+    match shown {
+        EntryKind::Dir => Some(Msg::PreviewFolder { pane, generation }),
+        EntryKind::Other => {
+            let (kind, permissions) = special_facts(platform, local, entry.clone()).await;
+            Some(Msg::PreviewSpecial {
+                pane,
+                generation,
+                kind,
+                permissions,
+            })
+        }
+        EntryKind::File | EntryKind::Symlink { .. } => None,
+    }
+}
+
+/// How many links [`link_end`] follows on a provider that is not the
+/// local one before it gives up: a chain longer than this is a loop.
+const LINK_HOPS: usize = 8;
+
+/// What the link `entry` leads to, at the end of its chain of links:
+/// `None` for an entry that is no link, for a broken link, and where the
+/// target cannot be examined. A local link is resolved by the system
+/// ([`link_target`]); on another provider each link's target is asked of
+/// the provider, a relative one from the link's folder.
+async fn link_end(
+    provider: &Arc<dyn ext::Provider>,
+    entry: &Entry,
+    local: Option<PathBuf>,
+) -> Option<Entry> {
+    let EntryKind::Symlink {
+        target,
+        broken: false,
+    } = &entry.kind
+    else {
+        return None;
+    };
+    if let Some(path) = local {
+        let held = target.clone();
+        return runtime::handle()
+            .spawn_blocking(move || link_target(&path, &held))
+            .await
+            .ok()
+            .flatten();
+    }
+    let mut at = entry.clone();
+    for _ in 0..LINK_HOPS {
+        let target = match &at.kind {
+            EntryKind::Symlink {
+                target,
+                broken: false,
+            } => target,
+            EntryKind::Symlink { .. } => return None,
+            _ => return Some(at),
+        };
+        let absolute = matches!(target.as_bytes().first(), Some(b'/' | b'\\'));
+        let path = if absolute {
+            target.clone()
+        } else {
+            at.path.parent()?.join(target.as_bytes())
+        };
+        at = provider
+            .stat(&Location::new(entry.id.provider, path))
+            .await
+            .ok()?;
+    }
+    None
 }
 
 /// Where a typed path leads ([`reach`]).
@@ -6528,6 +6829,44 @@ async fn permissions_of(
         .await
         .ok()
         .flatten()
+}
+
+/// What the special file at `path` is and its [`permission_line`], read
+/// off the UI thread and without opening it; nothing for an entry that is
+/// not on this machine. The line of a special file begins with the letter
+/// `ls -l` gives its kind, `srw-rw---- root:docker`; a link to one keeps
+/// the link's own line.
+async fn special_facts(
+    platform: Arc<dyn Platform>,
+    path: Option<PathBuf>,
+    kind: EntryKind,
+) -> (Option<platform::fs::SpecialKind>, Option<String>) {
+    use platform::fs::SpecialKind;
+    let Some(path) = path else {
+        return (None, None);
+    };
+    runtime::handle()
+        .spawn_blocking(move || {
+            let special = platform::fs::special_kind(&path).ok().flatten();
+            let read = platform.permissions(&path).ok();
+            let mut line = read.and_then(|read| permission_line(&read, &kind));
+            let letter = match special {
+                Some(SpecialKind::Socket) => "s",
+                Some(SpecialKind::Pipe) => "p",
+                Some(SpecialKind::CharDevice) => "c",
+                Some(SpecialKind::BlockDevice) => "b",
+                None => "-",
+            };
+            if kind == EntryKind::Other
+                && let Some(line) = &mut line
+                && line.starts_with('-')
+            {
+                line.replace_range(..1, letter);
+            }
+            (special, line)
+        })
+        .await
+        .unwrap_or((None, None))
 }
 
 /// An entry's mode as `ls -l` writes it and its `owner:group`,

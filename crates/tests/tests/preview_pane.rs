@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::Extension;
 use model::SelectionChange;
 use platform::{Clipboard as _, ConfigDir, Fake};
@@ -2293,5 +2293,260 @@ fn an_svg_is_rasterised_at_the_pane_size_and_again_after_a_resize_and_copy_gives
             "the decompressed XML: {:?}",
             fake.clipboard_text()
         );
+    }
+}
+
+/// Issue 338: the File info card's copy buttons put their text on the
+/// system clipboard through the platform, the one way every text copy of
+/// Rick takes, and not on egui's own clipboard, which the platform never
+/// sees.
+#[test]
+fn a_copy_button_of_the_file_info_card_goes_through_the_platform() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("empty.bin"), b"").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        previewers(),
+    );
+    select_unclaimed(&mut harness, "empty.bin");
+    for _ in 0..3 {
+        harness.step();
+    }
+    let name = harness
+        .query_all_by_label_contains("Copy ")
+        .map(|node| node.accesskit_node().label().unwrap_or_default())
+        .find(|label| label != "Copy path")
+        .unwrap_or_else(|| panic!("no copy button on the card"));
+    harness.get_by_label(&name).click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let copied = fake
+        .clipboard_text()
+        .unwrap_or_else(|| panic!("{name} put nothing on the platform's clipboard"));
+    assert!(!copied.is_empty(), "{name}");
+}
+
+/// Acceptance (issue 380, as decided on pull request 384; SPEC.md *A
+/// symbolic link*): a link that leads to a folder is previewed exactly as
+/// a folder is, which has no preview. Coming from a file's preview, the
+/// folder shows *No file selected* with the inert info button and an
+/// empty toolbar, and a link to it and a link to that link show the very
+/// same, footer included, and no card. Nothing is read, with the hex view
+/// loaded, which takes every file.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_previews_as_a_folder() {
+    use ui_egui::inspector::Info;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let documents = dir.path().join("Documents");
+    fs::create_dir(&documents).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(documents.join("inside.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("notes.txt"), b"hello\n").unwrap_or_else(|e| panic!("{e}"));
+    for (held, link) in [("Documents", "docs-link"), ("docs-link", "twice")] {
+        std::os::unix::fs::symlink(held, dir.path().join(link)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = previewers();
+    extensions.push(Arc::new(ext_preview_hex::HexPreview::new()));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        extensions,
+    );
+    let pane = harness.state().app().model().focused;
+
+    // What the pane shows for the folder itself, for the links to match.
+    let mut folder = None;
+    for name in ["Documents", "docs-link", "twice"] {
+        select(&mut harness, "notes.txt");
+        assert_eq!(in_pane(&harness, "No file selected"), 0, "{name}: a file");
+
+        let id = harness
+            .state()
+            .app()
+            .model()
+            .active_tab(pane)
+            .and_then(|(_, t)| t.listing.rows().find(|e| e.name == name).map(|e| e.id))
+            .unwrap_or_else(|| panic!("no entry {name}"));
+        harness.state_mut().app_mut().handle(
+            app::Command::Select {
+                pane,
+                change: SelectionChange::Set(vec![id]),
+            },
+            &mut Vec::new(),
+        );
+        let started = Instant::now();
+        loop {
+            harness.step();
+            if harness.state().app().preview_entry(pane).is_none() {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{name} is still previewed"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for _ in 0..3 {
+            harness.step();
+        }
+
+        assert_eq!(in_pane(&harness, "No file selected"), 1, "{name}");
+        assert_eq!(
+            in_pane(&harness, "Select a file to preview it here"),
+            1,
+            "{name}"
+        );
+        assert_eq!(harness.state().preview_info(), Info::Inert, "{name}");
+        assert!(
+            harness.state().preview_toolbar().is_empty(),
+            "{name}: {:?}",
+            harness.state().preview_toolbar()
+        );
+        let footer = harness.state().preview_status().to_owned();
+        assert_eq!(
+            &footer,
+            folder.get_or_insert_with(|| footer.clone()),
+            "{name}: the footer of the folder"
+        );
+        let slot = harness
+            .state()
+            .previews()
+            .get(pane)
+            .unwrap_or_else(|| panic!("slot"));
+        assert!(slot.placeholder().is_none(), "{name}: no card");
+        assert!(slot.error().is_none(), "{name}: {:?}", slot.error());
+        assert!(!slot.has_frame(), "{name}: no hex dump, no frame");
+        assert!(slot.text_view().is_none(), "{name}: no text view");
+        assert_eq!(in_pane(&harness, "Folder"), 0, "{name}: no card's head");
+        assert_eq!(in_pane(&harness, name), 0, "{name}: no card's name");
+    }
+}
+
+/// Acceptance (issue 371; SPEC.md *A socket, a pipe or a device*): a
+/// socket, a pipe and a link to one are never read for a preview. Nobody
+/// writes to the pipe here, so one read of it would wait for ever — with
+/// the hex view loaded, which takes every file. The pane shows the File
+/// info card at once: the name, what the entry is and its permissions,
+/// and no button.
+#[cfg(unix)]
+#[test]
+// Three entries through the same card, and a file after them.
+#[allow(clippy::too_many_lines)]
+fn a_socket_and_a_pipe_show_the_card_and_are_never_read() {
+    use platform::fs::SpecialKind;
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let made = std::process::Command::new("mkfifo")
+        .arg(dir.path().join("pipe"))
+        .status()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(made.success(), "mkfifo");
+    let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("docker.sock"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("pipe", dir.path().join("to-pipe.txt"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("notes.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = previewers();
+    extensions.push(Arc::new(ext_preview_hex::HexPreview::new()));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        extensions,
+    );
+    let pane = harness.state().app().model().focused;
+
+    for (name, kind, head, mode) in [
+        ("pipe", SpecialKind::Pipe, "Pipe", Some("prw-")),
+        ("docker.sock", SpecialKind::Socket, "Socket", Some("srw")),
+        // A link to a pipe is not read either. Its rows stay the link's
+        // own, and a link has no mode of its own on every system.
+        ("to-pipe.txt", SpecialKind::Pipe, "Pipe", None),
+    ] {
+        let started = Instant::now();
+        select_unclaimed(&mut harness, name);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{name}: the card is there at once"
+        );
+        let slot = harness
+            .state()
+            .previews()
+            .get(pane)
+            .unwrap_or_else(|| panic!("slot"));
+        assert_eq!(
+            slot.placeholder().map(|p| p.special),
+            Some(Some(Some(kind))),
+            "{name}: {:?}",
+            slot.error()
+        );
+        assert!(!slot.has_frame(), "{name}: no hex dump, no frame");
+        assert!(slot.text_view().is_none(), "{name}: no text view");
+        for _ in 0..3 {
+            harness.step();
+        }
+        assert!(in_pane(&harness, name) >= 1, "the name of {name}");
+        assert_eq!(
+            harness
+                .query_all_by_label_contains(&format!("{head}  ·  not read for a preview"))
+                .count(),
+            1,
+            "the head of {name}"
+        );
+        if let Some(mode) = mode {
+            assert_eq!(in_pane(&harness, "Permissions"), 1, "{name}");
+            assert!(
+                harness.query_all_by_label_contains(mode).next().is_some(),
+                "the mode of {name} begins with {mode}"
+            );
+        }
+        for button in ["Open with…", "Move to trash"] {
+            assert!(
+                harness.query_all_by_label(button).next().is_none(),
+                "{name}: the card has no {button}"
+            );
+        }
+    }
+
+    // A file beside them is previewed as ever.
+    let id = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .and_then(|(_, t)| {
+            t.listing
+                .rows()
+                .find(|e| e.name == "notes.txt")
+                .map(|e| e.id)
+        })
+        .unwrap_or_else(|| panic!("no entry notes.txt"));
+    harness.state_mut().app_mut().handle(
+        app::Command::Select {
+            pane,
+            change: SelectionChange::Set(vec![id]),
+        },
+        &mut Vec::new(),
+    );
+    let started = Instant::now();
+    while harness
+        .state()
+        .previews()
+        .get(pane)
+        .is_none_or(|slot| slot.placeholder().is_some() || slot.text_view().is_none())
+    {
+        assert!(started.elapsed() < Duration::from_secs(20), "notes.txt");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
