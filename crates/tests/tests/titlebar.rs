@@ -3,8 +3,8 @@
 //! survives a restart, and the tab titles and icons on the band meet
 //! 4.5:1 and 3:1 in every preset.
 //!
-//! With it: the setting's card on the Appearance page — a tile per
-//! preset named after it, then *Custom…* with its two colour fields,
+//! With it: the setting's card on the Appearance page — *Follow system*,
+//! a tile per preset named after it, then *Custom…* with its two colour fields,
 //! where a value that is not a colour is not taken — and what the title
 //! row draws on a band that does not agree with the scheme.
 
@@ -186,13 +186,14 @@ fn the_setting_is_a_tile_per_preset_and_custom_takes_two_colours() {
     harness.get_by_label("Title bar colour");
     harness.get_by_label_contains("The band behind the workspace tabs.");
 
-    // A tile per preset, in the order of the table, then Custom; each is
-    // named after its preset, and the default is the chosen one.
+    // *Follow system*, a tile per preset, in the order of the table, then
+    // Custom; each is named after its choice, and the default, *Follow
+    // system* (issue 362), is the chosen one.
     let mut lefts = Vec::new();
-    for name in PRESETS.map(|preset| preset.1) {
+    for name in std::iter::once("Follow system").chain(PRESETS.map(|preset| preset.1)) {
         let tile = harness.get_by_role_and_label(Role::RadioButton, name);
         let chosen = tile.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
-        assert_eq!(chosen, name == "Dusty rose", "{name}");
+        assert_eq!(chosen, name == "Follow system", "{name}");
         lefts.push((tile.rect().top(), tile.rect().left()));
     }
     let custom = harness.get_by_role_and_label(Role::RadioButton, "Custom…");

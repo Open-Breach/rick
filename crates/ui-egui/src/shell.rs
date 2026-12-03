@@ -964,13 +964,13 @@ fn own_controls(chrome: platform::WindowChrome, setting: model::WindowControls) 
 }
 
 /// What `RickUi::apply_settings` last applied: the resolved scheme, the
-/// font size, the density, the title band's two colours and the accent.
+/// font size, the density, and the layers over Rick's own scheme (the
+/// followed theme, the accent and the title band's two colours).
 type Applied = (
     Option<platform::ColorScheme>,
     u8,
     Density,
-    (model::Rgb, model::Rgb),
-    Option<model::Rgb>,
+    crate::theme::Layers,
 );
 
 /// The eframe application: the app and every window.
@@ -2194,14 +2194,17 @@ impl RickUi {
         // only the platform reads; with no answer the window system
         // decides, as before (issue 336).
         let resolved = model.resolved_scheme();
-        let accent = model.accent();
-        let key = (
-            resolved,
-            settings.font_size,
-            settings.density,
-            settings.titlebar(),
-            accent,
-        );
+        // Rick's own scheme, then what the desktop gives where Rick
+        // follows it (its theme, issue 362, and its accent, issue 339),
+        // then the band the user chose.
+        let layers = crate::theme::Layers {
+            theme: model.followed_theme(),
+            accent: model.accent().map(crate::theme::rgb),
+            titlebar: settings
+                .titlebar()
+                .map(|(light, dark)| (crate::theme::rgb(light), crate::theme::rgb(dark))),
+        };
+        let key = (resolved, settings.font_size, settings.density, layers);
         if self.applied != Some(key) {
             ctx.set_theme(match resolved {
                 None => egui::ThemePreference::System,
@@ -2211,15 +2214,7 @@ impl RickUi {
             ctx.set_zoom_factor(f32::from(settings.font_size) / crate::theme::TEXT_BODY);
             // The scheme and density tokens on both of egui's themes, so
             // following the system keeps working.
-            let (light, dark) = settings.titlebar();
-            let band = (crate::theme::rgb(light), crate::theme::rgb(dark));
-            // The system's accent where Rick follows it (issue 339).
-            crate::theme::apply_with_accent(
-                ctx,
-                settings.density,
-                band,
-                accent.map(crate::theme::rgb),
-            );
+            crate::theme::apply_layers(ctx, settings.density, &layers);
             self.applied = Some(key);
         }
         if settings.shortcuts != self.keys_from {
