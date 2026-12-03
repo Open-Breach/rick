@@ -103,6 +103,57 @@ pub struct Plan {
     pub launcher: bool,
 }
 
+/// What is at `path`, in the words the install dialog uses for a path in
+/// the way: a link and where it points (or that it points nowhere), a
+/// folder, a program or script and its size, or a file and its size.
+#[must_use]
+pub fn in_the_way(path: &Path) -> String {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return "something Rick cannot read".to_owned();
+    };
+    if meta.file_type().is_symlink() {
+        let target =
+            fs::read_link(path).map_or_else(|_| "?".to_owned(), |t| t.display().to_string());
+        return if path.exists() {
+            format!("a link to {target}")
+        } else {
+            format!("a link to {target}, which no longer exists")
+        };
+    }
+    if meta.is_dir() {
+        return "a folder".to_owned();
+    }
+    let size = bytes(meta.len());
+    let executable = ext::platform::fs::unix_mode(path)
+        .ok()
+        .flatten()
+        .is_some_and(|mode| mode & 0o111 != 0);
+    if executable {
+        format!("a program or script ({size})")
+    } else {
+        format!("a file ({size})")
+    }
+}
+
+/// Whether `path` is in the way of an install: something is there, and no
+/// installed app's record, nor the record of the app being updated
+/// (`update_of`), lists it.
+#[must_use]
+pub fn is_in_the_way(
+    path: &Path,
+    scan: &Scan,
+    layout: &Layout,
+    update_of: Option<&Installed>,
+) -> bool {
+    let own = update_of.is_some_and(|u| {
+        u.record
+            .external_files
+            .iter()
+            .any(|f| layout.expand(&f.path) == path)
+    });
+    fs::symlink_metadata(path).is_ok() && !scan.owns(path) && !own
+}
+
 /// The app id Rick installs itself under: `~/.local/opt/rick`.
 pub const RICK_ID: &str = "rick";
 /// Rick's binary inside its folder.
@@ -228,22 +279,19 @@ impl Plan {
     fn external_files(&self) -> Vec<ExternalFile> {
         let mut out: Vec<ExternalFile> = Vec::new();
         if let Some(path) = self.desktop_path() {
-            out.push(ExternalFile {
-                path: self.layout.tilde(&path),
-                kind: FileKind::DesktopEntry,
-            });
+            out.push(ExternalFile::new(
+                self.layout.tilde(&path),
+                FileKind::DesktopEntry,
+            ));
         }
         if let Some(path) = self.icon_path() {
-            out.push(ExternalFile {
-                path: self.layout.tilde(&path),
-                kind: FileKind::Icon,
-            });
+            out.push(ExternalFile::new(self.layout.tilde(&path), FileKind::Icon));
         }
         for path in self.symlink_paths() {
-            out.push(ExternalFile {
-                path: self.layout.tilde(&path),
-                kind: FileKind::Symlink,
-            });
+            out.push(ExternalFile::new(
+                self.layout.tilde(&path),
+                FileKind::Symlink,
+            ));
         }
         out
     }
@@ -456,6 +504,11 @@ pub fn install(
     {
         return Err(err(InstallError::Collision {
             what: path.display().to_string(),
+            holder: in_the_way(path),
+            fix: format!(
+                "Tick “{}” in the dialog to replace it.",
+                ext::t!("installer-overwrite-command-links-and-desktop-entries")
+            ),
         }));
     }
     let mut report = Report {
@@ -609,13 +662,15 @@ pub fn install(
     let mut external_files = plan.external_files();
     if let Some(old) = &plan.update_of {
         // An update keeps what it wrote before and adds what is new.
+        // A file it does not write again keeps the stamp it had.
         for file in &old.external_files {
-            if !external_files.iter().any(|f| f.path == file.path) {
-                external_files.push(file.clone());
+            match external_files.iter_mut().find(|f| f.path == file.path) {
+                Some(new) => new.sha256.clone_from(&file.sha256),
+                None => external_files.push(file.clone()),
             }
         }
     }
-    let record = Record {
+    let mut record = Record {
         id: plan.id.clone(),
         name: plan.name.clone(),
         kind: plan.kind,
@@ -644,12 +699,14 @@ pub fn install(
         .as_ref()
         .is_some_and(|old| old.main_executable != plan.main);
     let mut wrote_desktop = false;
+    let mut written: Vec<PathBuf> = Vec::new();
     if plan.kind == Kind::Gui && plan.launcher {
         let icon_path = plan.icon_path();
         let desktop_path = plan.layout.desktop_path(&plan.id);
         if !plan.is_update() || !desktop_path.exists() {
             if let Some(icon_path) = &icon_path {
                 write_icon(plan, &version_dir, icon_path)?;
+                written.push(icon_path.clone());
             }
             write_desktop(
                 plan,
@@ -659,6 +716,7 @@ pub fn install(
                 icon_path.is_some(),
             )?;
             wrote_desktop = true;
+            written.push(desktop_path);
         } else if main_changed {
             let text = fs::read_to_string(&desktop_path).map_err(Error::from_io)?;
             let mut entry = DesktopEntry::parse(&text);
@@ -669,7 +727,12 @@ pub fn install(
             );
             fs::write(&desktop_path, entry.text()).map_err(io_write)?;
             wrote_desktop = true;
+            written.push(desktop_path);
         }
+    }
+    // The record says what Rick wrote, so that uninstall knows it again.
+    if stamp(&mut record.external_files, &plan.layout, &written) {
+        record.write(&plan.layout.record_path(&plan.id))?;
     }
     match plan.path_mode {
         PathMode::Symlinks => {
@@ -1196,10 +1259,15 @@ pub fn uninstall_list(installed: &Installed) -> Vec<PathBuf> {
     out
 }
 
-/// Deletes every external file the record lists, then the app folder;
-/// nothing else. `others` are the other installed apps, whose PATH-mode
-/// entries the regenerated file keeps; `drop_profile_line` removes Rick's
-/// line from the shell profiles when no PATH-mode app remains.
+/// Deletes every external file the record lists that is still the one
+/// Rick created, then the app folder; nothing else. A command link counts
+/// as Rick's while it points into the app folder, a desktop entry or icon
+/// while its bytes match the record's stamp. Whatever else is now at such
+/// a path is left in place, and its path is returned.
+///
+/// `others` are the other installed apps, whose PATH-mode entries the
+/// regenerated file keeps; `drop_profile_line` removes Rick's line from
+/// the shell profiles when no PATH-mode app remains.
 ///
 /// # Errors
 ///
@@ -1209,16 +1277,21 @@ pub fn uninstall(
     installed: &Installed,
     others: &[Record],
     drop_profile_line: bool,
-) -> Result<(), Error> {
+) -> Result<Vec<PathBuf>, Error> {
     let _entered = tracing::info_span!("uninstall", id = %installed.record.id).entered();
     let mut touched_desktop = false;
+    let mut left = Vec::new();
     for file in &installed.record.external_files {
         let path = installed.layout.expand(&file.path);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path).map_err(io_write)?,
-            Ok(_) => fs::remove_file(&path).map_err(io_write)?,
-            Err(_) => {}
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !still_ricks(installed, file, &path, &meta) {
+            tracing::info!(path = %path.display(), "not Rick's any more, left in place");
+            left.push(path);
+            continue;
         }
+        fs::remove_file(&path).map_err(io_write)?;
         touched_desktop |= file.kind == FileKind::DesktopEntry;
     }
     if installed.dir.exists() {
@@ -1242,7 +1315,83 @@ pub fn uninstall(
             remove_profile_lines(&installed.layout)?;
         }
     }
-    Ok(())
+    Ok(left)
+}
+
+/// What the uninstall's result says of the paths it left in place: each
+/// with what is there now.
+#[must_use]
+pub fn left_text(layout: &Layout, left: &[PathBuf]) -> String {
+    let mut text = "Left in place, as Rick did not create what is there now:".to_owned();
+    for path in left {
+        let _ = write!(text, "\n  {}: {}", layout.tilde(path), in_the_way(path));
+    }
+    text
+}
+
+/// Whether `path`, with `meta` its own metadata, is still what Rick put
+/// there for `file`. Rick never puts a folder there. A command link is
+/// Rick's while it points into the app folder. A desktop entry or icon is
+/// Rick's while its bytes match the stamp; a record from before stamps
+/// takes a desktop entry that names the app folder, and an icon as it is.
+fn still_ricks(
+    installed: &Installed,
+    file: &ExternalFile,
+    path: &Path,
+    meta: &fs::Metadata,
+) -> bool {
+    if meta.is_dir() {
+        return false;
+    }
+    let link = meta.file_type().is_symlink();
+    match file.kind {
+        FileKind::Symlink => {
+            link && fs::read_link(path).is_ok_and(|target| {
+                let target = match path.parent() {
+                    Some(parent) if target.is_relative() => parent.join(target),
+                    _ => target,
+                };
+                target.starts_with(&installed.dir)
+            })
+        }
+        FileKind::DesktopEntry | FileKind::Icon if link => false,
+        _ => match (&file.sha256, file.kind) {
+            (Some(stamp), _) => file_sha256(path).as_ref() == Some(stamp),
+            (None, FileKind::DesktopEntry) => fs::read_to_string(path)
+                .is_ok_and(|text| text.contains(&*installed.dir.to_string_lossy())),
+            (None, _) => true,
+        },
+    }
+}
+
+/// The SHA-256 of the file at `path` as lower-case hex, `None` when it
+/// cannot be read.
+fn file_sha256(path: &Path) -> Option<String> {
+    use sha2::Digest as _;
+    let bytes = fs::read(path).ok()?;
+    Some(
+        sha2::Sha256::digest(&bytes)
+            .iter()
+            .fold(String::with_capacity(64), |mut hex, b| {
+                let _ = write!(hex, "{b:02x}");
+                hex
+            }),
+    )
+}
+
+/// Stamps the files of `files` at the paths of `written` with the hash of
+/// what is there now, right after Rick wrote them. Whether a stamp changed.
+fn stamp(files: &mut [ExternalFile], layout: &Layout, written: &[PathBuf]) -> bool {
+    let mut changed = false;
+    for file in files.iter_mut() {
+        if file.kind == FileKind::Symlink || !written.contains(&layout.expand(&file.path)) {
+            continue;
+        }
+        let hash = file_sha256(&layout.expand(&file.path));
+        changed |= hash != file.sha256;
+        file.sha256 = hash;
+    }
+    changed
 }
 
 /// Rewrites what the record says should exist and does not: the `current`
@@ -1283,6 +1432,7 @@ pub fn repair(installed: &Installed) -> Result<Vec<String>, Error> {
         done.push("current symlink".to_owned());
     }
     let mut wrote_desktop = false;
+    let mut written: Vec<PathBuf> = Vec::new();
     for file in &record.external_files {
         let path = layout.expand(&file.path);
         match file.kind {
@@ -1303,32 +1453,12 @@ pub fn repair(installed: &Installed) -> Result<Vec<String>, Error> {
                 }
                 fs::write(&path, entry.text()).map_err(io_write)?;
                 wrote_desktop = true;
+                written.push(path);
                 done.push("desktop entry".to_owned());
             }
             FileKind::Icon if !path.is_file() => {
-                // The icon's source inside the version folder is found again
-                // by the detection rules: a file named like the app.
-                let wanted = path
-                    .extension()
-                    .map_or_default(|e| e.to_string_lossy().into_owned());
-                let main = version_dir.join(&record.main_executable);
-                if appimage::has_extension(&record.main_executable) {
-                    // An installed AppImage holds its icon in its image.
-                    let icon = appimage::read_bundled(&main)
-                        .and_then(|bundled| bundled.icon)
-                        .filter(|icon| icon.ext == wanted);
-                    if let Some(icon) = icon {
-                        if let Some(parent) = path.parent() {
-                            fs::create_dir_all(parent).map_err(io_write)?;
-                        }
-                        fs::write(&path, &icon.data).map_err(io_write)?;
-                        done.push("icon".to_owned());
-                    }
-                } else if let Some(source) = find_icon_in(&version_dir, &record.id, &wanted) {
-                    if let Some(parent) = path.parent() {
-                        fs::create_dir_all(parent).map_err(io_write)?;
-                    }
-                    fs::copy(&source, &path).map_err(io_write)?;
+                if repair_icon(&record, &version_dir, &path)? {
+                    written.push(path);
                     done.push("icon".to_owned());
                 }
             }
@@ -1350,10 +1480,42 @@ pub fn repair(installed: &Installed) -> Result<Vec<String>, Error> {
             _ => {}
         }
     }
+    if stamp(&mut record.external_files, layout, &written) {
+        record.write(&installed.record_path())?;
+    }
     if wrote_desktop {
         desktop::update_database(&layout.applications_dir());
     }
     Ok(done)
+}
+
+/// Writes the missing icon at `path` again, found by the detection rules
+/// in the version folder: a file named like the app, or an installed
+/// AppImage's own. Whether one was found.
+fn repair_icon(record: &Record, version_dir: &Path, path: &Path) -> Result<bool, Error> {
+    let wanted = path
+        .extension()
+        .map_or_default(|e| e.to_string_lossy().into_owned());
+    let main = version_dir.join(&record.main_executable);
+    let data = if appimage::has_extension(&record.main_executable) {
+        appimage::read_bundled(&main)
+            .and_then(|bundled| bundled.icon)
+            .filter(|icon| icon.ext == wanted)
+            .map(|icon| icon.data)
+    } else {
+        find_icon_in(version_dir, &record.id, &wanted)
+            .map(fs::read)
+            .transpose()
+            .map_err(io_read)?
+    };
+    let Some(data) = data else {
+        return Ok(false);
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io_write)?;
+    }
+    fs::write(path, data).map_err(io_write)?;
+    Ok(true)
 }
 
 /// A PNG or SVG under `dir` named like the app, for a repair.
@@ -1431,6 +1593,7 @@ pub fn edit_launcher(
         entry.set("StartupWMClass", wm_class.trim());
         record.startup_wm_class = Some(wm_class.trim().to_owned());
     }
+    let mut written: Vec<PathBuf> = Vec::new();
     if let Some(icon) = icon
         && let Some((size, ext)) = icon_file_size(icon)
     {
@@ -1439,12 +1602,12 @@ pub fn edit_launcher(
             fs::create_dir_all(parent).map_err(io_write)?;
         }
         fs::copy(icon, &target).map_err(io_write)?;
+        written.push(target.clone());
         let tilde = layout.tilde(&target);
         if !record.external_files.iter().any(|f| f.path == tilde) {
-            record.external_files.push(ExternalFile {
-                path: tilde,
-                kind: FileKind::Icon,
-            });
+            record
+                .external_files
+                .push(ExternalFile::new(tilde, FileKind::Icon));
         }
         entry.set("Icon", &record.id);
     }
@@ -1453,15 +1616,17 @@ pub fn edit_launcher(
         .iter()
         .any(|f| f.kind == FileKind::DesktopEntry)
     {
-        record.external_files.push(ExternalFile {
-            path: layout.tilde(&desktop_path),
-            kind: FileKind::DesktopEntry,
-        });
+        record.external_files.push(ExternalFile::new(
+            layout.tilde(&desktop_path),
+            FileKind::DesktopEntry,
+        ));
     }
     if let Some(parent) = desktop_path.parent() {
         fs::create_dir_all(parent).map_err(io_write)?;
     }
     fs::write(&desktop_path, entry.text()).map_err(io_write)?;
+    written.push(desktop_path);
+    stamp(&mut record.external_files, layout, &written);
     record.write(&installed.record_path())?;
     desktop::update_database(&layout.applications_dir());
     Ok(())

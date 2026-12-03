@@ -55,10 +55,14 @@ pub enum InstallError {
         folder: String,
     },
     /// A command link or desktop entry of another origin is in the way.
-    #[error("{what} already exists and was not created by Rick; tick Overwrite to replace it")]
+    #[error("{what} is already taken by {holder}, which Rick did not create. {fix}")]
     Collision {
         /// The path in the way.
         what: String,
+        /// What is there, in words ([`crate::install::in_the_way`]).
+        holder: String,
+        /// How to go on: what to tick or untick in the dialog.
+        fix: String,
     },
     /// The app runs from the version about to be replaced.
     #[error("{name} is running; close it and run the update again (what was extracted is kept)")]

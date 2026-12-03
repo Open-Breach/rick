@@ -611,20 +611,18 @@ pub fn assemble(
     let wm_class = values.text(K_WM_CLASS).trim().to_owned();
     if kind == Kind::Gui {
         let desktop_path = layout.desktop_path(if id.is_empty() { "<id>" } else { &id });
-        let own = update_of.as_ref().is_some_and(|u| {
-            u.record
-                .external_files
-                .iter()
-                .any(|f| layout.expand(&f.path) == desktop_path)
-        });
-        let collides =
-            std::fs::symlink_metadata(&desktop_path).is_ok() && !scan.owns(&desktop_path) && !own;
+        let collides = install::is_in_the_way(&desktop_path, scan, layout, update_of.as_ref());
         if collides {
             collisions.push(desktop_path.clone());
         }
         let problem = (collides && !values.check(K_OVERWRITE)).then(|| {
             InstallError::Collision {
                 what: desktop_path.display().to_string(),
+                holder: install::in_the_way(&desktop_path),
+                fix: format!(
+                    "Tick “{}” to replace it.",
+                    t!("installer-overwrite-command-links-and-desktop-entries")
+                ),
             }
             .to_string()
         });
@@ -688,20 +686,19 @@ pub fn assemble(
         PathMode::Symlinks => {
             for command in &commands {
                 let link = layout.bin_dir().join(&command.name);
-                let own = update_of.as_ref().is_some_and(|u| {
-                    u.record
-                        .external_files
-                        .iter()
-                        .any(|f| layout.expand(&f.path) == link)
-                });
-                let collides =
-                    std::fs::symlink_metadata(&link).is_ok() && !scan.owns(&link) && !own;
+                let collides = install::is_in_the_way(&link, scan, layout, update_of.as_ref());
                 if collides {
                     collisions.push(link.clone());
                 }
                 let problem = (collides && !values.check(K_OVERWRITE)).then(|| {
                     InstallError::Collision {
                         what: link.display().to_string(),
+                        holder: install::in_the_way(&link),
+                        fix: format!(
+                            "Tick “{}” to replace it, or untick “Link command {}” to install without this command.",
+                            t!("installer-overwrite-command-links-and-desktop-entries"),
+                            command.name
+                        ),
                     }
                     .to_string()
                 });
@@ -1007,15 +1004,39 @@ pub fn install_form(
             false,
         ));
     }
+    // What the defaults would replace: a command link or the launcher
+    // entry that something Rick did not create already holds. Then the
+    // way out is shown, not left in Advanced options: the replace box
+    // above them, and the commands to untick opened.
+    let bin_dir = layout.bin_dir();
+    let command_in_the_way = !appimage
+        && offered
+            .iter()
+            .any(|c| install::is_in_the_way(&bin_dir.join(&c.name), scan, layout, matched));
+    let entry_in_the_way = detected.kind == Kind::Gui
+        && install::is_in_the_way(&layout.desktop_path(&id), scan, layout, matched);
+    let in_the_way = command_in_the_way || entry_in_the_way;
     let toolchain = detected.kind == Kind::Cli;
     if toolchain && !command_fields.is_empty() {
         form = form.field(
-            Field::disclosure(K_COMMANDS_OPEN, t!("installer-commands-to-link"), "", false)
-                .counted(),
+            Field::disclosure(
+                K_COMMANDS_OPEN,
+                t!("installer-commands-to-link"),
+                "",
+                command_in_the_way,
+            )
+            .counted(),
         );
         for field in command_fields.drain(..) {
             form = form.field(field);
         }
+    }
+    if in_the_way {
+        form = form.field(Field::check(
+            K_OVERWRITE,
+            t!("installer-overwrite-command-links-and-desktop-entries"),
+            false,
+        ));
     }
     let category_index = detected
         .desktop
@@ -1090,17 +1111,18 @@ pub fn install_form(
             selected,
         ));
     }
-    form = form
-        .field(Field::check(
+    if !in_the_way {
+        form = form.field(Field::check(
             K_OVERWRITE,
             t!("installer-overwrite-command-links-and-desktop-entries"),
             false,
-        ))
-        .field(Field::check(
-            K_DOWNGRADE,
-            t!("installer-allow-downgrade"),
-            false,
         ));
+    }
+    form = form.field(Field::check(
+        K_DOWNGRADE,
+        t!("installer-allow-downgrade"),
+        false,
+    ));
     let preview_detected = Arc::clone(detected);
     let preview_scan = scan.clone();
     let preview_layout = layout.clone();
@@ -1862,7 +1884,15 @@ impl Action for Uninstall {
         let name = format!("Uninstall {}", installed.record.name);
         let handle = jobs.spawn_named(name.clone(), move |job| async move {
             job.progress.report(Progress::Message(name));
-            ext::blocking(move || install::uninstall(&installed, &others, last_path_mode)).await
+            let layout = installed.layout.clone();
+            let left =
+                ext::blocking(move || install::uninstall(&installed, &others, last_path_mode))
+                    .await?;
+            if !left.is_empty() {
+                job.progress
+                    .report(Progress::Message(install::left_text(&layout, &left)));
+            }
+            Ok(())
         });
         Ok(ActionOutcome::Started(handle.id))
     }
