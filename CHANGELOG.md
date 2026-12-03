@@ -90,6 +90,12 @@ colour, and on Omarchy the whole theme.
   named: the `.DirIcon` of a mounted AppImage is one. The link's own row
   and its File info are unchanged, and a broken link has no preview, as
   before (#368).
+- Preview: a socket, a named pipe or a device is never read, and neither
+  is a link to one. Selecting `/run/docker.sock` or a FIFO used to start a
+  read that waited for ever, or took what another program was to
+  receive. The pane now shows the File info card at once: the name, what
+  the entry is (*Socket*, *Pipe*, *Character device*, *Block device*)
+  and its permissions (#371).
 - *Install to the standard location* copies only Rick's own files: the
   binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
   of the archive. Started from the home folder or unpacked into a shared
