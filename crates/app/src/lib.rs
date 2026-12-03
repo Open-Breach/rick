@@ -237,6 +237,8 @@ enum Msg {
     SystemScheme(Option<platform::ColorScheme>),
     /// The desktop's accent colour, now or after a change.
     SystemAccent(Option<[u8; 3]>),
+    /// The colours of the desktop's theme changed (issue 362).
+    SystemColours(Option<platform::ThemeColours>),
     Batch {
         pane: PaneId,
         generation: u64,
@@ -1159,12 +1161,19 @@ impl App {
                 tx.send(Msg::SystemScheme(scheme));
             }));
         }
-        // And its accent colour (issue 339, experimental).
+        // And its colours: the accent (issue 339) and the theme where it
+        // has one (issue 362), both experimental.
         {
-            let tx = mailbox.clone();
-            platform.watch_accent(Arc::new(move |accent| {
-                tx.send(Msg::SystemAccent(accent));
-            }));
+            let accent = mailbox.clone();
+            let theme = mailbox.clone();
+            platform.watch_colours(
+                Arc::new(move |colour| {
+                    accent.send(Msg::SystemAccent(colour));
+                }),
+                Arc::new(move |colours| {
+                    theme.send(Msg::SystemColours(colours));
+                }),
+            );
         }
         // An entry of the plugin record whose folder is gone is dropped.
         let installed = plugins::Record::prune(&config_dir.join(plugins::PLUGINS_DIR));
@@ -4990,6 +4999,9 @@ impl App {
             }
             Msg::SystemAccent(accent) => {
                 self.model.system_accent = accent.map(model::Rgb);
+            }
+            Msg::SystemColours(colours) => {
+                self.model.system_colours = colours;
             }
             Msg::Conflicts => {
                 for conflict in self.conflicts.take_new() {
