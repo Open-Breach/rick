@@ -2331,6 +2331,68 @@ fn a_copy_button_of_the_file_info_card_goes_through_the_platform() {
     assert!(!copied.is_empty(), "{name}");
 }
 
+/// Acceptance (issue 380; SPEC.md *A symbolic link*): a link that leads
+/// to a folder is previewed as a folder, not as a file. Nothing is read,
+/// which failed on a folder and left the pane with nothing to show, and
+/// the folder's tree is not followed: the pane shows the File info card
+/// at once, with the link's name, *Folder* as what it leads to and no
+/// button, with the hex view loaded as without it.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_shows_the_folder_card() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let documents = dir.path().join("Documents");
+    fs::create_dir(&documents).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(documents.join("notes.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    for (held, link) in [("Documents", "docs-link"), ("docs-link", "twice")] {
+        std::os::unix::fs::symlink(held, dir.path().join(link)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = previewers();
+    extensions.push(Arc::new(ext_preview_hex::HexPreview::new()));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        extensions,
+    );
+    let pane = harness.state().app().model().focused;
+
+    for name in ["docs-link", "twice"] {
+        let started = Instant::now();
+        select_unclaimed(&mut harness, name);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{name}: the card is there at once"
+        );
+        let slot = harness
+            .state()
+            .previews()
+            .get(pane)
+            .unwrap_or_else(|| panic!("slot"));
+        assert_eq!(
+            slot.placeholder().map(|p| p.folder),
+            Some(true),
+            "{name}: {:?}",
+            slot.error()
+        );
+        assert!(!slot.has_frame(), "{name}: no hex dump, no frame");
+        assert!(slot.text_view().is_none(), "{name}: no text view");
+        for _ in 0..3 {
+            harness.step();
+        }
+        assert!(in_pane(&harness, name) >= 1, "the name of {name}");
+        assert_eq!(in_pane(&harness, "Folder"), 1, "the head of {name}");
+        for button in ["Open with…", "Move to trash"] {
+            assert!(
+                harness.query_all_by_label(button).next().is_none(),
+                "{name}: the card has no {button}"
+            );
+        }
+    }
+}
+
 /// Acceptance (issue 371; SPEC.md *A socket, a pipe or a device*): a
 /// socket, a pipe and a link to one are never read for a preview. Nobody
 /// writes to the pipe here, so one read of it would wait for ever — with

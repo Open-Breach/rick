@@ -358,6 +358,14 @@ enum Msg {
         /// read.
         permissions: Option<String>,
     },
+    /// The pane's entry is a link to a folder: nothing was read.
+    PreviewFolder {
+        pane: PaneId,
+        generation: u64,
+        /// The link's mode string and `owner:group`, where they could be
+        /// read.
+        permissions: Option<String>,
+    },
     /// The pane's *Copy* read the file: its text, for the clipboard.
     PreviewText {
         result: Result<String, Error>,
@@ -4941,6 +4949,19 @@ impl App {
                     });
                 }
             }
+            Msg::PreviewFolder {
+                pane,
+                generation,
+                permissions,
+            } => {
+                if self
+                    .preview
+                    .get(&pane)
+                    .is_some_and(|job| job.generation == generation)
+                {
+                    events.push(Event::PreviewFolder { pane, permissions });
+                }
+            }
             Msg::PreviewCapped {
                 pane,
                 generation,
@@ -6478,6 +6499,9 @@ impl PreviewRun {
     /// kind is one no previewer scores — and opens the target. The pane's
     /// entry stays the link, and with it the row and the card's facts.
     ///
+    /// A link to a folder is shown as a folder, with its card: nothing is
+    /// read and the folder's tree is not walked.
+    ///
     /// A socket, a pipe or a device, and a link to one, is not read at
     /// all: the answer is what it is and its permissions.
     async fn open(self, cancel: CancelToken) -> Result<(), Error> {
@@ -6505,18 +6529,17 @@ impl PreviewRun {
             }
             None => (entry.clone(), loc),
         };
-        // A socket, a pipe or a device is never read (SPEC.md *A socket, a
-        // pipe or a device*), and neither is a link to one: the read would
-        // wait for whoever writes to it, or take what another program was
-        // to receive. Not one byte: the sniff is a read too.
-        if shown.kind == EntryKind::Other {
-            let (kind, permissions) = special_facts(platform, local, entry.kind.clone()).await;
-            tx.send(Msg::PreviewSpecial {
-                pane,
-                generation,
-                kind,
-                permissions,
-            });
+        // What is never read answers here. Not one byte: the sniff is a
+        // read too.
+        let unread = not_read(
+            (pane, generation),
+            &shown.kind,
+            &entry.kind,
+            &platform,
+            local.as_deref(),
+        );
+        if let Some(answer) = unread.await {
+            tx.send(answer);
             return Ok(());
         }
         let sniff = ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
@@ -6589,6 +6612,48 @@ impl PreviewRun {
             prefix,
         });
         Ok(())
+    }
+}
+
+/// The answer for what is never read for a preview, `shown` being the
+/// kind of the entry or of what its link leads to, and `None` for
+/// anything else. The facts are those of `entry`, the pane's own entry
+/// with its path `local` on this machine.
+///
+/// A link to a folder (SPEC.md *A symbolic link*): a folder has no bytes
+/// to choose a previewer by, and its tree is not followed.
+///
+/// A socket, a pipe or a device (SPEC.md *A socket, a pipe or a device*),
+/// and a link to one: the read would wait for whoever writes to it, or
+/// take what another program was to receive.
+async fn not_read(
+    (pane, generation): (PaneId, u64),
+    shown: &EntryKind,
+    entry: &EntryKind,
+    platform: &Arc<dyn Platform>,
+    local: Option<&Path>,
+) -> Option<Msg> {
+    let platform = Arc::clone(platform);
+    let local = local.map(Path::to_path_buf);
+    match shown {
+        EntryKind::Dir => {
+            let permissions = permissions_of(platform, local, entry.clone()).await;
+            Some(Msg::PreviewFolder {
+                pane,
+                generation,
+                permissions,
+            })
+        }
+        EntryKind::Other => {
+            let (kind, permissions) = special_facts(platform, local, entry.clone()).await;
+            Some(Msg::PreviewSpecial {
+                pane,
+                generation,
+                kind,
+                permissions,
+            })
+        }
+        EntryKind::File | EntryKind::Symlink { .. } => None,
     }
 }
 
