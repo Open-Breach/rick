@@ -86,27 +86,19 @@ pub fn watch(changed: SchemeChanged) {
 }
 
 /// Follows the desktop's accent colour (issue 339), as [`watch`] follows
-/// its light or dark: on Linux the portal's `accent-color`, or GNOME's
-/// `accent-color` where there is no portal, and where neither reports an
-/// accent the `accent` of Omarchy's current theme ([`omarchy`],
-/// [`Fallback`]); on macOS and Windows the accent the system settings
-/// hold, read when Rick starts.
+/// its light or dark. On Linux, in this order ([`Fallback`]): the
+/// portal's `accent-color` where it reports one; the `accent` of
+/// Omarchy's current theme where an Omarchy theme folder exists
+/// ([`omarchy`]); GNOME's `accent-color`, read only on a GNOME desktop
+/// ([`is_gnome`]); else none, Rick's blue. On macOS and Windows the
+/// accent the system settings hold, read when Rick starts.
 pub fn watch_accent(changed: AccentChanged) {
     #[cfg(target_os = "linux")]
     {
-        // The portal, or GNOME's setting without one; Omarchy's theme file
-        // only where those report no accent.
-        let either = Arc::new(Fallback::new(changed));
-        let standard = Arc::clone(&either);
-        linux::watch(
-            None,
-            &linux::ACCENT,
-            Arc::new(move |accent| standard.standard(accent)),
-        );
-        if let Some(current) = omarchy::current_dir() {
-            let omarchy = Arc::clone(&either);
-            omarchy::watch(current, Arc::new(move |accent| omarchy.omarchy(accent)));
-        }
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+        let gnome: Option<GnomeAccent> = is_gnome(desktop.as_deref())
+            .then(|| Box::new(|changed| linux::watch_gnome(&linux::ACCENT, &changed)) as _);
+        follow_accent(None, omarchy::current_dir(), gnome, changed);
     }
     #[cfg(target_os = "macos")]
     {
@@ -126,10 +118,55 @@ pub use linux::{ACCENT, SCHEME, Setting, watch_portal_at};
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 
-/// Two sources of the accent in order: the standard one (the settings
-/// portal, or GNOME's setting where there is no portal) and Omarchy's
-/// theme file, the last fallback. Each keeps its latest answer; `changed`
-/// hears the standard one's where it has an accent, else Omarchy's, and
+/// Whether `XDG_CURRENT_DESKTOP` (a colon-separated list, `ubuntu:GNOME`)
+/// names GNOME: only there is GNOME's own accent setting read, so that its
+/// default, `blue`, left behind on another desktop says nothing.
+#[must_use]
+pub fn is_gnome(current_desktop: Option<&str>) -> bool {
+    current_desktop.is_some_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|desktop| desktop.trim().eq_ignore_ascii_case("GNOME"))
+    })
+}
+
+/// What follows GNOME's accent setting, calling its argument with each
+/// answer: `gsettings` in Rick, a stand-in in a test.
+#[cfg(target_os = "linux")]
+pub type GnomeAccent = Box<dyn FnOnce(AccentChanged) + Send>;
+
+/// The three Linux sources wired into one [`Fallback`]: the portal of the
+/// bus at `address` (the session bus for `None`), Omarchy's `current`
+/// folder where there is one, and `gnome` where it is given.
+#[cfg(target_os = "linux")]
+pub fn follow_accent(
+    address: Option<String>,
+    omarchy: Option<std::path::PathBuf>,
+    gnome: Option<GnomeAccent>,
+    changed: AccentChanged,
+) {
+    let all = Arc::new(Fallback::new(changed));
+    let portal = Arc::clone(&all);
+    runtime::handle().spawn(async move {
+        let heard: AccentChanged = Arc::new(move |accent| portal.portal(accent));
+        if let Err(error) = watch_portal_at(address.as_deref(), &ACCENT, &heard).await {
+            tracing::debug!(%error, "no settings portal for the accent");
+        }
+    });
+    if let Some(current) = omarchy {
+        let heard = Arc::clone(&all);
+        omarchy::watch(current, Arc::new(move |accent| heard.omarchy(accent)));
+    }
+    if let Some(gnome) = gnome {
+        let heard = Arc::clone(&all);
+        runtime::handle()
+            .spawn_blocking(move || gnome(Arc::new(move |accent| heard.gnome(accent))));
+    }
+}
+
+/// The three sources of the accent on Linux, in order: the settings
+/// portal, Omarchy's theme file, GNOME's setting. Each keeps its latest
+/// answer; `changed` hears the first that has an accent, or none, and
 /// only when that differs from what it heard last.
 pub struct Fallback {
     changed: AccentChanged,
@@ -138,8 +175,9 @@ pub struct Fallback {
 
 #[derive(Default)]
 struct FallbackState {
-    standard: Option<[u8; 3]>,
+    portal: Option<[u8; 3]>,
     omarchy: Option<[u8; 3]>,
+    gnome: Option<[u8; 3]>,
     /// Whether `changed` was called yet, and with what.
     told: bool,
     last: Option<[u8; 3]>,
@@ -155,14 +193,19 @@ impl Fallback {
         }
     }
 
-    /// The standard source answered.
-    pub fn standard(&self, accent: Option<[u8; 3]>) {
-        self.update(|state| state.standard = accent);
+    /// The settings portal answered.
+    pub fn portal(&self, accent: Option<[u8; 3]>) {
+        self.update(|state| state.portal = accent);
     }
 
     /// Omarchy's theme file answered.
     pub fn omarchy(&self, accent: Option<[u8; 3]>) {
         self.update(|state| state.omarchy = accent);
+    }
+
+    /// GNOME's setting answered.
+    pub fn gnome(&self, accent: Option<[u8; 3]>) {
+        self.update(|state| state.gnome = accent);
     }
 
     fn update(&self, set: impl FnOnce(&mut FallbackState)) {
@@ -172,7 +215,7 @@ impl Fallback {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             set(&mut state);
-            let now = state.standard.or(state.omarchy);
+            let now = state.portal.or(state.omarchy).or(state.gnome);
             if state.told && state.last == now {
                 return;
             }
@@ -201,8 +244,9 @@ pub fn accent_of_omarchy(text: &str) -> Option<[u8; 3]> {
 
 /// Omarchy (issue 339, decided by Serge on 2026-12-02): its theme switch
 /// announces no accent through a standard channel, but every theme's
-/// colours are in `~/.config/omarchy/current/theme/colors.toml`, which
-/// the theme switch replaces as a whole folder. Rick only reads that
+/// colours are in `omarchy/current/theme/colors.toml` under the XDG state
+/// folder (`~/.local/state` by default; under `~/.config` in older
+/// versions), which the theme switch replaces as a whole folder. Rick only reads that
 /// file, never writes it, and follows a switch with inotify on the
 /// `current` folder and on the theme folder inside it. A missing file or
 /// key, or one that does not read, is no accent: Rick's own blue.
@@ -222,13 +266,32 @@ pub mod omarchy {
     /// folder and moves the next one into its place.
     const SETTLE: Duration = Duration::from_millis(150);
 
-    /// `~/.config/omarchy/current`, where Omarchy is installed; `None`
-    /// elsewhere, where nothing is read or watched.
+    /// Omarchy's `current` folder, where Omarchy is installed; `None`
+    /// elsewhere, where nothing is read or watched. See [`find_current`].
     #[must_use]
     pub fn current_dir() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME")?;
-        let dir = PathBuf::from(home).join(".config/omarchy/current");
-        dir.is_dir().then_some(dir)
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        find_current(home.as_deref(), state.as_deref())
+    }
+
+    /// The first of these that is a folder: `omarchy/current` in the state
+    /// folder (`state_home` where it is absolute, else `~/.local/state`),
+    /// where Omarchy keeps it now; then `~/.config/omarchy/current`, where
+    /// older versions kept it.
+    #[must_use]
+    pub fn find_current(home: Option<&Path>, state_home: Option<&Path>) -> Option<PathBuf> {
+        let state = state_home
+            .filter(|dir| dir.is_absolute())
+            .map(Path::to_path_buf)
+            .or_else(|| home.map(|home| home.join(".local/state")));
+        [
+            state.map(|state| state.join("omarchy/current")),
+            home.map(|home| home.join(".config/omarchy/current")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.is_dir())
     }
 
     /// The accent in `current/theme/colors.toml` now.
@@ -470,7 +533,7 @@ mod linux {
     /// GNOME's setting through `gsettings`: read now, then followed with
     /// `gsettings monitor` until it ends. Without `gsettings` or the key
     /// (an older GNOME, for the accent), nothing is called.
-    fn watch_gnome<T>(setting: &Setting<T>, changed: &Changed<T>) {
+    pub(super) fn watch_gnome<T>(setting: &Setting<T>, changed: &Changed<T>) {
         use std::io::BufRead as _;
         use std::process::{Command, Stdio};
 
@@ -590,9 +653,18 @@ mod portal_tests {
         accent: Option<(f64, f64, f64)>,
     }
 
+    /// The portal's own errors, as a real one names them.
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.freedesktop.portal.Error")]
+    enum PortalError {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        NotFound(String),
+    }
+
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
     impl Portal {
-        fn read_one(&self, namespace: &str, key: &str) -> zbus::fdo::Result<OwnedValue> {
+        fn read_one(&self, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
             if namespace == "org.freedesktop.appearance" && key == "color-scheme" {
                 Ok(OwnedValue::from(self.scheme))
             } else if let (true, Some(accent)) = (
@@ -600,9 +672,12 @@ mod portal_tests {
                 self.accent,
             ) {
                 OwnedValue::try_from(Value::from(accent))
-                    .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+                    .map_err(|e| PortalError::ZBus(zbus::Error::Variant(e)))
             } else {
-                Err(zbus::fdo::Error::Failed("no such setting".to_owned()))
+                // What a portal without the setting answers.
+                Err(PortalError::NotFound(
+                    "Requested setting not found".to_owned(),
+                ))
             }
         }
 
@@ -800,6 +875,63 @@ mod portal_tests {
         });
     }
 
+    /// The A16 running Omarchy (issue 339): the portal has no accent
+    /// (`NotFound`), GNOME's setting holds its default `blue`, and
+    /// Omarchy's theme has an accent. Omarchy's wins, on a GNOME desktop
+    /// too.
+    #[test]
+    fn with_no_portal_accent_omarchy_wins_over_gnome_blue() {
+        let Some(bus) = bus() else { return };
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let current = home.path().join(".local/state/omarchy/current");
+        std::fs::create_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(
+            current.join("theme/colors.toml"),
+            "accent = \"#7AA2F7\"\nbackground = \"#1A1B26\"\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let _portal = runtime::block_on(async {
+            zbus::connection::Builder::address(bus.address.as_str())
+                .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
+                .and_then(|b| {
+                    b.serve_at(
+                        PATH,
+                        Portal {
+                            scheme: 1,
+                            accent: None,
+                        },
+                    )
+                })
+                .unwrap_or_else(|e| panic!("{e}"))
+                .build()
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+        });
+        let (tx, answers) = channel();
+        let gnome: super::GnomeAccent = Box::new(|changed| {
+            changed(super::accent_of_gnome("'blue'"));
+        });
+        super::follow_accent(
+            Some(bus.address.clone()),
+            super::omarchy::find_current(Some(home.path()), None),
+            Some(gnome),
+            Arc::new(move |accent| {
+                let _ = tx.send(accent);
+            }),
+        );
+        // The last answer once all three have spoken.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = None;
+        while Instant::now() < deadline {
+            match answers.recv_timeout(Duration::from_millis(500)) {
+                Ok(answer) => last = Some(answer),
+                Err(_) if last.is_some() => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(last, Some(Some([0x7a, 0xa2, 0xf7])), "Omarchy's colour");
+    }
+
     #[test]
     fn without_a_portal_the_reader_says_so_before_answering() {
         let Some(bus) = bus() else { return };
@@ -827,6 +959,7 @@ mod omarchy_tests {
 
     use super::{Fallback, accent_of_omarchy, omarchy};
     use crate::traits::AccentChanged;
+    use omarchy::find_current;
 
     fn colors(accent: &str) -> String {
         format!(
@@ -892,41 +1025,91 @@ mod omarchy_tests {
     }
 
     #[test]
-    fn the_theme_file_is_the_last_fallback() {
+    fn the_state_folder_comes_first_then_the_config_folder() {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = home.path();
+        let mkdir = |dir: &Path| {
+            fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+            dir.to_path_buf()
+        };
+        assert_eq!(find_current(Some(home), None), None, "no Omarchy");
+        assert_eq!(find_current(None, None), None, "no home");
+        let config = mkdir(&home.join(".config/omarchy/current"));
+        assert_eq!(
+            find_current(Some(home), None).as_ref(),
+            Some(&config),
+            "an older Omarchy"
+        );
+        let state = mkdir(&home.join(".local/state/omarchy/current"));
+        assert_eq!(find_current(Some(home), None).as_ref(), Some(&state));
+        // XDG_STATE_HOME names the state folder; a relative one is ignored.
+        let elsewhere = home.join("state");
+        assert_eq!(
+            find_current(Some(home), Some(&elsewhere)).as_ref(),
+            Some(&config),
+            "not there yet: the config folder"
+        );
+        let moved = mkdir(&elsewhere.join("omarchy/current"));
+        assert_eq!(
+            find_current(Some(home), Some(&elsewhere)).as_ref(),
+            Some(&moved)
+        );
+        assert_eq!(
+            find_current(Some(home), Some(Path::new("state"))).as_ref(),
+            Some(&state)
+        );
+    }
+
+    #[test]
+    fn the_portal_comes_first_then_omarchy_then_gnome_then_blue() {
         let (tx, heard) = channel();
         let changed: AccentChanged = Arc::new(move |accent| {
             let _ = tx.send(accent);
         });
-        let either = Fallback::new(changed);
-        let orange = Some([0xed, 0x5b, 0x00]);
+        let all = Fallback::new(changed);
+        let gnome_blue = Some([0x35, 0x84, 0xe4]);
         let omarchy = Some([0x20, 0x5e, 0xa6]);
-        either.omarchy(omarchy);
-        assert_eq!(heard.try_recv().ok(), Some(omarchy), "Omarchy alone");
-        either.standard(None);
-        assert!(heard.try_recv().is_err(), "nothing new to say");
-        either.standard(orange);
-        assert_eq!(
-            heard.try_recv().ok(),
-            Some(orange),
-            "the portal or GNOME wins"
-        );
-        either.omarchy(Some([1, 2, 3]));
-        assert!(heard.try_recv().is_err(), "while it has an accent");
-        either.standard(None);
+        let portal = Some([0xed, 0x5b, 0x00]);
+        all.gnome(gnome_blue);
+        assert_eq!(heard.try_recv().ok(), Some(gnome_blue), "GNOME alone");
+        all.omarchy(omarchy);
+        assert_eq!(heard.try_recv().ok(), Some(omarchy), "Omarchy before GNOME");
+        all.portal(None);
+        assert!(heard.try_recv().is_err(), "the portal has none: no change");
+        all.portal(portal);
+        assert_eq!(heard.try_recv().ok(), Some(portal), "the portal first");
+        all.omarchy(Some([1, 2, 3]));
+        assert!(heard.try_recv().is_err(), "while the portal has an accent");
+        all.portal(None);
         assert_eq!(
             heard.try_recv().ok(),
             Some(Some([1, 2, 3])),
             "back to Omarchy's"
         );
-        either.omarchy(None);
+        all.omarchy(None);
+        assert_eq!(heard.try_recv().ok(), Some(gnome_blue), "then GNOME's");
+        all.gnome(None);
         assert_eq!(heard.try_recv().ok(), Some(None), "none at all: blue");
+    }
+
+    #[test]
+    fn gnome_is_asked_only_on_a_gnome_desktop() {
+        for desktop in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME", "gnome"] {
+            assert!(super::is_gnome(Some(desktop)), "{desktop}");
+        }
+        for desktop in ["Hyprland", "KDE", "GNOME-Flashback", "", "sway:wlroots"] {
+            assert!(!super::is_gnome(Some(desktop)), "{desktop}");
+        }
+        assert!(!super::is_gnome(None));
     }
 
     #[test]
     fn a_theme_switch_and_an_edit_are_followed_and_the_file_is_never_written() {
         let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let current = home.path().join(".config/omarchy/current");
-        fs::create_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir_all(home.path().join(".local/state/omarchy/current/theme"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let current = find_current(Some(home.path()), None)
+            .unwrap_or_else(|| panic!("the state folder is found"));
         let file = current.join("theme/colors.toml");
         fs::write(&file, colors("#205EA6")).unwrap_or_else(|e| panic!("{e}"));
         let (tx, answers) = channel();

@@ -86,14 +86,32 @@ pub enum FileKind {
     Symlink,
 }
 
-/// One file Rick created outside the app folder; uninstall removes exactly
-/// these.
+/// One file Rick created outside the app folder; uninstall removes these,
+/// each only while it is still the one Rick wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalFile {
     /// The path, with `~` for the home directory.
     pub path: String,
     /// What it is.
     pub kind: FileKind,
+    /// The SHA-256 of the bytes Rick last wrote there, as lower-case hex: a
+    /// desktop entry's or an icon's. Uninstall removes such a file only
+    /// while its bytes still match. `None` for a symlink, whose target says
+    /// whose it is, and in a record written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+impl ExternalFile {
+    /// A file Rick is about to write, with no stamp yet.
+    #[must_use]
+    pub fn new(path: String, kind: FileKind) -> Self {
+        Self {
+            path,
+            kind,
+            sha256: None,
+        }
+    }
 }
 
 /// The record: the single source of truth about one installed app.

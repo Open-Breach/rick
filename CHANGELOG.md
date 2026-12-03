@@ -16,10 +16,12 @@ the pull request that brought the change.
   *Settings → Appearance → System accent colour (experimental)* turns it
   off; off, Rick is blue (#351).
 - The system accent colour (experimental) follows Omarchy's theme where
-  neither the settings portal nor GNOME reports an accent: Rick reads the
-  `accent` of `~/.config/omarchy/current/theme/colors.toml`, only reads
-  it, and follows a theme switch live; without a usable accent there,
-  Rick is blue (#357).
+  the settings portal reports no accent: Rick reads the `accent` of
+  `omarchy/current/theme/colors.toml` in `$XDG_STATE_HOME`
+  (`~/.local/state`), or in `~/.config` for an older Omarchy, only reads
+  it, and follows a theme switch live. GNOME's accent comes after it and
+  is read only on a GNOME desktop; with no accent anywhere, Rick is blue
+  (#357, #361).
 - *Settings → Appearance → Window buttons* (`controls` in `[window]`:
   `auto`, `shown`, `hidden`): where the desktop draws a title bar with
   its own buttons around Rick's window, as Omarchy does in floating mode,
@@ -45,6 +47,16 @@ the pull request that brought the change.
   mounted under `/media`, `/run/media`, `/mnt` or a home folder are
   always listed. On macOS the volumes Finder hides are the system
   volumes; Windows lists drive letters as before (#360).
+- Installer: when a command path is already taken by something Rick did
+  not create, the install dialog says what is there (a link and where it
+  points, a program, a file or a folder) and how to go on: replace it, or
+  untick that command. The replace box is shown above *Advanced options*
+  when it is needed (#358).
+- Installer: uninstall removes a command link, launcher entry or icon
+  only while it is still the one Rick created (a link into the app's
+  folder, or a file whose bytes match what the record stamped); whatever
+  else is at that path now is left in place and named in the result
+  (#358).
 - Installer: a command-line tool without a `bin/` folder gets one command
   named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
   installs the command `gossip` (#341).
