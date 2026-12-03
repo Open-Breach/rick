@@ -33,6 +33,11 @@ the pull request that brought the change.
   points, a program, a file or a folder) and how to go on: replace it, or
   untick that command. The replace box is shown above *Advanced options*
   when it is needed (#358).
+- Installer: uninstall removes a command link, launcher entry or icon
+  only while it is still the one Rick created (a link into the app's
+  folder, or a file whose bytes match what the record stamped); whatever
+  else is at that path now is left in place and named in the result
+  (#358).
 - Installer: a command-line tool without a `bin/` folder gets one command
   named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
   installs the command `gossip` (#341).

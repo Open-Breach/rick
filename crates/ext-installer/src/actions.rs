@@ -1884,7 +1884,15 @@ impl Action for Uninstall {
         let name = format!("Uninstall {}", installed.record.name);
         let handle = jobs.spawn_named(name.clone(), move |job| async move {
             job.progress.report(Progress::Message(name));
-            ext::blocking(move || install::uninstall(&installed, &others, last_path_mode)).await
+            let layout = installed.layout.clone();
+            let left =
+                ext::blocking(move || install::uninstall(&installed, &others, last_path_mode))
+                    .await?;
+            if !left.is_empty() {
+                job.progress
+                    .report(Progress::Message(install::left_text(&layout, &left)));
+            }
+            Ok(())
         });
         Ok(ActionOutcome::Started(handle.id))
     }

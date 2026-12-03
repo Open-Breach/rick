@@ -27,7 +27,7 @@ use crate::fixtures::{
     tiny_elf, tiny_png,
 };
 use crate::provider::{KIND_COLUMN, STATE_COLUMN, VERSION_COLUMN};
-use crate::record::{Kind, Layout, PathMode, Record};
+use crate::record::{FileKind, Kind, Layout, PathMode, Record};
 
 /// A host whose form, prompt and confirm answers the test sets.
 #[derive(Default)]
@@ -1467,6 +1467,23 @@ fn install_update_revert_and_uninstall_leave_the_home_clean() {
     assert_eq!(h.record("fixture-gui").name, "Fixture App");
     assert_eq!(h.rows()[0].name, "Fixture App");
 
+    // The record holds the stamps of what Rick wrote last, through the
+    // update, the downgrade, the revert and the edit.
+    let stamps: Vec<_> = h
+        .record("fixture-gui")
+        .external_files
+        .into_iter()
+        .map(|f| (f.kind, f.sha256.is_some()))
+        .collect();
+    assert_eq!(
+        stamps,
+        [
+            (FileKind::DesktopEntry, true),
+            (FileKind::Icon, true),
+            (FileKind::Symlink, false)
+        ]
+    );
+
     // Uninstall removes exactly the record's files and the app folder.
     let row = h.row("Fixture App");
     h.ok(UNINSTALL, h.ctx_view(vec![row]));
@@ -1476,6 +1493,86 @@ fn install_update_revert_and_uninstall_leave_the_home_clean() {
     let rows = h.rows();
     assert!(rows.is_empty(), "{rows:?}");
     assert_eq!(files_under(&h.home()), before, "nothing of Rick's remains");
+}
+
+#[test]
+fn uninstall_leaves_what_rick_did_not_create_and_says_so() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    h.install(Fixture::GuiWithDesktop, Vec::new());
+    let desktop_path = layout.desktop_path("fixture-gui");
+    let icon = layout.icon_path("fixture-gui", "64x64", "png");
+    let link = layout.bin_dir().join("fixture-gui");
+    // Since the install, the command is the user's own script and the
+    // launcher entry was edited by hand; the icon is as Rick wrote it.
+    fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut desktop = fs::read_to_string(&desktop_path).unwrap_or_else(|e| panic!("{e}"));
+    desktop.push_str("Keywords=mine;\n");
+    fs::write(&desktop_path, &desktop).unwrap_or_else(|e| panic!("{e}"));
+
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("Fixture GUI")]));
+    assert!(!layout.app_dir("fixture-gui").exists());
+    assert!(!icon.exists(), "the icon was still Rick's");
+    assert_eq!(
+        fs::read_to_string(&link).unwrap_or_else(|e| panic!("{e}")),
+        "#!/bin/sh\necho mine\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&desktop_path).unwrap_or_else(|e| panic!("{e}")),
+        desktop
+    );
+    let said = h
+        .messages
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        said,
+        format!(
+            "Left in place, as Rick did not create what is there now:\n  \
+             ~/.local/share/applications/fixture-gui.desktop: a file ({} bytes)\n  \
+             ~/.local/bin/fixture-gui: a file (20 bytes)",
+            desktop.len()
+        ),
+    );
+}
+
+#[test]
+fn uninstall_of_an_older_record_takes_a_link_into_the_app_folder_only() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    h.install(Fixture::GuiWithDesktop, Vec::new());
+    // A record written before the stamps: none of its files has one.
+    let mut record = h.record("fixture-gui");
+    for file in &mut record.external_files {
+        file.sha256 = None;
+    }
+    record
+        .write(&layout.record_path("fixture-gui"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    // The command link now points somewhere else.
+    let link = layout.bin_dir().join("fixture-gui");
+    let elsewhere = h.home().join("elsewhere");
+    fs::write(&elsewhere, "x").unwrap_or_else(|e| panic!("{e}"));
+    fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
+    ext::platform::fs::symlink(&elsewhere, &link).unwrap_or_else(|e| panic!("{e}"));
+
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("Fixture GUI")]));
+    assert!(
+        !layout.desktop_path("fixture-gui").exists(),
+        "it names the app folder"
+    );
+    assert!(!layout.icon_path("fixture-gui", "64x64", "png").exists());
+    assert_eq!(fs::read_link(&link).ok(), Some(elsewhere));
 }
 
 #[test]
