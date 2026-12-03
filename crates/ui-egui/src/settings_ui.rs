@@ -1233,7 +1233,8 @@ fn rows_of(page: &Page, index: usize, card: &mut Card<'_>, cx: &mut PageCx<'_>) 
                 },
             );
             // *Follow system colours*, experimental: the desktop's theme
-            // and accent (issues 339 and 362).
+            // and accent (issues 339 and 362). The change takes *Title bar
+            // colour* with it (issue 386, `Settings::apply`).
             switch_row(card, 1, settings.system_accent, |v| {
                 cx.change(SettingsChange::SystemAccent(v));
             });
@@ -1634,12 +1635,13 @@ const TILE: egui::Vec2 = vec2(72.0, 67.0);
 /// its name, the chosen one in a 2 px `accent/focus` ring — and, with
 /// *Custom* chosen, the two colour fields under the tiles. A click is the
 /// choice, which shows in the title row at once. *Follow system* shows
-/// the band it gives now, and its tooltip says where that comes from.
+/// the band it gives now, and its tooltip says where that comes from; it
+/// is a tile only while *Follow system colours* is on (issue 386).
 fn titlebar_colour(ui: &mut egui::Ui, cx: &mut PageCx<'_>) {
     let scheme = theme::scheme(ui);
     let model = cx.app.model();
     let settings = &model.settings;
-    let chosen = settings.titlebar_colour;
+    let chosen = settings.titlebar_choice();
     let custom = (
         settings.titlebar_custom_light,
         settings.titlebar_custom_dark,
@@ -1652,15 +1654,13 @@ fn titlebar_colour(ui: &mut egui::Ui, cx: &mut PageCx<'_>) {
     };
     let follows = if model.followed_theme().is_some() {
         t!("settings-titlebar-follow-system-tip")
-    } else if settings.system_accent {
-        t!("settings-titlebar-follow-system-none")
     } else {
-        t!("settings-titlebar-follow-system-off")
+        t!("settings-titlebar-follow-system-none")
     };
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-        for colour in TitlebarColour::ALL {
+        for &colour in TitlebarColour::shown(settings.system_accent) {
             let name = titlebar_name(colour);
             let (tile, response) = ui.allocate_exact_size(TILE, Sense::click());
             let is_chosen = colour == chosen;

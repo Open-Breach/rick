@@ -533,7 +533,6 @@ settings-titlebar-colour-desc = The band behind the workspace tabs. Each preset 
 settings-titlebar-follow-system = Follow system
 settings-titlebar-follow-system-tip = The band takes its colour from the system's theme
 settings-titlebar-follow-system-none = The desktop has no theme Rick follows: the band is Rick's Dusty rose
-settings-titlebar-follow-system-off = Follow system colours is off: the band is Rick's Dusty rose
 settings-titlebar-dusty-rose = Dusty rose
 settings-titlebar-warm-grey = Warm grey
 settings-titlebar-slate-teal = Slate teal
