@@ -1689,7 +1689,7 @@ const COPY_GAP: f32 = 8.0;
 
 /// The rows `range` of the from-to table: what is there now, an arrow and
 /// what it becomes, with the problem after it, and the copy button, which
-/// copies the row as *from → to*. The first column is as wide as its
+/// copies the row as *from*, an arrow, *to*. The first column is as wide as its
 /// widest text among these rows, at most half of what the arrow and the
 /// button leave, and the last takes the rest; each cell is one line, cut
 /// with an ellipsis where it does not fit, with its tooltip and *Copy*
@@ -1760,7 +1760,11 @@ fn table_rows(
             rect,
             index,
             &t!("dialog-copy-row", row = row.from.as_str()),
-            &format!("{} → {to}", row.from),
+            &t!(
+                "dialog-copy-from-to",
+                from = row.from.as_str(),
+                to = to.as_str()
+            ),
             copy,
         );
         let cut = one_line(
@@ -2466,7 +2470,10 @@ mod tests {
         assert!(copy.right() <= dialogue.right() - PAD + 0.5, "{copy:?}");
         assert!(harness.get_by_label("b.txt").rect().right() <= copy.left());
         click(&mut harness, copy.center(), egui::PointerButton::Primary);
-        assert_eq!(harness.state().copied.as_deref(), Some("a.txt → b.txt"));
+        assert_eq!(
+            harness.state().copied.as_deref(),
+            Some("a.txt \u{2192} b.txt")
+        );
         let copy = button(&harness, &format!("Copy {from}"));
         let cell = harness
             .get_by_label(&format!("{renamed} — the name is taken"))
@@ -2475,7 +2482,7 @@ mod tests {
         click(&mut harness, copy.center(), egui::PointerButton::Primary);
         assert_eq!(
             harness.state().copied,
-            Some(format!("{from} → {renamed} — the name is taken"))
+            Some(format!("{from} \u{2192} {renamed} — the name is taken"))
         );
     }
 
