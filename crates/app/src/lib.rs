@@ -358,13 +358,11 @@ enum Msg {
         /// read.
         permissions: Option<String>,
     },
-    /// The pane's entry is a link to a folder: nothing was read.
+    /// The pane's entry is a link to a folder: nothing was read, and
+    /// there is nothing to preview.
     PreviewFolder {
         pane: PaneId,
         generation: u64,
-        /// The link's mode string and `owner:group`, where they could be
-        /// read.
-        permissions: Option<String>,
     },
     /// The pane's *Copy* read the file: its text, for the clipboard.
     PreviewText {
@@ -697,6 +695,11 @@ struct PreviewJob {
     /// or none at all: a plugin that is not there may be suggested for
     /// it ([`App::preview_suggestion`]).
     unclaimed: bool,
+    /// The entry is a link that leads to a folder, which is previewed as
+    /// a folder is (SPEC.md *A symbolic link*): the pane has nothing to
+    /// preview, as with a folder selected. The job stays, so the link is
+    /// not asked about again while it is the selection.
+    folder: bool,
 }
 
 /// What a pane's listing was started for; a different key means relist.
@@ -1651,7 +1654,7 @@ impl App {
     #[must_use]
     pub fn preview_target(&self) -> Option<(PaneId, EntryId)> {
         let pane = self.preview_pane()?;
-        self.preview.get(&pane).map(|job| (pane, job.entry))
+        self.preview_entry(pane).map(|entry| (pane, entry))
     }
 
     /// The entry a pane is opening or showing: the Preview tab's file when
@@ -1660,7 +1663,10 @@ impl App {
     /// are about it.
     #[must_use]
     pub fn preview_entry(&self, pane: PaneId) -> Option<EntryId> {
-        self.preview.get(&pane).map(|job| job.entry)
+        self.preview
+            .get(&pane)
+            .filter(|job| !job.folder)
+            .map(|job| job.entry)
     }
 
     /// The pane holding the explorer tab the preview follows, whose
@@ -4949,17 +4955,13 @@ impl App {
                     });
                 }
             }
-            Msg::PreviewFolder {
-                pane,
-                generation,
-                permissions,
-            } => {
-                if self
+            Msg::PreviewFolder { pane, generation } => {
+                if let Some(job) = self
                     .preview
-                    .get(&pane)
-                    .is_some_and(|job| job.generation == generation)
+                    .get_mut(&pane)
+                    .filter(|job| job.generation == generation)
                 {
-                    events.push(Event::PreviewFolder { pane, permissions });
+                    job.folder = true;
                 }
             }
             Msg::PreviewCapped {
@@ -5522,6 +5524,7 @@ impl App {
                 generation,
                 cancel: CancelToken::new(),
                 unclaimed: false,
+                folder: false,
             },
         );
     }
@@ -5594,6 +5597,7 @@ impl App {
                 generation,
                 cancel: handle.cancel,
                 unclaimed: false,
+                folder: false,
             },
         );
     }
@@ -6499,8 +6503,8 @@ impl PreviewRun {
     /// kind is one no previewer scores — and opens the target. The pane's
     /// entry stays the link, and with it the row and the card's facts.
     ///
-    /// A link to a folder is shown as a folder, with its card: nothing is
-    /// read and the folder's tree is not walked.
+    /// A link to a folder is previewed as a folder is, which is not at
+    /// all: nothing is read and the folder's tree is not walked.
     ///
     /// A socket, a pipe or a device, and a link to one, is not read at
     /// all: the answer is what it is and its permissions.
@@ -6620,8 +6624,9 @@ impl PreviewRun {
 /// anything else. The facts are those of `entry`, the pane's own entry
 /// with its path `local` on this machine.
 ///
-/// A link to a folder (SPEC.md *A symbolic link*): a folder has no bytes
-/// to choose a previewer by, and its tree is not followed.
+/// A link to a folder (SPEC.md *A symbolic link*) is previewed as a
+/// folder is: a folder has no bytes to choose a previewer by, its tree is
+/// not followed, and the pane is left with nothing to preview.
 ///
 /// A socket, a pipe or a device (SPEC.md *A socket, a pipe or a device*),
 /// and a link to one: the read would wait for whoever writes to it, or
@@ -6633,18 +6638,11 @@ async fn not_read(
     platform: &Arc<dyn Platform>,
     local: Option<&Path>,
 ) -> Option<Msg> {
-    let platform = Arc::clone(platform);
-    let local = local.map(Path::to_path_buf);
     match shown {
-        EntryKind::Dir => {
-            let permissions = permissions_of(platform, local, entry.clone()).await;
-            Some(Msg::PreviewFolder {
-                pane,
-                generation,
-                permissions,
-            })
-        }
+        EntryKind::Dir => Some(Msg::PreviewFolder { pane, generation }),
         EntryKind::Other => {
+            let platform = Arc::clone(platform);
+            let local = local.map(Path::to_path_buf);
             let (kind, permissions) = special_facts(platform, local, entry.clone()).await;
             Some(Msg::PreviewSpecial {
                 pane,
