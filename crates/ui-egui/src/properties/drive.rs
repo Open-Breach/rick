@@ -318,6 +318,7 @@ mod tests {
             total: None,
             free: None,
             read_only: false,
+            system: false,
         }
     }
 

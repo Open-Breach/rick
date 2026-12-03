@@ -2594,6 +2594,7 @@ fn screenshots_of_the_side_panels_menus() {
             total: Some(64 << 30),
             free: Some(9 << 30),
             read_only: false,
+            system: false,
         });
         let mut harness = features_shell(&fake, dir.path(), egui::vec2(1100.0, 640.0), Vec::new());
         scheme(&mut harness, theme);
@@ -2640,6 +2641,7 @@ fn screenshots_of_a_drives_properties() {
         total: Some(64 << 30),
         free: Some(9 << 30),
         read_only: false,
+        system: false,
     };
     for (theme, name) in SCHEMES {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
@@ -2726,6 +2728,7 @@ fn screenshots_of_the_side_panel() {
         total: Some(64 << 20),
         free: Some(38 << 20),
         read_only: false,
+        system: false,
     });
     // The drives of the Figma frames and the *Drive usage — thresholds*
     // example: a warning and a critical fill, a read-only live USB and a
@@ -2777,6 +2780,7 @@ fn screenshots_of_the_side_panel() {
             total: Some(total),
             free: Some(free),
             read_only,
+            system: false,
         });
     }
     fake.add_volume(platform::Volume {
@@ -2788,6 +2792,7 @@ fn screenshots_of_the_side_panel() {
         total: Some(4 << 40),
         free: Some(1 << 40),
         read_only: false,
+        system: false,
     });
     // 2.3 MiB in the trash: about 3.5 % of the small disk, the mid tint.
     let junk = deep.join("old-export.bin");
@@ -5835,6 +5840,7 @@ fn screenshots_of_the_side_panel_and_list() {
         total: Some(512 << 30),
         free: Some(200 << 30),
         read_only: false,
+        system: false,
     });
     fake.add_volume(platform::Volume {
         name: "HOLIDAY".into(),
@@ -5845,6 +5851,7 @@ fn screenshots_of_the_side_panel_and_list() {
         total: Some(64 << 30),
         free: Some(21 << 30),
         read_only: false,
+        system: false,
     });
     fake.add_volume(platform::Volume {
         name: "nas".into(),
@@ -5855,6 +5862,7 @@ fn screenshots_of_the_side_panel_and_list() {
         total: Some(4 << 40),
         free: Some(1 << 40),
         read_only: false,
+        system: false,
     });
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
@@ -7299,6 +7307,7 @@ fn screenshots_of_the_drive_table_and_the_empty_overviews() {
                 total: Some(total),
                 free: Some(free),
                 read_only: false,
+                system: false,
             }
         };
         fake.add_volume(drive(

@@ -1975,6 +1975,7 @@ fn eject_goes_through_the_platform_and_the_list_follows() {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     });
     h.fake.add_volume(platform::Volume {
         name: "data".into(),
@@ -1985,6 +1986,7 @@ fn eject_goes_through_the_platform_and_the_list_follows() {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     });
     h.send(Command::RefreshVolumes);
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
@@ -2102,6 +2104,7 @@ fn stick(h: &Harness) -> platform::Volume {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     }
 }
 
@@ -2428,6 +2431,7 @@ fn the_volumes_reach_the_model() {
         total: Some(100),
         free: Some(50),
         read_only: false,
+        system: false,
     });
     h.send(Command::RefreshVolumes);
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {

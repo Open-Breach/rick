@@ -1278,6 +1278,7 @@ fn the_drive_table_s_columns_fit_their_content_and_resize() {
             total: Some(100 << 20),
             free: Some(40 << 20),
             read_only: false,
+            system: false,
         });
     }
     let host = Arc::new(EguiHost::new());
@@ -1379,6 +1380,7 @@ fn a_drive_mounted_later_widens_the_name_column() {
             total: None,
             free: None,
             read_only: false,
+            system: false,
         }
     };
     fake.add_volume(drive("a"));

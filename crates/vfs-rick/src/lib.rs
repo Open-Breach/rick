@@ -884,6 +884,7 @@ mod tests {
             total: Some(100),
             free: Some(40),
             read_only: false,
+            system: false,
         });
         fake.add_volume(Volume {
             name: "nas".into(),
@@ -894,6 +895,7 @@ mod tests {
             total: None,
             free: None,
             read_only: false,
+            system: false,
         });
         let trashed = home.join("doomed.txt");
         std::fs::write(&trashed, "y").unwrap_or_else(|e| panic!("{e}"));

@@ -105,6 +105,11 @@ pub struct Volume {
     /// Whether the operating system mounted the volume read-only: an
     /// optical disc, a live USB, a mounted ISO (SPEC.md *This Machine*).
     pub read_only: bool,
+    /// Whether this is a system volume, which This Machine lists only while
+    /// *Show system volumes* is on (SPEC.md *System volumes*): a further
+    /// mount of a file system that is already listed, one of the system's
+    /// own mount points, a virtual file system, the mount of an `AppImage`.
+    pub system: bool,
 }
 
 impl Volume {
@@ -166,7 +171,9 @@ impl std::fmt::Debug for MountWatch {
 pub trait Volumes: Send + Sync {
     /// Every mounted volume the user can browse: the system disk, other
     /// internal disks, removable media and network mounts, each with its
-    /// name, mount point, file system and space.
+    /// name, mount point, file system and space. The system volumes are
+    /// among them, flagged [`Volume::system`] and after the others; who
+    /// shows the list leaves them out unless they are asked for.
     ///
     /// # Errors
     ///

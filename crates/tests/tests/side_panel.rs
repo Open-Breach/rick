@@ -321,6 +321,7 @@ fn volume(name: &str, mount: &Path, kind: platform::VolumeKind) -> platform::Vol
         total: Some(100 << 20),
         free: Some(40 << 20),
         read_only: false,
+        system: false,
     }
 }
 
