@@ -294,10 +294,14 @@ fn a_missing_version_warns_under_the_field() {
 /// Issue 377, the case that raised it: the install dialogue on an AppImage
 /// built for another machine. The *AppImage* row is cut and stays one
 /// line; its whole text, the reason included, is its accessible name, its
-/// tooltip and what *Copy* in its right-click menu puts on the clipboard.
-/// The footer keeps its note and offers the caution button *Install
-/// anyway* in the primary's place. Enter does not choose it; a click
-/// does, and the app is installed.
+/// tooltip and what the copy button at its end and *Copy* in its
+/// right-click menu put on the clipboard. The dropdowns keep the width of
+/// their fields. The footer keeps its note and offers the caution button
+/// *Install anyway* in the primary's place, with the reason on a line of
+/// its own above the buttons. Enter does not choose it; a click does, and
+/// the app is installed.
+// One dialogue, opened once and followed to the install.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn an_appimage_of_another_machine_shows_why_and_installs_anyway_on_a_click() {
     if !ext_installer::supported() {
@@ -330,17 +334,55 @@ fn an_appimage_of_another_machine_shows_why_and_installs_anyway_on_a_click() {
         rest_until(&mut harness, row.center(), &whole, 1),
         "the tooltip is the whole text"
     );
+    // The copy button at the row's end, as every row has one.
+    let button = harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Copy AppImage")
+        .rect();
+    assert!(row.right() <= button.left(), "{row:?} {button:?}");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Copy Mode");
+    click_at(&mut harness, button.center());
+    assert_eq!(fake.text().ok().flatten().as_deref(), Some(whole.as_str()));
     // Copy, from the right-click menu.
+    fake.set_text("something else")
+        .unwrap_or_else(|e| panic!("{e}"));
     click_with(&mut harness, row.center(), egui::PointerButton::Secondary);
     let copy = harness.get_by_label("Copy").rect().center();
     click_at(&mut harness, copy);
     assert_eq!(fake.text().ok().flatten().as_deref(), Some(whole.as_str()));
     harness.get_by_label("Install for");
 
-    // The footer: the note, Cancel and Install anyway; no Install.
-    harness.get_by_label(&format!("AppImage: {file}"));
+    // The dropdowns are as wide as their fields, each of them.
+    let combos: Vec<egui::Rect> = harness
+        .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .map(|combo| combo.rect())
+        .collect();
+    assert!(combos.len() >= 2, "Kind and Icon: {combos:?}");
+    for combo in &combos {
+        assert!((combo.left() - combos[0].left()).abs() < 0.5, "{combos:?}");
+        assert!(
+            (combo.right() - combos[0].right()).abs() < 0.5,
+            "{combos:?}"
+        );
+        assert!(combo.right() <= button.right() + 24.0, "{combos:?}");
+    }
+
+    // The footer: the note, Cancel and Install anyway; no Install. Above
+    // the buttons, on its own line, what Install anyway overrides.
+    let note = harness.get_by_label(&format!("AppImage: {file}")).rect();
     harness.get_by_label("Cancel");
-    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Install anyway");
+    let anyway = harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Install anyway")
+        .rect();
+    let reason = harness.get_by_label_contains("This AppImage is built for");
+    assert!(
+        spoken(&reason).contains("; this machine is "),
+        "{}",
+        spoken(&reason)
+    );
+    let reason = reason.rect();
+    assert!(reason.bottom() <= anyway.top(), "{reason:?} {anyway:?}");
+    assert!(reason.bottom() <= note.top(), "{reason:?} {note:?}");
+    assert!(reason.top() >= row.bottom(), "under the body");
     assert!(
         harness
             .query_by_role_and_label(egui::accesskit::Role::Button, "Install")
@@ -367,6 +409,12 @@ fn an_appimage_of_another_machine_shows_why_and_installs_anyway_on_a_click() {
             .is_disabled()
     );
     harness.get_by_label_contains("and 1 more");
+    assert!(
+        harness
+            .query_by_label_contains("This AppImage is built for")
+            .is_none(),
+        "the line belongs to Install anyway"
+    );
     fill_field(&mut harness, "Name", &name);
 
     // The click installs: the dialogue closes and the job runs.
