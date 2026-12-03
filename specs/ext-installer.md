@@ -40,7 +40,7 @@ Detection reads the archive index and, where needed, the headers of candidate fi
 
 ## Install locations
 
-The **app id** is a lowercase, hyphenated slug derived from the display name (editable in the dialog). When the name comes from the top-level folder or the archive's file name, its platform and architecture words are removed along with the version: whole words such as `linux`, `x64`, `amd64`, `arm64`, `aarch64`, `x86_64` and the other parts of a target triple (`unknown`, `gnu`, `musl`), in any order and with `-` or `_` between them, never leaving the name empty, so `gossip-0.1.0-linux-arm64` is `gossip`. A `Name` from a shipped desktop entry is taken as it is.
+The **app id** is a lowercase, hyphenated slug derived from the display name (editable in the dialog). When the name comes from the top-level folder or the archive's file name, its platform and architecture words are removed along with the version: whole words such as `linux`, `x64`, `amd64`, `arm64`, `aarch64` and `x86_64`, in any order and with `-` or `_` between them, never leaving the name empty, so `gossip-0.1.0-linux-arm64` is `gossip`. The other parts of a target triple (`unknown`, `gnu`, `musl`) go only next to such a platform word, so `tool-1.2.0-aarch64-unknown-linux-gnu` is `tool` while `unknown-horizons` keeps its name. A `Name` from a shipped desktop entry is taken as it is.
 
 |  | User space | System-wide |
 | --- | --- | --- |
