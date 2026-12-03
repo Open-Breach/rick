@@ -2331,19 +2331,22 @@ fn a_copy_button_of_the_file_info_card_goes_through_the_platform() {
     assert!(!copied.is_empty(), "{name}");
 }
 
-/// Acceptance (issue 380; SPEC.md *A symbolic link*): a link that leads
-/// to a folder is previewed as a folder, not as a file. Nothing is read,
-/// which failed on a folder and left the pane with nothing to show, and
-/// the folder's tree is not followed: the pane shows the File info card
-/// at once, with the link's name, *Folder* as what it leads to and no
-/// button, with the hex view loaded as without it.
+/// Acceptance (issue 380, as decided on pull request 384; SPEC.md *A
+/// symbolic link*): a link that leads to a folder is previewed exactly as
+/// a folder is, which has no preview. Coming from a file's preview, the
+/// folder shows *No file selected* with the inert info button and an
+/// empty toolbar, and a link to it and a link to that link show the very
+/// same, footer included, and no card. Nothing is read, with the hex view
+/// loaded, which takes every file.
 #[cfg(unix)]
 #[test]
-fn a_link_to_a_folder_shows_the_folder_card() {
+fn a_link_to_a_folder_previews_as_a_folder() {
+    use ui_egui::inspector::Info;
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let documents = dir.path().join("Documents");
     fs::create_dir(&documents).unwrap_or_else(|e| panic!("{e}"));
-    fs::write(documents.join("notes.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(documents.join("inside.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("notes.txt"), b"hello\n").unwrap_or_else(|e| panic!("{e}"));
     for (held, link) in [("Documents", "docs-link"), ("docs-link", "twice")] {
         std::os::unix::fs::symlink(held, dir.path().join(link)).unwrap_or_else(|e| panic!("{e}"));
     }
@@ -2359,37 +2362,71 @@ fn a_link_to_a_folder_shows_the_folder_card() {
     );
     let pane = harness.state().app().model().focused;
 
-    for name in ["docs-link", "twice"] {
+    // What the pane shows for the folder itself, for the links to match.
+    let mut folder = None;
+    for name in ["Documents", "docs-link", "twice"] {
+        select(&mut harness, "notes.txt");
+        assert_eq!(in_pane(&harness, "No file selected"), 0, "{name}: a file");
+
+        let id = harness
+            .state()
+            .app()
+            .model()
+            .active_tab(pane)
+            .and_then(|(_, t)| t.listing.rows().find(|e| e.name == name).map(|e| e.id))
+            .unwrap_or_else(|| panic!("no entry {name}"));
+        harness.state_mut().app_mut().handle(
+            app::Command::Select {
+                pane,
+                change: SelectionChange::Set(vec![id]),
+            },
+            &mut Vec::new(),
+        );
         let started = Instant::now();
-        select_unclaimed(&mut harness, name);
+        loop {
+            harness.step();
+            if harness.state().app().preview_entry(pane).is_none() {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{name} is still previewed"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for _ in 0..3 {
+            harness.step();
+        }
+
+        assert_eq!(in_pane(&harness, "No file selected"), 1, "{name}");
+        assert_eq!(
+            in_pane(&harness, "Select a file to preview it here"),
+            1,
+            "{name}"
+        );
+        assert_eq!(harness.state().preview_info(), Info::Inert, "{name}");
         assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{name}: the card is there at once"
+            harness.state().preview_toolbar().is_empty(),
+            "{name}: {:?}",
+            harness.state().preview_toolbar()
+        );
+        let footer = harness.state().preview_status().to_owned();
+        assert_eq!(
+            &footer,
+            folder.get_or_insert_with(|| footer.clone()),
+            "{name}: the footer of the folder"
         );
         let slot = harness
             .state()
             .previews()
             .get(pane)
             .unwrap_or_else(|| panic!("slot"));
-        assert_eq!(
-            slot.placeholder().map(|p| p.folder),
-            Some(true),
-            "{name}: {:?}",
-            slot.error()
-        );
+        assert!(slot.placeholder().is_none(), "{name}: no card");
+        assert!(slot.error().is_none(), "{name}: {:?}", slot.error());
         assert!(!slot.has_frame(), "{name}: no hex dump, no frame");
         assert!(slot.text_view().is_none(), "{name}: no text view");
-        for _ in 0..3 {
-            harness.step();
-        }
-        assert!(in_pane(&harness, name) >= 1, "the name of {name}");
-        assert_eq!(in_pane(&harness, "Folder"), 1, "the head of {name}");
-        for button in ["Open with…", "Move to trash"] {
-            assert!(
-                harness.query_all_by_label(button).next().is_none(),
-                "{name}: the card has no {button}"
-            );
-        }
+        assert_eq!(in_pane(&harness, "Folder"), 0, "{name}: no card's head");
+        assert_eq!(in_pane(&harness, name), 0, "{name}: no card's name");
     }
 }
 

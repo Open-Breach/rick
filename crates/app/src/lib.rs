@@ -362,9 +362,6 @@ enum Msg {
     PreviewFolder {
         pane: PaneId,
         generation: u64,
-        /// The link's mode string and `owner:group`, where they could be
-        /// read.
-        permissions: Option<String>,
     },
     /// The pane's *Copy* read the file: its text, for the clipboard.
     PreviewText {
@@ -816,6 +813,10 @@ pub struct App {
     /// The entry a pane previews through one previewer whatever the
     /// scores say, after [`Command::PreviewWith`].
     preview_with: BTreeMap<PaneId, (EntryId, ExtId)>,
+    /// The link a pane has selected that was found to lead to a folder:
+    /// it has no preview, as a folder has none, while it stays the
+    /// selection.
+    preview_folder: BTreeMap<PaneId, EntryId>,
     /// Thumbnails being rendered, so a cell asked for twice renders once.
     thumbnails: BTreeSet<(EntryId, u32)>,
     /// The time slider's reads, answers and travels.
@@ -1240,6 +1241,7 @@ impl App {
             preview_more: BTreeMap::new(),
             preview_force: BTreeMap::new(),
             preview_with: BTreeMap::new(),
+            preview_folder: BTreeMap::new(),
             thumbnails: BTreeSet::new(),
             pending,
             later: Vec::new(),
@@ -4949,17 +4951,16 @@ impl App {
                     });
                 }
             }
-            Msg::PreviewFolder {
-                pane,
-                generation,
-                permissions,
-            } => {
-                if self
+            // A folder has no preview, and neither has a link to one: the
+            // pane goes back to what it shows with no file selected.
+            Msg::PreviewFolder { pane, generation } => {
+                if let Some(job) = self
                     .preview
                     .get(&pane)
-                    .is_some_and(|job| job.generation == generation)
+                    .filter(|job| job.generation == generation)
                 {
-                    events.push(Event::PreviewFolder { pane, permissions });
+                    self.preview_folder.insert(pane, job.entry);
+                    self.preview.remove(&pane);
                 }
             }
             Msg::PreviewCapped {
@@ -5446,6 +5447,11 @@ impl App {
         {
             wanted.insert(pane, entry);
         }
+        // A link that leads to a folder is a folder here: once found to
+        // be one it is not opened again while it stays the selection.
+        self.preview_folder
+            .retain(|pane, id| wanted.get(pane).is_some_and(|entry| entry.id == *id));
+        wanted.retain(|pane, _| !self.preview_folder.contains_key(pane));
         let stale: Vec<PaneId> = self
             .preview
             .iter()
@@ -6499,8 +6505,8 @@ impl PreviewRun {
     /// kind is one no previewer scores — and opens the target. The pane's
     /// entry stays the link, and with it the row and the card's facts.
     ///
-    /// A link to a folder is shown as a folder, with its card: nothing is
-    /// read and the folder's tree is not walked.
+    /// A link to a folder has no preview, as a folder has none: nothing
+    /// is read and the folder's tree is not walked.
     ///
     /// A socket, a pipe or a device, and a link to one, is not read at
     /// all: the answer is what it is and its permissions.
@@ -6620,8 +6626,8 @@ impl PreviewRun {
 /// anything else. The facts are those of `entry`, the pane's own entry
 /// with its path `local` on this machine.
 ///
-/// A link to a folder (SPEC.md *A symbolic link*): a folder has no bytes
-/// to choose a previewer by, and its tree is not followed.
+/// A link to a folder (SPEC.md *A symbolic link*): it is previewed as a
+/// folder, which has no preview, and its tree is not followed.
 ///
 /// A socket, a pipe or a device (SPEC.md *A socket, a pipe or a device*),
 /// and a link to one: the read would wait for whoever writes to it, or
@@ -6636,14 +6642,7 @@ async fn not_read(
     let platform = Arc::clone(platform);
     let local = local.map(Path::to_path_buf);
     match shown {
-        EntryKind::Dir => {
-            let permissions = permissions_of(platform, local, entry.clone()).await;
-            Some(Msg::PreviewFolder {
-                pane,
-                generation,
-                permissions,
-            })
-        }
+        EntryKind::Dir => Some(Msg::PreviewFolder { pane, generation }),
         EntryKind::Other => {
             let (kind, permissions) = special_facts(platform, local, entry.clone()).await;
             Some(Msg::PreviewSpecial {
