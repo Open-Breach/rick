@@ -523,7 +523,7 @@ pub fn burger(
         ui.ctx(),
         egui::Popup::menu(&response)
             .gap(APP_MENU_GAP)
-            .style(app_menu_style),
+            .style(app_menu_style(theme::scheme(ui))),
         APP_MENU_GAP,
     )
     .show(|ui| scrolling(ui, |ui| app_menu(ui, requests, pane, app, keys, version)));
@@ -982,26 +982,26 @@ pub fn menu_style(style: &mut egui::Style) {
     style.spacing.button_padding = egui::vec2(ENTRY_PAD_X, 0.0);
 }
 
-/// The style of the application menu's card and of its submenus: a
-/// `bg/card` card whose rows pad themselves, the entry under the pointer
-/// and the row of an open submenu `bg/selected-soft` with no outline.
-pub fn app_menu_style(style: &mut egui::Style) {
-    let scheme = if style.visuals.dark_mode {
-        &Scheme::DARK
-    } else {
-        &Scheme::LIGHT
-    };
-    style.spacing.menu_margin = egui::Margin::same(APP_MENU_PAD as i8);
-    style.spacing.item_spacing = egui::Vec2::ZERO;
-    style.spacing.button_padding = egui::vec2(ENTRY_PAD_X, 0.0);
-    style.visuals.window_fill = scheme.bg_card;
-    let widgets = &mut style.visuals.widgets;
-    for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-        state.weak_bg_fill = scheme.bg_selected_soft;
-        state.bg_fill = scheme.bg_selected_soft;
-        state.bg_stroke = egui::Stroke::NONE;
-        state.expansion = 0.0;
-    }
+/// The style of the application menu's card and of its submenus under
+/// `scheme`, the one the window draws with: a `bg/card` card whose rows
+/// pad themselves, the entry under the pointer and the row of an open
+/// submenu `bg/selected-soft` with no outline.
+#[must_use]
+pub fn app_menu_style(scheme: &'static Scheme) -> egui::style::StyleModifier {
+    (move |style: &mut egui::Style| {
+        style.spacing.menu_margin = egui::Margin::same(APP_MENU_PAD as i8);
+        style.spacing.item_spacing = egui::Vec2::ZERO;
+        style.spacing.button_padding = egui::vec2(ENTRY_PAD_X, 0.0);
+        style.visuals.window_fill = scheme.bg_card;
+        let widgets = &mut style.visuals.widgets;
+        for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+            state.weak_bg_fill = scheme.bg_selected_soft;
+            state.bg_fill = scheme.bg_selected_soft;
+            state.bg_stroke = egui::Stroke::NONE;
+            state.expansion = 0.0;
+        }
+    })
+    .into()
 }
 
 /// Gives a row its accessible name: the label alone, without the hint at
@@ -1275,10 +1275,10 @@ fn submenu_in(
 ) {
     let caret = Some(icons::TREE_CLOSED);
     let button = entry_button(ui, icon, label, None, Tone::Plain, caret, rows);
-    let style: fn(&mut egui::Style) = if rows.fixed {
-        menu_style
+    let style: egui::style::StyleModifier = if rows.fixed {
+        menu_style.into()
     } else {
-        app_menu_style
+        app_menu_style(theme::scheme(ui))
     };
     // egui's `SubMenuButton`, taken apart so that the card can be kept in
     // the window: the row, lit like an open entry while its submenu is

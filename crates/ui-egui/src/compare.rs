@@ -18,6 +18,7 @@ use egui::{Color32, RichText};
 use ext::{Compare, Diff, FolderDiff, FolderRow, HunkKind, RowStatus, TextDiff};
 
 use crate::shell::Request;
+use crate::theme::{self, Scheme};
 use crate::{format, icons};
 
 /// One aligned row of a side-by-side text diff.
@@ -45,16 +46,16 @@ fn rows_of(diff: &TextDiff) -> Vec<Row> {
     rows
 }
 
-/// The background of a differing row, on a dark or a light theme.
-fn tint(kind: HunkKind, dark: bool) -> Option<Color32> {
-    let (r, g, b) = match kind {
-        HunkKind::Equal => return None,
-        HunkKind::Delete => (0xc0, 0x30, 0x30),
-        HunkKind::Insert => (0x30, 0xa0, 0x40),
-        HunkKind::Replace => (0xc0, 0x90, 0x20),
-    };
-    let alpha = if dark { 70 } else { 50 };
-    Some(Color32::from_rgba_unmultiplied(r, g, b, alpha))
+/// The background of a differing row, from the scheme's tinted
+/// backgrounds: red for what is gone, green for what is new, amber for
+/// what changed.
+fn tint(kind: HunkKind, scheme: &Scheme) -> Option<Color32> {
+    match kind {
+        HunkKind::Equal => None,
+        HunkKind::Delete => Some(scheme.trash_high_bg),
+        HunkKind::Insert => Some(scheme.status_success_bg),
+        HunkKind::Replace => Some(scheme.trash_mid_bg),
+    }
 }
 
 /// Draws the tab.
@@ -120,7 +121,7 @@ fn show_text(ui: &mut egui::Ui, compare: &Compare, diff: &TextDiff) {
     ui.separator();
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
-    let dark = ui.visuals().dark_mode;
+    let scheme = theme::scheme(ui);
     let gutter = 48.0;
     egui::ScrollArea::both()
         .auto_shrink([false, false])
@@ -136,7 +137,7 @@ fn show_text(ui: &mut egui::Ui, compare: &Compare, diff: &TextDiff) {
                     egui::vec2(half, row_height),
                 );
                 let painter = ui.painter();
-                if let Some(color) = tint(row.kind, dark) {
+                if let Some(color) = tint(row.kind, scheme) {
                     if row.left.is_some() || row.kind == HunkKind::Replace {
                         painter.rect_filled(left, 0.0, color);
                     }
@@ -219,7 +220,7 @@ fn show_folders(ui: &mut egui::Ui, diff: &FolderDiff, requests: &mut Vec<Request
         format!("{differing} of {} entries differ", diff.rows.len())
     });
     ui.separator();
-    let dark = ui.visuals().dark_mode;
+    let scheme = theme::scheme(ui);
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -235,7 +236,7 @@ fn show_folders(ui: &mut egui::Ui, diff: &FolderDiff, requests: &mut Vec<Request
                     ui.strong("");
                     ui.end_row();
                     for row in &diff.rows {
-                        folder_row(ui, diff, row, dark, requests);
+                        folder_row(ui, diff, row, scheme, requests);
                     }
                 });
         });
@@ -245,7 +246,7 @@ fn folder_row(
     ui: &mut egui::Ui,
     diff: &FolderDiff,
     row: &FolderRow,
-    dark: bool,
+    scheme: &Scheme,
     requests: &mut Vec<Request>,
 ) {
     let (word, differs) = status_text(row.status);
@@ -255,7 +256,7 @@ fn folder_row(
         RowStatus::Removed => HunkKind::Delete,
         RowStatus::Changed => HunkKind::Replace,
     };
-    let color = tint(kind, dark);
+    let color = tint(kind, scheme);
     let name = |ui: &mut egui::Ui, text: &str| {
         let label = RichText::new(text);
         let label = if differs { label.strong() } else { label };
@@ -345,7 +346,10 @@ mod tests {
                 right: Some(3)
             }
         );
-        assert!(tint(HunkKind::Equal, true).is_none());
-        assert!(tint(HunkKind::Insert, false).is_some());
+        assert!(tint(HunkKind::Equal, &Scheme::DARK).is_none());
+        assert_eq!(
+            tint(HunkKind::Insert, &Scheme::LIGHT),
+            Some(Scheme::LIGHT.status_success_bg)
+        );
     }
 }
