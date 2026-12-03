@@ -2465,6 +2465,66 @@ fn open_navigates_into_a_folder_and_opens_a_file_with_the_default() {
     assert_eq!(h.fake.opened().len(), 1, "a folder opens nothing outside");
 }
 
+/// Issue 380: a symbolic link that leads to a folder is a folder. Enter
+/// goes into it in the same tab, at the link's own path and not at what
+/// the link resolves to, so Back returns to where the user came from;
+/// nothing is handed to the system, which opened the desktop's own file
+/// manager. A link to a link to a folder is one too. A link to a file
+/// opens as the file it is, as before.
+#[cfg(unix)]
+#[test]
+fn open_on_a_link_to_a_folder_navigates_to_the_links_own_path() {
+    use std::os::unix::fs::symlink;
+
+    let mut h = harness();
+    // The folder is somewhere else, as the downloaded folders of a cloud
+    // drive are.
+    let elsewhere = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(elsewhere.path().join("inside.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    for (held, link) in [
+        (elsewhere.path(), "Privat"),
+        (Path::new("Privat"), "twice"),
+        (Path::new("a.txt"), "note"),
+    ] {
+        symlink(held, h.root.path().join(link)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    h.settle();
+    let pane = h.app.model().focused;
+    let location = |h: &Harness| {
+        h.app
+            .model()
+            .active_tab(pane)
+            .map_or_else(|| panic!("tab"), |(_, tab)| tab.location.clone())
+    };
+    let here = location(&h);
+
+    for link in ["Privat", "twice"] {
+        // Enter twice before the answer is there goes in once.
+        open_named(&mut h, link);
+        open_named(&mut h, link);
+        h.settle();
+        assert_eq!(
+            location(&h),
+            local(&h.root.path().join(link)),
+            "{link}: the link's own path, not what it resolves to"
+        );
+        assert_eq!(h.names(), ["inside.txt"], "{link}: inside the folder");
+        assert!(
+            h.fake.opened().is_empty(),
+            "{link}: not handed to the system"
+        );
+        h.send(Command::Back(pane));
+        h.settle();
+        assert_eq!(location(&h), here, "{link}: Back returns");
+    }
+
+    // A link to a file is a file.
+    open_named(&mut h, "note");
+    h.settle();
+    assert_eq!(h.fake.opened(), [h.root.path().join("note")]);
+    assert_eq!(location(&h), here, "a link to a file navigates nowhere");
+}
+
 /// A network provider stub for the connection tests: its root lists the
 /// connections its connector was handed, everything else is unsupported.
 mod net {

@@ -421,6 +421,14 @@ enum Msg {
         entry: Entry,
         location: Option<Location>,
     },
+    /// Open's job answered for a link: it leads to a folder (navigate to
+    /// the link's own path), or it does not (open it as a file).
+    OpenedLink {
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        folder: bool,
+    },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
     WentTo {
@@ -3141,14 +3149,11 @@ impl App {
     }
 
     /// Opens an entry as *Opening files* says (SPEC.md): a folder
-    /// navigates; a local AppImage is run by the installer's *Run*, where
-    /// that plugin is loaded; a local archive enters as a read-only
-    /// location through the archive provider, which says in an internal
-    /// job whether it browses the file, unless `archives.on_open` is
-    /// `system`; every other file goes to the system default application.
-    /// Nothing opens a viewer: the preview pane is the only one. Inside
-    /// the mount of a running AppImage nothing is started: a program
-    /// there opens as a file without the execute bit does.
+    /// navigates, and so does a link that leads to one, to the link's own
+    /// path; everything else is a file ([`Self::open_file`]). A link
+    /// holds its target's path and not its kind, so what a link that is
+    /// not broken leads to is asked of its provider in an internal job,
+    /// answered by [`Msg::OpenedLink`].
     fn open(&mut self, pane: PaneId, id: EntryId, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
@@ -3164,6 +3169,48 @@ impl App {
             self.dispatch(Command::Navigate { pane, to }, events);
             return;
         }
+        let linked = matches!(entry.kind, EntryKind::Symlink { broken: false, .. })
+            .then(|| self.mounts.resolve(&tab.location_of(&entry)).ok())
+            .flatten();
+        let Some(provider) = linked else {
+            self.open_file(pane, entry, events);
+            return;
+        };
+        let tx = self.mailbox.clone();
+        let local = local_path(&entry);
+        let handle = self
+            .jobs
+            .spawn_named(format!("Open {}", entry.name), move |job| async move {
+                let folder = link_end(&provider, &entry, local)
+                    .await
+                    .is_some_and(|end| end.kind == EntryKind::Dir);
+                if job.cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                tx.send(Msg::OpenedLink {
+                    pane,
+                    tab: tab_id,
+                    entry,
+                    folder,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Opens an entry that is no folder and leads to none: a local
+    /// AppImage is run by the installer's *Run*, where that plugin is
+    /// loaded; a local archive enters as a read-only location through the
+    /// archive provider, which says in an internal job whether it browses
+    /// the file, unless `archives.on_open` is `system`; every other file
+    /// goes to the system default application. Nothing opens a viewer:
+    /// the preview pane is the only one. Inside the mount of a running
+    /// AppImage nothing is started: a program there opens as a file
+    /// without the execute bit does.
+    fn open_file(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
+        let Some((tab_id, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
         // The mount of an AppImage is there only while that application
         // runs: nothing is started from inside it, and no question is
         // asked (SPEC.md *Executables and scripts*).
@@ -5166,6 +5213,30 @@ impl App {
                         self.dispatch(Command::Navigate { pane, to }, events);
                     }
                     None => self.open_default(pane, entry, events),
+                }
+            }
+            Msg::OpenedLink {
+                pane,
+                tab,
+                entry,
+                folder,
+            } => {
+                // The pane may have moved on since, or gone into the link
+                // already; then the answer is moot.
+                let Some((_, shown)) = self
+                    .model
+                    .active_tab(pane)
+                    .filter(|(id, shown)| *id == tab && shown.entry(entry.id).is_some())
+                else {
+                    return;
+                };
+                if folder {
+                    // The link's own path, not what it resolves to: Back
+                    // and the breadcrumbs stay where the user came from.
+                    let to = shown.location_of(&entry);
+                    self.dispatch(Command::Navigate { pane, to }, events);
+                } else {
+                    self.open_file(pane, entry, events);
                 }
             }
             Msg::WentTo {
