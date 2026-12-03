@@ -28,7 +28,7 @@ use ext::{Field, FieldKind, Form, Header, HeaderIcon, PreviewRow, Value, Values}
 use crate::copy_button::CopyButton;
 use crate::host::Ask;
 use crate::theme::{self, CARD_RADIUS, DIALOG_RADIUS, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{icons, widgets};
+use crate::{icons, row, widgets};
 
 /// A form dialogue's width (SPEC.md *Install dialogue*).
 pub const FORM_WIDTH: f32 = 560.0;
@@ -1124,31 +1124,10 @@ fn field_row(
     if matches!(field.kind, FieldKind::Text { .. }) {
         *first = false;
     }
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD_HEIGHT), Sense::hover());
-    // The label, wrapped to its column.
-    let label_rect = Rect::from_min_max(
-        row.min,
-        pos2(row.left() + LABEL_COLUMN - 12.0, row.bottom()),
-    );
-    let mut label_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(label_rect)
-            .layout(egui::Layout::left_to_right(Align::Center)),
-    );
-    label_ui.add(
-        egui::Label::new(
-            egui::RichText::new(&field.label)
-                .size(TEXT_BODY)
-                .color(scheme.text_secondary),
-        )
-        .selectable(false),
-    );
-    let control = Rect::from_min_max(pos2(row.left() + LABEL_COLUMN, row.top()), row.max);
-    let mut control_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(control)
-            .layout(egui::Layout::left_to_right(Align::Center)),
-    );
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), FIELD_HEIGHT), Sense::hover());
+    let mut control_ui = row::labelled(ui, rect, LABEL_COLUMN, &label_text(&field.label, scheme));
+    let control = control_ui.max_rect();
     match &field.kind {
         FieldKind::Text { hint, .. } => {
             let mut text = state.values.text(field.key).to_owned();
@@ -1305,9 +1284,17 @@ pub(crate) fn secret_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> 
     field(ui, text, hint, false, None, false, true, |_| {})
 }
 
+/// A form's label as a row's text: `text/secondary`, wrapped to its
+/// column.
+fn label_text<'a>(label: &'a str, scheme: &Scheme) -> row::Text<'a> {
+    row::Text::new(label, None)
+        .colour(scheme.text_secondary)
+        .wrapped_title()
+}
+
 /// A row of the field grid `height` tall: `label` in `text/secondary` in
-/// the label column, and `control` laid out in the column right of it,
-/// which it fills.
+/// the label column, centred on the row, and `control` laid out in the
+/// column right of it, which it fills.
 pub(crate) fn labelled_row<R>(
     ui: &mut egui::Ui,
     label: &str,
@@ -1315,33 +1302,8 @@ pub(crate) fn labelled_row<R>(
     control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let scheme = theme::scheme(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let label_rect = Rect::from_min_max(
-        row.min,
-        pos2(row.left() + LABEL_COLUMN - 12.0, row.bottom()),
-    );
-    let mut label_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(label_rect)
-            .layout(egui::Layout::left_to_right(Align::Center)),
-    );
-    label_ui.add(
-        egui::Label::new(
-            egui::RichText::new(label)
-                .size(TEXT_BODY)
-                .color(scheme.text_secondary),
-        )
-        .wrap()
-        .selectable(false),
-    );
-    let mut control_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                pos2(row.left() + LABEL_COLUMN, row.top()),
-                row.max,
-            ))
-            .layout(egui::Layout::left_to_right(Align::Center)),
-    );
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let mut control_ui = row::labelled(ui, rect, LABEL_COLUMN, &label_text(label, scheme));
     control(&mut control_ui)
 }
 

@@ -36,7 +36,7 @@ use platform::integration::{Desktop, Item, Reason, Scope};
 
 use crate::shell::Request;
 use crate::theme::{self, CARD_RADIUS, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{dialog, icons, widgets};
+use crate::{dialog, icons, row, widgets};
 
 /// A row with a one-line description.
 const ROW: f32 = 57.0;
@@ -531,9 +531,8 @@ fn row_ui(
         .as_deref()
         .map_or(0.0, |text| one_line(ui, text, 11.0).x + 14.0 + ROW_GAP);
     let text_width = width - TEXT_INSET - ROW_GAP - pill_room - SWITCH - ROW_INSET;
-    let mut content = one_line(ui, &title, TEXT_BODY).y
-        + LINE_GAP
-        + measure(ui, &detail, TEXT_SECONDARY, text_width).y;
+    let text = row::Text::new(&title, Some(&detail)).wrapped_description();
+    let mut content = text.height(ui, text_width);
     if let Some(foreign) = &foreign {
         content +=
             LINE_GAP + measure(ui, foreign, TEXT_SECONDARY, text_width).y + REPLACE_GAP + ICON;
@@ -560,13 +559,7 @@ fn row_ui(
         pos2(rect.left() + TEXT_INSET, top),
         vec2(text_width, content),
     );
-    row_text(
-        ui,
-        text_rect,
-        row,
-        (&title, &detail, foreign.as_deref()),
-        enabled,
-    );
+    row_text(ui, text_rect, row, &text, foreign.as_deref(), enabled);
     let side = Rect::from_min_max(
         pos2(text_rect.right(), rect.top()),
         pos2(rect.right() - ROW_INSET, rect.bottom()),
@@ -574,40 +567,35 @@ fn row_ui(
     row_controls(ui, side, row, &title, pill.as_deref(), enabled);
 }
 
-/// A row's text in `rect`: the title, its line and, for a file of
-/// another origin in the item's way, which one and *Replace*.
+/// A row's text in `rect`: the title over its line, as every row's, and,
+/// for a file of another origin in the item's way, which one and
+/// *Replace*.
 fn row_text(
     ui: &mut egui::Ui,
     rect: Rect,
     row: &mut Row,
-    (title, detail, foreign): (&str, &str, Option<&str>),
+    text: &row::Text<'_>,
+    foreign: Option<&str>,
     enabled: bool,
 ) {
     let scheme = theme::scheme(ui);
-    let mut text = ui.new_child(
+    let mut below = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("integration-row", row.item))
             .max_rect(rect)
             .layout(egui::Layout::top_down(Align::Min)),
     );
     if !enabled {
-        text.disable();
+        below.disable();
     }
-    text.spacing_mut().item_spacing = vec2(0.0, LINE_GAP);
-    text.add(
-        egui::Label::new(
-            egui::RichText::new(title)
-                .size(TEXT_BODY)
-                .color(scheme.text_primary),
-        )
-        .truncate()
-        .selectable(false),
-    );
-    line(&mut text, detail, TEXT_SECONDARY, scheme.text_secondary);
+    below.spacing_mut().item_spacing = vec2(0.0, LINE_GAP);
+    let height = text.height(&below, rect.width());
+    let (block, _) = below.allocate_exact_size(vec2(rect.width(), height), Sense::hover());
+    text.show_at(&mut below, block.min, block.width());
     if let Some(foreign) = foreign {
-        line(&mut text, foreign, TEXT_SECONDARY, scheme.status_warning);
-        text.add_space(REPLACE_GAP - LINE_GAP);
-        if widgets::checkbox(&mut text, row.replace, &t!("integration-replace")).clicked() {
+        line(&mut below, foreign, TEXT_SECONDARY, scheme.status_warning);
+        below.add_space(REPLACE_GAP - LINE_GAP);
+        if widgets::checkbox(&mut below, row.replace, &t!("integration-replace")).clicked() {
             row.replace = !row.replace;
         }
     }
