@@ -31,10 +31,12 @@ const PAGE_PAD: f32 = 32.0;
 /// A setting row without a description, and with one.
 const ROW: f32 = 44.0;
 const ROW_DESCRIBED: f32 = 58.0;
-/// The width of a dropdown's field in a row: wide enough for the longest
-/// option of the built-in dropdowns, so that they are one width and each
-/// shows every option whole. A dropdown with a longer option, a saved
-/// layout's name or a plugin's choice, has a wider field.
+/// The width of a dropdown's field in a row, which the built-in dropdowns
+/// share where their options need no more: in Inter at the default font
+/// size the longest of them needs 247 px. A dropdown with an option that
+/// needs more has a wider field: a saved layout's name, a plugin's
+/// choice, or a built-in option in a wider system font or a larger font
+/// size.
 const DROPDOWN: f32 = 250.0;
 const FIELD: f32 = 260.0;
 /// The height of a segmented control in a row.

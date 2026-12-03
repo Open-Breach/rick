@@ -105,7 +105,8 @@ fn buttons(harness: &Harness<'_, RickUi>) -> Vec<String> {
 }
 
 /// The width of a dropdown of the settings window whose options need no
-/// more.
+/// more. What an option needs depends on the system's font, so a dropdown
+/// may be wider on one machine and not on another.
 const WIDTH: f32 = 250.0;
 
 /// The `index`th dropdown of the open page: its rectangle and the option
@@ -142,9 +143,9 @@ fn open(harness: &mut Harness<'_, RickUi>, closed: egui::Rect) -> Vec<String> {
 /// its field and no wider; the field is what is as wide as its longest
 /// option needs. Walked here: every page, the built-in ones and a
 /// plugin's with a choice setting, and every dropdown on it, opened for
-/// its options and closed on the one it had. The built-in dropdowns are
-/// one width; the start-up dropdown, with a saved layout whose name is
-/// longer than that, is the wider one.
+/// its options and closed on the one it had. A dropdown is the width
+/// they share unless an option needs more, as the start-up dropdown's
+/// does here, with a saved layout of a longer name.
 #[test]
 fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -155,7 +156,7 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
             Arc::new(ext_action_terminal::TerminalExtension::new()),
         ],
     );
-    let layout = "Review of the quarterly figures, two panes with the console";
+    let layout = "Quarterly review, two panes with the console";
     harness
         .state_mut()
         .app_mut()
@@ -203,24 +204,24 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
                 options.contains(&current),
                 "{page} {index}: {current:?} {options:?}"
             );
-            for option in &options {
-                assert!(
-                    ui_egui::widgets::dropdown_shows_whole(
-                        &harness.ctx,
-                        closed.width(),
-                        option,
-                        false
-                    ),
-                    "{page}: {option:?} is cut in a dropdown {} wide",
-                    closed.width()
-                );
-            }
+            let cut = |width: f32| {
+                options.iter().find(|option| {
+                    !ui_egui::widgets::dropdown_shows_whole(&harness.ctx, width, option, false)
+                })
+            };
+            let width = closed.width();
+            assert_eq!(cut(width), None, "{page}: cut in a dropdown {width} wide");
+            // The field is the width they share, and wider only as far as
+            // its longest option needs in the font of this machine.
+            assert!(width > WIDTH - 0.5, "{page}: {closed:?}");
+            assert!(
+                width < WIDTH + 0.5 || cut(width - 2.0).is_some(),
+                "{page}: {closed:?} is wider than {options:?} need"
+            );
             if options.iter().any(|o| o == "Continue where I left off") {
                 whole = true;
                 assert!(options.iter().any(|o| o == layout), "{options:?}");
-                assert!(closed.width() > WIDTH + 1.0, "{closed:?}");
-            } else {
-                assert!((closed.width() - WIDTH).abs() < 0.5, "{page}: {closed:?}");
+                assert!(width > WIDTH + 1.0, "{closed:?}");
             }
 
             // Closed again on the option it had: nothing is changed, the
