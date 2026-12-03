@@ -7,6 +7,26 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Added
+
+- The install dialogue says why *Install* is disabled, in its footer and
+  under the pointer, and a program built for another architecture can be
+  installed with *Install anyway*, or `rick install --force-arch`; the
+  reason stands above the button. In every form's dialogue a summary row
+  that is cut shows its whole text on hover, every row ends in a copy
+  button, and the dialogue is resized by its edges. The extension API is
+  26 (#378).
+
+### Fixed
+
+- A dropdown keeps the width of its field, in the dialogues, the
+  settings window and About: a long option is cut inside it and no
+  longer pushes the dropdown past the dialogue's edge. Its open list is
+  as wide as its longest option, inside the window. The settings
+  window's dropdowns are wider, 250 px and more where an option needs
+  it, so each shows every option whole while it is closed, *Continue
+  where I left off* among them (#378).
+
 ## [0.6.2] - 2026-12-03
 
 What turned up on a themed Wayland desktop, Omarchy on Linux arm64, is
