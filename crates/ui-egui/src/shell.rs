@@ -4974,6 +4974,14 @@ impl RickUi {
                 focus: &mut dialog.focus,
             },
         );
+        // *Copy* of a summary row: the system clipboard, as every other
+        // copy, its failure a toast.
+        if let Some(text) = &decided.copy
+            && let Err(error) = platform.set_text(text)
+        {
+            self.requests
+                .push(Request::Toast(Level::Error, error.to_string()));
+        }
         if let Some((key, browse)) = decided.browse
             && dialog.browse.is_none()
         {

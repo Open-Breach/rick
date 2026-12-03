@@ -8,6 +8,15 @@
 //! cards with hairlines between rows under a caps heading; a disclosure
 //! card folds its fields away; the preview draws as a card of effects.
 //! The prompt and the confirmation take the same frame.
+//!
+//! A summary row is one line and stays one line (issue 377): where its
+//! text is cut, the whole of it, the problem included, is the row's
+//! tooltip, and *Copy* in its right-click menu copies the same. A form
+//! whose primary button is held back says why in its footer and under the
+//! pointer on the button; where only problems the user may override are
+//! left ([`PreviewRow::overridable`]), the caution button *… anyway*
+//! stands in the primary's place, and a click on it — never Enter —
+//! confirms the form with [`Values::anyway`] set.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -72,6 +81,8 @@ pub struct Outcome {
     pub browse: Option<(&'static str, Browse)>,
     /// The modal was dismissed by a click outside it.
     pub dismissed: bool,
+    /// Text for the clipboard: *Copy* of a summary row.
+    pub copy: Option<String>,
 }
 
 /// Lets the fields of `form` that carry a clipboard rule take their value
@@ -136,7 +147,7 @@ pub fn show(ctx: &egui::Context, id: egui::Id, ask: &Ask, mut state: State<'_>) 
                         outcome.decided = Some(true);
                     }
                 });
-                footer_ui(ui, None, &t!("shell-ok"), true, &mut outcome);
+                footer_ui(ui, None, &t!("shell-ok"), None, state.values, &mut outcome);
             }
             Ask::Confirm { title, text } => {
                 header(ui, title, None, false);
@@ -153,7 +164,7 @@ pub fn show(ctx: &egui::Context, id: egui::Id, ask: &Ask, mut state: State<'_>) 
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     outcome.decided = Some(true);
                 }
-                footer_ui(ui, None, &t!("shell-ok"), true, &mut outcome);
+                footer_ui(ui, None, &t!("shell-ok"), None, state.values, &mut outcome);
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -208,12 +219,88 @@ fn form_ui(ui: &mut egui::Ui, form: &Form, state: &mut State<'_>, outcome: &mut 
     if changed {
         *state.rows = form.preview_rows(state.values);
     }
-    let blocked = (form.preview.is_some() && state.rows.iter().any(|r| r.problem.is_some()))
-        || form
+    let held = Held::of(form, state.values, state.rows);
+    // Enter is the primary button: it confirms nothing while that button
+    // is held back, and it never chooses *… anyway*.
+    if held.is_some() && outcome.decided == Some(true) {
+        outcome.decided = None;
+    }
+    footer_ui(
+        ui,
+        form.note.as_deref(),
+        &form.ok,
+        held.as_ref(),
+        state.values,
+        outcome,
+    );
+}
+
+/// What holds a form's primary button back: the required fields left
+/// empty and the problems of the preview's rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    /// The reasons as the footer says them, in the dialogue's order: the
+    /// fields first, then the rows.
+    reasons: Vec<String>,
+    /// Every reason is a problem the user may override
+    /// ([`PreviewRow::overridable`]): the footer offers *… anyway*.
+    overridable: bool,
+}
+
+impl Held {
+    /// What holds `form` back with these values and preview rows; `None`
+    /// when its primary button is free.
+    fn of(form: &Form, values: &Values, rows: &[PreviewRow]) -> Option<Self> {
+        let mut reasons: Vec<String> = form
             .fields
             .iter()
-            .any(|f| f.required.is_some() && state.values.text(f.key).trim().is_empty());
-    footer_ui(ui, form.note.as_deref(), &form.ok, !blocked, outcome);
+            .filter(|f| f.required.is_some() && values.text(f.key).trim().is_empty())
+            .map(|f| t!("dialog-required", field = f.label.as_str()))
+            .collect();
+        let mut overridable = reasons.is_empty();
+        if form.preview.is_some() {
+            let action = lower_first(&form.ok);
+            for row in rows {
+                if let Some(problem) = &row.problem {
+                    reasons.push(t!(
+                        "dialog-held-back",
+                        action = action.as_str(),
+                        reason = problem.as_str()
+                    ));
+                    overridable &= row.overridable;
+                }
+            }
+        }
+        (!reasons.is_empty()).then_some(Self {
+            reasons,
+            overridable,
+        })
+    }
+
+    /// The line the footer shows and the disabled button's tooltip: the
+    /// first reason, and how many more there are.
+    fn reason(&self) -> String {
+        let first = self.reasons.first().map_or("", String::as_str);
+        match self.reasons.len().saturating_sub(1) {
+            0 => first.to_owned(),
+            // A problem that is a sentence loses its full stop before the
+            // count.
+            more => t!(
+                "dialog-and-more",
+                reason = first.trim_end_matches('.'),
+                count = more
+            ),
+        }
+    }
+}
+
+/// `label` with its first letter in lower case: a button's label inside a
+/// sentence, *Can't install: …*.
+fn lower_first(label: &str) -> String {
+    let mut chars = label.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
 }
 
 /// The header band: the icon, the title in medium weight and, under it,
@@ -497,19 +584,37 @@ pub(crate) fn footer(
 }
 
 /// A form's footer: the note at the left, *Cancel* and the primary at the
-/// right.
+/// right. While something the user cannot override holds the primary back
+/// (`held`), the reason stands in the note's place in `status/danger`, on
+/// one line with the whole of it as its tooltip when it is cut, and the
+/// disabled primary shows the same under the pointer. While only problems
+/// that can be overridden are left, the caution button *… anyway* stands
+/// in the primary's place: a click on it sets [`ext::ANYWAY`] in `values`
+/// and confirms.
 fn footer_ui(
     ui: &mut egui::Ui,
     note: Option<&str>,
     ok: &str,
-    enabled: bool,
+    held: Option<&Held>,
+    values: &mut Values,
     outcome: &mut Outcome,
 ) {
     let scheme = theme::scheme(ui);
+    let reason = held.filter(|h| !h.overridable).map(Held::reason);
     footer(
         ui,
         |left| {
-            if let Some(note) = note {
+            if let Some(reason) = &reason {
+                let room = left.max_rect();
+                widgets::line(
+                    left,
+                    pos2(room.left(), room.center().y),
+                    reason,
+                    FontId::proportional(TEXT_SECONDARY),
+                    scheme.status_danger,
+                    room.width(),
+                );
+            } else if let Some(note) = note {
                 left.add(
                     egui::Label::new(
                         egui::RichText::new(note)
@@ -522,8 +627,22 @@ fn footer_ui(
             }
         },
         |right| {
-            if widgets::button(right, ok, true, enabled).clicked() && enabled {
-                outcome.decided = Some(true);
+            match (held, &reason) {
+                (None, _) => {
+                    if widgets::button(right, ok, true, true).clicked() {
+                        outcome.decided = Some(true);
+                    }
+                }
+                (Some(_), Some(reason)) => {
+                    widgets::button(right, ok, true, false).on_hover_text(reason);
+                }
+                (Some(_), None) => {
+                    let anyway = t!("dialog-anyway", action = ok);
+                    if widgets::caution_button(right, &anyway, true).clicked() {
+                        values.set(ext::ANYWAY, Value::Check(true));
+                        outcome.decided = Some(true);
+                    }
+                }
             }
             if widgets::button(right, &t!("cancel"), false, true).clicked() {
                 outcome.decided = Some(false);
@@ -578,7 +697,7 @@ fn fields_ui(
     let mut first = true;
     for (index, group) in groups.iter().enumerate() {
         if preview_at == Some(index) && form.preview.is_some() {
-            preview_ui(ui, form, state.rows);
+            preview_ui(ui, form, state.rows, &mut outcome.copy);
         }
         match group.head.map(|f| &f.kind) {
             None => {
@@ -720,7 +839,7 @@ fn fields_ui(
         }
     }
     if preview_at.is_none() && form.preview.is_some() {
-        preview_ui(ui, form, state.rows);
+        preview_ui(ui, form, state.rows, &mut outcome.copy);
     }
 }
 
@@ -1115,11 +1234,79 @@ fn row_icon(label: &str) -> Option<&'static str> {
     })
 }
 
+/// A summary row's text as it is said whole: the detail and, after a
+/// dash, the problem where the row has one.
+fn row_text(row: &PreviewRow) -> String {
+    match &row.problem {
+        Some(problem) => format!("{} — {problem}", row.to),
+        None => row.to.clone(),
+    }
+}
+
+/// The colour of a summary row's text: `status/danger` for a problem,
+/// `status/warning` for one the user may override, `plain` without one.
+fn row_colour(row: &PreviewRow, scheme: &Scheme, plain: egui::Color32) -> egui::Color32 {
+    match (&row.problem, row.overridable) {
+        (Some(_), true) => scheme.status_warning,
+        (Some(_), false) => scheme.status_danger,
+        (None, _) => plain,
+    }
+}
+
+/// Paints `text` on one line from `at`, its left centre, cut with an
+/// ellipsis at `width` and never wrapped. Returns whether it was cut.
+fn one_line(
+    ui: &egui::Ui,
+    at: egui::Pos2,
+    text: &str,
+    font: FontId,
+    colour: egui::Color32,
+    width: f32,
+) -> bool {
+    let galley = widgets::elided(ui, text, font, colour, width);
+    let cut = galley.elided;
+    ui.painter()
+        .galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, colour);
+    cut
+}
+
+/// The part of a summary row in `rect` that holds `text`, which was
+/// painted there on one line: a label named `spoken` for a screen reader
+/// and, where the text was `cut`, the whole of it as the tooltip and
+/// *Copy* in a right-click menu, which puts the same text in `copy`.
+fn summary_text(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    text: &str,
+    spoken: &str,
+    cut: bool,
+    copy: &mut Option<String>,
+) {
+    let sense = if cut { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, id, sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken.to_owned())
+    });
+    if !cut {
+        return;
+    }
+    crate::menus::card(&response, |ui| {
+        if crate::menus::item(ui, Some(icons::COPY), &t!("dialog-copy")).clicked() {
+            *copy = Some(text.to_owned());
+            ui.close();
+        }
+    });
+    response.on_hover_text(text);
+}
+
 /// The preview: under its caps title a card with a row per effect — an
 /// icon, the label and the detail in the monospace font, a problem in
-/// `status/danger` — or, without a title, the from-to table.
-#[allow(clippy::too_many_lines)]
-fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow]) {
+/// `status/danger`, or in `status/warning` when it can be overridden — or,
+/// without a title, the from-to table. Either way a row is one line: text
+/// that does not fit ends in an ellipsis, shows whole under the pointer
+/// and is copied whole by *Copy* in its right-click menu, into `copy`.
+fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Option<String>) {
     let scheme = theme::scheme(ui);
     if let Some(title) = &form.preview_title {
         widgets::caps_heading(ui, title);
@@ -1151,34 +1338,25 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow]) {
                     scheme.text_primary,
                 );
                 let detail_x = rect.left() + 150.0;
-                let (detail, colour) = match &row.problem {
-                    Some(problem) => (format!("{} — {problem}", row.to), scheme.status_danger),
-                    None => (row.to.clone(), scheme.text_secondary),
-                };
-                let detail_rect = Rect::from_min_max(pos2(detail_x, rect.top()), rect.max);
-                let mut detail_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(detail_rect)
-                        .layout(egui::Layout::left_to_right(Align::Center)),
+                let detail = row_text(row);
+                let cut = one_line(
+                    ui,
+                    pos2(detail_x, rect.center().y),
+                    &detail,
+                    FontId::monospace(TEXT_SECONDARY),
+                    row_colour(row, scheme, scheme.text_secondary),
+                    rect.right() - detail_x,
                 );
-                detail_ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(detail)
-                            .font(FontId::monospace(TEXT_SECONDARY))
-                            .color(colour),
-                    )
-                    .truncate()
-                    .selectable(false),
+                // The label is read with its detail, the problem included.
+                summary_text(
+                    ui,
+                    rect,
+                    ui.id().with(("preview-row", index)),
+                    &detail,
+                    &format!("{} · {detail}", row.from),
+                    cut,
+                    copy,
                 );
-                // The label is read with its detail.
-                ui.interact(rect, ui.id().with(("preview-row", index)), Sense::hover())
-                    .widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Label,
-                            true,
-                            format!("{} · {}", row.from, row.to),
-                        )
-                    });
             }
             if rows.is_empty() {
                 ui.add(
@@ -1207,35 +1385,103 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow]) {
         )
         .selectable(false),
     );
-    let row_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+    let row_height = ui.text_style_height(&egui::TextStyle::Body);
     egui::ScrollArea::vertical()
         .id_salt("dialog-preview")
         .max_height(240.0)
         .auto_shrink([false, true])
         .show_rows(ui, row_height, rows.len(), |ui, range| {
-            egui::Grid::new(("dialog-preview", range.start))
-                .num_columns(3)
-                .striped(true)
-                .min_col_width(80.0)
-                .show(ui, |ui| {
-                    for row in &rows[range] {
-                        ui.label(&row.from);
-                        ui.label(icons::FORWARD);
-                        match &row.problem {
-                            Some(problem) => {
-                                ui.colored_label(
-                                    scheme.status_danger,
-                                    format!("{} — {problem}", row.to),
-                                );
-                            }
-                            None => {
-                                ui.label(&row.to);
-                            }
-                        }
-                        ui.end_row();
-                    }
-                });
+            table_rows(ui, rows, range, row_height, copy);
         });
+}
+
+/// The least width of a column of the from-to table: of the first, and of
+/// the arrow's between the two.
+const COLUMN_MIN: f32 = 80.0;
+
+/// The rows `range` of the from-to table: what is there now, an arrow and
+/// what it becomes, with the problem after it. The first column is as wide
+/// as its widest text among these rows, at most half of what the arrow
+/// leaves, and the last takes the rest; each cell is one line, cut with an
+/// ellipsis where it does not fit, with its tooltip and *Copy* then.
+fn table_rows(
+    ui: &mut egui::Ui,
+    rows: &[PreviewRow],
+    range: std::ops::Range<usize>,
+    row_height: f32,
+    copy: &mut Option<String>,
+) {
+    let scheme = theme::scheme(ui);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let plain = ui.visuals().text_color();
+    let stripe = ui.visuals().faint_bg_color;
+    let gap = ui.spacing().item_spacing.y;
+    let width = ui.available_width();
+    let widest = rows[range.clone()]
+        .iter()
+        .map(|row| {
+            ui.painter()
+                .layout_no_wrap(row.from.clone(), font.clone(), plain)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let half = ((width - COLUMN_MIN) / 2.0).max(0.0);
+    let space = ui.spacing().item_spacing.x;
+    let from_width = (widest.ceil() + space).max(COLUMN_MIN).min(half);
+    let to_width = (width - COLUMN_MIN - from_width).max(0.0);
+    for index in range {
+        let row = &rows[index];
+        let (rect, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
+        if index % 2 == 1 {
+            ui.painter()
+                .rect_filled(rect.expand2(vec2(2.0, gap / 2.0)), 2.0, stripe);
+        }
+        let y = rect.center().y;
+        let cut = one_line(
+            ui,
+            pos2(rect.left(), y),
+            &row.from,
+            font.clone(),
+            plain,
+            from_width - space,
+        );
+        summary_text(
+            ui,
+            Rect::from_min_size(rect.min, vec2(from_width - space, row_height)),
+            ui.id().with(("preview-from", index)),
+            &row.from,
+            &row.from,
+            cut,
+            copy,
+        );
+        ui.painter().text(
+            pos2(rect.left() + from_width, y),
+            Align2::LEFT_CENTER,
+            icons::FORWARD,
+            font.clone(),
+            plain,
+        );
+        let to_x = rect.left() + from_width + COLUMN_MIN;
+        let to = row_text(row);
+        let cut = one_line(
+            ui,
+            pos2(to_x, y),
+            &to,
+            font.clone(),
+            row_colour(row, scheme, plain),
+            to_width,
+        );
+        summary_text(
+            ui,
+            Rect::from_min_size(pos2(to_x, rect.top()), vec2(to_width, row_height)),
+            ui.id().with(("preview-to", index)),
+            &to,
+            &to,
+            cut,
+            copy,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1316,5 +1562,376 @@ mod tests {
         assert_eq!(values.text("id"), "77");
         take_from_clipboard(&form, &mut values, Some("ABC-12"));
         assert_eq!(values.text("id"), "ABC-12");
+    }
+
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    /// A form dialogue and what its frames decided.
+    struct Shown {
+        ask: Ask,
+        values: Values,
+        rows: Vec<PreviewRow>,
+        focus: bool,
+        decided: Option<bool>,
+        copied: Option<String>,
+    }
+
+    /// `form` in the dialogue, in a window the size of a small screen.
+    fn shown(form: Form) -> Harness<'static, Shown> {
+        crate::english();
+        let values = form.defaults();
+        let rows = form.preview_rows(&values);
+        let state = Shown {
+            ask: Ask::Form(form),
+            values,
+            rows,
+            focus: true,
+            decided: None,
+            copied: None,
+        };
+        let mut harness = Harness::builder()
+            .with_size(vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, state: &mut Shown| {
+                    let mut input = String::new();
+                    let outcome = show(
+                        ui.ctx(),
+                        egui::Id::new("dialogue-under-test"),
+                        &state.ask,
+                        State {
+                            values: &mut state.values,
+                            rows: &mut state.rows,
+                            input: &mut input,
+                            focus: &mut state.focus,
+                        },
+                    );
+                    if outcome.decided.is_some() {
+                        state.decided = outcome.decided;
+                    }
+                    if outcome.copy.is_some() {
+                        state.copied = outcome.copy;
+                    }
+                },
+                state,
+            );
+        for _ in 0..3 {
+            harness.step();
+        }
+        harness
+    }
+
+    fn click(harness: &mut Harness<'_, Shown>, at: egui::Pos2, button: egui::PointerButton) {
+        harness.event(egui::Event::PointerMoved(at));
+        harness.step();
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+        }
+        harness.step();
+    }
+
+    /// Rests the pointer at `at` until a tooltip had the time to show.
+    fn rest_at(harness: &mut Harness<'_, Shown>, at: egui::Pos2) {
+        harness.event(egui::Event::PointerMoved(at));
+        for _ in 0..12 {
+            harness.step();
+        }
+    }
+
+    /// How often the exact label `text` stands in the window.
+    fn count(harness: &Harness<'_, Shown>, text: &str) -> usize {
+        harness.query_all_by_label(text).count()
+    }
+
+    /// The colour the text `text` was painted in, whole or cut.
+    fn colour_of(harness: &Harness<'_, Shown>, text: &str) -> Option<egui::Color32> {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == text => Some(
+                    shape
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map_or(shape.fallback_color, |s| s.format.color),
+                ),
+                _ => None,
+            })
+    }
+
+    const LONG: &str =
+        "Camera white appartment 5-14-2026 1.32.41pm GMT2 - 5-14-2026 1.33.08pm GMT2";
+
+    /// A form whose preview is `rows`, as a card of effects under `title`
+    /// or, without one, as the from-to table.
+    fn form_of(title: Option<&str>, rows: Vec<PreviewRow>) -> Form {
+        let form = Form::new("Test", "Install")
+            .field(Field::text("name", "Name", "fixture", ""))
+            .note("Archive: fixture.tar.gz")
+            .preview(std::sync::Arc::new(move |_: &Values| rows.clone()));
+        match title {
+            Some(title) => form.preview_title(title),
+            None => form,
+        }
+    }
+
+    fn row(from: &str, to: &str, problem: Option<&str>, overridable: bool) -> PreviewRow {
+        PreviewRow {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            problem: problem.map(str::to_owned),
+            overridable,
+        }
+    }
+
+    /// Issue 377, settled 1 and 2, the card of effects: a row whose text
+    /// does not fit stays one line, and the whole of it, the problem
+    /// included, is its tooltip, what *Copy* in its right-click menu
+    /// copies, and part of its accessible name. A row that fits has
+    /// neither tooltip nor menu.
+    #[test]
+    fn a_cut_card_row_shows_its_whole_text_on_hover_and_copies_it() {
+        let problem = "this AppImage is built for x86-64; this machine is arm64";
+        let to = "Anytype-0.50.5.AppImage, copied as it is; nothing in it is run";
+        let whole = format!("{to} — {problem}");
+        let mut harness = shown(form_of(
+            Some("What Rick will do"),
+            vec![
+                row("AppImage", to, Some(problem), true),
+                row("Mode", "new install", None, false),
+            ],
+        ));
+        // The accessible name holds the problem.
+        let cut = harness.get_by_label(&format!("AppImage · {whole}")).rect();
+        let fits = harness.get_by_label("Mode · new install").rect();
+        assert!(cut.height() <= 30.0 && fits.height() <= 30.0, "one line");
+        assert!(cut.width() <= FORM_WIDTH, "the dialogue did not grow");
+        assert_eq!(count(&harness, &whole), 0, "no tooltip yet");
+
+        rest_at(&mut harness, cut.center());
+        assert_eq!(count(&harness, &whole), 1, "the tooltip is the whole text");
+        click(&mut harness, cut.center(), egui::PointerButton::Secondary);
+        let copy = harness.get_by_label("Copy").rect().center();
+        click(&mut harness, copy, egui::PointerButton::Primary);
+        assert_eq!(harness.state().copied.as_deref(), Some(whole.as_str()));
+        assert_eq!(harness.state().decided, None, "the dialogue stays");
+
+        // The row that fits: nothing under the pointer, nothing on a
+        // right-click.
+        rest_at(&mut harness, fits.center());
+        assert_eq!(count(&harness, "new install"), 0);
+        click(&mut harness, fits.center(), egui::PointerButton::Secondary);
+        assert!(harness.query_by_label("Copy").is_none());
+    }
+
+    /// The same for the from-to table of the rename and compress previews:
+    /// each cell is one line inside the dialogue, and a cell that is cut
+    /// has its whole text, the problem included, as its name, its tooltip
+    /// and its *Copy*.
+    #[test]
+    fn a_cut_table_cell_shows_its_whole_text_on_hover_and_copies_it() {
+        let from = format!("{LONG}.mp4");
+        let to = format!("{LONG} (renamed).mp4");
+        let whole = format!("{to} — the name is taken");
+        let mut harness = shown(form_of(
+            None,
+            vec![
+                row(&from, &to, Some("the name is taken"), false),
+                row("a.txt", "b.txt", None, false),
+            ],
+        ));
+        let from_cell = harness.get_by_label(&from).rect();
+        let to_cell = harness.get_by_label(&whole).rect();
+        let dialogue = from_cell.union(to_cell);
+        assert!(
+            dialogue.width() <= FORM_WIDTH - 2.0 * PAD + 1.0,
+            "{dialogue:?}"
+        );
+        assert!(from_cell.right() <= to_cell.left(), "side by side");
+        assert!((from_cell.top() - to_cell.top()).abs() < 0.5, "on one line");
+        harness.get_by_label("a.txt");
+        harness.get_by_label("b.txt");
+
+        rest_at(&mut harness, to_cell.center());
+        assert_eq!(count(&harness, &whole), 2, "the cell and its tooltip");
+        click(
+            &mut harness,
+            to_cell.center(),
+            egui::PointerButton::Secondary,
+        );
+        let copy = harness.get_by_label("Copy").rect().center();
+        click(&mut harness, copy, egui::PointerButton::Primary);
+        assert_eq!(harness.state().copied.as_deref(), Some(whole.as_str()));
+
+        rest_at(&mut harness, from_cell.center());
+        assert_eq!(count(&harness, &from), 2, "the cell and its tooltip");
+        // A cell that fits has no tooltip.
+        let short = harness.get_by_label("b.txt").rect().center();
+        rest_at(&mut harness, short);
+        assert_eq!(count(&harness, "b.txt"), 1);
+    }
+
+    /// Issue 377, settled 4: a problem is drawn in `status/danger`, one
+    /// that can be overridden in `status/warning`, in both layouts.
+    #[test]
+    fn an_overridable_problem_is_drawn_in_the_warning_colour() {
+        let rows = vec![
+            row("Archive", "a.tar.gz", Some("built for x86-64"), true),
+            row(
+                "App files",
+                "~/.local/opt/a",
+                Some("the name is empty"),
+                false,
+            ),
+            row("Mode", "new install", None, false),
+        ];
+        for title in [Some("What Rick will do"), None] {
+            let harness = shown(form_of(title, rows.clone()));
+            let scheme = theme::scheme_of(&harness.ctx);
+            assert_eq!(
+                colour_of(&harness, "a.tar.gz — built for x86-64"),
+                Some(scheme.status_warning),
+                "{title:?}"
+            );
+            assert_eq!(
+                colour_of(&harness, "~/.local/opt/a — the name is empty"),
+                Some(scheme.status_danger),
+                "{title:?}"
+            );
+            assert_ne!(
+                colour_of(&harness, "new install"),
+                Some(scheme.status_danger)
+            );
+        }
+    }
+
+    /// Issue 377, settled 3: a primary button that is held back says why.
+    /// The first reason stands in the footer in the note's place, with how
+    /// many more there are, and under the pointer on the disabled button;
+    /// a required field that is empty is a reason, before the rows'.
+    #[test]
+    fn a_disabled_primary_says_why_in_the_footer_and_under_the_pointer() {
+        let form = form_of(
+            Some("What Rick will do"),
+            vec![
+                row(
+                    "Archive",
+                    "a.tar.gz",
+                    Some("the archive holds no program"),
+                    false,
+                ),
+                row(
+                    "App files",
+                    "~/.local/opt/a",
+                    Some("the name is empty"),
+                    false,
+                ),
+                row("Checksum", "verified", Some("64 hex digits"), false),
+            ],
+        );
+        let reason = "Can't install: the archive holds no program and 2 more";
+        let mut harness = shown(form.clone());
+        assert_eq!(count(&harness, reason), 1, "in the footer");
+        assert!(
+            harness.query_by_label("Archive: fixture.tar.gz").is_none(),
+            "in the note's place"
+        );
+        let install = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Install");
+        assert!(install.accesskit_node().is_disabled());
+        let install = install.rect().center();
+        rest_at(&mut harness, install);
+        assert_eq!(count(&harness, reason), 2, "and as the button's tooltip");
+        assert!(harness.query_by_label("Install anyway").is_none());
+        // A click on the disabled button and Enter in the field confirm
+        // nothing.
+        click(&mut harness, install, egui::PointerButton::Primary);
+        let name = harness.get_by_label("Name").rect();
+        click(
+            &mut harness,
+            pos2(name.left() + LABEL_COLUMN + 40.0, name.center().y),
+            egui::PointerButton::Primary,
+        );
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().decided, None);
+
+        // One reason stands alone; a required field comes first.
+        let mut values = form.defaults();
+        let one = [row(
+            "Archive",
+            "a.tar.gz",
+            Some("it holds source code"),
+            false,
+        )];
+        let held = Held::of(&form, &values, &one).unwrap_or_else(|| panic!("held back"));
+        assert_eq!(held.reason(), "Can't install: it holds source code");
+        assert!(!held.overridable);
+        let form = form.field(Field::text("version", "Version", "", "").required("Type it."));
+        values.set("version", Value::Text("  ".to_owned()));
+        let held = Held::of(&form, &values, &one).unwrap_or_else(|| panic!("held back"));
+        assert_eq!(held.reason(), "Version is required and 1 more");
+        // Nothing holds a form without problems back.
+        assert_eq!(Held::of(&form_of(None, Vec::new()), &values, &[]), None);
+    }
+
+    /// Issue 377, settled 4 and task 3: where every problem can be
+    /// overridden the caution button *Install anyway* stands in the
+    /// primary's place, the note stays, and only a click on it confirms —
+    /// Enter does not — with the values saying so. One hard problem among
+    /// them and it is not offered.
+    #[test]
+    fn install_anyway_is_offered_for_overridable_problems_only_and_needs_a_click() {
+        let warning = row("Archive", "a.tar.gz", Some("built for x86-64"), true);
+        let mut harness = shown(form_of(Some("What Rick will do"), vec![warning.clone()]));
+        harness.get_by_label("Archive: fixture.tar.gz");
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::Button, "Install")
+                .is_none(),
+            "in the primary's place"
+        );
+        let anyway = harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Install anyway")
+            .rect()
+            .center();
+        // The name has the keyboard when the dialogue opens: Enter there
+        // is the primary button, which is not this one.
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().decided, None, "Enter chose it");
+        assert!(!harness.state().values.anyway());
+        click(&mut harness, anyway, egui::PointerButton::Primary);
+        assert_eq!(harness.state().decided, Some(true));
+        assert!(harness.state().values.anyway());
+
+        // With a hard problem beside it: the reason, and no way round.
+        let hard = row(
+            "App files",
+            "~/.local/opt/a",
+            Some("the name is empty"),
+            false,
+        );
+        let harness = shown(form_of(Some("What Rick will do"), vec![warning, hard]));
+        assert!(harness.query_by_label("Install anyway").is_none());
+        harness.get_by_label("Can't install: built for x86-64 and 1 more");
+
+        // And a form nothing holds back is confirmed by Enter as before.
+        let mut harness = shown(form_of(Some("What Rick will do"), Vec::new()));
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().decided, Some(true));
+        assert!(!harness.state().values.anyway());
     }
 }
