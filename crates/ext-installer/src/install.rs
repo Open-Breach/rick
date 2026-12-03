@@ -103,6 +103,57 @@ pub struct Plan {
     pub launcher: bool,
 }
 
+/// What is at `path`, in the words the install dialog uses for a path in
+/// the way: a link and where it points (or that it points nowhere), a
+/// folder, a program or script and its size, or a file and its size.
+#[must_use]
+pub fn in_the_way(path: &Path) -> String {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return "something Rick cannot read".to_owned();
+    };
+    if meta.file_type().is_symlink() {
+        let target =
+            fs::read_link(path).map_or_else(|_| "?".to_owned(), |t| t.display().to_string());
+        return if path.exists() {
+            format!("a link to {target}")
+        } else {
+            format!("a link to {target}, which no longer exists")
+        };
+    }
+    if meta.is_dir() {
+        return "a folder".to_owned();
+    }
+    let size = bytes(meta.len());
+    let executable = ext::platform::fs::unix_mode(path)
+        .ok()
+        .flatten()
+        .is_some_and(|mode| mode & 0o111 != 0);
+    if executable {
+        format!("a program or script ({size})")
+    } else {
+        format!("a file ({size})")
+    }
+}
+
+/// Whether `path` is in the way of an install: something is there, and no
+/// installed app's record, nor the record of the app being updated
+/// (`update_of`), lists it.
+#[must_use]
+pub fn is_in_the_way(
+    path: &Path,
+    scan: &Scan,
+    layout: &Layout,
+    update_of: Option<&Installed>,
+) -> bool {
+    let own = update_of.is_some_and(|u| {
+        u.record
+            .external_files
+            .iter()
+            .any(|f| layout.expand(&f.path) == path)
+    });
+    fs::symlink_metadata(path).is_ok() && !scan.owns(path) && !own
+}
+
 /// The app id Rick installs itself under: `~/.local/opt/rick`.
 pub const RICK_ID: &str = "rick";
 /// Rick's binary inside its folder.
@@ -456,6 +507,11 @@ pub fn install(
     {
         return Err(err(InstallError::Collision {
             what: path.display().to_string(),
+            holder: in_the_way(path),
+            fix: format!(
+                "Tick “{}” in the dialog to replace it.",
+                ext::t!("installer-overwrite-command-links-and-desktop-entries")
+            ),
         }));
     }
     let mut report = Report {

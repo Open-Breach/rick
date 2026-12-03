@@ -1567,7 +1567,7 @@ fn collisions_are_refused_unless_overwrite_is_ticked() {
         .err()
         .unwrap_or_else(|| panic!("collision not refused"));
     assert!(
-        text_of(&error).contains("was not created by Rick"),
+        text_of(&error).contains("which Rick did not create"),
         "{error}"
     );
     assert_eq!(
@@ -1580,6 +1580,165 @@ fn collisions_are_refused_unless_overwrite_is_ticked() {
         vec![("overwrite", Value::Check(true))],
     );
     assert!(fs::read_link(&foreign).is_ok(), "replaced by the symlink");
+}
+
+/// The index of the field `key` in the form.
+fn position(form: &Form, key: &str) -> usize {
+    form.fields
+        .iter()
+        .position(|f| f.key == key)
+        .unwrap_or_else(|| panic!("no field {key}"))
+}
+
+/// A command path that something Rick did not create already holds: the
+/// summary says what is there and how to go on, and the way out is shown
+/// rather than left in Advanced options.
+#[test]
+fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    let scan = crate::record::Scan::default();
+    let libraries = install::Libraries::default();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let detected =
+        Arc::new(detect::detect(&gossip_archive(dir.path())).unwrap_or_else(|e| panic!("{e}")));
+    let bin = layout.bin_dir();
+    fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
+    let link = bin.join("gossip");
+    let problem = || {
+        let form = actions::install_form(&detected, &scan, &layout, None, false, &libraries);
+        let rows = form.preview_rows(&form.defaults());
+        let row = rows
+            .iter()
+            .find(|r| r.from == "Command")
+            .unwrap_or_else(|| panic!("no Command row in {rows:?}"));
+        (form, row.problem.clone().unwrap_or_default())
+    };
+
+    // Nothing in the way: the replace box stays in Advanced options.
+    let (form, text) = problem();
+    assert_eq!(text, "");
+    assert!(position(&form, "overwrite") > position(&form, "advanced_open"));
+    assert!(matches!(
+        field(&form, "commands_open"),
+        ext::FieldKind::Disclosure { open: false, .. }
+    ));
+
+    // What is there, in words, for each kind of thing.
+    let cases: [(&str, &dyn Fn()); 5] = [
+        ("a program or script (", &|| {
+            fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
+            ext::platform::fs::set_unix_mode(&link, 0o755).unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a file (", &|| {
+            fs::write(&link, "notes").unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a folder", &|| {
+            fs::create_dir(&link).unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a link to /bin/sh", &|| {
+            ext::platform::fs::symlink(Path::new("/bin/sh"), &link)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }),
+        ("a link to /nowhere/gossip, which no longer exists", &|| {
+            ext::platform::fs::symlink(Path::new("/nowhere/gossip"), &link)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }),
+    ];
+    for (holder, make) in cases {
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_file(&link);
+        make();
+        let (form, text) = problem();
+        assert!(text.contains(&link.display().to_string()), "{text}");
+        assert!(
+            text.contains(&format!("is already taken by {holder}")),
+            "{holder}: {text}"
+        );
+        assert!(text.contains("which Rick did not create"), "{text}");
+        assert!(
+            text.contains(
+                "Tick “Replace commands and launcher entries that are in the way” to replace it"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("untick “Link command gossip” to install without this command"),
+            "{text}"
+        );
+        // The way out is in sight: the replace box above Advanced options,
+        // the commands to untick opened.
+        assert!(
+            position(&form, "overwrite") < position(&form, "advanced_open"),
+            "{holder}"
+        );
+        assert!(matches!(
+            field(&form, "overwrite"),
+            ext::FieldKind::Check { on: false }
+        ));
+        assert!(matches!(
+            field(&form, "commands_open"),
+            ext::FieldKind::Disclosure { open: true, .. }
+        ));
+        let gossip = form
+            .fields
+            .iter()
+            .find(|f| f.key == "cmd0")
+            .unwrap_or_else(|| panic!("no command box"));
+        assert_eq!(gossip.label, "Link command gossip → current/gossip");
+    }
+}
+
+/// Both ways out work: unticking the command installs without it and
+/// leaves what was there alone; ticking the replace box replaces it.
+#[test]
+fn either_fix_for_a_command_in_the_way_installs() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let layout = h.layout();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = gossip_archive(dir.path());
+    let bin = layout.bin_dir();
+    fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
+    let link = bin.join("gossip");
+    fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
+
+    // As it is, the install is refused, and says why.
+    h.ui.answer_form(Vec::new());
+    let (outcome, _) = h.run(INSTALL, h.ctx_file(&path));
+    let error = outcome.err().unwrap_or_else(|| panic!("not refused"));
+    assert!(
+        text_of(&error).contains("is already taken by a file ("),
+        "{error}"
+    );
+
+    // Unticked: installed without the command, the file left alone.
+    h.install_file(&path, vec![("cmd0", Value::Check(false))]);
+    assert_eq!(h.record("gossip").commands(), Vec::<String>::new());
+    assert_eq!(
+        fs::read_to_string(&link).ok().as_deref(),
+        Some("#!/bin/sh\necho mine\n")
+    );
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("gossip")]));
+    assert!(link.is_file(), "uninstall leaves what it did not make");
+
+    // Replaced: the command is Rick's link.
+    h.install_file(&path, vec![("overwrite", Value::Check(true))]);
+    assert_eq!(
+        fs::read_link(&link).ok(),
+        Some(layout.current("gossip").join("gossip"))
+    );
+    assert_eq!(h.record("gossip").commands(), vec!["gossip"]);
+    h.ok(UNINSTALL, h.ctx_view(vec![h.row("gossip")]));
+    assert!(
+        fs::symlink_metadata(&link).is_err(),
+        "uninstall removes the link it made"
+    );
 }
 
 #[test]
