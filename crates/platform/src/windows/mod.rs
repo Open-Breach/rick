@@ -425,7 +425,10 @@ fn system_drive() -> Option<char> {
 
 impl Volumes for Native {
     /// Every drive letter with the volume label, the drive type, the file
-    /// system and the free space; the system drive first.
+    /// system and the free space; the system drive first. None is a system
+    /// volume: a volume without a drive letter, the EFI or the recovery
+    /// partition, has no path to open and is not listed (SPEC.md *System
+    /// volumes*).
     fn volumes(&self) -> Result<Vec<Volume>, Error> {
         // SAFETY: a plain query with no pointers.
         let mask = unsafe { GetLogicalDrives() };
@@ -501,6 +504,7 @@ impl Volumes for Native {
                 total,
                 free,
                 read_only,
+                system: false,
             });
         }
         // The system drive first, the rest by letter.
@@ -743,6 +747,7 @@ impl Mount for Native {
             total: None,
             free: None,
             read_only: format == ImageFormat::Iso,
+            system: false,
         })
     }
 }

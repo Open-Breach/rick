@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use ext::{ActionId, Extension};
@@ -321,6 +322,7 @@ fn volume(name: &str, mount: &Path, kind: platform::VolumeKind) -> platform::Vol
         total: Some(100 << 20),
         free: Some(40 << 20),
         read_only: false,
+        system: false,
     }
 }
 
@@ -725,6 +727,120 @@ fn this_machine_shows_utilisation_the_header_opens_the_overview_and_eject_works(
     assert!(step_until(&mut harness, Duration::from_secs(5), |_| {
         fake.ejected().len() == 2
     }));
+}
+
+/// Whether the open menu's *Show system volumes* carries its tick.
+fn system_volumes_ticked(harness: &Harness<'_, RickUi>) -> bool {
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Show system volumes")
+        .accesskit_node()
+        .toggled()
+        == Some(Toggled::True)
+}
+
+/// Issue 359: This Machine listed the subvolumes of the system disk, the
+/// boot partition and the mount of a running `AppImage` as drives. The
+/// system volumes are left out of the panel and of the overview until
+/// *Show system volumes* is on, which the menu of the This Machine header
+/// and of a drive card switch; a stick is listed either way.
+#[test]
+fn system_volumes_are_left_out_until_show_system_volumes_is_on() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let stick = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mounts = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fake.add_volume(volume("System", dir.path(), platform::VolumeKind::Fixed));
+    fake.add_volume(volume(
+        "STICK",
+        stick.path(),
+        platform::VolumeKind::Removable,
+    ));
+    // As the platform lists them: the system volumes after the drives.
+    for name in ["home", "pkg", ".mount_t3-codgOBDJn"] {
+        let mount = mounts.path().join(name);
+        fs::create_dir(&mount).unwrap_or_else(|e| panic!("{e}"));
+        let mut system = volume(name, &mount, platform::VolumeKind::Fixed);
+        system.system = true;
+        fake.add_volume(system);
+    }
+    let config = fake.config_dir();
+    let mut harness = harness_with(dir.path(), &config, fake.clone(), Vec::new());
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state().app().model().volumes.len() == 5
+    }));
+    let hidden = ["home", "pkg", ".mount_t3-codgOBDJn"];
+    let listed = |harness: &Harness<'_, RickUi>| -> Vec<&str> {
+        hidden
+            .into_iter()
+            .filter(|name| !panel_rects(harness, name).is_empty())
+            .collect()
+    };
+
+    // By default: one card per drive, in the panel and in the overview.
+    panel_row(&harness, "System");
+    panel_row(&harness, "STICK");
+    assert_eq!(listed(&harness), Vec::<&str>::new());
+    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert_eq!(row_names(&harness), ["STICK", "System"]);
+
+    // The header's menu ends with the switch, off.
+    click_row(&mut harness, "This Machine", egui::PointerButton::Secondary);
+    let entries = card_entries(&harness, &["Open in new tab", "Show system volumes"]);
+    assert_eq!(card_gaps(&entries), [9.0], "under a hairline");
+    assert!(!system_volumes_ticked(&harness));
+    click_at(
+        &mut harness,
+        entries[1].center(),
+        egui::PointerButton::Primary,
+    );
+    assert!(harness.state().app().model().settings.show_system_volumes);
+    wait_for(
+        &mut harness,
+        &config.join("rick.toml"),
+        "show_system_volumes = true",
+    );
+
+    // On: the system volumes are cards after the drives, and rows of the
+    // overview, at once.
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        listed(h) == hidden && row_names(h).len() == 5
+    }));
+    let stick_row = panel_row(&harness, "STICK").y;
+    for name in hidden {
+        assert!(
+            panel_row(&harness, name).y > stick_row,
+            "{name} after the drives"
+        );
+    }
+    assert!(panel_row(&harness, "pkg").y < panel_row(&harness, "Network").y);
+    assert_eq!(
+        row_names(&harness),
+        [".mount_t3-codgOBDJn", "home", "pkg", "STICK", "System"]
+    );
+
+    // A drive card's menu ends with the same switch, ticked now; it
+    // switches the setting off, and the system volumes are gone again.
+    click_row(&mut harness, "pkg", egui::PointerButton::Secondary);
+    let entries = card_entries(&harness, &["Properties", "Show system volumes"]);
+    assert_eq!(card_gaps(&entries), [9.0], "under a hairline");
+    assert!(system_volumes_ticked(&harness));
+    click_at(
+        &mut harness,
+        entries[1].center(),
+        egui::PointerButton::Primary,
+    );
+    assert!(!harness.state().app().model().settings.show_system_volumes);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        listed(h).is_empty() && row_names(h) == ["STICK", "System"]
+    }));
+    panel_row(&harness, "System");
+    panel_row(&harness, "STICK");
+    // The Network header has no such entry.
+    click_row(&mut harness, "Network", egui::PointerButton::Secondary);
+    harness.get_by_label("Open in new tab");
+    assert!(harness.query_by_label("Show system volumes").is_none());
+    close_menu(&mut harness);
 }
 
 #[test]

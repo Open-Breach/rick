@@ -601,6 +601,7 @@ impl Mount for Fake {
             total: None,
             free: None,
             read_only: format == ImageFormat::Iso,
+            system: false,
         };
         lock(&self.mounted).push(path.to_path_buf());
         lock(&self.volumes).push(volume.clone());
@@ -1250,6 +1251,7 @@ mod tests {
             total: Some(10),
             free: Some(5),
             read_only: false,
+            system: false,
         };
         assert_eq!(usb.used(), Some(5));
         assert!(usb.utilisation().is_some_and(|u| (u - 0.5).abs() < 1e-6));

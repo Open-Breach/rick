@@ -20,6 +20,7 @@ of a drag from outside is, since the windowing backend reports its hovered
 and dropped files without a position, and on Wayland, where `winit` 0.30
 receives no drops at all, the files themselves through Rick's own
 `wl_data_device`), `Volumes` (every mounted volume with its file system and space,
+the system's own flagged as system volumes,
 from `/proc/mounts` and sysfs, `NSFileManager.mountedVolumeURLs`, or
 `GetLogicalDrives`, and ejecting removable media through `udisksctl`,
 `diskutil` or `DeviceIoControl`), `Mount` (which disk-image formats this

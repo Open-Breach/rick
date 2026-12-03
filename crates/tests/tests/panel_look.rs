@@ -128,6 +128,7 @@ fn volume(fake: &Fake, mount: &Path) {
         total: Some(100 << 30),
         free: Some(60 << 30),
         read_only: false,
+        system: false,
     });
 }
 
