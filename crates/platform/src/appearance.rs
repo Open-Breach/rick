@@ -201,8 +201,9 @@ pub fn accent_of_omarchy(text: &str) -> Option<[u8; 3]> {
 
 /// Omarchy (issue 339, decided by Serge on 2026-12-02): its theme switch
 /// announces no accent through a standard channel, but every theme's
-/// colours are in `~/.config/omarchy/current/theme/colors.toml`, which
-/// the theme switch replaces as a whole folder. Rick only reads that
+/// colours are in `omarchy/current/theme/colors.toml` under the XDG state
+/// folder (`~/.local/state` by default; under `~/.config` in older
+/// versions), which the theme switch replaces as a whole folder. Rick only reads that
 /// file, never writes it, and follows a switch with inotify on the
 /// `current` folder and on the theme folder inside it. A missing file or
 /// key, or one that does not read, is no accent: Rick's own blue.
@@ -222,13 +223,32 @@ pub mod omarchy {
     /// folder and moves the next one into its place.
     const SETTLE: Duration = Duration::from_millis(150);
 
-    /// `~/.config/omarchy/current`, where Omarchy is installed; `None`
-    /// elsewhere, where nothing is read or watched.
+    /// Omarchy's `current` folder, where Omarchy is installed; `None`
+    /// elsewhere, where nothing is read or watched. See [`find_current`].
     #[must_use]
     pub fn current_dir() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME")?;
-        let dir = PathBuf::from(home).join(".config/omarchy/current");
-        dir.is_dir().then_some(dir)
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        find_current(home.as_deref(), state.as_deref())
+    }
+
+    /// The first of these that is a folder: `omarchy/current` in the state
+    /// folder (`state_home` where it is absolute, else `~/.local/state`),
+    /// where Omarchy keeps it now; then `~/.config/omarchy/current`, where
+    /// older versions kept it.
+    #[must_use]
+    pub fn find_current(home: Option<&Path>, state_home: Option<&Path>) -> Option<PathBuf> {
+        let state = state_home
+            .filter(|dir| dir.is_absolute())
+            .map(Path::to_path_buf)
+            .or_else(|| home.map(|home| home.join(".local/state")));
+        [
+            state.map(|state| state.join("omarchy/current")),
+            home.map(|home| home.join(".config/omarchy/current")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.is_dir())
     }
 
     /// The accent in `current/theme/colors.toml` now.
@@ -827,6 +847,7 @@ mod omarchy_tests {
 
     use super::{Fallback, accent_of_omarchy, omarchy};
     use crate::traits::AccentChanged;
+    use omarchy::find_current;
 
     fn colors(accent: &str) -> String {
         format!(
@@ -892,6 +913,42 @@ mod omarchy_tests {
     }
 
     #[test]
+    fn the_state_folder_comes_first_then_the_config_folder() {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let home = home.path();
+        let mkdir = |dir: &Path| {
+            fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+            dir.to_path_buf()
+        };
+        assert_eq!(find_current(Some(home), None), None, "no Omarchy");
+        assert_eq!(find_current(None, None), None, "no home");
+        let config = mkdir(&home.join(".config/omarchy/current"));
+        assert_eq!(
+            find_current(Some(home), None).as_ref(),
+            Some(&config),
+            "an older Omarchy"
+        );
+        let state = mkdir(&home.join(".local/state/omarchy/current"));
+        assert_eq!(find_current(Some(home), None).as_ref(), Some(&state));
+        // XDG_STATE_HOME names the state folder; a relative one is ignored.
+        let elsewhere = home.join("state");
+        assert_eq!(
+            find_current(Some(home), Some(&elsewhere)).as_ref(),
+            Some(&config),
+            "not there yet: the config folder"
+        );
+        let moved = mkdir(&elsewhere.join("omarchy/current"));
+        assert_eq!(
+            find_current(Some(home), Some(&elsewhere)).as_ref(),
+            Some(&moved)
+        );
+        assert_eq!(
+            find_current(Some(home), Some(Path::new("state"))).as_ref(),
+            Some(&state)
+        );
+    }
+
+    #[test]
     fn the_theme_file_is_the_last_fallback() {
         let (tx, heard) = channel();
         let changed: AccentChanged = Arc::new(move |accent| {
@@ -925,8 +982,10 @@ mod omarchy_tests {
     #[test]
     fn a_theme_switch_and_an_edit_are_followed_and_the_file_is_never_written() {
         let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let current = home.path().join(".config/omarchy/current");
-        fs::create_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir_all(home.path().join(".local/state/omarchy/current/theme"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let current = find_current(Some(home.path()), None)
+            .unwrap_or_else(|| panic!("the state folder is found"));
         let file = current.join("theme/colors.toml");
         fs::write(&file, colors("#205EA6")).unwrap_or_else(|e| panic!("{e}"));
         let (tx, answers) = channel();
