@@ -47,26 +47,25 @@ colour, and on Omarchy the whole theme.
   its own buttons around Rick's window, as Omarchy does in floating mode,
   *Hidden* takes Rick's minimise, maximise and close out of its title row
   (#353).
-- *Settings → View → Side panel → Show system volumes*
-  (`show_system_volumes` in `rick.toml`), off by default, and the same
-  switch as a ticked entry at the end of the menu of the *This Machine*
-  header and of every drive card. On, the system volumes that *This
-  Machine* leaves out are listed after the drives, and in the overview
-  (#360).
 
 ### Fixed
 
 - *This Machine* lists drives, not mount points: one entry per disk or
   partition. The subvolumes of one btrfs file system, the datasets of one
   ZFS pool and bind mounts are one entry, so a system disk with `@`,
-  `@home`, `@log` and `@pkg` is *System* and nothing else. Left out by
-  default: the system's own mount points (`/boot`, `/efi`, `/var/log`,
-  `/var/cache/…`, `/var/lib/…` and the like), the mount of a running
-  AppImage (`.mount_*`), snaps, loop devices, and tmpfs, overlay and
-  other virtual file systems. USB sticks, external disks and whatever is
-  mounted under `/media`, `/run/media`, `/mnt` or a home folder are
-  always listed. On macOS the volumes Finder hides are the system
-  volumes; Windows lists drive letters as before (#360).
+  `@home`, `@log` and `@pkg` is *System* and nothing else. The side panel
+  shows only drives, always: the system disk, other internal partitions,
+  USB sticks, external disks and whatever is mounted under `/media`,
+  `/run/media`, `/mnt` or a home folder. The system's own volumes are
+  rows of the *This Machine* tab only, and only while it shows hidden
+  files (the eye in the footer, Ctrl+H): the system's mount points
+  (`/boot`, `/efi`, `/var/log`, `/var/cache/…`, `/var/lib/…` and the
+  like), the mount of a running AppImage (`.mount_*`), snaps, loop
+  devices and overlays. tmpfs and ramfs are never listed: `/run`, `/tmp`,
+  `/dev/shm` and the credential mounts. Two entries of one name show
+  their mount points, *boot (/boot)* and *boot (/var/lib/omarchy/boot)*.
+  On macOS the volumes Finder hides are the system volumes; Windows lists
+  drive letters as before (#360, #367).
 - Installer: when a command path is already taken by something Rick did
   not create, the install dialog says what is there (a link and where it
   points, a program, a file or a folder) and how to go on: replace it, or

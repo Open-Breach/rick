@@ -659,10 +659,6 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
                 rows: vec![
                     Spec::new(t!("settings-show-side-panel")),
                     Spec::new(t!("settings-position")),
-                    Spec::described(
-                        t!("show-system-volumes"),
-                        t!("settings-show-system-volumes-desc"),
-                    ),
                 ],
             },
         ],
@@ -1216,9 +1212,6 @@ fn rows_of(page: &Page, index: usize, card: &mut Card<'_>, cx: &mut PageCx<'_>) 
                     }));
                 },
             );
-            switch_row(card, 2, settings.show_system_volumes, |v| {
-                cx.change(SettingsChange::ShowSystemVolumes(v));
-            });
         }
         (Page::Appearance, 0) => {
             let themes = [Theme::System, Theme::Light, Theme::Dark];

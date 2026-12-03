@@ -105,10 +105,11 @@ pub struct Volume {
     /// Whether the operating system mounted the volume read-only: an
     /// optical disc, a live USB, a mounted ISO (SPEC.md *This Machine*).
     pub read_only: bool,
-    /// Whether this is a system volume, which This Machine lists only while
-    /// *Show system volumes* is on (SPEC.md *System volumes*): a further
-    /// mount of a file system that is already listed, one of the system's
-    /// own mount points, a virtual file system, the mount of an `AppImage`.
+    /// Whether this is a system volume, which the side panel never lists
+    /// and the This Machine overview only while hidden files are shown
+    /// (SPEC.md *System volumes*): a further mount of a file system that
+    /// is already listed, one of the system's own mount points, a virtual
+    /// file system, the mount of an `AppImage`.
     pub system: bool,
 }
 
@@ -135,6 +136,26 @@ impl Volume {
     #[must_use]
     pub fn is_removable(&self) -> bool {
         matches!(self.kind, VolumeKind::Removable | VolumeKind::Optical)
+    }
+
+    /// The names `volumes` are shown under where they are listed together,
+    /// in their order (SPEC.md *System volumes*): each its own name, and
+    /// where two or more share a name, each of those with its mount point
+    /// after it, `boot (/boot)` and `boot (/var/lib/omarchy/boot)`, so
+    /// that no two rows of one list read alike.
+    #[must_use]
+    pub fn names_among(volumes: &[Self]) -> Vec<String> {
+        volumes
+            .iter()
+            .map(|volume| {
+                let shared = volumes.iter().filter(|v| v.name == volume.name).count() > 1;
+                if shared {
+                    format!("{} ({})", volume.name, volume.mount_point.display())
+                } else {
+                    volume.name.clone()
+                }
+            })
+            .collect()
     }
 }
 
@@ -172,8 +193,9 @@ pub trait Volumes: Send + Sync {
     /// Every mounted volume the user can browse: the system disk, other
     /// internal disks, removable media and network mounts, each with its
     /// name, mount point, file system and space. The system volumes are
-    /// among them, flagged [`Volume::system`] and after the others; who
-    /// shows the list leaves them out unless they are asked for.
+    /// among them, flagged [`Volume::system`] and after the others: the
+    /// side panel leaves them out, the This Machine overview lists them
+    /// while hidden files are shown.
     ///
     /// # Errors
     ///
@@ -1069,4 +1091,51 @@ impl<
         + DesktopBackground,
 > Platform for T
 {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn volume(name: &str, mount_point: &str) -> Volume {
+        Volume {
+            name: name.to_owned(),
+            mount_point: PathBuf::from(mount_point),
+            kind: VolumeKind::Fixed,
+            fs_type: "btrfs".to_owned(),
+            device: None,
+            total: None,
+            free: None,
+            read_only: false,
+            system: false,
+        }
+    }
+
+    /// Issue 367: on the A16 the boot partition and the subvolume at
+    /// `/var/lib/omarchy/boot` both read *boot*. Volumes that share a name
+    /// show their mount point after it; the others keep theirs.
+    #[test]
+    fn volumes_of_one_name_are_told_apart_by_their_mount_point() {
+        let volumes = [
+            volume("System", "/"),
+            volume("boot", "/boot"),
+            volume("log", "/var/log"),
+            volume("boot", "/var/lib/omarchy/boot"),
+        ];
+        assert_eq!(
+            Volume::names_among(&volumes),
+            [
+                "System",
+                "boot (/boot)",
+                "log",
+                "boot (/var/lib/omarchy/boot)"
+            ]
+        );
+        // Alone in its list, a volume has its name and nothing else.
+        assert_eq!(
+            Volume::names_among(&volumes[..3]),
+            ["System", "boot", "log"]
+        );
+        assert_eq!(Volume::names_among(&[]), [""; 0]);
+    }
 }

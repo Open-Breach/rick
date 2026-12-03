@@ -1253,7 +1253,6 @@ fn header_menu(
     overview: &Location,
     connectors: &[Arc<dyn Connector>],
     suggested: &[SuggestedConnection],
-    system_volumes: Option<bool>,
 ) {
     menus::card(title, |ui| {
         if menus::item(ui, None, &t!("open-in-new-tab")).clicked() {
@@ -1264,23 +1263,7 @@ fn header_menu(
             menus::divider(ui);
         }
         add_items(ui, requests, connectors, suggested);
-        if let Some(on) = system_volumes {
-            system_volumes_item(ui, requests, on);
-        }
     });
-}
-
-/// *Show system volumes* at the end of the menu of the This Machine header
-/// and of a drive card (SPEC.md *System volumes*): under a hairline, with
-/// a tick while the setting is `on`; choosing it switches the setting.
-fn system_volumes_item(ui: &mut egui::Ui, requests: &mut Vec<Request>, on: bool) {
-    menus::divider(ui);
-    if menus::check_item(ui, &t!("show-system-volumes"), on).clicked() {
-        requests.push(Request::Command(Command::Settings(
-            model::SettingsChange::ShowSystemVolumes(!on),
-        )));
-        ui.close();
-    }
 }
 
 /// What a section's *Add…* lists: the *Add connection…* entries of its
@@ -1863,6 +1846,24 @@ fn edit_dialog(
     }
 }
 
+/// The volumes of `section` as the panel lists them (SPEC.md *System
+/// volumes*): the drives under This Machine and the mounted shares under
+/// Network, never a system volume, each under the name that tells it from
+/// the others listed with it.
+fn panel_volumes(volumes: &[Volume], section: Section) -> Vec<Volume> {
+    let mut listed: Vec<Volume> = volumes
+        .iter()
+        .filter(|v| (v.kind == VolumeKind::Network) == (section == Section::Network))
+        .filter(|v| !v.system)
+        .cloned()
+        .collect();
+    let names = Volume::names_among(&listed);
+    for (volume, name) in listed.iter_mut().zip(names) {
+        volume.name = name;
+    }
+    listed
+}
+
 /// A titled section (SPEC.md *Section headers*): the header with its caret
 /// and small capitals, itself the row of the section's overview, then the
 /// rows — drive cards under This Machine, network volumes and connections
@@ -1893,33 +1894,16 @@ fn titled_section(
         return;
     }
     let mut any = false;
-    // The system volumes only while they are asked for (SPEC.md *System
-    // volumes*).
-    let system_volumes = app.model().settings.show_system_volumes;
-    let volumes: Vec<Volume> = app
-        .model()
-        .volumes
-        .iter()
-        .filter(|v| (v.kind == VolumeKind::Network) == (section == Section::Network))
-        .filter(|v| system_volumes || !v.system)
-        .cloned()
-        .collect();
+    // The panel lists drives and never the system volumes, whatever the
+    // settings and the hidden-files toggle say (SPEC.md *System volumes*).
+    let volumes = panel_volumes(&app.model().volumes, section);
     let density = app.model().settings.density;
     let format_tool = app.model().format_tool;
     match section {
         Section::Machine => {
             for volume in &volumes {
                 any = true;
-                drive_card(
-                    ui,
-                    state,
-                    requests,
-                    pane,
-                    volume,
-                    density,
-                    format_tool,
-                    system_volumes,
-                );
+                drive_card(ui, state, requests, pane, volume, density, format_tool);
             }
         }
         Section::Network => {
@@ -2060,7 +2044,6 @@ fn section_header(
         overview,
         &connectors_of(app, section),
         &suggested_kinds(app, section),
-        (section == Section::Machine).then(|| app.model().settings.show_system_volumes),
     );
     ui.add_space(SECTION_AIR_BELOW);
 }
@@ -2075,9 +2058,8 @@ fn section_header(
 /// A removable drive carries the eject button at the card's right edge,
 /// vertically centred and always visible, and the rest of the row ends
 /// before it. A click opens the drive's root; Eject is in the context menu
-/// of removable media too, and the menu ends with *Show system volumes*,
-/// ticked while `system_volumes` are shown.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+/// of removable media too.
+#[allow(clippy::too_many_lines)]
 fn drive_card(
     ui: &mut egui::Ui,
     state: &mut SidePanelState,
@@ -2086,7 +2068,6 @@ fn drive_card(
     volume: &Volume,
     density: model::Density,
     format_tool: bool,
-    system_volumes: bool,
 ) {
     let metrics = theme::metrics(ui.ctx());
     let scheme = theme::scheme(ui);
@@ -2258,7 +2239,6 @@ fn drive_card(
             ui.close();
         }
         menus::drive_items(ui, volume, format_tool, requests);
-        system_volumes_item(ui, requests, system_volumes);
     });
 }
 

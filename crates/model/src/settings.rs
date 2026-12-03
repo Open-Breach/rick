@@ -256,10 +256,6 @@ pub struct Settings {
     pub show_extensions: bool,
     /// Alternate the row background colour.
     pub zebra_stripes: bool,
-    /// List the system volumes in This Machine and its overview: further
-    /// mounts of a listed file system, the system's own mount points,
-    /// virtual file systems (SPEC.md *System volumes*).
-    pub show_system_volumes: bool,
     /// Default sort column for new tabs.
     pub sort_by: Column,
     /// Default sort direction for new tabs.
@@ -854,7 +850,6 @@ impl Default for Settings {
             show_system: false,
             show_extensions: true,
             zebra_stripes: false,
-            show_system_volumes: false,
             sort_by: Column::Name,
             sort_dir: SortDir::Ascending,
             theme: Theme::System,
@@ -898,8 +893,6 @@ pub enum SettingsChange {
     ShowExtensions(bool),
     /// Zebra striping.
     ZebraStripes(bool),
-    /// System volumes listed in This Machine.
-    ShowSystemVolumes(bool),
     /// Default sort for new tabs.
     Sort(Column, SortDir),
     /// Theme.
@@ -1019,7 +1012,6 @@ impl Settings {
             SettingsChange::ShowSystem(v) => self.show_system = v,
             SettingsChange::ShowExtensions(v) => self.show_extensions = v,
             SettingsChange::ZebraStripes(v) => self.zebra_stripes = v,
-            SettingsChange::ShowSystemVolumes(v) => self.show_system_volumes = v,
             SettingsChange::Sort(by, dir) => {
                 self.sort_by = by;
                 self.sort_dir = dir;
@@ -1110,7 +1102,6 @@ mod tests {
         let s = Settings::default();
         assert!(s.folders_first);
         assert!(!s.show_hidden);
-        assert!(!s.show_system_volumes, "system volumes left out");
         assert_eq!(s.sort_by, Column::Name);
         assert_eq!(s.theme, Theme::System);
         assert_eq!(s.drag.spring_delay_ms, 1000);
@@ -1326,6 +1317,19 @@ mod tests {
         for bad in ["", "#fff", "#12345g", "#1234567", "rose"] {
             assert_eq!(Rgb::parse(bad), None, "{bad}");
         }
+    }
+
+    /// Issue 367: *Show system volumes* is gone. A `rick.toml` that still
+    /// has its key is read, the key is ignored, the rest of the file
+    /// stands, and the key is not written back.
+    #[test]
+    fn the_key_of_show_system_volumes_is_read_and_ignored() {
+        let old = "show_hidden = true\nshow_system_volumes = true\nfont_size = 15\n";
+        let read: Settings = toml::from_str(old).unwrap_or_else(|e| panic!("{e}"));
+        assert!(read.show_hidden);
+        assert_eq!(read.font_size, 15);
+        let written = toml::to_string(&read).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!written.contains("show_system_volumes"), "{written}");
     }
 
     /// Issue 158: `frame` of the `[window]` table is `auto`, `shadow` or
