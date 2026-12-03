@@ -5,12 +5,15 @@
 //! *Mount* action set up) is unmounted and its loop device deleted.
 //!
 //! A mount point is not a drive (SPEC.md *System volumes*). The kernel's
-//! own interfaces are left out. Of the rest, one mount per file system is
-//! the drive, and the others are flagged as system volumes with the
-//! system's own mount points, the virtual file systems and the mounts of
-//! running `AppImage`s; what is removable or mounted where users mount is
-//! never one. The system disk itself is listed as `System`; network file
-//! systems and anything the kernel calls removable are marked as such.
+//! own interfaces and the file systems that live in memory, tmpfs and
+//! ramfs, are left out. Of the rest, one mount per file system is the
+//! drive, and the others are flagged as system volumes with the system's
+//! own mount points, the virtual file systems and the mounts of running
+//! `AppImage`s; what is removable or mounted where users mount is never
+//! one, except the mount of an `AppImage` or of another packaged image
+//! (erofs, squashfuse), which is one wherever it is. The system disk
+//! itself is listed as `System`; network file systems and anything the
+//! kernel calls removable are marked as such.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,8 +54,24 @@ const KERNEL: &[&str] = &[
     "tracefs",
 ];
 
+/// File systems that live in memory: `/run`, `/run/user/<uid>`, `/tmp`,
+/// `/dev/shm`, the credential mounts under `/run/credentials`. Never
+/// listed, like [`KERNEL`], wherever they are mounted.
+const MEMORY: &[&str] = &["ramfs", "tmpfs"];
+
 /// Virtual file systems, with no disk behind them: system volumes.
-const VIRTUAL: &[&str] = &["overlay", "ramfs", "squashfs", "tmpfs"];
+const VIRTUAL: &[&str] = &["overlay", "squashfs"];
+
+/// Read-only packaged images an application mounts, the kernel's erofs
+/// and the FUSE readers of erofs and squashfs: system volumes wherever
+/// they are mounted, like the mount of an `AppImage`. No other FUSE type
+/// is here: a cloud or network drive mounted through FUSE is a drive.
+const IMAGE: &[&str] = &[
+    "erofs",
+    "fuse.erofsfuse",
+    "fuse.squashfuse",
+    "fuse.squashfuse_ll",
+];
 
 /// The system's own mount points, each with everything under it.
 const SYSTEM_DIRS: &[&str] = &[
@@ -210,23 +229,20 @@ fn user_mounted(mount_point: &Path, home: Option<&Path>) -> bool {
 /// Whether the mount is that of a running `AppImage`, or another FUSE
 /// mount in a folder named `.mount_*`.
 fn app_image(line: &MountLine) -> bool {
-    (line.fs_type == "fuse" || line.fs_type.starts_with("fuse."))
-        && line
-            .mount_point
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(".mount_"))
+    crate::traits::is_app_image_mount(&line.fs_type, &line.mount_point)
 }
 
 /// Whether the mount is a system volume on its own account, whatever else
-/// is mounted: the mount of an `AppImage`, a virtual file system, a loop
-/// device, or one of the system's own mount points. The root never is, nor
-/// what is removable or mounted where users mount.
+/// is mounted: the mount of an `AppImage` or of a packaged image, a
+/// virtual file system, a loop device, or one of the system's own mount
+/// points. The root never is, nor what is removable or mounted where users
+/// mount, the `AppImage` and the packaged image apart.
 fn system_mount(line: &MountLine, kind: VolumeKind, home: Option<&Path>) -> bool {
     let mount_point = line.mount_point.as_path();
     if mount_point == Path::new("/") {
         return false;
     }
-    if app_image(line) {
+    if app_image(line) || IMAGE.contains(&line.fs_type.as_str()) {
         return true;
     }
     if user_mounted(mount_point, home)
@@ -299,7 +315,9 @@ fn volumes_from(
 ) -> Vec<Volume> {
     let mut listed: Vec<Listed> = Vec::new();
     for line in parse(text) {
-        if KERNEL.contains(&line.fs_type.as_str())
+        let fs_type = line.fs_type.as_str();
+        if KERNEL.contains(&fs_type)
+            || MEMORY.contains(&fs_type)
             || listed
                 .iter()
                 .any(|l| l.line.mount_point == line.mount_point)
@@ -661,7 +679,7 @@ server:/export /mnt/nfs nfs4 rw 0 0
     }
 
     #[test]
-    fn kernel_mounts_are_left_out_and_the_system_volumes_come_last() {
+    fn kernel_and_memory_mounts_are_left_out_and_the_system_volumes_come_last() {
         let volumes = volumes_from(SAMPLE, None, &|p| {
             (p == Path::new("/data")).then_some((100, 40))
         });
@@ -685,10 +703,9 @@ server:/export /mnt/nfs nfs4 rw 0 0
                     false
                 ),
                 ("nfs", "/mnt/nfs", VolumeKind::Network, "nfs4", false),
-                // The system's own: the boot partition, the temporary file
-                // system and a share mounted under `/run`.
+                // The system's own: the boot partition and a share mounted
+                // under `/run`. The tmpfs at `/run` is listed nowhere.
                 ("efi", "/boot/efi", VolumeKind::Fixed, "vfat", true),
-                ("run", "/run", VolumeKind::Fixed, "tmpfs", true),
                 (
                     "smb",
                     "/run/user/1000/gvfs/smb",
@@ -766,7 +783,9 @@ t3-code.AppImage /tmp/.mount_t3-codgOBDJn fuse.t3-code.AppImage ro,nosuid,nodev,
                 ),
             ]
         );
-        // *Show system volumes* brings the rest back, after the drives.
+        // The system volumes follow the drives: the subvolumes, both
+        // boots and the `AppImage`. What lives in memory is not among
+        // them (issue 367): `/run`, `/run/user/1000`, `/tmp`, `/dev/shm`.
         let system: Vec<&str> = volumes
             .iter()
             .skip(drives.len())
@@ -779,12 +798,8 @@ t3-code.AppImage /tmp/.mount_t3-codgOBDJn fuse.t3-code.AppImage ro,nosuid,nodev,
             system,
             [
                 "/boot",
-                "/dev/shm",
                 "/home",
-                "/run",
                 "/run/omarchy-boot/top",
-                "/run/user/1000",
-                "/tmp",
                 "/tmp/.mount_t3-codgOBDJn",
                 "/var/cache/pacman/pkg",
                 "/var/lib/omarchy/boot",
@@ -849,15 +864,45 @@ other/data /other zfs rw,xattr,noacl 0 0
         );
     }
 
+    /// Issue 367: tmpfs and ramfs are listed nowhere, not as system
+    /// volumes and not where users mount either. The credential mounts
+    /// showed a full grey bar at 0 %, since Rick may not read them.
+    #[test]
+    fn memory_file_systems_are_never_listed() {
+        let volumes = volumes_from(A16, Some(Path::new("/home/serge")), &|_| None);
+        let in_memory: Vec<&str> = volumes
+            .iter()
+            .filter(|v| matches!(v.fs_type.as_str(), "tmpfs" | "ramfs"))
+            .map(|v| v.mount_point.to_str().unwrap_or_default())
+            .collect();
+        assert_eq!(in_memory, [""; 0]);
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+tmpfs /run tmpfs rw,nosuid,nodev 0 0
+tmpfs /run/user/1000 tmpfs rw,nosuid,nodev 0 0
+tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev 0 0
+none /run/credentials/systemd-journald.service ramfs ro,nosuid,nodev,noexec 0 0
+tmpfs /run/credentials/getty@tty1.service tmpfs ro,nosuid,nodev,noexec 0 0
+tmpfs /mnt/ramdisk tmpfs rw,size=1G 0 0
+tool.AppImage /tmp/.mount_toolAbCdEf fuse.tool.AppImage ro,nosuid,nodev 0 0
+/dev/sda1 /run/media/serge/STICK exfat rw,nosuid,nodev 0 0
+",
+        );
+        // What is mounted on a tmpfs is listed as before: the stick under
+        // `/run/media` and the `AppImage` under `/tmp`, which is FUSE.
+        assert_eq!(drives, ["/", "/run/media/serge/STICK"]);
+        assert_eq!(system, ["/tmp/.mount_toolAbCdEf"]);
+    }
+
     #[test]
     fn virtual_file_systems_are_system_volumes_unless_the_user_mounted_them() {
         let (drives, system) = drives_and_system(
             "/dev/nvme0n1p2 / ext4 rw 0 0
 /dev/loop3 /snap/core22/1380 squashfs ro,nodev,relatime 0 0
 overlay /var/lib/docker/overlay2/abc/merged overlay rw,relatime 0 0
-none /run/credentials/systemd-journald.service ramfs ro,nosuid,nodev,noexec 0 0
 /dev/loop7 /opt/image ext4 rw 0 0
-tmpfs /mnt/ramdisk tmpfs rw,size=1G 0 0
+overlay /mnt/merged overlay rw,relatime 0 0
 /dev/loop8 /run/media/serge/Fedora iso9660 ro,nosuid,nodev,relatime 0 0
 /dev/loop9p1 /run/media/serge/disk ext4 rw,nosuid,nodev,relatime 0 0
 remote:photos /home/serge/Photos fuse.rclone rw,nosuid,nodev,relatime 0 0
@@ -872,7 +917,7 @@ gocryptfs /opt/vault fuse.gocryptfs rw,nosuid,nodev,relatime 0 0
                 "/",
                 "/home/serge/Photos",
                 "/home/serge/ntfs",
-                "/mnt/ramdisk",
+                "/mnt/merged",
                 // A FUSE mount is a system volume by its folder's name only.
                 "/opt/vault",
                 // The disk images *Mount* set up.
@@ -885,9 +930,48 @@ gocryptfs /opt/vault fuse.gocryptfs rw,nosuid,nodev,relatime 0 0
             [
                 "/home/serge/.cache/.mount_toolAbCdEf",
                 "/opt/image",
-                "/run/credentials/systemd-journald.service",
                 "/snap/core22/1380",
                 "/var/lib/docker/overlay2/abc/merged",
+            ]
+        );
+    }
+
+    /// Issue 381: the A16 listed `rootfs`, the erofs image an application
+    /// mounts through FUSE, as a drive without a size. A packaged image is
+    /// a system volume wherever it is mounted, the home folder and `/mnt`
+    /// included; a cloud or network drive mounted through FUSE stays a
+    /// drive.
+    #[test]
+    fn image_mounts_are_system_volumes_wherever_they_are_and_fuse_drives_are_not() {
+        let (drives, system) = drives_and_system(
+            "/dev/nvme0n1p2 / ext4 rw 0 0
+erofsfuse /home/serge/.local/share/app/rootfs fuse.erofsfuse ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+squashfuse /home/serge/.cache/tool/image fuse.squashfuse ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+squashfuse_ll /mnt/image fuse.squashfuse_ll ro,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+/dev/loop4 /run/media/serge/image erofs ro,relatime 0 0
+/dev/loop5 /opt/app/rootfs erofs ro,relatime 0 0
+tresorit-fuse /home/serge/Tresorit fuse.tresorit rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+serge@box:/srv /home/serge/box fuse.sshfs rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+remote:photos /home/serge/Photos fuse.rclone rw,nosuid,nodev,relatime,user_id=1000,group_id=1000 0 0
+",
+        );
+        assert_eq!(
+            drives,
+            [
+                "/",
+                "/home/serge/Photos",
+                "/home/serge/Tresorit",
+                "/home/serge/box",
+            ]
+        );
+        assert_eq!(
+            system,
+            [
+                "/home/serge/.cache/tool/image",
+                "/home/serge/.local/share/app/rootfs",
+                "/mnt/image",
+                "/opt/app/rootfs",
+                "/run/media/serge/image",
             ]
         );
     }
@@ -901,6 +985,22 @@ gocryptfs /opt/vault fuse.gocryptfs rw,nosuid,nodev,relatime 0 0
             Path::new("/root/data"),
             Some(Path::new("/root"))
         ));
+    }
+
+    /// Issue 369: the mount of a running `AppImage` is told by the volume
+    /// itself, so that nothing is started from inside it. A disc, a stick
+    /// and the system's own mounts are none.
+    #[test]
+    fn the_mount_of_an_appimage_says_so() {
+        let volumes = volumes_from(A16, Some(Path::new("/home/serge")), &|_| None);
+        let app_images: Vec<&str> = volumes
+            .iter()
+            .filter(|v| v.is_app_image())
+            .map(|v| v.mount_point.to_str().unwrap_or_default())
+            .collect();
+        assert_eq!(app_images, ["/tmp/.mount_t3-codgOBDJn"]);
+        let volumes = volumes_from(SAMPLE, None, &|_| None);
+        assert!(!volumes.iter().any(Volume::is_app_image), "{volumes:?}");
     }
 
     #[test]

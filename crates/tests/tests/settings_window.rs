@@ -105,7 +105,8 @@ fn buttons(harness: &Harness<'_, RickUi>) -> Vec<String> {
 }
 
 /// The width of a dropdown of the settings window whose options need no
-/// more.
+/// more. What an option needs depends on the system's font, so a dropdown
+/// may be wider on one machine and not on another.
 const WIDTH: f32 = 250.0;
 
 /// The `index`th dropdown of the open page: its rectangle and the option
@@ -143,9 +144,9 @@ fn open(harness: &mut Harness<'_, RickUi>, closed: egui::Rect) -> Vec<String> {
 /// option needs. Walked here: every page, the built-in ones and a
 /// plugin's with a choice setting, and every dropdown on it, opened for
 /// its options and closed on the one it had. The dropdowns of a page are
-/// one width, 250 px; on the General page, where the start-up dropdown
-/// lists a saved layout whose name is longer than that, the page's
-/// column is the wider one, for every dropdown of the page.
+/// one width, the page's column: 250 px unless an option of the page
+/// needs more in this machine's font, as the start-up dropdown's does on
+/// the General page here, with a saved layout of a longer name.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
@@ -157,7 +158,7 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
             Arc::new(ext_action_terminal::TerminalExtension::new()),
         ],
     );
-    let layout = "Review of the quarterly figures, two panes with the console";
+    let layout = "Quarterly review, two panes with the console";
     harness
         .state_mut()
         .app_mut()
@@ -187,6 +188,8 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
         let count = harness.query_all_by_role(Role::ComboBox).count();
         let mut right = None;
         let mut column = None;
+        // Whether an option of the page needs the column as wide as it is.
+        let mut needed = false;
         for index in 0..count {
             harness
                 .get_all_by_role(Role::ComboBox)
@@ -206,31 +209,24 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
                 options.contains(&current),
                 "{page} {index}: {current:?} {options:?}"
             );
-            for option in &options {
-                assert!(
-                    ui_egui::widgets::dropdown_shows_whole(
-                        &harness.ctx,
-                        closed.width(),
-                        option,
-                        false
-                    ),
-                    "{page}: {option:?} is cut in a dropdown {} wide",
-                    closed.width()
-                );
-            }
+            let cut = |width: f32| {
+                options.iter().find(|option| {
+                    !ui_egui::widgets::dropdown_shows_whole(&harness.ctx, width, option, false)
+                })
+            };
+            let width = closed.width();
+            assert_eq!(cut(width), None, "{page}: cut in a dropdown {width} wide");
+            // The dropdowns of a page are one width, the page's column:
+            // the width every page shares, or wider.
+            assert!(width > WIDTH - 0.5, "{page}: {closed:?}");
+            let column = *column.get_or_insert(width);
+            assert!((width - column).abs() < 0.5, "{page} {index}: {closed:?}");
+            needed |= cut(width - 2.0).is_some();
             if options.iter().any(|o| o == "Continue where I left off") {
                 whole = true;
                 assert!(options.iter().any(|o| o == layout), "{options:?}");
+                assert!(width > WIDTH + 1.0, "{closed:?}");
             }
-            // One column a page: the General page's is as wide as the
-            // saved layout's name needs, every other page's 250 px.
-            if page == "General" {
-                assert!(closed.width() > WIDTH + 1.0, "{closed:?}");
-            } else {
-                assert!((closed.width() - WIDTH).abs() < 0.5, "{page}: {closed:?}");
-            }
-            let width = *column.get_or_insert(closed.width());
-            assert!((closed.width() - width).abs() < 0.5, "{page} {index}");
 
             // Closed again on the option it had: nothing is changed, the
             // dropdown is as wide as before, and resting on it brings no
@@ -256,6 +252,16 @@ fn every_option_of_every_settings_dropdown_shows_whole_while_closed() {
             );
             walked.push((page, closed.width()));
         }
+        // The column is wider than the width every page shares only as
+        // far as an option needs in the font of this machine: one of the
+        // page's dropdowns, or of its segmented controls where it has one.
+        let segmented = column_controls(&harness)
+            .iter()
+            .any(|(kind, _)| *kind == "segmented");
+        assert!(
+            column.is_none_or(|width| width < WIDTH + 0.5) || needed || segmented,
+            "{page}: the column is {column:?} px and no option needs it"
+        );
     }
     assert!(whole, "the start-up dropdown was not among them");
     assert!(
@@ -329,7 +335,8 @@ fn column_controls(harness: &Harness<'_, RickUi>) -> Vec<(&'static str, egui::Re
 /// title; (2) the title and the description, as one block, are centred
 /// on the row's control, and a title alone is too; (3) the dropdowns, the
 /// text fields and the segmented controls of a page have one left edge
-/// and one width, 250 px.
+/// and one width, 250 px unless an option needs more in this machine's
+/// font.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn every_row_centres_its_text_on_its_control_and_a_pages_controls_are_one_column() {
@@ -371,12 +378,16 @@ fn every_row_centres_its_text_on_its_control_and_a_pages_controls_are_one_column
         let controls = column_controls(&harness);
         for (kind, rect) in &controls {
             kinds.insert(*kind);
-            assert!(
-                (rect.width() - WIDTH).abs() < 0.5,
-                "{page}: a {kind} {} px wide, {rect:?}",
-                rect.width()
-            );
+            // 250 px, or what an option of the page needs in the font of
+            // this machine: one width for the page either way.
             let first = controls[0].1;
+            assert!(rect.width() > WIDTH - 0.5, "{page}: a {kind} at {rect:?}");
+            assert!(
+                (rect.width() - first.width()).abs() < 0.5,
+                "{page}: a {kind} {} px wide, the page's column {}",
+                rect.width(),
+                first.width()
+            );
             assert!(
                 (rect.left() - first.left()).abs() < 0.5,
                 "{page}: a {kind} starts at {}, the page's column at {}",
@@ -454,10 +465,10 @@ fn every_row_centres_its_text_on_its_control_and_a_pages_controls_are_one_column
     );
 }
 
-/// Issue 359: *Show system volumes* is the last switch of the View page's
-/// Side panel group, off until it is switched on.
+/// Issue 367: *Show system volumes* is gone from the View page. The Side
+/// panel group ends with *Position*.
 #[test]
-fn show_system_volumes_is_a_switch_of_the_view_page() {
+fn the_view_page_has_no_show_system_volumes() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let mut harness = harness(dir.path());
     harness.state_mut().open_settings();
@@ -465,27 +476,9 @@ fn show_system_volumes_is_a_switch_of_the_view_page() {
         harness.step();
     }
     click_role(&mut harness, Role::RadioButton, "View");
-    let side_panel = harness
-        .get_by_role_and_label(Role::CheckBox, "Show side panel")
-        .rect();
-    let switch = harness
-        .get_by_role_and_label(Role::CheckBox, "Show system volumes")
-        .rect();
-    assert!(
-        switch.top() > side_panel.bottom(),
-        "in the Side panel group"
-    );
-    assert!(!harness.state().app().model().settings.show_system_volumes);
-    // The row is the last of the page and under its fold here, so the
-    // switch is pressed as a screen reader presses it.
-    harness
-        .get_by_role_and_label(Role::CheckBox, "Show system volumes")
-        .click_accesskit();
-    harness.step();
-    assert!(
-        harness.state().app().model().settings.show_system_volumes,
-        "the switch turned Show system volumes on"
-    );
+    harness.get_by_role_and_label(Role::CheckBox, "Show side panel");
+    harness.get_by_label("Position");
+    assert!(harness.query_by_label("Show system volumes").is_none());
 }
 
 #[test]

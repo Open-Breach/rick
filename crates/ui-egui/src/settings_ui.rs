@@ -33,10 +33,12 @@ const PAGE_PAD: f32 = 32.0;
 const ROW: f32 = 44.0;
 const ROW_DESCRIBED: f32 = 58.0;
 /// The width of a page's control column, which its dropdowns, text fields
-/// and segmented controls fill: wide enough for the longest option of the
-/// built-in dropdowns, so that each shows every option whole. A page with
-/// a longer option, a saved layout's name or a plugin's choice, has a
-/// wider column, for every control of the page.
+/// and segmented controls fill, where their options need no more: in
+/// Inter at the default font size the longest option of the built-in
+/// dropdowns needs 247 px. A page with an option that needs more has a
+/// wider column, for every control of the page: a saved layout's name, a
+/// plugin's choice, or a built-in option in a wider system font or a
+/// larger font size.
 const CONTROLS: f32 = 250.0;
 /// The insets of a row's text and of its control from the card's edges.
 const ROW_LEFT: f32 = 16.0;
@@ -687,10 +689,6 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
                 rows: vec![
                     Spec::new(t!("settings-show-side-panel")),
                     Spec::new(t!("settings-position")),
-                    Spec::described(
-                        t!("show-system-volumes"),
-                        t!("settings-show-system-volumes-desc"),
-                    ),
                 ],
             },
         ],
@@ -1253,9 +1251,6 @@ fn rows_of(page: &Page, index: usize, card: &mut Card<'_>, cx: &mut PageCx<'_>) 
                     }));
                 },
             );
-            switch_row(card, 2, settings.show_system_volumes, |v| {
-                cx.change(SettingsChange::ShowSystemVolumes(v));
-            });
         }
         (Page::Appearance, 0) => {
             let themes = [Theme::System, Theme::Light, Theme::Dark];
