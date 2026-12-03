@@ -31,8 +31,11 @@ const PAGE_PAD: f32 = 32.0;
 /// A setting row without a description, and with one.
 const ROW: f32 = 44.0;
 const ROW_DESCRIBED: f32 = 58.0;
-/// The width of a dropdown and of a text field in a row.
-const DROPDOWN: f32 = 180.0;
+/// The width of a dropdown's field in a row: wide enough for the longest
+/// option of the built-in dropdowns, so that they are one width and each
+/// shows every option whole. A dropdown with a longer option, a saved
+/// layout's name or a plugin's choice, has a wider field.
+const DROPDOWN: f32 = 250.0;
 const FIELD: f32 = 260.0;
 /// The height of a segmented control in a row.
 const SEGMENT_HEIGHT: f32 = 28.0;
@@ -930,7 +933,9 @@ fn switch_row(card: &mut Card<'_>, index: usize, on: bool, set: impl FnOnce(bool
     });
 }
 
-/// A dropdown in a row.
+/// A dropdown in a row. Every option shows whole while the dropdown is
+/// closed: its field is [`DROPDOWN`] wide, wider when an option needs
+/// more, and at most as wide as the room the row gives its control.
 fn dropdown_row(
     card: &mut Card<'_>,
     index: usize,
@@ -940,7 +945,9 @@ fn dropdown_row(
     set: impl FnOnce(usize),
 ) {
     card.row(index, |ui| {
-        if let Some(picked) = widgets::dropdown(ui, id, DROPDOWN, options, selected, false) {
+        let room = ui.available_width().max(DROPDOWN);
+        let width = widgets::dropdown_width(ui, options, false).clamp(DROPDOWN, room);
+        if let Some(picked) = widgets::dropdown(ui, id, width, options, selected, false) {
             set(picked);
         }
     });
