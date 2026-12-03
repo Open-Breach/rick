@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use rustix::fs::SeekFrom;
 use types::Attrs;
 
-use super::{RawEntry, RawKind};
+use super::{RawEntry, RawKind, SpecialKind};
 
 /// A `timespec`-like pair as a `SystemTime`; `None` for times before 1970.
 pub(super) fn timestamp(secs: i64, nanos: i64) -> Option<SystemTime> {
@@ -85,6 +85,22 @@ pub(super) fn unix_mode(path: &Path) -> io::Result<Option<u32>> {
     Ok(Some(
         std::fs::symlink_metadata(path)?.permissions().mode() & 0o7777,
     ))
+}
+
+pub(super) fn special_kind(path: &Path) -> io::Result<Option<SpecialKind>> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let kind = std::fs::metadata(path)?.file_type();
+    Ok(if kind.is_socket() {
+        Some(SpecialKind::Socket)
+    } else if kind.is_fifo() {
+        Some(SpecialKind::Pipe)
+    } else if kind.is_char_device() {
+        Some(SpecialKind::CharDevice)
+    } else if kind.is_block_device() {
+        Some(SpecialKind::BlockDevice)
+    } else {
+        None
+    })
 }
 
 pub(super) fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {

@@ -391,6 +391,12 @@ pub(super) fn unix_mode(_path: &Path) -> io::Result<Option<u32>> {
     Ok(None)
 }
 
+// Windows has no sockets, pipes or devices among its directory entries.
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn special_kind(_path: &Path) -> io::Result<Option<super::SpecialKind>> {
+    Ok(None)
+}
+
 #[allow(clippy::unnecessary_wraps)]
 pub(super) fn set_unix_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
