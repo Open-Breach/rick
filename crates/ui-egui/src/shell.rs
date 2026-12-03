@@ -2005,6 +2005,11 @@ impl RickUi {
                     let entry = self.preview_entry(pane);
                     self.previews.empty(pane, permissions, entry);
                 }
+                Event::PreviewSpecial {
+                    pane,
+                    kind,
+                    permissions,
+                } => self.preview_special(pane, kind, permissions),
                 Event::PreviewPrefix {
                     pane,
                     served,
@@ -2179,6 +2184,18 @@ impl RickUi {
     /// The entry the app is previewing in `pane`, if any: the Preview tab's.
     fn preview_entry(&self, pane: PaneId) -> Option<EntryId> {
         self.app.preview_entry(pane)
+    }
+
+    /// `pane`'s selection is a socket, a pipe or a device, which is not
+    /// read: its card, for the entry the app previews there.
+    fn preview_special(
+        &mut self,
+        pane: PaneId,
+        kind: Option<platform::fs::SpecialKind>,
+        permissions: Option<String>,
+    ) {
+        let entry = self.preview_entry(pane);
+        self.previews.special(pane, kind, permissions, entry);
     }
 
     fn handle(&mut self, command: Command) {

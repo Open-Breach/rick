@@ -209,6 +209,69 @@ fn a_double_click_starts_a_binary_and_asks_about_a_script() {
     assert!(harness.query_by_label("Run script?").is_none());
 }
 
+/// Issue 370: *Run script?* was the toolkit's plain window, its buttons
+/// small and at the left. It is drawn as Rick's question dialogue, in the
+/// dialogue frame (SPEC.md *Dialogues*): the title in the header, the
+/// script's name in the body, and in the footer the buttons at 36 px,
+/// right-aligned 10 px apart in their order, Run last, at the frame's
+/// padding from its edge. Enter picks Run.
+#[test]
+fn run_script_is_asked_in_the_dialogue_frame() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let script = executable(dir.path(), "deploy.sh", b"#!/bin/sh\necho deployed\n");
+    let mut w = window(dir.path());
+    let fake = Arc::clone(&w.fake);
+    let harness = &mut w.harness;
+    let at = row(harness, "deploy.sh");
+    double_click(harness, at);
+    step_until(harness, "the question", |h| {
+        h.query_by_label("Run script?").is_some()
+    });
+    let title = harness.get_by_label("Run script?").rect();
+    let [cancel, edit, run] = ["Cancel", "Edit", "Run"]
+        .map(|label| harness.get_by_role_and_label(Role::Button, label).rect());
+    for button in [cancel, edit, run] {
+        assert!(
+            (button.height() - 36.0).abs() < 0.5,
+            "a dialogue button is 36 px tall: {button:?}"
+        );
+        assert!(button.top() > title.bottom(), "in the footer: {button:?}");
+        assert!((button.center().y - run.center().y).abs() < 0.5, "one row");
+    }
+    assert!(
+        (edit.left() - cancel.right() - 10.0).abs() < 0.5,
+        "{cancel:?} {edit:?}"
+    );
+    assert!(
+        (run.left() - edit.right() - 10.0).abs() < 0.5,
+        "{edit:?} {run:?}"
+    );
+    // The header keeps 64 px at its right for a close button, the footer
+    // 24 px: Run ends at the frame's padding from its right edge.
+    assert!(
+        (run.right() - (title.right() + 40.0)).abs() < 1.0,
+        "right-aligned: {run:?} under {title:?}"
+    );
+    // The script's name is the question's text, between the two bands.
+    let named = harness
+        .query_all_by_label("deploy.sh")
+        .map(|node| node.rect())
+        .any(|rect| rect.top() > title.bottom() && rect.bottom() < run.top());
+    assert!(named, "the body names the script");
+    harness.key_press(egui::Key::Enter);
+    step_until(harness, "Enter runs the script", |_| {
+        !fake.terminals().is_empty()
+    });
+    assert_eq!(
+        fake.terminals(),
+        [(
+            dir.path().to_path_buf(),
+            Some(vec![script.to_string_lossy().into_owned()])
+        )]
+    );
+    assert!(harness.query_by_label("Run script?").is_none());
+}
+
 /// F4 on a text file opens the editor the setting names; *Open in editor*
 /// is in a file's context menu and not in a folder's; and the editor is a
 /// field of the Behaviour page that shows what an empty one means.

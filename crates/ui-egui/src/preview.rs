@@ -39,6 +39,7 @@ use ext::{
     RenderRequest, TextBlock, TextLayer, Transport,
 };
 use model::{PaneId, TextPreview};
+use platform::fs::SpecialKind;
 use runtime::oneshot;
 use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId};
 
@@ -898,8 +899,26 @@ impl Previews {
         slot.download = None;
         slot.placeholder = Some(Placeholder {
             empty: false,
+            special: None,
             permissions,
         });
+    }
+
+    /// `pane`'s selection is a socket, a pipe or a device, or a link to
+    /// one, which is never read: the pane shows the File info card with
+    /// what the entry is — `kind`, where the platform says — and no
+    /// button.
+    pub fn special(
+        &mut self,
+        pane: PaneId,
+        kind: Option<SpecialKind>,
+        permissions: Option<String>,
+        entry: Option<EntryId>,
+    ) {
+        self.none(pane, permissions, entry);
+        if let Some(placeholder) = &mut self.slot(pane).placeholder {
+            placeholder.special = Some(kind);
+        }
     }
 
     /// `pane`'s selection is an empty file, which no previewer is given:
@@ -1254,12 +1273,18 @@ fn draw_loading(ui: &mut egui::Ui, still: bool, download: Option<(u64, Option<u6
 }
 
 /// Why the pane shows the centred card instead of a preview: no previewer
-/// claims the file, or the file is empty and is given to none.
+/// claims the file, the file is empty and is given to none, or it is a
+/// socket, a pipe or a device and is not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placeholder {
     /// The file is empty (SPEC.md *An empty file*): the head reads *This
     /// file is empty* and the card's button is *Move to trash*.
     pub empty: bool,
+    /// The entry is a socket, a pipe or a device, or a link to one
+    /// (SPEC.md *A socket, a pipe or a device*): the head names which,
+    /// *Special file* where the platform does not say, and the card has
+    /// no button.
+    pub special: Option<Option<SpecialKind>>,
     /// The file's mode string and `owner:group`, where they could be read.
     pub permissions: Option<String>,
 }
@@ -1324,6 +1349,9 @@ fn no_previewer_card(
     around: &Around<'_>,
     state: &mut info_card::State,
 ) -> Option<PreviewAct> {
+    if let Some(kind) = placeholder.special {
+        return special_card(ui, entry, kind, placeholder, around, state);
+    }
     let extension = entry
         .name
         .rsplit_once('.')
@@ -1399,6 +1427,51 @@ fn no_previewer_card(
     };
     let outcome = info_card::show_centred(ui, &card, state, info_card::CENTRED);
     outcome.action.and_then(|index| acts.get(index).cloned())
+}
+
+/// What a special file is called: *Socket*, *Pipe*, *Character device*,
+/// *Block device*, and *Special file* for one the platform does not name.
+#[must_use]
+pub fn special_name(kind: Option<SpecialKind>) -> String {
+    match kind {
+        Some(SpecialKind::Socket) => t!("special-socket"),
+        Some(SpecialKind::Pipe) => t!("special-pipe"),
+        Some(SpecialKind::CharDevice) => t!("special-char-device"),
+        Some(SpecialKind::BlockDevice) => t!("special-block-device"),
+        None => t!("type-special-file"),
+    }
+}
+
+/// The card of SPEC.md's *A socket, a pipe or a device*: the name and,
+/// under it, what the entry is and *not read for a preview*; *Location*,
+/// *Modified* and *Permissions*. It has no button: there is nothing to
+/// open such an entry with, and no plugin is suggested for it.
+fn special_card(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    kind: Option<SpecialKind>,
+    placeholder: &Placeholder,
+    around: &Around<'_>,
+    state: &mut info_card::State,
+) -> Option<PreviewAct> {
+    let line = format!(
+        "{}  ·  {}",
+        special_name(kind),
+        t!("preview-special-not-read")
+    );
+    let mut rows = file_rows(entry, around.home, around.dates);
+    if let Some(permissions) = &placeholder.permissions {
+        rows.push(Row::new(t!("permissions"), permissions).mono());
+    }
+    let card = Card {
+        glyph: icons::for_entry(entry),
+        name: &entry.name,
+        line: &line,
+        rows: &rows,
+        ..Card::default()
+    };
+    info_card::show_centred(ui, &card, state, info_card::CENTRED);
+    None
 }
 
 /// Whether `text` is an address to open in the browser, not a command.

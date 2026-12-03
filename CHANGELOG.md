@@ -47,26 +47,32 @@ colour, and on Omarchy the whole theme.
   its own buttons around Rick's window, as Omarchy does in floating mode,
   *Hidden* takes Rick's minimise, maximise and close out of its title row
   (#353).
-- *Settings → View → Side panel → Show system volumes*
-  (`show_system_volumes` in `rick.toml`), off by default, and the same
-  switch as a ticked entry at the end of the menu of the *This Machine*
-  header and of every drive card. On, the system volumes that *This
-  Machine* leaves out are listed after the drives, and in the overview
-  (#360).
 
 ### Fixed
 
 - *This Machine* lists drives, not mount points: one entry per disk or
   partition. The subvolumes of one btrfs file system, the datasets of one
   ZFS pool and bind mounts are one entry, so a system disk with `@`,
-  `@home`, `@log` and `@pkg` is *System* and nothing else. Left out by
-  default: the system's own mount points (`/boot`, `/efi`, `/var/log`,
-  `/var/cache/…`, `/var/lib/…` and the like), the mount of a running
-  AppImage (`.mount_*`), snaps, loop devices, and tmpfs, overlay and
-  other virtual file systems. USB sticks, external disks and whatever is
-  mounted under `/media`, `/run/media`, `/mnt` or a home folder are
-  always listed. On macOS the volumes Finder hides are the system
-  volumes; Windows lists drive letters as before (#360).
+  `@home`, `@log` and `@pkg` is *System* and nothing else. The side panel
+  shows only drives, always: the system disk, other internal partitions,
+  USB sticks, external disks and whatever is mounted under `/media`,
+  `/run/media`, `/mnt` or a home folder. The system's own volumes are
+  rows of the *This Machine* tab only, and only while it shows hidden
+  files (the eye in the footer, Ctrl+H): the system's mount points
+  (`/boot`, `/efi`, `/var/log`, `/var/cache/…`, `/var/lib/…` and the
+  like), the mount of a running AppImage (`.mount_*`), snaps, loop
+  devices and overlays. tmpfs and ramfs are never listed: `/run`, `/tmp`,
+  `/dev/shm` and the credential mounts. Two entries of one name show
+  their mount points, *boot (/boot)* and *boot (/var/lib/omarchy/boot)*.
+  On macOS the volumes Finder hides are the system volumes; Windows lists
+  drive letters as before (#360, #367).
+- *This Machine* no longer lists the image an application mounts for
+  itself: a read-only packaged image (erofs, or one mounted through
+  `erofsfuse` or `squashfuse`) is a system volume wherever it is mounted,
+  a home folder included, like the mount of a running AppImage. It is a
+  row of the *This Machine* tab only while hidden files are shown. A
+  cloud or network drive mounted through FUSE (Tresorit, sshfs, rclone)
+  is a drive and stays listed (#381).
 - Installer: when a command path is already taken by something Rick did
   not create, the install dialog says what is there (a link and where it
   points, a program, a file or a folder) and how to go on: replace it, or
@@ -85,6 +91,17 @@ colour, and on Omarchy the whole theme.
   words with its version, so `gossip-0.1.0-linux-arm64` is the app
   `gossip` (#341).
 - `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+- Preview: a symbolic link to a file is previewed as the file it points
+  to, so a link to a picture shows the picture, whatever the link is
+  named: the `.DirIcon` of a mounted AppImage is one. The link's own row
+  and its File info are unchanged, and a broken link has no preview, as
+  before (#368).
+- Preview: a socket, a named pipe or a device is never read, and neither
+  is a link to one. Selecting `/run/docker.sock` or a FIFO used to start a
+  read that waited for ever, or took what another program was to
+  receive. The pane now shows the File info card at once: the name, what
+  the entry is (*Socket*, *Pipe*, *Character device*, *Block device*)
+  and its permissions (#371).
 - *Install to the standard location* copies only Rick's own files: the
   binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
   of the archive. Started from the home folder or unpacked into a shared
@@ -92,11 +109,22 @@ colour, and on Omarchy the whole theme.
   declares"; a folder that grows while it is copied is now refused in
   words about a folder, and a failed install says why in the integration
   dialog and is offered again (#344).
+- Nothing is started from inside the mount of a running AppImage
+  (`/tmp/.mount_*`): Enter and a double-click on a program or a script
+  there run nothing and ask nothing, and the file opens as one without
+  the execute bit does. *Run* is not in its context menu. Browsing,
+  copying and the preview are as anywhere, and a disk image, a disc and
+  every other volume start programs as before (#369).
 - Text copied in Rick stays on the clipboard: on Wayland it takes the
   compositor's direct route where there is one, and Rick stays the owner
   of what it copied for as long as it runs, so the copy buttons and *Copy
   path* work on Hyprland and on any desktop without a clipboard manager.
   The File info card's copy buttons go the same way (#345).
+- *Run script?*, and every question Rick or a plugin asks while it works
+  (a host key to trust, a passphrase), is drawn in the dialogue frame
+  like every other dialogue: the question in the header, its text in the
+  body, the answers as buttons at the right of the footer, the one Enter
+  picks filled. It was still a plain window with small buttons (#370).
 - *Theme* on *System* follows the desktop's light or dark on Linux, on
   Wayland and X11 alike, at start and while Rick runs: through the
   settings portal, or GNOME's own setting where there is no portal.
