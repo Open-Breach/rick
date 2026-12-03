@@ -218,7 +218,7 @@ impl Action for OpenDefault {
 /// the settings and hands the actions this view.
 pub trait OpenSettings: Send + Sync {
     /// The command of *Open in editor*, with its arguments; empty for the
-    /// system's default text editor.
+    /// system's own choice, the default application for each file's type.
     fn editor(&self) -> String;
 }
 
@@ -257,8 +257,9 @@ pub fn split_command(command: &str) -> Vec<String> {
 
 /// Opens the selected files in the editor (SPEC.md *Open in editor*): the
 /// command the user named in Settings → Behaviour → Editor, with the files'
-/// paths appended, or the system's default text editor where they named
-/// none. Offered for files with a path on the machine: local files and
+/// paths appended, or where they named none the system's own choice for
+/// each file ([`platform::OpenWith::open_in_text_editor`]): the default
+/// application for its type, then the one for plain text. Offered for files with a path on the machine: local files and
 /// those a provider names one for, as in a ZFS snapshot; a file on a
 /// remote location or in an archive has none.
 pub(crate) struct OpenInEditor(pub(crate) Arc<State>);

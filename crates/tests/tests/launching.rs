@@ -285,7 +285,7 @@ fn f4_opens_the_configured_editor_and_the_menu_offers_it_for_files() {
     let fake = Arc::clone(&w.fake);
     let harness = &mut w.harness;
 
-    // Nothing named: the system's default text editor.
+    // Nothing named: the files go to the system's own choice.
     select(harness, "notes.txt");
     harness.key_press(egui::Key::F4);
     step_until(harness, "the system's editor", |_| {
