@@ -113,6 +113,11 @@ colour, and on Omarchy the whole theme.
   of what it copied for as long as it runs, so the copy buttons and *Copy
   path* work on Hyprland and on any desktop without a clipboard manager.
   The File info card's copy buttons go the same way (#345).
+- *Run script?*, and every question Rick or a plugin asks while it works
+  (a host key to trust, a passphrase), is drawn in the dialogue frame
+  like every other dialogue: the question in the header, its text in the
+  body, the answers as buttons at the right of the footer, the one Enter
+  picks filled. It was still a plain window with small buttons (#370).
 - *Theme* on *System* follows the desktop's light or dark on Linux, on
   Wayland and X11 alike, at start and while Rick runs: through the
   settings portal, or GNOME's own setting where there is no portal.

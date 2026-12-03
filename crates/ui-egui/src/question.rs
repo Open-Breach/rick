@@ -1,16 +1,30 @@
-//! The question dialogue: an extension asked the user something while it
-//! works — an unknown host key to trust, a changed one to refuse, a
-//! passphrase for an encrypted key, a password the keychain does not hold
-//! — and waits for the answer, which goes back through
-//! `Command::AnswerQuestion`. One question at a time, the oldest first; a
-//! warning (a changed host key) is styled as one and Enter picks nothing
-//! but its default, *Cancel*.
+//! The question dialogue: an extension, or Rick itself, asked the user
+//! something while it works — an unknown host key to trust, a changed one
+//! to refuse, a passphrase for an encrypted key, a password the keychain
+//! does not hold, whether to run a script — and waits for the answer,
+//! which goes back through `Command::AnswerQuestion`. One question at a
+//! time, the oldest first.
+//!
+//! It takes the dialogue frame (SPEC.md *Dialogues*), as the confirmation
+//! does: the `dialog/bg` window, the header with the question's title,
+//! the body with its text, and the footer under a hairline with the
+//! buttons right-aligned, the one Enter picks last and filled. A choice's
+//! buttons are its options in their order; a secret has its field, the
+//! *Remember* checkbox where the question offers one, and *Cancel* and
+//! *OK*. A warning (a changed host key) carries the warning glyph in its
+//! header, and Enter picks nothing but its default, *Cancel*.
 
 use app::{App, Command};
 use ext::t;
+use ext::{Header, HeaderIcon};
 use types::{Answer, QuestionId, QuestionKind};
 
 use crate::shell::Request;
+use crate::theme::{self, TEXT_BODY};
+use crate::{dialog, icons, widgets};
+
+/// The dialogue's width.
+const WIDTH: f32 = 460.0;
 
 /// What the dialogue holds between frames.
 #[derive(Debug, Default)]
@@ -41,63 +55,19 @@ pub fn show(ctx: &egui::Context, app: &App, state: &mut DialogState, requests: &
         state.focus = true;
     }
     let mut answer: Option<Answer> = None;
-    egui::Modal::new(egui::Id::new(t!("question-question"))).show(ctx, |ui| {
-        ui.set_width(460.0);
-        let heading = egui::RichText::new(&question.title).heading();
-        if question.warning {
-            ui.label(heading.color(ui.visuals().warn_fg_color));
-        } else {
-            ui.label(heading);
-        }
-        ui.add_space(4.0);
-        ui.label(&question.text);
-        ui.add_space(8.0);
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        match &question.kind {
+    dialog::modal(ctx, egui::Id::new("question"), WIDTH, |ui| {
+        let warning = question
+            .warning
+            .then(|| Header::new(HeaderIcon::Glyph(icons::FAILED)));
+        dialog::header(ui, &question.title, warning.as_ref(), false);
+        answer = match &question.kind {
             QuestionKind::Choice { options, default } => {
-                ui.horizontal(|ui| {
-                    for (index, option) in options.iter().enumerate() {
-                        let button = if index == *default {
-                            egui::Button::new(egui::RichText::new(option).strong())
-                        } else {
-                            egui::Button::new(option)
-                        };
-                        if ui.add(button).clicked() {
-                            answer = Some(Answer::Choice(index));
-                        }
-                    }
-                });
-                if enter && answer.is_none() {
-                    answer = Some(Answer::Choice(*default));
-                }
+                choice(ui, &question.text, options, *default)
             }
             QuestionKind::Secret { remember } => {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut state.secret)
-                        .password(true)
-                        .desired_width(f32::INFINITY),
-                );
-                if state.focus {
-                    field.request_focus();
-                    state.focus = false;
-                }
-                if remember.is_some() {
-                    ui.checkbox(&mut state.remember, t!("question-remember-in-the-keychain"));
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(t!("ok")).clicked() || (enter && field.lost_focus()) {
-                        answer = Some(Answer::Secret {
-                            secret: state.secret.clone(),
-                            remember: state.remember,
-                        });
-                    }
-                    if ui.button(t!("cancel")).clicked() {
-                        answer = Some(Answer::Cancelled);
-                    }
-                });
+                secret(ui, &question.text, remember.is_some(), state)
             }
-        }
+        };
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             answer = Some(Answer::Cancelled);
         }
@@ -108,5 +78,88 @@ pub fn show(ctx: &egui::Context, app: &App, state: &mut DialogState, requests: &
             answer,
         }));
         state.for_question = None;
+    }
+}
+
+/// The question's text, wrapped, at the top of the body.
+fn text(ui: &mut egui::Ui, text: &str) {
+    let scheme = theme::scheme_of(ui.ctx());
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .size(TEXT_BODY)
+                .color(scheme.text_primary),
+        )
+        .wrap(),
+    );
+}
+
+/// The body and footer of a choice: the text, and the options as buttons
+/// in their order, the one at `default` filled. Enter picks that one.
+fn choice(ui: &mut egui::Ui, question: &str, options: &[String], default: usize) -> Option<Answer> {
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut answer = None;
+    dialog::body(ui, |ui| text(ui, question));
+    dialog::footer(
+        ui,
+        |_| {},
+        |right| {
+            // Laid out from the right edge inwards: the options read in
+            // their order, the last at the edge.
+            for (index, option) in options.iter().enumerate().rev() {
+                if widgets::button(right, option, index == default, true).clicked() {
+                    answer = Some(Answer::Choice(index));
+                }
+            }
+        },
+    );
+    if enter && answer.is_none() {
+        answer = Some(Answer::Choice(default));
+    }
+    answer
+}
+
+/// The body and footer of a secret: the text, the masked field, the
+/// *Remember* checkbox where the question `offers` one, and *Cancel* and
+/// *OK*. Enter in the field is *OK*.
+fn secret(
+    ui: &mut egui::Ui,
+    question: &str,
+    offers: bool,
+    state: &mut DialogState,
+) -> Option<Answer> {
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut entered = false;
+    dialog::body(ui, |ui| {
+        text(ui, question);
+        let field = dialog::secret_field(ui, &mut state.secret, "");
+        if state.focus {
+            field.request_focus();
+            state.focus = false;
+        }
+        entered = enter && field.lost_focus();
+        let label = t!("question-remember-in-the-keychain");
+        if offers && widgets::checkbox(ui, state.remember, &label).clicked() {
+            state.remember = !state.remember;
+        }
+    });
+    let mut cancelled = false;
+    dialog::footer(
+        ui,
+        |_| {},
+        |right| {
+            entered |= widgets::button(right, &t!("ok"), true, true).clicked();
+            cancelled = widgets::button(right, &t!("cancel"), false, true).clicked();
+        },
+    );
+    if cancelled {
+        Some(Answer::Cancelled)
+    } else if entered {
+        Some(Answer::Secret {
+            secret: state.secret.clone(),
+            remember: state.remember,
+        })
+    } else {
+        None
     }
 }

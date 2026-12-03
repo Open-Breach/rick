@@ -326,7 +326,6 @@ properties-group = (group)
 properties-inherited = (inherited)
 properties-block-inheritance-from-the-parent = Block inheritance from the parent folder
 properties-trustee-name = Trustee name
-question-question = question
 question-remember-in-the-keychain = Remember in the keychain
 ok = OK
 settings = Settings
