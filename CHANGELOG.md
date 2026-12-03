@@ -92,6 +92,12 @@ colour, and on Omarchy the whole theme.
   declares"; a folder that grows while it is copied is now refused in
   words about a folder, and a failed install says why in the integration
   dialog and is offered again (#344).
+- Nothing is started from inside the mount of a running AppImage
+  (`/tmp/.mount_*`): Enter and a double-click on a program or a script
+  there run nothing and ask nothing, and the file opens as one without
+  the execute bit does. *Run* is not in its context menu. Browsing,
+  copying and the preview are as anywhere, and a disk image, a disc and
+  every other volume start programs as before (#369).
 - Text copied in Rick stays on the clipboard: on Wayland it takes the
   compositor's direct route where there is one, and Rick stays the owner
   of what it copied for as long as it runs, so the copy buttons and *Copy
