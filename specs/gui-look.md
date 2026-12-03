@@ -64,7 +64,7 @@ A followed theme is drawn as it is: the contrast rule above is not applied to it
 | --- | --- |
 | `bg/pane`, `dialog/bg` | bg |
 | `bg/window` | mix(bg, fg, 0.04) |
-| `bg/titlebar` | mix(bg, fg, 0.06), unless the user chose a band |
+| `bg/titlebar` | mix(bg, fg, 0.12), unless the user chose a band |
 | `bg/panel` | mix(bg, fg, 0.03) |
 | `bg/card` | mix(bg, fg, 0.02) |
 | `bg/subtle` | mix(bg, fg, 0.07) |
@@ -88,7 +88,7 @@ A followed theme is drawn as it is: the contrast rule above is not applied to it
 | `trash/mid-bg`, `trash/mid-text` | mix(bg, `yellow`, 0.2), `yellow` |
 | `trash/high-bg`, `trash/high-text` | mix(bg, `red`, 0.2), `red` |
 
-The keys are those of the `colors.toml` Omarchy ships: `mode`, `background`, `foreground`, `accent`, `selection`, `red`, `green`, `yellow`. An older theme names some of them differently, and its names are read where the newer one is missing, as Omarchy's own applications read them: `theme_type` for `mode`, `selection_background` for `selection`, and `color1`, `color2` and `color3` for `red`, `green` and `yellow`; `selection_foreground` exists only there. The selection of the focused pane is not the theme's `selection` as it is: that grey lies one step from the background, no further from a hovered row than from the selection of the pane without focus, so it is the selection of the pane without focus, and the focused pane's is the same grey moved a quarter of the way to the accent.
+The keys are those of the `colors.toml` Omarchy ships: `mode`, `background`, `foreground`, `accent`, `selection`, `red`, `green`, `yellow`. An older theme names some of them differently, and its names are read where the newer one is missing, as Omarchy's own applications read them: `theme_type` for `mode`, `selection_background` for `selection`, and `color1`, `color2` and `color3` for `red`, `green` and `yellow`; `selection_foreground` exists only there. The band is the strongest of the surfaces, three times the step of `bg/window`, so that the active workspace tab, which is `bg/pane`, lifts out of it about as far as it does out of *Dusty rose* in Rick's own schemes: 1.3:1 for the middle one of the themes Omarchy ships, against 1.2:1 there; at half that share the tab can hardly be told from the band. The selection of the focused pane is not the theme's `selection` as it is: that grey lies one step from the background, no further from a hovered row than from the selection of the pane without focus, so it is the selection of the pane without focus, and the focused pane's is the same grey moved a quarter of the way to the accent.
 
 A colour the theme lacks, or one that does not read, is the same token of Rick's own scheme of the theme's lightness: `bg/pane` for `background`, `text/primary` for `foreground`, and for any other colour the tokens of its rows. Without `selection`, `bg/selected-soft` is mix(bg, accent, 0.25) and `bg/selected-inactive` is as `bg/control`. With no accent from anywhere, the accent tokens, `bg/selected` and `bg/active` are Rick's own, `bg/selected-soft` is `selection` as it is, or Rick's own without one, and `bg/selected-inactive` is as `bg/control`.
 
