@@ -13,7 +13,7 @@
 //! macOS and Windows the window system carries the answer and nothing is
 //! read here.
 
-use crate::traits::{AccentChanged, ColorScheme, SchemeChanged};
+use crate::traits::{AccentChanged, ColorScheme, SchemeChanged, ThemeChanged, ThemeColours};
 
 /// The scheme the portal's `color-scheme` value names.
 #[must_use]
@@ -85,31 +85,44 @@ pub fn watch(changed: SchemeChanged) {
     let _ = changed;
 }
 
-/// Follows the desktop's accent colour (issue 339), as [`watch`] follows
-/// its light or dark. On Linux, in this order ([`Fallback`]): the
-/// portal's `accent-color` where it reports one; the `accent` of
-/// Omarchy's current theme where an Omarchy theme folder exists
-/// ([`omarchy`]); GNOME's `accent-color`, read only on a GNOME desktop
-/// ([`is_gnome`]); else none, Rick's blue. On macOS and Windows the
-/// accent the system settings hold, read when Rick starts.
-pub fn watch_accent(changed: AccentChanged) {
+/// Follows the desktop's colours, as [`watch`] follows its light or dark:
+/// `accent` hears its accent colour (issue 339), `theme` the colours of
+/// its theme (issue 362). On Linux the accent is, in this order
+/// ([`Fallback`]): the portal's `accent-color` where it reports one; the
+/// `accent` of Omarchy's current theme where an Omarchy theme folder
+/// exists ([`omarchy`]); GNOME's `accent-color`, read only on a GNOME
+/// desktop ([`is_gnome`]); else none, Rick's blue. The theme is Omarchy's
+/// current one, read by the watcher that reads its accent; where there is
+/// no Omarchy theme folder `theme` is never called. On macOS and Windows
+/// the accent the system settings hold, read when Rick starts, and no
+/// theme.
+pub fn watch_colours(accent: AccentChanged, theme: ThemeChanged) {
     #[cfg(target_os = "linux")]
     {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
         let gnome: Option<GnomeAccent> = is_gnome(desktop.as_deref())
             .then(|| Box::new(|changed| linux::watch_gnome(&linux::ACCENT, &changed)) as _);
-        follow_accent(None, omarchy::current_dir(), gnome, changed);
+        let current = omarchy::current_dir();
+        tracing::debug!(
+            ?desktop,
+            gnome_asked = gnome.is_some(),
+            omarchy = ?current,
+            "colours: the sources"
+        );
+        follow_colours(None, current, gnome, accent, theme);
     }
     #[cfg(target_os = "macos")]
     {
-        runtime::handle().spawn_blocking(move || changed(other::macos_accent()));
+        let _ = theme;
+        runtime::handle().spawn_blocking(move || accent(other::macos_accent()));
     }
     #[cfg(windows)]
     {
-        runtime::handle().spawn_blocking(move || changed(other::windows_accent()));
+        let _ = theme;
+        runtime::handle().spawn_blocking(move || accent(other::windows_accent()));
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let _ = changed;
+    let _ = (accent, theme);
 }
 
 #[cfg(target_os = "linux")]
@@ -135,17 +148,20 @@ pub fn is_gnome(current_desktop: Option<&str>) -> bool {
 #[cfg(target_os = "linux")]
 pub type GnomeAccent = Box<dyn FnOnce(AccentChanged) + Send>;
 
-/// The three Linux sources wired into one [`Fallback`]: the portal of the
-/// bus at `address` (the session bus for `None`), Omarchy's `current`
-/// folder where there is one, and `gnome` where it is given.
+/// The three Linux sources of the accent wired into one [`Fallback`]
+/// that `accent` hears: the portal of the bus at `address` (the session
+/// bus for `None`), Omarchy's `current` folder where there is one, and
+/// `gnome` where it is given. `theme` hears what Omarchy's folder holds,
+/// from the one watcher on it.
 #[cfg(target_os = "linux")]
-pub fn follow_accent(
+pub fn follow_colours(
     address: Option<String>,
     omarchy: Option<std::path::PathBuf>,
     gnome: Option<GnomeAccent>,
-    changed: AccentChanged,
+    accent: AccentChanged,
+    theme: ThemeChanged,
 ) {
-    let all = Arc::new(Fallback::new(changed));
+    let all = Arc::new(Fallback::new(accent));
     let portal = Arc::clone(&all);
     runtime::handle().spawn(async move {
         let heard: AccentChanged = Arc::new(move |accent| portal.portal(accent));
@@ -155,13 +171,44 @@ pub fn follow_accent(
     });
     if let Some(current) = omarchy {
         let heard = Arc::clone(&all);
-        omarchy::watch(current, Arc::new(move |accent| heard.omarchy(accent)));
+        omarchy::watch(
+            current,
+            Arc::new(move |colours: Option<ThemeColours>| {
+                // The theme first: its colours are there when the accent
+                // of the same read arrives.
+                theme(colours);
+                heard.omarchy(colours.and_then(|colours| colours.accent));
+            }),
+        );
     }
     if let Some(gnome) = gnome {
         let heard = Arc::clone(&all);
         runtime::handle()
             .spawn_blocking(move || gnome(Arc::new(move |accent| heard.gnome(accent))));
     }
+}
+
+/// An accent as the log shows it.
+fn hex(accent: Option<[u8; 3]>) -> String {
+    accent.map_or_else(
+        || "none".to_owned(),
+        |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"),
+    )
+}
+
+/// Why [`accent_of_omarchy`] found no accent in `text`, for the log.
+#[cfg(target_os = "linux")]
+fn why_no_accent(text: &str) -> &'static str {
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        return "parse error: not TOML";
+    };
+    let Some(value) = table.get("accent") else {
+        return "no top-level `accent` key";
+    };
+    if value.as_str().is_none() {
+        return "`accent` is not a string";
+    }
+    "bad hex: not six hex digits"
 }
 
 /// The three sources of the accent on Linux, in order: the settings
@@ -216,6 +263,24 @@ impl Fallback {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             set(&mut state);
             let now = state.portal.or(state.omarchy).or(state.gnome);
+            let source = if state.portal.is_some() {
+                "portal"
+            } else if state.omarchy.is_some() {
+                "omarchy"
+            } else if state.gnome.is_some() {
+                "gnome"
+            } else {
+                "none: Rick's blue"
+            };
+            tracing::debug!(
+                source,
+                accent = %hex(now),
+                portal = %hex(state.portal),
+                omarchy = %hex(state.omarchy),
+                gnome = %hex(state.gnome),
+                told_the_app = !(state.told && state.last == now),
+                "accent: the winner"
+            );
             if state.told && state.last == now {
                 return;
             }
@@ -232,8 +297,57 @@ impl Fallback {
 /// TOML, has no such key, or holds anything else in it.
 #[must_use]
 pub fn accent_of_omarchy(text: &str) -> Option<[u8; 3]> {
+    theme_of_omarchy(text, false)?.accent
+}
+
+/// The colours of an Omarchy theme's `colors.toml` (issue 362): the keys
+/// Rick draws from, each a `#rrggbb` colour (the `#` optional) and `None`
+/// where the key is missing or holds anything else. A theme names its
+/// colours `selection`, `red`, `green` and `yellow`; one written for an
+/// older Omarchy names them `selection_background`, `color1`, `color2`
+/// and `color3`, and those are read where the first are missing.
+///
+/// Whether the theme is light is decided as Omarchy decides it: its
+/// `mode` key, `light` or `dark`, or `theme_type`, the key's older name;
+/// without one, a `light.mode` file beside `colors.toml`, which
+/// `light_mode_file` says there is; without that, a `background` whose
+/// red, green and blue add up to more than half of white's; else dark.
+///
+/// `None` for a file that is not TOML.
+#[must_use]
+pub fn theme_of_omarchy(text: &str, light_mode_file: bool) -> Option<ThemeColours> {
     let table: toml::Table = toml::from_str(text).ok()?;
-    let hex = table.get("accent")?.as_str()?.trim();
+    let colour = |key: &str| colour_of(table.get(key)?.as_str()?);
+    let either = |now: &str, older: &str| colour(now).or_else(|| colour(older));
+    let background = colour("background");
+    let marker = |key: &str| match table.get(key).and_then(toml::Value::as_str) {
+        Some("light") => Some(true),
+        Some("dark") => Some(false),
+        _ => None,
+    };
+    let light = marker("mode")
+        .or_else(|| marker("theme_type"))
+        .unwrap_or_else(|| {
+            light_mode_file
+                || background
+                    .is_some_and(|rgb| rgb.iter().map(|c| u16::from(*c)).sum::<u16>() > 382)
+        });
+    Some(ThemeColours {
+        light,
+        background,
+        foreground: colour("foreground"),
+        accent: colour("accent"),
+        selection: either("selection", "selection_background"),
+        selection_foreground: colour("selection_foreground"),
+        red: either("red", "color1"),
+        green: either("green", "color2"),
+        yellow: either("yellow", "color3"),
+    })
+}
+
+/// The colour a `#rrggbb` text names, the `#` optional.
+fn colour_of(text: &str) -> Option<[u8; 3]> {
+    let hex = text.trim();
     let hex = hex.strip_prefix('#').unwrap_or(hex);
     if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -242,14 +356,16 @@ pub fn accent_of_omarchy(text: &str) -> Option<[u8; 3]> {
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
-/// Omarchy (issue 339, decided by Serge on 2026-12-02): its theme switch
-/// announces no accent through a standard channel, but every theme's
-/// colours are in `omarchy/current/theme/colors.toml` under the XDG state
-/// folder (`~/.local/state` by default; under `~/.config` in older
-/// versions), which the theme switch replaces as a whole folder. Rick only reads that
-/// file, never writes it, and follows a switch with inotify on the
-/// `current` folder and on the theme folder inside it. A missing file or
-/// key, or one that does not read, is no accent: Rick's own blue.
+/// Omarchy (issues 339 and 362, decided by Serge on 2026-12-02): its
+/// theme switch announces no accent through a standard channel, but every
+/// theme's colours are in `omarchy/current/theme/colors.toml` under the
+/// XDG state folder (`~/.local/state` by default; under `~/.config` in
+/// older versions), which the theme switch replaces as a whole folder.
+/// Rick only reads that file, never writes it, and follows a switch with
+/// inotify on the `current` folder and on the theme folder inside it. A
+/// missing file, or one that is not TOML, is no theme and no accent:
+/// Rick's own scheme; a missing key, or one that does not read, is that
+/// colour missing.
 #[cfg(target_os = "linux")]
 pub mod omarchy {
     use std::path::{Path, PathBuf};
@@ -257,11 +373,13 @@ pub mod omarchy {
 
     use rustix::fs::inotify;
 
-    use crate::traits::AccentChanged;
+    use crate::traits::{ThemeChanged, ThemeColours};
 
     /// The theme folder inside `current`, and the file in it.
     const THEME: &str = "theme";
     const COLORS: &str = "colors.toml";
+    /// The file that marks a light theme without a `mode` key.
+    const LIGHT_MODE: &str = "light.mode";
     /// How long a switch is given to settle: the theme switch removes the
     /// folder and moves the next one into its place.
     const SETTLE: Duration = Duration::from_millis(150);
@@ -294,27 +412,45 @@ pub mod omarchy {
         .find(|dir| dir.is_dir())
     }
 
-    /// The accent in `current/theme/colors.toml` now.
+    /// The colours in `current/theme/colors.toml` now
+    /// ([`theme_of_omarchy`](super::theme_of_omarchy)); `None` where the
+    /// file is missing or is not TOML.
     #[must_use]
-    pub fn read(current: &Path) -> Option<[u8; 3]> {
-        let text = std::fs::read_to_string(current.join(THEME).join(COLORS)).ok()?;
-        super::accent_of_omarchy(&text)
+    pub fn read(current: &Path) -> Option<ThemeColours> {
+        let folder = current.join(THEME);
+        let path = folder.join(COLORS);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::debug!(path = %path.display(), %error, "colours: Omarchy read nothing: no file");
+                return None;
+            }
+        };
+        let theme = super::theme_of_omarchy(&text, folder.join(LIGHT_MODE).exists());
+        if theme.is_none_or(|theme| theme.accent.is_none()) {
+            tracing::debug!(
+                path = %path.display(),
+                why = super::why_no_accent(&text),
+                "colours: Omarchy read no accent"
+            );
+        }
+        theme
     }
 
-    /// Calls `changed` with the accent of `current` now, then after every
-    /// change to the theme folder or its `colors.toml`, on a thread of its
-    /// own for as long as Rick runs. Where inotify cannot be set up, the
-    /// accent is read once.
-    pub fn watch(current: PathBuf, changed: AccentChanged) {
+    /// Calls `changed` with the colours of `current` now, then after
+    /// every change to the theme folder or a file in it, on a thread of
+    /// its own for as long as Rick runs. Where inotify cannot be set up,
+    /// the colours are read once.
+    pub fn watch(current: PathBuf, changed: ThemeChanged) {
         let spawned = std::thread::Builder::new()
-            .name("omarchy-accent".to_owned())
+            .name("omarchy-theme".to_owned())
             .spawn(move || follow(&current, &changed));
         if let Err(error) = spawned {
-            tracing::debug!(%error, "Omarchy's accent is not followed");
+            tracing::debug!(%error, "Omarchy's theme is not followed");
         }
     }
 
-    fn follow(current: &Path, changed: &AccentChanged) {
+    fn follow(current: &Path, changed: &ThemeChanged) {
         changed(read(current));
         let Ok(fd) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
             return;
@@ -908,15 +1044,19 @@ mod portal_tests {
                 .unwrap_or_else(|e| panic!("{e}"))
         });
         let (tx, answers) = channel();
+        let (theme_tx, themes) = channel();
         let gnome: super::GnomeAccent = Box::new(|changed| {
             changed(super::accent_of_gnome("'blue'"));
         });
-        super::follow_accent(
+        super::follow_colours(
             Some(bus.address.clone()),
             super::omarchy::find_current(Some(home.path()), None),
             Some(gnome),
             Arc::new(move |accent| {
                 let _ = tx.send(accent);
+            }),
+            Arc::new(move |theme| {
+                let _ = theme_tx.send(theme);
             }),
         );
         // The last answer once all three have spoken.
@@ -930,6 +1070,15 @@ mod portal_tests {
             }
         }
         assert_eq!(last, Some(Some([0x7a, 0xa2, 0xf7])), "Omarchy's colour");
+        // The same watcher told the theme: its colours, a dark one.
+        let theme = themes
+            .try_recv()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| panic!("the theme was told"));
+        assert_eq!(theme.background, Some([0x1a, 0x1b, 0x26]));
+        assert_eq!(theme.accent, Some([0x7a, 0xa2, 0xf7]));
+        assert!(!theme.light);
     }
 
     #[test]
@@ -948,7 +1097,8 @@ mod portal_tests {
 }
 
 /// Omarchy's theme file: read, followed through a theme switch and an
-/// edit, never written, and blue where it says nothing usable.
+/// edit, never written, and blue where it says nothing usable; and the
+/// colours of the whole theme with its light or dark (issue 362).
 #[cfg(all(test, target_os = "linux"))]
 mod omarchy_tests {
     use std::fs;
@@ -957,9 +1107,63 @@ mod omarchy_tests {
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
 
-    use super::{Fallback, accent_of_omarchy, omarchy};
-    use crate::traits::AccentChanged;
+    use super::{Fallback, accent_of_omarchy, omarchy, theme_of_omarchy};
+    use crate::traits::{AccentChanged, ThemeColours};
     use omarchy::find_current;
+
+    /// Matte Black as Omarchy ships it: a dark theme.
+    const MATTE_BLACK: &str = r##"mode = "dark"
+
+accent = "#e68e0d"
+selection = "#2a2a2a"
+muted = "#333333"
+
+background = "#121212"
+dark_background = "#0d0d0d"
+darker_background = "#090909"
+lighter_background = "#1e1e1e"
+
+foreground = "#bebebe"
+dark_foreground = "#555555"
+light_foreground = "#8a8a8d"
+bright_foreground = "#bebebe"
+
+red = "#D35F5F"
+yellow = "#b91c1c"
+orange = "#c63d3d"
+green = "#FFC107"
+cyan = "#bebebe"
+blue = "#e68e0d"
+magenta = "#D35F5F"
+brown = "#631e1e"
+"##;
+
+    /// Flexoki Light as Omarchy ships it: a light theme.
+    const FLEXOKI_LIGHT: &str = r##"mode = "light"
+
+accent = "#205EA6"
+selection = "#CECDC3"
+muted = "#B7B5AC"
+
+background = "#FFFCF0"
+dark_background = "#f2efe4"
+darker_background = "#e5e2d8"
+lighter_background = "#E6E4D9"
+
+foreground = "#100F0F"
+dark_foreground = "#878580"
+light_foreground = "#403E3C"
+bright_foreground = "#100F0F"
+
+red = "#D14D41"
+yellow = "#D0A215"
+orange = "#d0772b"
+green = "#879A39"
+cyan = "#3AA99F"
+blue = "#205EA6"
+magenta = "#CE5D97"
+brown = "#683b15"
+"##;
 
     fn colors(accent: &str) -> String {
         format!(
@@ -1113,13 +1317,21 @@ mod omarchy_tests {
         let file = current.join("theme/colors.toml");
         fs::write(&file, colors("#205EA6")).unwrap_or_else(|e| panic!("{e}"));
         let (tx, answers) = channel();
+        let (theme_tx, themes) = channel();
         omarchy::watch(
             current.clone(),
-            Arc::new(move |accent| {
-                let _ = tx.send(accent);
+            Arc::new(move |theme: Option<ThemeColours>| {
+                let _ = tx.send(theme.and_then(|theme| theme.accent));
+                let _ = theme_tx.send(theme);
             }),
         );
         assert_eq!(settled(&answers), Some([0x20, 0x5e, 0xa6]), "at start");
+        let light = themes.try_iter().last().flatten();
+        assert_eq!(
+            light.map(|theme| (theme.light, theme.background)),
+            Some((true, Some([0xff, 0xfc, 0xf0]))),
+            "the theme with it"
+        );
 
         switch_theme(&current, "#7AA2F7");
         assert_eq!(
@@ -1143,6 +1355,7 @@ mod omarchy_tests {
         assert_eq!(settled(&answers), None, "no key: blue");
         fs::remove_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(settled(&answers), None, "no theme: blue");
+        assert_eq!(themes.try_iter().last(), Some(None), "and no theme told");
 
         // Only read: what is there is what the test last wrote.
         fs::create_dir_all(current.join("theme")).unwrap_or_else(|e| panic!("{e}"));
@@ -1164,6 +1377,119 @@ mod omarchy_tests {
     fn a_missing_file_reads_as_no_accent() {
         let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(omarchy::read(home.path()), None);
+    }
+
+    /// Issue 362: the colours Rick draws from, of a dark and of a light
+    /// theme as Omarchy ships them.
+    #[test]
+    fn the_colours_of_a_dark_and_of_a_light_theme_are_read() {
+        assert_eq!(
+            theme_of_omarchy(MATTE_BLACK, false),
+            Some(ThemeColours {
+                light: false,
+                background: Some([0x12, 0x12, 0x12]),
+                foreground: Some([0xbe, 0xbe, 0xbe]),
+                accent: Some([0xe6, 0x8e, 0x0d]),
+                selection: Some([0x2a, 0x2a, 0x2a]),
+                selection_foreground: None,
+                red: Some([0xd3, 0x5f, 0x5f]),
+                green: Some([0xff, 0xc1, 0x07]),
+                yellow: Some([0xb9, 0x1c, 0x1c]),
+            })
+        );
+        assert_eq!(
+            theme_of_omarchy(FLEXOKI_LIGHT, false),
+            Some(ThemeColours {
+                light: true,
+                background: Some([0xff, 0xfc, 0xf0]),
+                foreground: Some([0x10, 0x0f, 0x0f]),
+                accent: Some([0x20, 0x5e, 0xa6]),
+                selection: Some([0xce, 0xcd, 0xc3]),
+                selection_foreground: None,
+                red: Some([0xd1, 0x4d, 0x41]),
+                green: Some([0x87, 0x9a, 0x39]),
+                yellow: Some([0xd0, 0xa2, 0x15]),
+            })
+        );
+        // The accent alone is what it was.
+        assert_eq!(accent_of_omarchy(MATTE_BLACK), Some([0xe6, 0x8e, 0x0d]));
+    }
+
+    /// Issue 362: a key the theme lacks, or one that is no colour, is
+    /// that colour missing and nothing else; a theme written for an older
+    /// Omarchy is read under the names it uses; a file that is not TOML
+    /// is no theme.
+    #[test]
+    fn missing_keys_are_missing_and_the_older_names_are_read() {
+        let sparse = theme_of_omarchy("background = \"#1A1B26\"\nred = \"crimson\"\n", false);
+        assert_eq!(
+            sparse,
+            Some(ThemeColours {
+                background: Some([0x1a, 0x1b, 0x26]),
+                ..ThemeColours::default()
+            })
+        );
+        assert_eq!(theme_of_omarchy("", false), Some(ThemeColours::default()));
+        assert_eq!(theme_of_omarchy("this is = = not toml", false), None);
+
+        let older = "accent = \"#7aa2f7\"\nforeground = \"#a9b1d6\"\nbackground = \"#1a1b26\"\n\
+                     selection_foreground = \"#c0caf5\"\nselection_background = \"#7aa2f7\"\n\
+                     color1 = \"#f7768e\"\ncolor2 = \"#9ece6a\"\ncolor3 = \"#e0af68\"\n";
+        let older = theme_of_omarchy(older, false).unwrap_or_else(|| panic!("it reads"));
+        assert_eq!(older.selection, Some([0x7a, 0xa2, 0xf7]));
+        assert_eq!(older.selection_foreground, Some([0xc0, 0xca, 0xf5]));
+        assert_eq!(older.red, Some([0xf7, 0x76, 0x8e]));
+        assert_eq!(older.green, Some([0x9e, 0xce, 0x6a]));
+        assert_eq!(older.yellow, Some([0xe0, 0xaf, 0x68]));
+        // Both names: the one a theme uses now.
+        let both = theme_of_omarchy("red = \"#111111\"\ncolor1 = \"#222222\"\n", false);
+        assert_eq!(both.and_then(|theme| theme.red), Some([0x11, 0x11, 0x11]));
+    }
+
+    /// Issue 362: light or dark is the theme's `mode`; without one, a
+    /// `light.mode` file; without that, the background. The marker beats
+    /// the background.
+    #[test]
+    fn the_light_marker_beats_the_background() {
+        let light = |text: &str, file: bool| theme_of_omarchy(text, file).map(|theme| theme.light);
+        let dark_bg = "background = \"#121212\"\n";
+        let light_bg = "background = \"#FFFCF0\"\n";
+        // No marker: the background decides.
+        assert_eq!(light(dark_bg, false), Some(false));
+        assert_eq!(light(light_bg, false), Some(true));
+        assert_eq!(light("background = \"#808080\"\n", false), Some(true));
+        assert_eq!(light("background = \"#7f7f7f\"\n", false), Some(false));
+        assert_eq!(light("", false), Some(false), "nothing at all: dark");
+        // The file beats the background.
+        assert_eq!(light(dark_bg, true), Some(true));
+        // The key beats both.
+        let key = |mode: &str, bg: &str| format!("mode = \"{mode}\"\n{bg}");
+        assert_eq!(light(&key("light", dark_bg), false), Some(true));
+        assert_eq!(light(&key("dark", light_bg), false), Some(false));
+        assert_eq!(light(&key("dark", light_bg), true), Some(false));
+        // A `mode` that is neither is no marker.
+        assert_eq!(light(&key("sepia", light_bg), false), Some(true));
+        // The key's older name is read where `mode` is missing, and not
+        // where it is there.
+        let older = |mode: &str, bg: &str| format!("theme_type = \"{mode}\"\n{bg}");
+        assert_eq!(light(&older("light", dark_bg), false), Some(true));
+        assert_eq!(light(&older("dark", light_bg), true), Some(false));
+        let both = format!("mode = \"dark\"\n{}", older("light", light_bg));
+        assert_eq!(light(&both, false), Some(false));
+    }
+
+    /// Issue 362: the reader finds the `light.mode` file in the theme
+    /// folder, beside `colors.toml`.
+    #[test]
+    fn the_light_mode_file_of_the_theme_folder_is_read() {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let theme = home.path().join("theme");
+        fs::create_dir_all(&theme).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(theme.join("colors.toml"), "background = \"#121212\"\n")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(omarchy::read(home.path()).map(|t| t.light), Some(false));
+        fs::write(theme.join("light.mode"), "").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(omarchy::read(home.path()).map(|t| t.light), Some(true));
     }
 }
 

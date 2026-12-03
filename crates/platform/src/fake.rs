@@ -136,6 +136,10 @@ pub struct Fake {
     accent: Mutex<Option<[u8; 3]>>,
     /// Who follows that accent.
     accent_watchers: Mutex<AccentWatchers>,
+    /// The colours of the fake desktop's theme; none at first.
+    theme: Mutex<Option<crate::traits::ThemeColours>>,
+    /// Who follows that theme.
+    theme_watchers: Mutex<ThemeWatchers>,
     /// The keychain: secrets by key.
     secrets: Mutex<std::collections::BTreeMap<String, String>>,
     /// Who answers [`Integration`]: a [`FakeIntegration`] without items
@@ -220,6 +224,8 @@ impl Fake {
             scheme_watchers: Mutex::new(SchemeWatchers::default()),
             accent: Mutex::new(None),
             accent_watchers: Mutex::new(AccentWatchers::default()),
+            theme: Mutex::new(None),
+            theme_watchers: Mutex::new(ThemeWatchers::default()),
             secrets: Mutex::new(std::collections::BTreeMap::new()),
             integration: Mutex::new(IntegrationSlot(Arc::new(FakeIntegration::new(
                 &crate::os_description(),
@@ -954,7 +960,32 @@ impl std::fmt::Debug for AccentWatchers {
     }
 }
 
+/// The callers following the fake desktop's theme.
+#[derive(Default)]
+struct ThemeWatchers(Vec<crate::traits::ThemeChanged>);
+
+impl std::fmt::Debug for ThemeWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
 impl Fake {
+    /// Gives the fake desktop a theme with these colours, or none, now
+    /// and to every watcher, as a desktop switching its theme does.
+    pub fn set_theme(&self, theme: Option<crate::traits::ThemeColours>) {
+        *self.theme.lock().unwrap_or_else(PoisonError::into_inner) = theme;
+        let watchers = self
+            .theme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(theme);
+        }
+    }
+
     /// Makes the fake desktop report `accent` as its accent colour, now
     /// and to every watcher.
     pub fn set_accent(&self, accent: Option<[u8; 3]>) {
@@ -1003,14 +1034,25 @@ impl crate::traits::Appearance for Fake {
         changed(now);
     }
 
-    fn watch_accent(&self, changed: crate::traits::AccentChanged) {
+    fn watch_colours(
+        &self,
+        accent: crate::traits::AccentChanged,
+        theme: crate::traits::ThemeChanged,
+    ) {
+        let now = *self.theme.lock().unwrap_or_else(PoisonError::into_inner);
+        self.theme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&theme));
+        theme(now);
         let now = *self.accent.lock().unwrap_or_else(PoisonError::into_inner);
         self.accent_watchers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .0
-            .push(std::sync::Arc::clone(&changed));
-        changed(now);
+            .push(std::sync::Arc::clone(&accent));
+        accent(now);
     }
 }
 

@@ -53,6 +53,7 @@ mod locales;
 mod media_folders;
 mod menus;
 mod mount_linux;
+mod omarchy_theme;
 mod opening;
 mod panel_look;
 mod panes;

@@ -118,8 +118,8 @@ pub use traits::{
     FontFile, Fonts, ImageFormat, IncomingFiles, Monitor, Motion, Mount, MountWatch, MountsChanged,
     NativeDialogs, OpenWith, Platform, Point, Properties, PropertiesOutcome, RecentItem,
     RecentlyUsed, SchemeChanged, Secrets, SingleInstance, StandardFolder, StandardFolders,
-    SystemFonts, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
-    WindowRef,
+    SystemFonts, Terminal, ThemeChanged, ThemeColours, Trash, TrashedItem, Volume, VolumeKind,
+    Volumes, WindowChrome, WindowRef,
 };
 pub use trash_record::TRASH_FILE;
 use types::Error;
@@ -256,8 +256,8 @@ impl Appearance for Native {
         appearance::watch(changed);
     }
 
-    fn watch_accent(&self, changed: AccentChanged) {
-        appearance::watch_accent(changed);
+    fn watch_colours(&self, accent: AccentChanged, theme: ThemeChanged) {
+        appearance::watch_colours(accent, theme);
     }
 }
 
