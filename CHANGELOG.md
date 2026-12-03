@@ -10,10 +10,18 @@ the pull request that brought the change.
 ### Added
 
 - The install dialogue says why *Install* is disabled, in its footer and
-  under the pointer; a summary row that is cut shows its whole text on
-  hover and copies it from its right-click menu; and a program built for
-  another architecture can be installed with *Install anyway*, or
-  `rick install --force-arch`. The extension API is 26 (#378).
+  under the pointer, and a program built for another architecture can be
+  installed with *Install anyway*, or `rick install --force-arch`; the
+  reason stands above the button. In every form's dialogue a summary row
+  that is cut shows its whole text on hover, every row ends in a copy
+  button, and the dialogue is resized by its edges. The extension API is
+  26 (#378).
+
+### Fixed
+
+- A dropdown in a form's dialogue keeps the width of its field: a long
+  option is cut inside it and no longer pushes the dropdown past the
+  dialogue's edge (#378).
 
 ## [0.6.2] - 2026-12-03
 
