@@ -3758,6 +3758,80 @@ fn a_binary_with_the_execute_bit_runs_detached_in_its_folder() {
     assert!(h.fake.opened().is_empty(), "not handed to the system");
 }
 
+/// Issue 369: the mount of an AppImage is there only while that
+/// application runs, so nothing is started from inside it. Enter on a
+/// binary or on an executable script there starts nothing and asks
+/// nothing: the file opens as one without the execute bit does, with the
+/// system's default application. On a disc the same files run as
+/// anywhere, since running an installer from one is the point.
+#[cfg(unix)]
+#[test]
+fn nothing_is_started_inside_the_mount_of_an_appimage() {
+    const ELF: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0";
+    const SCRIPT: &[u8] = b"#!/bin/sh\nexec ./t3-code\n";
+    let mut h = harness();
+    let pane = h.app.model().focused;
+    let volume = |h: &Harness, name: &str, fs_type: &str| {
+        let mount_point = h.root.path().join(name);
+        fs::create_dir(&mount_point).unwrap_or_else(|e| panic!("{e}"));
+        h.fake.add_volume(platform::Volume {
+            name: name.to_owned(),
+            mount_point: mount_point.clone(),
+            kind: platform::VolumeKind::Fixed,
+            fs_type: fs_type.to_owned(),
+            device: None,
+            total: None,
+            free: None,
+            read_only: true,
+            system: false,
+        });
+        mount_point
+    };
+    let mounted = volume(&h, ".mount_t3-codgOBDJn", "fuse.t3-code.AppImage");
+    let disc = volume(&h, "DISC", "iso9660");
+    for folder in [".mount_t3-codgOBDJn", "DISC"] {
+        program(&h, &format!("{folder}/t3-code"), ELF, true);
+        program(&h, &format!("{folder}/AppRun"), SCRIPT, true);
+    }
+    assert!(
+        wait_until(&mut h, Duration::from_secs(5), |h| {
+            h.app.model().volumes.len() == 2
+        }),
+        "the volumes are known"
+    );
+
+    // In the mount: handed to the system, as a file without the bit is.
+    h.send(Command::Navigate {
+        pane,
+        to: local(&mounted),
+    });
+    h.settle();
+    open_named(&mut h, "t3-code");
+    open_named(&mut h, "AppRun");
+    h.settle();
+    assert!(h.fake.ran().is_empty(), "nothing is started");
+    assert!(h.app.model().questions.is_empty(), "nothing is asked");
+    assert!(h.fake.terminals().is_empty(), "no console is opened");
+    let mut opened = h.fake.opened();
+    opened.sort();
+    assert_eq!(opened, [mounted.join("AppRun"), mounted.join("t3-code")]);
+
+    // On the disc: the binary starts, the script asks.
+    h.send(Command::Navigate {
+        pane,
+        to: local(&disc),
+    });
+    h.settle();
+    open_named(&mut h, "t3-code");
+    assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
+        !h.fake.ran().is_empty()
+    }));
+    assert_eq!(h.fake.ran(), [(disc.join("t3-code"), Vec::new(), disc)]);
+    open_named(&mut h, "AppRun");
+    assert_eq!(question(&mut h).title, "Run script?");
+    assert_eq!(h.fake.opened().len(), 2, "nothing more went to the system");
+}
+
 /// An executable script asks first, *Run script?* with Cancel, Edit and
 /// Run, Run being the one Enter picks. Run starts it in the system's
 /// terminal in its folder where no embedded console is loaded; Edit opens

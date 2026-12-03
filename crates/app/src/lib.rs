@@ -3136,7 +3136,9 @@ impl App {
     /// location through the archive provider, which says in an internal
     /// job whether it browses the file, unless `archives.on_open` is
     /// `system`; every other file goes to the system default application.
-    /// Nothing opens a viewer: the preview pane is the only one.
+    /// Nothing opens a viewer: the preview pane is the only one. Inside
+    /// the mount of a running AppImage nothing is started: a program
+    /// there opens as a file without the execute bit does.
     fn open(&mut self, pane: PaneId, id: EntryId, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
@@ -3152,11 +3154,15 @@ impl App {
             self.dispatch(Command::Navigate { pane, to }, events);
             return;
         }
+        // The mount of an AppImage is there only while that application
+        // runs: nothing is started from inside it, and no question is
+        // asked (SPEC.md *Executables and scripts*).
+        let runs = tab.location.provider == ProviderId::LOCAL && !self.in_app_image_mount(&entry);
         // An AppImage is run as its *Run* does, with the execute bit or
         // without it: the installer says whether the file is one, sets
         // the bit and makes its checks. Without the plugin an AppImage is
         // the binary it is, below.
-        if tab.location.provider == ProviderId::LOCAL {
+        if runs {
             let ctx = ActionCtx {
                 pane,
                 location: tab.location.clone(),
@@ -3175,10 +3181,7 @@ impl App {
         // A local file with the execute bit is a program, where that bit
         // means one: it is started, not handed to the system (SPEC.md
         // *Executables and scripts*).
-        if tab.location.provider == ProviderId::LOCAL
-            && entry.attrs.contains(Attrs::EXECUTABLE)
-            && self.platform.has_execute_bit()
-        {
+        if runs && entry.attrs.contains(Attrs::EXECUTABLE) && self.platform.has_execute_bit() {
             self.launch(pane, entry);
             return;
         }
@@ -3215,6 +3218,19 @@ impl App {
                 Ok(())
             });
         self.internal.insert(handle.id);
+    }
+
+    /// Whether the local `entry` is inside the mount of a running
+    /// AppImage, by the volumes the model knows: on one that says so
+    /// ([`Volume::is_app_image`](platform::Volume::is_app_image)).
+    fn in_app_image_mount(&self, entry: &Entry) -> bool {
+        let Ok(path) = platform::paths::to_path(&entry.path) else {
+            return false;
+        };
+        self.model
+            .volumes
+            .iter()
+            .any(|volume| volume.is_app_image() && path.starts_with(&volume.mount_point))
     }
 
     /// Starts a program the user opened (SPEC.md *Executables and
