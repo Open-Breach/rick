@@ -343,6 +343,9 @@ struct Dialog {
     values: ext::Values,
     /// A form's preview rows for `values`.
     rows: Vec<ext::PreviewRow>,
+    /// A form's size, once the user dragged an edge of its dialogue; a
+    /// dialogue opens at its own size.
+    size: crate::dialog::Resized,
     /// A folder dialogue a Browse… button opened, for the field named.
     browse: Option<(
         &'static str,
@@ -3120,6 +3123,7 @@ impl RickUi {
                 values,
                 rows,
                 browse: None,
+                size: crate::dialog::Resized::default(),
             });
         }
     }
@@ -4972,6 +4976,7 @@ impl RickUi {
                 rows: &mut dialog.rows,
                 input: &mut dialog.input,
                 focus: &mut dialog.focus,
+                size: &mut dialog.size,
             },
         );
         // *Copy* of a summary row: the system clipboard, as every other
@@ -5786,6 +5791,7 @@ impl RickUi {
                 values,
                 rows,
                 browse: None,
+                size: crate::dialog::Resized::default(),
             });
         }
         for (title, text) in self.host.take_shown() {

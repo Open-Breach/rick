@@ -49,6 +49,29 @@ const CLOSE_BUTTON: f32 = 28.0;
 const TEXT_TITLE: f32 = 15.0;
 /// The body scrolls beyond this share of the screen's height.
 const BODY_SHARE: f32 = 0.75;
+/// A footer's height.
+const FOOTER: f32 = 68.0;
+/// The least height of the body of a form the user resized.
+const BODY_MIN: f32 = 160.0;
+/// The room a resized form leaves to the window's edges.
+const EDGE: f32 = 16.0;
+/// How far a resize grip reaches inside the dialogue's edge.
+const GRIP_IN: f32 = 2.0;
+/// How far a resize grip reaches outside the dialogue's edge.
+const GRIP_OUT: f32 = 6.0;
+/// The side of a corner's resize grip inside the dialogue.
+const GRIP_CORNER: f32 = 12.0;
+
+/// The size the user gave a form's dialogue by dragging its edges. A part
+/// that was not dragged is the dialogue's own: [`FORM_WIDTH`], and a body
+/// as tall as its content up to a share of the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Resized {
+    /// The dialogue's width.
+    pub width: Option<f32>,
+    /// The height of the body, the band between header and footer.
+    pub body: Option<f32>,
+}
 
 /// What a form's text field, folder or file field wants from the
 /// platform: a folder dialogue, or a file dialogue with its filters.
@@ -70,6 +93,8 @@ pub struct State<'a> {
     pub input: &'a mut String,
     /// Give the first field the keyboard this frame.
     pub focus: &'a mut bool,
+    /// A form's size, once the user dragged an edge.
+    pub size: &'a mut Resized,
 }
 
 /// What a frame of the dialogue decided.
@@ -132,12 +157,16 @@ pub fn show(ctx: &egui::Context, id: egui::Id, ask: &Ask, mut state: State<'_>) 
     let scheme = theme::scheme_of(ctx);
     let mut outcome = Outcome::default();
     let width = match ask {
-        Ask::Form(_) => FORM_WIDTH,
+        // A form is as wide as the user dragged it, within the window.
+        Ask::Form(_) => state
+            .size
+            .width
+            .map_or(FORM_WIDTH, |width| width.clamp(FORM_WIDTH, widest(ctx))),
         _ => NARROW_WIDTH,
     };
     let modal = modal(ctx, id, width, |ui| {
         match ask {
-            Ask::Form(form) => form_ui(ui, form, &mut state, &mut outcome),
+            Ask::Form(form) => form_ui(ui, id, form, &mut state, &mut outcome),
             Ask::Prompt { title, .. } => {
                 header(ui, title, None, false);
                 body(ui, |ui| {
@@ -205,15 +234,23 @@ pub(crate) fn modal<R>(
 }
 
 /// The form: header, the fields in their groups with the preview, footer.
-fn form_ui(ui: &mut egui::Ui, form: &Form, state: &mut State<'_>, outcome: &mut Outcome) {
+fn form_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    form: &Form,
+    state: &mut State<'_>,
+    outcome: &mut Outcome,
+) {
     let title = form
         .header
         .as_ref()
         .and_then(|h| h.title.as_deref())
         .unwrap_or(&form.title);
     header(ui, title, form.header.as_ref(), false);
+    let tallest = tallest_body(ui.ctx(), ui.min_rect().height());
+    let height = state.size.body.map(|body| body.clamp(BODY_MIN, tallest));
     let mut changed = false;
-    body(ui, |ui| {
+    let body = body_sized(ui, height, |ui| {
         fields_ui(ui, form, state, outcome, &mut changed);
     });
     if changed {
@@ -233,6 +270,109 @@ fn form_ui(ui: &mut egui::Ui, form: &Form, state: &mut State<'_>, outcome: &mut 
         state.values,
         outcome,
     );
+    resize_ui(ui, id, body, tallest, state.size);
+}
+
+/// The widest a form may be dragged: the window less a margin, and its
+/// own width at least.
+fn widest(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().width() - 2.0 * EDGE).max(FORM_WIDTH)
+}
+
+/// The tallest the body of a form may be dragged under a header `header`
+/// tall: what the window leaves beside header, footer and a margin.
+fn tallest_body(ctx: &egui::Context, header: f32) -> f32 {
+    (ctx.content_rect().height() - 2.0 * EDGE - header - FOOTER).max(BODY_MIN)
+}
+
+/// The grips a form's dialogue is resized by: its left and right edge for
+/// the width, its bottom edge for the height and the two bottom corners
+/// for both. The dialogue stays centred, so the edge under the pointer
+/// follows it and the opposite one mirrors it. `body` is the body's
+/// height as drawn and `tallest` the most it may have; the width stays
+/// between [`FORM_WIDTH`] and [`widest`], the body at [`BODY_MIN`] at
+/// least.
+fn resize_ui(ui: &egui::Ui, id: egui::Id, body: f32, tallest: f32, size: &mut Resized) {
+    let rect = ui.min_rect();
+    let chrome = rect.height() - body;
+    // Where the dialogue is centred: its own rectangle is a frame behind
+    // while it grows.
+    let centre = ui.ctx().content_rect().center();
+    let beside = egui::Rangef::new(rect.top(), rect.bottom() - GRIP_CORNER);
+    let below = egui::Rangef::new(rect.bottom() - GRIP_IN, rect.bottom() + GRIP_OUT);
+    let corner = egui::Rangef::new(rect.bottom() - GRIP_CORNER, rect.bottom() + GRIP_OUT);
+    let left = egui::Rangef::new(rect.left() - GRIP_OUT, rect.left() + GRIP_IN);
+    let right = egui::Rangef::new(rect.right() - GRIP_IN, rect.right() + GRIP_OUT);
+    let left_corner = egui::Rangef::new(rect.left() - GRIP_OUT, rect.left() + GRIP_CORNER);
+    let right_corner = egui::Rangef::new(rect.right() - GRIP_CORNER, rect.right() + GRIP_OUT);
+    let between = egui::Rangef::new(left_corner.max, right_corner.min);
+    // Each grip: its name, its place, whether it sets the width and the
+    // height, and the pointer it shows.
+    let grips = [
+        (
+            "left",
+            left,
+            beside,
+            true,
+            false,
+            egui::CursorIcon::ResizeHorizontal,
+        ),
+        (
+            "right",
+            right,
+            beside,
+            true,
+            false,
+            egui::CursorIcon::ResizeHorizontal,
+        ),
+        (
+            "bottom",
+            between,
+            below,
+            false,
+            true,
+            egui::CursorIcon::ResizeVertical,
+        ),
+        (
+            "bottom-left",
+            left_corner,
+            corner,
+            true,
+            true,
+            egui::CursorIcon::ResizeNeSw,
+        ),
+        (
+            "bottom-right",
+            right_corner,
+            corner,
+            true,
+            true,
+            egui::CursorIcon::ResizeNwSe,
+        ),
+    ];
+    for (name, x, y, wide, tall, cursor) in grips {
+        let grip = Rect::from_x_y_ranges(x, y);
+        // A click is taken too, so that one on the part outside the edge
+        // does not dismiss the dialogue.
+        let response = ui.interact(grip, id.with(("resize", name)), Sense::click_and_drag());
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        let Some(pointer) = response
+            .interact_pointer_pos()
+            .filter(|_| response.dragged())
+        else {
+            continue;
+        };
+        if wide {
+            let width = 2.0 * (pointer.x - centre.x).abs();
+            size.width = Some(width.clamp(FORM_WIDTH, widest(ui.ctx())));
+        }
+        if tall {
+            let height = 2.0 * (pointer.y - centre.y).abs() - chrome;
+            size.body = Some(height.clamp(BODY_MIN, tallest));
+        }
+    }
 }
 
 /// What holds a form's primary button back: the required fields left
@@ -534,20 +674,34 @@ fn png_icon(ui: &egui::Ui, rect: Rect, bytes: &[u8]) -> bool {
 /// The body: a scroll area with the band's padding, capped at a share of
 /// the screen's height.
 pub(crate) fn body(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
-    let max_height = ui.ctx().content_rect().height() * BODY_SHARE;
-    egui::ScrollArea::vertical()
-        .id_salt("dialog-body")
-        .max_height(max_height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(PAD as i8, 20))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(0.0, ROW_GAP);
-                    ui.set_width(ui.available_width());
-                    content(ui);
-                });
-        });
+    body_sized(ui, None, content);
+}
+
+/// [`body`], `height` tall where one is given: the body of a dialogue the
+/// user resized, which is that tall whatever it holds. Returns the height
+/// the body took.
+fn body_sized(ui: &mut egui::Ui, height: Option<f32>, content: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let area = egui::ScrollArea::vertical().id_salt("dialog-body");
+    let area = match height {
+        Some(height) => area
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false]),
+        None => area
+            .max_height(ui.ctx().content_rect().height() * BODY_SHARE)
+            .auto_shrink([false, true]),
+    };
+    area.show(ui, |ui| {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(PAD as i8, 20))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, ROW_GAP);
+                ui.set_width(ui.available_width());
+                content(ui);
+            });
+    })
+    .inner_rect
+    .height()
 }
 
 /// The footer band under a hairline: `right` lays out the buttons from
@@ -559,7 +713,7 @@ pub(crate) fn footer(
     right: impl FnOnce(&mut egui::Ui),
 ) {
     let scheme = theme::scheme(ui);
-    let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), 68.0), Sense::hover());
+    let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), FOOTER), Sense::hover());
     ui.painter()
         .hline(band.x_range(), band.top() + 0.5, scheme.hairline());
     let inner = band.shrink2(vec2(PAD, 16.0));
@@ -1573,6 +1727,7 @@ mod tests {
         values: Values,
         rows: Vec<PreviewRow>,
         focus: bool,
+        size: Resized,
         decided: Option<bool>,
         copied: Option<String>,
     }
@@ -1587,6 +1742,7 @@ mod tests {
             values,
             rows,
             focus: true,
+            size: Resized::default(),
             decided: None,
             copied: None,
         };
@@ -1604,6 +1760,7 @@ mod tests {
                             rows: &mut state.rows,
                             input: &mut input,
                             focus: &mut state.focus,
+                            size: &mut state.size,
                         },
                     );
                     if outcome.decided.is_some() {
@@ -1955,6 +2112,33 @@ mod tests {
         )
     }
 
+    /// Drags the pointer from `from` to `to` with the primary button.
+    fn drag(harness: &mut Harness<'_, Shown>, from: egui::Pos2, to: egui::Pos2) {
+        harness.event(egui::Event::PointerMoved(from));
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        for step in 1..=4_u8 {
+            let at = from + (to - from) * (f32::from(step) / 4.0);
+            harness.event(egui::Event::PointerMoved(at));
+            harness.step();
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for _ in 0..6 {
+            harness.step();
+        }
+    }
+
     const ICON_PATH: &str = "share/icons/hicolor/512x512/apps/tmog-task-manager.png · 512×512";
 
     /// PR 378, round 2, point 1: a dropdown keeps the width of its field
@@ -2013,5 +2197,68 @@ mod tests {
             assert!(option.left() >= icon.left() - 0.5, "{option:?}");
             assert!(option.right() <= icon.right() + 0.5, "{option:?}");
         }
+    }
+
+    /// PR 378, round 2, point 2: a form's dialogue is resized by its
+    /// edges. The fields and the summary rows stretch with it, so a wider
+    /// dialogue cuts less; it is never narrower than it opened, never
+    /// wider than the window leaves, and its body has a least height.
+    #[test]
+    fn a_form_is_resized_by_its_edges_and_its_rows_stretch_with_it() {
+        let to = format!("/home/serge/.local/opt/{LONG}/current/bin");
+        let mut harness = shown(form_of(
+            Some("What Rick will do"),
+            vec![row("App files", &to, None, false)],
+        ));
+        let opened = frame(&harness);
+        assert!((opened.width() - FORM_WIDTH).abs() < 1.0, "{opened:?}");
+        let cut = harness
+            .get_by_label(&format!("App files · {to}"))
+            .rect()
+            .width();
+
+        // The right edge, 100 px outwards: the dialogue stays centred, so
+        // both edges move.
+        let grip = pos2(opened.right() + 2.0, opened.center().y);
+        drag(&mut harness, grip, grip + vec2(100.0, 0.0));
+        let wide = frame(&harness);
+        assert!(
+            (wide.width() - (FORM_WIDTH + 204.0)).abs() < 2.0,
+            "{wide:?}"
+        );
+        assert!((wide.center().x - opened.center().x).abs() < 1.0);
+        let stretched = harness
+            .get_by_label(&format!("App files · {to}"))
+            .rect()
+            .width();
+        assert!((stretched - cut - 204.0).abs() < 2.0, "the row stretched");
+        assert_eq!(harness.state().decided, None, "the dialogue stays");
+
+        // The left edge, far inwards: not narrower than it opened.
+        let grip = pos2(wide.left() - 2.0, wide.center().y);
+        drag(&mut harness, grip, pos2(wide.center().x - 20.0, grip.y));
+        let narrow = frame(&harness);
+        assert!((narrow.width() - FORM_WIDTH).abs() < 1.0, "{narrow:?}");
+        // And far outwards: the window's width less its margin.
+        let grip = pos2(narrow.left() - 2.0, narrow.center().y);
+        drag(&mut harness, grip, pos2(-50.0, grip.y));
+        let widest = frame(&harness);
+        assert!(
+            (widest.width() - (900.0 - 2.0 * EDGE)).abs() < 1.0,
+            "{widest:?}"
+        );
+
+        // The bottom edge: the body grows, and has a least height.
+        let grip = pos2(widest.center().x, widest.bottom() + 2.0);
+        drag(&mut harness, grip, grip + vec2(0.0, 40.0));
+        let tall = frame(&harness);
+        assert!(
+            (tall.height() - (widest.height() + 84.0)).abs() < 2.0,
+            "{tall:?}"
+        );
+        let grip = pos2(tall.center().x, tall.bottom() + 2.0);
+        drag(&mut harness, grip, pos2(grip.x, tall.center().y));
+        assert_eq!(harness.state().size.body, Some(BODY_MIN));
+        assert_eq!(harness.state().decided, None);
     }
 }
