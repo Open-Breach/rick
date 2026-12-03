@@ -133,6 +133,33 @@ pub fn unix_mode(path: &Path) -> io::Result<Option<u32>> {
     imp::unix_mode(path)
 }
 
+/// What an entry is that is neither a file, a folder nor a link: the
+/// things a program must not read as it reads a file. Reading a pipe or a
+/// socket waits for whoever writes to it, and takes what another program
+/// was to receive; a device answers for hardware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecialKind {
+    /// A socket (`s` in `ls -l`), as `/run/docker.sock` is.
+    Socket,
+    /// A named pipe, or FIFO (`p`), as `mkfifo` makes.
+    Pipe,
+    /// A character device (`c`), as `/dev/tty` is.
+    CharDevice,
+    /// A block device (`b`), as `/dev/nvme0n1` is.
+    BlockDevice,
+}
+
+/// What special file `path` is, following links to their end; `None` for
+/// a file, a folder, a kind this list does not name, and on Windows. The
+/// entry is examined, never opened.
+///
+/// # Errors
+///
+/// The I/O error reading the entry's metadata.
+pub fn special_kind(path: &Path) -> io::Result<Option<SpecialKind>> {
+    imp::special_kind(path)
+}
+
 /// Sets the Unix permission bits of an entry, where the platform has them;
 /// nothing happens on Windows.
 ///
@@ -256,6 +283,35 @@ mod tests {
         assert_eq!(all[1].id, all[1].id);
         let ids: std::collections::HashSet<u128> = all.iter().map(|e| e.id).collect();
         assert_eq!(ids.len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sockets_pipes_and_devices_are_told_apart_without_being_opened() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let socket = dir.path().join("s");
+        let _listener =
+            std::os::unix::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
+        let pipe = dir.path().join("p");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(made.success());
+        let link = dir.path().join("to-pipe");
+        symlink(&pipe, &link).unwrap_or_else(|e| panic!("{e}"));
+        let file = dir.path().join("f");
+        fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
+
+        let kind = |path: &Path| special_kind(path).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(kind(&socket), Some(SpecialKind::Socket));
+        // Nobody writes to the pipe: opening it would wait for ever.
+        assert_eq!(kind(&pipe), Some(SpecialKind::Pipe));
+        assert_eq!(kind(&link), Some(SpecialKind::Pipe), "a link is followed");
+        assert_eq!(kind(Path::new("/dev/null")), Some(SpecialKind::CharDevice));
+        assert_eq!(kind(&file), None);
+        assert_eq!(kind(dir.path()), None);
+        assert!(special_kind(&dir.path().join("missing")).is_err());
     }
 
     #[test]
