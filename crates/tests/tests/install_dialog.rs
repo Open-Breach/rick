@@ -2,21 +2,34 @@
 //! *Install for* control, the *WHAT RICK WILL DO* card, the *Advanced
 //! options* disclosure, the footer's note and buttons, and the warning of
 //! a missing version.
+//!
+//! Acceptance (issue 377): a summary row that is cut shows its whole text,
+//! the problem included, under the pointer and copies it from its
+//! right-click menu; a primary button that is held back says why; and a
+//! program built for another machine offers *Install anyway*, which
+//! installs it on a click, while a hard problem never offers it.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::ActionId;
-use ext_installer::fixtures::Fixture;
+use ext_installer::fixtures::{AppImageFixture, Fixture};
+use ext_installer::record::Layout;
 use model::SelectionChange;
-use platform::{ConfigDir, Fake};
+use platform::{Clipboard as _, ConfigDir, Fake};
 use tests::local;
 use ui_egui::{EguiHost, Intent, RickUi};
 
 fn harness(start: &Path) -> Harness<'static, RickUi> {
+    harness_on(start).0
+}
+
+/// The harness and the platform under it: its home, where an install
+/// lands, and its clipboard.
+fn harness_on(start: &Path) -> (Harness<'static, RickUi>, Arc<Fake>) {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
@@ -30,7 +43,7 @@ fn harness(start: &Path) -> Harness<'static, RickUi> {
         .with_size(egui::vec2(1200.0, 800.0))
         .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
     settle(&mut harness);
-    harness
+    (harness, fake)
 }
 
 /// Runs frames until the app has nothing in flight and a quiet moment
@@ -98,6 +111,10 @@ fn open_dialog(harness: &mut Harness<'_, RickUi>, archive: &str, name: &str) {
         }),
         "the dialogue opens"
     );
+    // A modal takes a few frames to find its size and then its place.
+    for _ in 0..8 {
+        harness.step();
+    }
     harness.get_by_label(name);
 }
 
@@ -121,18 +138,87 @@ fn scroll_to_end(harness: &mut Harness<'_, RickUi>) {
 }
 
 fn click_at(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
+    click_with(harness, at, egui::PointerButton::Primary);
+}
+
+fn click_with(harness: &mut Harness<'_, RickUi>, at: egui::Pos2, button: egui::PointerButton) {
     harness.event(egui::Event::PointerMoved(at));
     harness.step();
     for pressed in [true, false] {
         harness.event(egui::Event::PointerButton {
             pos: at,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
             modifiers: egui::Modifiers::default(),
         });
         harness.step();
     }
     harness.step();
+}
+
+/// One move to `at`, then the pointer rests: egui shows a tooltip after
+/// its delay. Steps until the exact label `text` stands `times` in the
+/// window; `false` when it never did.
+fn rest_until(harness: &mut Harness<'_, RickUi>, at: egui::Pos2, text: &str, times: usize) -> bool {
+    harness.hover_at(at);
+    let started = Instant::now();
+    loop {
+        harness.step();
+        if count(harness, text) >= times {
+            return true;
+        }
+        if started.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What a screen reader says of `node`: a label's text is its value.
+fn spoken(node: &egui_kittest::Node<'_>) -> String {
+    let node = node.accesskit_node();
+    node.label().or_else(|| node.value()).unwrap_or_default()
+}
+
+/// How often the exact label `text` stands in the window.
+fn count(harness: &Harness<'_, RickUi>, text: &str) -> usize {
+    harness.query_all_by_label(text).count()
+}
+
+/// Replaces the text of the dialogue's field `label` by `text`.
+fn fill_field(harness: &mut Harness<'_, RickUi>, label: &str, text: &str) {
+    // The dialogue moves when a row comes or goes: let it rest.
+    for _ in 0..4 {
+        harness.step();
+    }
+    let row = harness.get_by_label(label).rect();
+    click_at(
+        harness,
+        egui::pos2(row.left() + 128.0 + 80.0, row.center().y),
+    );
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    if text.is_empty() {
+        harness.key_press(egui::Key::Backspace);
+    } else {
+        harness.event(egui::Event::Paste(text.to_owned()));
+    }
+    harness.step();
+    harness.step();
+}
+
+/// The AppImage built for another machine, in `dir`: its file name, the
+/// name its dialogue is titled with and its app id.
+fn other_machines_appimage(dir: &Path) -> (&'static str, String, String) {
+    let path = AppImageFixture::WrongArch
+        .write(dir)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let detected = ext_installer::detect::detect(&path).unwrap_or_else(|e| panic!("{e}"));
+    (
+        AppImageFixture::WrongArch.file_name(),
+        detected.name.clone(),
+        detected.app_id(),
+    )
 }
 
 #[test]
@@ -203,4 +289,188 @@ fn a_missing_version_warns_under_the_field() {
     harness.get_by_label("?");
     harness.key_press(egui::Key::Escape);
     harness.step();
+}
+
+/// Issue 377, the case that raised it: the install dialogue on an AppImage
+/// built for another machine. The *AppImage* row is cut and stays one
+/// line; its whole text, the reason included, is its accessible name, its
+/// tooltip and what *Copy* in its right-click menu puts on the clipboard.
+/// The footer keeps its note and offers the caution button *Install
+/// anyway* in the primary's place. Enter does not choose it; a click
+/// does, and the app is installed.
+#[test]
+fn an_appimage_of_another_machine_shows_why_and_installs_anyway_on_a_click() {
+    if !ext_installer::supported() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (file, name, id) = other_machines_appimage(dir.path());
+    let (mut harness, fake) = harness_on(dir.path());
+    let layout = Layout::user(&*fake);
+    open_dialog(&mut harness, file, &name);
+
+    // The row: one line of the card, its name the whole text.
+    let row = harness.get_by_label_contains("AppImage ·");
+    let said = spoken(&row);
+    let row = row.rect();
+    let whole = said
+        .strip_prefix("AppImage · ")
+        .unwrap_or_else(|| panic!("{said}"))
+        .to_owned();
+    assert!(
+        whole.contains("copied as it is; nothing in it is run — this AppImage is built for"),
+        "{whole}"
+    );
+    assert!(whole.contains("; this machine is "), "{whole}");
+    assert!((row.height() - 30.0).abs() < 0.5, "one line: {row:?}");
+    assert!(row.width() < ui_egui::dialog::FORM_WIDTH, "{row:?}");
+    // Under the pointer: the whole of it.
+    assert_eq!(count(&harness, &whole), 0);
+    assert!(
+        rest_until(&mut harness, row.center(), &whole, 1),
+        "the tooltip is the whole text"
+    );
+    // Copy, from the right-click menu.
+    click_with(&mut harness, row.center(), egui::PointerButton::Secondary);
+    let copy = harness.get_by_label("Copy").rect().center();
+    click_at(&mut harness, copy);
+    assert_eq!(fake.text().ok().flatten().as_deref(), Some(whole.as_str()));
+    harness.get_by_label("Install for");
+
+    // The footer: the note, Cancel and Install anyway; no Install.
+    harness.get_by_label(&format!("AppImage: {file}"));
+    harness.get_by_label("Cancel");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Install anyway");
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::Button, "Install")
+            .is_none()
+    );
+    // Enter in a field is the primary button, which this is not.
+    fill_field(&mut harness, "Name", &name);
+    harness.key_press(egui::Key::Enter);
+    for _ in 0..4 {
+        harness.step();
+    }
+    settle(&mut harness);
+    harness.get_by_label("Install for");
+    assert!(!layout.app_dir(&id).exists(), "Enter installed it");
+
+    // An empty name beside it is a hard problem: the reason, and no way
+    // round it.
+    fill_field(&mut harness, "Name", "");
+    assert!(harness.query_by_label("Install anyway").is_none());
+    assert!(
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Install")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label_contains("and 1 more");
+    fill_field(&mut harness, "Name", &name);
+
+    // The click installs: the dialogue closes and the job runs.
+    let anyway = harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Install anyway")
+        .rect()
+        .center();
+    click_at(&mut harness, anyway);
+    assert!(harness.query_by_label("Install for").is_none());
+    settle(&mut harness);
+    let installed = layout.current(&id).join(format!("{id}.AppImage"));
+    assert!(
+        step_until(&mut harness, Duration::from_secs(15), |_| installed
+            .is_file()),
+        "{} is installed",
+        installed.display()
+    );
+}
+
+/// Issue 377, settled 3 and 4: a source archive is a hard problem. The
+/// footer says why *Install* is held back, in the note's place, and so
+/// does the disabled button under the pointer; *Install anyway* is not
+/// offered, and neither Enter nor a click installs. An empty name on a
+/// good archive is the same.
+#[test]
+fn a_hard_problem_says_why_install_is_disabled_and_offers_no_way_round() {
+    if !ext_installer::supported() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for fixture in [Fixture::Source, Fixture::GuiWithDesktop] {
+        fixture.write(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let name_of = |fixture: Fixture| {
+        ext_installer::detect::detect(&dir.path().join(fixture.file_name()))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .name
+            .clone()
+    };
+    let (mut harness, fake) = harness_on(dir.path());
+    let layout = Layout::user(&*fake);
+
+    let archive = Fixture::Source.file_name();
+    open_dialog(&mut harness, archive, &name_of(Fixture::Source));
+    let reason =
+        spoken(&harness.get_by_label_contains("Can't install: This archive contains source code"));
+    assert!(
+        harness
+            .query_by_label(&format!("Archive: {archive}"))
+            .is_none(),
+        "the reason stands in the note's place"
+    );
+    assert!(harness.query_by_label("Install anyway").is_none());
+    let install = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Install");
+    assert!(install.accesskit_node().is_disabled());
+    let install = install.rect().center();
+    assert_eq!(count(&harness, &reason), 1);
+    assert!(
+        rest_until(&mut harness, install, &reason, 2),
+        "the disabled button says the same under the pointer"
+    );
+    click_at(&mut harness, install);
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    harness.get_by_label("Install for");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    settle(&mut harness);
+    assert!(
+        fs_names(&layout.apps_root()).is_empty(),
+        "nothing was installed"
+    );
+
+    // A good archive with its name taken out.
+    let archive = Fixture::GuiWithDesktop.file_name();
+    open_dialog(&mut harness, archive, &name_of(Fixture::GuiWithDesktop));
+    harness.get_by_label(&format!("Archive: {archive}"));
+    assert!(
+        !harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Install")
+            .accesskit_node()
+            .is_disabled()
+    );
+    fill_field(&mut harness, "Name", "");
+    harness.get_by_label("Can't install: the name is empty");
+    assert!(harness.query_by_label("Install anyway").is_none());
+    assert!(
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Install")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+}
+
+/// The names in `dir`; none when it is not there.
+fn fs_names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
 }
