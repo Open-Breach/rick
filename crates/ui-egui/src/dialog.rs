@@ -388,6 +388,8 @@ struct Held {
     /// Every reason is a problem the user may override
     /// ([`PreviewRow::overridable`]): the footer offers *… anyway*.
     overridable: bool,
+    /// The problems the user may override, as their rows word them.
+    warnings: Vec<String>,
 }
 
 impl Held {
@@ -401,6 +403,7 @@ impl Held {
             .map(|f| t!("dialog-required", field = f.label.as_str()))
             .collect();
         let mut overridable = reasons.is_empty();
+        let mut warnings = Vec::new();
         if form.preview.is_some() {
             let action = lower_first(&form.ok);
             for row in rows {
@@ -411,30 +414,56 @@ impl Held {
                         reason = problem.as_str()
                     ));
                     overridable &= row.overridable;
+                    if row.overridable {
+                        warnings.push(problem.clone());
+                    }
                 }
             }
         }
         (!reasons.is_empty()).then_some(Self {
             reasons,
             overridable,
+            warnings,
         })
     }
 
     /// The line the footer shows and the disabled button's tooltip: the
     /// first reason, and how many more there are.
     fn reason(&self) -> String {
-        let first = self.reasons.first().map_or("", String::as_str);
-        match self.reasons.len().saturating_sub(1) {
-            0 => first.to_owned(),
-            // A problem that is a sentence loses its full stop before the
-            // count.
-            more => t!(
-                "dialog-and-more",
-                reason = first.trim_end_matches('.'),
-                count = more
-            ),
-        }
+        first_and_more(&self.reasons)
     }
+
+    /// The line above the buttons while *… anyway* is offered: the first
+    /// problem that is overridden by it, as a sentence, and how many more
+    /// there are. `None` while something else holds the form back.
+    fn warning(&self) -> Option<String> {
+        self.overridable
+            .then(|| upper_first(&first_and_more(&self.warnings)))
+    }
+}
+
+/// The first of `reasons` and, behind it, how many more there are.
+fn first_and_more(reasons: &[String]) -> String {
+    let first = reasons.first().map_or("", String::as_str);
+    match reasons.len().saturating_sub(1) {
+        0 => first.to_owned(),
+        // A problem that is a sentence loses its full stop before the
+        // count.
+        more => t!(
+            "dialog-and-more",
+            reason = first.trim_end_matches('.'),
+            count = more
+        ),
+    }
+}
+
+/// `text` with its first letter in upper case: a problem worded for the
+/// end of a row, standing as a line of its own.
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// `label` with its first letter in lower case: a button's label inside a
@@ -715,10 +744,23 @@ pub(crate) fn footer(
     left: impl FnOnce(&mut egui::Ui),
     right: impl FnOnce(&mut egui::Ui),
 ) {
+    footer_band(ui, true, left, right);
+}
+
+/// [`footer`], without its hairline where something of the footer stands
+/// above the band already.
+fn footer_band(
+    ui: &mut egui::Ui,
+    hairline: bool,
+    left: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+) {
     let scheme = theme::scheme(ui);
     let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), FOOTER), Sense::hover());
-    ui.painter()
-        .hline(band.x_range(), band.top() + 0.5, scheme.hairline());
+    if hairline {
+        ui.painter()
+            .hline(band.x_range(), band.top() + 0.5, scheme.hairline());
+    }
     let inner = band.shrink2(vec2(PAD, 16.0));
     let mut buttons = ui.new_child(
         egui::UiBuilder::new()
@@ -747,7 +789,8 @@ pub(crate) fn footer(
 /// disabled primary shows the same under the pointer. While only problems
 /// that can be overridden are left, the caution button *… anyway* stands
 /// in the primary's place: a click on it sets [`ext::ANYWAY`] in `values`
-/// and confirms.
+/// and confirms. What it overrides stands above the buttons then
+/// ([`anyway_reason`]), and the note stays.
 fn footer_ui(
     ui: &mut egui::Ui,
     note: Option<&str>,
@@ -758,8 +801,13 @@ fn footer_ui(
 ) {
     let scheme = theme::scheme(ui);
     let reason = held.filter(|h| !h.overridable).map(Held::reason);
-    footer(
+    let warning = held.and_then(Held::warning);
+    if let Some(warning) = &warning {
+        anyway_reason(ui, warning);
+    }
+    footer_band(
         ui,
+        warning.is_none(),
         |left| {
             if let Some(reason) = &reason {
                 let room = left.max_rect();
@@ -806,6 +854,50 @@ fn footer_ui(
             }
         },
     );
+}
+
+/// The line above a footer's buttons while *… anyway* is offered: what the
+/// button overrides, in `status/warning` after the warning glyph, under
+/// the footer's hairline. It is never cut: a long reason wraps.
+fn anyway_reason(ui: &mut egui::Ui, reason: &str) {
+    /// The room above the line, under the hairline.
+    const ABOVE: f32 = 12.0;
+    let scheme = theme::scheme(ui);
+    let inset = PAD + ICON + 6.0;
+    let galley = ui.painter().layout(
+        reason.to_owned(),
+        FontId::proportional(TEXT_SECONDARY),
+        scheme.status_warning,
+        (ui.available_width() - inset - PAD).max(0.0),
+    );
+    let first_line = galley.rows.first().map_or(ICON, |row| row.height());
+    let height = ABOVE + galley.size().y.max(ICON);
+    let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter()
+        .hline(band.x_range(), band.top() + 0.5, scheme.hairline());
+    let top = band.top() + ABOVE;
+    ui.painter().text(
+        pos2(
+            band.left() + PAD + ICON / 2.0,
+            top + first_line.max(ICON) / 2.0,
+        ),
+        Align2::CENTER_CENTER,
+        icons::FAILED,
+        FontId::proportional(14.0),
+        scheme.status_warning,
+    );
+    let rect = Rect::from_min_size(
+        pos2(
+            band.left() + inset,
+            top + (ICON - first_line).max(0.0) / 2.0,
+        ),
+        galley.size(),
+    );
+    ui.painter().galley(rect.min, galley, scheme.status_warning);
+    ui.interact(rect, ui.id().with("anyway-reason"), Sense::hover())
+        .widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, reason.to_owned())
+        });
 }
 
 /// A group of fields: the implicit first one, a titled section, or a
@@ -2385,5 +2477,64 @@ mod tests {
             harness.state().copied,
             Some(format!("{from} → {renamed} — the name is taken"))
         );
+    }
+
+    /// PR 378, round 2, point 4: while *… anyway* is offered, what it
+    /// overrides stands on a line of its own above the buttons, in the
+    /// warning colour, whole, and the note stays. More than one problem:
+    /// the first and how many more. No line without such a problem, and
+    /// none while a hard problem holds the form back.
+    #[test]
+    fn what_install_anyway_overrides_stands_above_the_buttons() {
+        let problem = "this archive is built for x86_64; this machine is aarch64";
+        let line = "This archive is built for x86_64; this machine is aarch64";
+        let arch = row(
+            "Archive",
+            "TaskManagerOG-1.1.1-linux-x86_64.tar.gz (tar.gz)",
+            Some(problem),
+            true,
+        );
+        let harness = shown(form_of(Some("What Rick will do"), vec![arch.clone()]));
+        let scheme = theme::scheme_of(&harness.ctx);
+        let reason = harness.get_by_label(line).rect();
+        let anyway = harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Install anyway")
+            .rect();
+        let note = harness.get_by_label("Archive: fixture.tar.gz").rect();
+        assert!(reason.bottom() <= anyway.top(), "above the buttons");
+        assert!(reason.bottom() <= note.top(), "and above the note");
+        assert!(anyway.top() - reason.bottom() < 24.0, "directly above");
+        assert_eq!(colour_of(&harness, line), Some(scheme.status_warning));
+        let row_of = harness.get_by_label_contains("Archive · ").rect();
+        assert!(reason.top() >= row_of.bottom(), "under the body");
+
+        // Two of them: the first, and one more.
+        let other = row("Warning", "", Some("it needs FUSE 2."), true);
+        let harness = shown(form_of(
+            Some("What Rick will do"),
+            vec![arch.clone(), other],
+        ));
+        harness.get_by_label(&format!("{line} and 1 more"));
+
+        // A long reason wraps, it is not cut.
+        let long = format!("{problem}, and {LONG} {LONG}");
+        let wrapped = row("Archive", "a.tar.gz", Some(&long), true);
+        let harness = shown(form_of(Some("What Rick will do"), vec![wrapped]));
+        let reason = harness
+            .get_by_label_contains("This archive is built for x86_64")
+            .rect();
+        assert!(reason.height() > 20.0, "on two lines: {reason:?}");
+        assert!(reason.width() <= FORM_WIDTH - 2.0 * PAD);
+
+        // A hard problem beside it: the footer's reason, and no line.
+        let hard = row("App files", "~/a", Some("the name is empty"), false);
+        let harness = shown(form_of(Some("What Rick will do"), vec![arch, hard]));
+        assert!(harness.query_by_label(line).is_none());
+        // And none for a form nothing holds back.
+        let harness = shown(form_of(
+            Some("What Rick will do"),
+            vec![row("Mode", "new install", None, false)],
+        ));
+        assert!(harness.query_by_label_contains("built for").is_none());
     }
 }
