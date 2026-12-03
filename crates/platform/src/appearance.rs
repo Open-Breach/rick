@@ -82,7 +82,7 @@ pub fn watch(changed: SchemeChanged) {
     #[cfg(target_os = "linux")]
     linux::watch(None, &linux::SCHEME, changed);
     #[cfg(not(target_os = "linux"))]
-    let _ = changed;
+    drop(changed);
 }
 
 /// Follows the desktop's colours, as [`watch`] follows its light or dark:
@@ -113,12 +113,12 @@ pub fn watch_colours(accent: AccentChanged, theme: ThemeChanged) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = theme;
+        drop(theme);
         runtime::handle().spawn_blocking(move || accent(other::macos_accent()));
     }
     #[cfg(windows)]
     {
-        let _ = theme;
+        drop(theme);
         runtime::handle().spawn_blocking(move || accent(other::windows_accent()));
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
