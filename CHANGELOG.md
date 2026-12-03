@@ -17,9 +17,10 @@ the pull request that brought the change.
   off; off, Rick is blue (#351).
 - The system accent colour (experimental) follows Omarchy's theme where
   neither the settings portal nor GNOME reports an accent: Rick reads the
-  `accent` of `~/.config/omarchy/current/theme/colors.toml`, only reads
-  it, and follows a theme switch live; without a usable accent there,
-  Rick is blue (#357).
+  `accent` of `omarchy/current/theme/colors.toml` in
+  `$XDG_STATE_HOME` (`~/.local/state`), or in `~/.config` for an older
+  Omarchy, only reads it, and follows a theme switch live; without a
+  usable accent there, Rick is blue (#357, #361).
 - *Settings → Appearance → Window buttons* (`controls` in `[window]`:
   `auto`, `shown`, `hidden`): where the desktop draws a title bar with
   its own buttons around Rick's window, as Omarchy does in floating mode,
