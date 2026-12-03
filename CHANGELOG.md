@@ -85,6 +85,11 @@ colour, and on Omarchy the whole theme.
   words with its version, so `gossip-0.1.0-linux-arm64` is the app
   `gossip` (#341).
 - `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+- Preview: a symbolic link to a file is previewed as the file it points
+  to, so a link to a picture shows the picture, whatever the link is
+  named: the `.DirIcon` of a mounted AppImage is one. The link's own row
+  and its File info are unchanged, and a broken link has no preview, as
+  before (#368).
 - *Install to the standard location* copies only Rick's own files: the
   binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
   of the archive. Started from the home folder or unpacked into a shared
