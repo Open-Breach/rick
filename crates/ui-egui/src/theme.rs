@@ -236,7 +236,10 @@ impl Scheme {
             bg_pane: bg,
             dialog_bg: bg,
             bg_window: mix(bg, fg, 0.04),
-            bg_titlebar: mix(bg, fg, 0.06),
+            // Twice the step of the proposal: the active tab, which is
+            // `bg/pane`, has to lift out of the band, as it does out of
+            // Dusty rose.
+            bg_titlebar: mix(bg, fg, 0.12),
             bg_panel: mix(bg, fg, 0.03),
             bg_card: mix(bg, fg, 0.02),
             bg_subtle: mix(bg, fg, 0.07),
@@ -1457,7 +1460,7 @@ brown = "#683b15"
                 ("bg/pane", bg),
                 ("dialog/bg", bg),
                 ("bg/window", mix(bg, fg, 0.04)),
-                ("bg/titlebar", mix(bg, fg, 0.06)),
+                ("bg/titlebar", mix(bg, fg, 0.12)),
                 ("bg/panel", mix(bg, fg, 0.03)),
                 ("bg/card", mix(bg, fg, 0.02)),
                 ("bg/subtle", mix(bg, fg, 0.07)),
