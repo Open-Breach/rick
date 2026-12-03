@@ -216,11 +216,7 @@ fn user_mounted(mount_point: &Path, home: Option<&Path>) -> bool {
 /// Whether the mount is that of a running `AppImage`, or another FUSE
 /// mount in a folder named `.mount_*`.
 fn app_image(line: &MountLine) -> bool {
-    (line.fs_type == "fuse" || line.fs_type.starts_with("fuse."))
-        && line
-            .mount_point
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(".mount_"))
+    crate::traits::is_app_image_mount(&line.fs_type, &line.mount_point)
 }
 
 /// Whether the mount is a system volume on its own account, whatever else
@@ -935,6 +931,22 @@ gocryptfs /opt/vault fuse.gocryptfs rw,nosuid,nodev,relatime 0 0
             Path::new("/root/data"),
             Some(Path::new("/root"))
         ));
+    }
+
+    /// Issue 369: the mount of a running `AppImage` is told by the volume
+    /// itself, so that nothing is started from inside it. A disc, a stick
+    /// and the system's own mounts are none.
+    #[test]
+    fn the_mount_of_an_appimage_says_so() {
+        let volumes = volumes_from(A16, Some(Path::new("/home/serge")), &|_| None);
+        let app_images: Vec<&str> = volumes
+            .iter()
+            .filter(|v| v.is_app_image())
+            .map(|v| v.mount_point.to_str().unwrap_or_default())
+            .collect();
+        assert_eq!(app_images, ["/tmp/.mount_t3-codgOBDJn"]);
+        let volumes = volumes_from(SAMPLE, None, &|_| None);
+        assert!(!volumes.iter().any(Volume::is_app_image), "{volumes:?}");
     }
 
     #[test]
