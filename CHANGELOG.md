@@ -7,6 +7,14 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Added
+
+- The install dialogue says why *Install* is disabled, in its footer and
+  under the pointer; a summary row that is cut shows its whole text on
+  hover and copies it from its right-click menu; and a program built for
+  another architecture can be installed with *Install anyway*, or
+  `rick install --force-arch`. The extension API is 26 (#378).
+
 ## [0.6.2] - 2026-12-03
 
 What turned up on a themed Wayland desktop, Omarchy on Linux arm64, is
