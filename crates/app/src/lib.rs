@@ -1059,7 +1059,6 @@ impl App {
                 Settings::default()
             }
         };
-        rick.show_system_volumes(settings.show_system_volumes);
         // The kernel's own translations, the user's overrides in the
         // configuration directory, and the language the settings name.
         ext::i18n::add_bundled("en", LOCALE_EN);
@@ -3438,7 +3437,6 @@ impl App {
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
-        self.rick.show_system_volumes(settings.show_system_volumes);
         self.model.apply_settings(settings.clone());
         if settings.pinned != pinned_before {
             self.rick.changed(Virtual::Favorites);
@@ -4736,7 +4734,6 @@ impl App {
                     self.pins.sync_open(&settings);
                     let connections_changed =
                         settings.connections != self.model.settings.connections;
-                    self.rick.show_system_volumes(settings.show_system_volumes);
                     self.model.apply_settings(settings);
                     if connections_changed {
                         let providers: Vec<ProviderId> = self
