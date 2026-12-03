@@ -25,6 +25,7 @@ use egui::{Align, Align2, FontId, Rect, Sense, pos2, vec2};
 use ext::t;
 use ext::{Field, FieldKind, Form, Header, HeaderIcon, PreviewRow, Value, Values};
 
+use crate::copy_button::CopyButton;
 use crate::host::Ask;
 use crate::theme::{self, CARD_RADIUS, DIALOG_RADIUS, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
 use crate::{icons, widgets};
@@ -61,6 +62,8 @@ const GRIP_IN: f32 = 2.0;
 const GRIP_OUT: f32 = 6.0;
 /// The side of a corner's resize grip inside the dialogue.
 const GRIP_CORNER: f32 = 12.0;
+/// The copy button at the end of a summary row.
+const ROW_COPY: f32 = 24.0;
 
 /// The size the user gave a form's dialogue by dragging its edges. A part
 /// that was not dragged is the dialogue's own: [`FORM_WIDTH`], and a body
@@ -1454,12 +1457,39 @@ fn summary_text(
     response.on_hover_text(text);
 }
 
+/// The copy button at the right end of the summary row `row`, named
+/// `name`: faint until the pointer is on the row. A click puts `text` in
+/// `copy`. Returns the button's place.
+fn row_copy(
+    ui: &mut egui::Ui,
+    row: Rect,
+    index: usize,
+    name: &str,
+    text: &str,
+    copy: &mut Option<String>,
+) -> Rect {
+    let button = Rect::from_center_size(
+        pos2(row.right() - ROW_COPY / 2.0, row.center().y),
+        vec2(ROW_COPY, ROW_COPY),
+    );
+    let lit = ui.rect_contains_pointer(row);
+    if CopyButton::new(name)
+        .faint(lit)
+        .show_at(ui, button, ("preview-copy", index))
+        .clicked()
+    {
+        *copy = Some(text.to_owned());
+    }
+    button
+}
+
 /// The preview: under its caps title a card with a row per effect — an
 /// icon, the label and the detail in the monospace font, a problem in
 /// `status/danger`, or in `status/warning` when it can be overridden — or,
 /// without a title, the from-to table. Either way a row is one line: text
 /// that does not fit ends in an ellipsis, shows whole under the pointer
 /// and is copied whole by *Copy* in its right-click menu, into `copy`.
+/// Every row, cut or not, ends in a copy button that copies its text.
 fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Option<String>) {
     let scheme = theme::scheme(ui);
     if let Some(title) = &form.preview_title {
@@ -1493,18 +1523,27 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
                 );
                 let detail_x = rect.left() + 150.0;
                 let detail = row_text(row);
+                let button = row_copy(
+                    ui,
+                    rect,
+                    index,
+                    &t!("dialog-copy-row", row = row.from.as_str()),
+                    &detail,
+                    copy,
+                );
+                let text_right = button.left() - COPY_GAP;
                 let cut = one_line(
                     ui,
                     pos2(detail_x, rect.center().y),
                     &detail,
                     FontId::monospace(TEXT_SECONDARY),
                     row_colour(row, scheme, scheme.text_secondary),
-                    rect.right() - detail_x,
+                    text_right - detail_x,
                 );
                 // The label is read with its detail, the problem included.
                 summary_text(
                     ui,
-                    rect,
+                    Rect::from_min_max(rect.min, pos2(text_right, rect.bottom())),
                     ui.id().with(("preview-row", index)),
                     &detail,
                     &format!("{} · {detail}", row.from),
@@ -1552,12 +1591,17 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
 /// The least width of a column of the from-to table: of the first, and of
 /// the arrow's between the two.
 const COLUMN_MIN: f32 = 80.0;
+/// The room between a summary row's text and what follows it: the arrow,
+/// the copy button.
+const COPY_GAP: f32 = 8.0;
 
 /// The rows `range` of the from-to table: what is there now, an arrow and
-/// what it becomes, with the problem after it. The first column is as wide
-/// as its widest text among these rows, at most half of what the arrow
-/// leaves, and the last takes the rest; each cell is one line, cut with an
-/// ellipsis where it does not fit, with its tooltip and *Copy* then.
+/// what it becomes, with the problem after it, and the copy button, which
+/// copies the row as *from → to*. The first column is as wide as its
+/// widest text among these rows, at most half of what the arrow and the
+/// button leave, and the last takes the rest; each cell is one line, cut
+/// with an ellipsis where it does not fit, with its tooltip and *Copy*
+/// then.
 fn table_rows(
     ui: &mut egui::Ui,
     rows: &[PreviewRow],
@@ -1580,10 +1624,11 @@ fn table_rows(
                 .x
         })
         .fold(0.0, f32::max);
-    let half = ((width - COLUMN_MIN) / 2.0).max(0.0);
-    let space = ui.spacing().item_spacing.x;
+    let space = COPY_GAP;
+    let text_width = width - ROW_COPY - COPY_GAP;
+    let half = ((text_width - COLUMN_MIN) / 2.0).max(0.0);
     let from_width = (widest.ceil() + space).max(COLUMN_MIN).min(half);
-    let to_width = (width - COLUMN_MIN - from_width).max(0.0);
+    let to_width = (text_width - COLUMN_MIN - from_width).max(0.0);
     for index in range {
         let row = &rows[index];
         let (rect, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
@@ -1618,6 +1663,14 @@ fn table_rows(
         );
         let to_x = rect.left() + from_width + COLUMN_MIN;
         let to = row_text(row);
+        row_copy(
+            ui,
+            rect,
+            index,
+            &t!("dialog-copy-row", row = row.from.as_str()),
+            &format!("{} → {to}", row.from),
+            copy,
+        );
         let cut = one_line(
             ui,
             pos2(to_x, y),
@@ -2260,5 +2313,77 @@ mod tests {
         drag(&mut harness, grip, pos2(grip.x, tall.center().y));
         assert_eq!(harness.state().size.body, Some(BODY_MIN));
         assert_eq!(harness.state().decided, None);
+    }
+
+    /// PR 378, round 2, point 3: every summary row, cut or not, ends in
+    /// the copy button, in the card and in the from-to table. A click
+    /// copies the row's text and the button answers with its tick.
+    #[test]
+    fn every_summary_row_ends_in_a_copy_button() {
+        let problem = "this AppImage is built for x86_64; this machine is aarch64";
+        let to = "Anytype-0.50.5.AppImage, copied as it is; nothing in it is run";
+        let mut harness = shown(form_of(
+            Some("What Rick will do"),
+            vec![
+                row("AppImage", to, Some(problem), true),
+                row("Mode", "new install", None, false),
+            ],
+        ));
+        let dialogue = frame(&harness);
+        let button = |harness: &Harness<'_, Shown>, name: &str| {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, name)
+                .rect()
+        };
+        for (name, text) in [
+            ("Copy AppImage", format!("{to} — {problem}")),
+            ("Copy Mode", "new install".to_owned()),
+        ] {
+            let copy = button(&harness, name);
+            assert!(copy.right() <= dialogue.right() - PAD, "{copy:?}");
+            let row = harness
+                .get_by_label_contains(&format!("{} · ", &name[5..]))
+                .rect();
+            assert!(row.right() <= copy.left(), "the text ends before it");
+            click(&mut harness, copy.center(), egui::PointerButton::Primary);
+            assert_eq!(harness.state().copied.as_deref(), Some(text.as_str()));
+            // The tick: the button reads *Copied* for a moment.
+            harness.get_by_role_and_label(egui::accesskit::Role::Button, "Copied");
+            harness.state_mut().copied = None;
+            // Until the tick is gone.
+            std::thread::sleep(std::time::Duration::from_secs_f64(
+                crate::copy_button::SHOWN + 0.1,
+            ));
+            harness.step();
+            harness.step();
+        }
+        assert_eq!(harness.state().decided, None, "the dialogue stays");
+
+        // The from-to table: one button per row, which copies the row.
+        let from = format!("{LONG}.mp4");
+        let renamed = format!("{LONG} (renamed).mp4");
+        let mut harness = shown(form_of(
+            None,
+            vec![
+                row(&from, &renamed, Some("the name is taken"), false),
+                row("a.txt", "b.txt", None, false),
+            ],
+        ));
+        let dialogue = frame(&harness);
+        let copy = button(&harness, "Copy a.txt");
+        assert!(copy.right() <= dialogue.right() - PAD + 0.5, "{copy:?}");
+        assert!(harness.get_by_label("b.txt").rect().right() <= copy.left());
+        click(&mut harness, copy.center(), egui::PointerButton::Primary);
+        assert_eq!(harness.state().copied.as_deref(), Some("a.txt → b.txt"));
+        let copy = button(&harness, &format!("Copy {from}"));
+        let cell = harness
+            .get_by_label(&format!("{renamed} — the name is taken"))
+            .rect();
+        assert!(cell.right() <= copy.left(), "the cut cell ends before it");
+        click(&mut harness, copy.center(), egui::PointerButton::Primary);
+        assert_eq!(
+            harness.state().copied,
+            Some(format!("{from} → {renamed} — the name is taken"))
+        );
     }
 }

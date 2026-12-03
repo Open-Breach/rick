@@ -660,6 +660,7 @@ dialog-nothing-to-preview = Nothing to preview
 dialog-entries = { $count } entries
 dialog-entries-with-problems = { $count } entries, { $problems } with a problem
 dialog-copy = Copy
+dialog-copy-row = Copy { $row }
 dialog-required = { $field } is required
 dialog-held-back = Can't { $action }: { $reason }
 dialog-and-more = { $reason } and { $count } more
