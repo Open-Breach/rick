@@ -46,6 +46,7 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use ext::{
@@ -322,6 +323,9 @@ pub struct RickProvider {
     /// One change counter per virtual location; a watch stream yields a
     /// `Rescan` on every increment.
     changes: [watch::Sender<u64>; 6],
+    /// Whether the This Machine and Network views list the system volumes
+    /// (SPEC.md *System volumes*); they are left out at first.
+    system_volumes: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for RickProvider {
@@ -346,6 +350,17 @@ impl RickProvider {
             mounts,
             views: Arc::default(),
             changes: std::array::from_fn(|_| watch::channel(0).0),
+            system_volumes: Arc::default(),
+        }
+    }
+
+    /// Lists the system volumes in the This Machine and Network views, or
+    /// leaves them out again: the setting *Show system volumes* (SPEC.md
+    /// *System volumes*). The open views list again when it changes.
+    pub fn show_system_volumes(&self, show: bool) {
+        if self.system_volumes.swap(show, Ordering::Relaxed) != show {
+            self.changed(Virtual::Machine);
+            self.changed(Virtual::Network);
         }
     }
 
@@ -414,14 +429,16 @@ impl RickProvider {
     }
 
     /// The volumes of the given kinds as folder entries at their mount
-    /// roots.
+    /// roots, without the system volumes unless they are asked for.
     async fn list_volumes(&self, network: bool) -> Result<Vec<Entry>, Error> {
         let platform = Arc::clone(&self.platform);
+        let system = self.system_volumes.load(Ordering::Relaxed);
         blocking(move || {
             let volumes = platform.volumes()?;
             Ok(volumes
                 .into_iter()
                 .filter(|v| (v.kind == VolumeKind::Network) == network)
+                .filter(|v| system || !v.system)
                 .map(|v| {
                     let mut entry = local_dir_entry(&v.mount_point, Some(v.name.clone()));
                     entry.size = v.total;
@@ -521,6 +538,7 @@ impl Provider for RickProvider {
             mounts: Arc::clone(&self.mounts),
             views: Arc::clone(&self.views),
             changes: self.changes.clone(),
+            system_volumes: Arc::clone(&self.system_volumes),
         };
         stream::once(async move {
             if cancel.is_cancelled() {
@@ -851,6 +869,56 @@ mod tests {
         assert!(!Virtual::Trash.is_overview());
         assert!(is_cloud_provider(ProviderId("s3")));
         assert!(!is_cloud_provider(vfs_local::PROVIDER_ID));
+    }
+
+    /// Issue 359: the This Machine and Network views leave the system
+    /// volumes out until *Show system volumes* is on.
+    #[test]
+    fn the_views_leave_the_system_volumes_out_until_they_are_asked_for() {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let home = fake
+            .standard_folder(platform::StandardFolder::Home)
+            .unwrap_or_default();
+        let (provider, _mounts) = provider(&fake, Vec::new());
+        // A stick, a share, and a system volume of each kind: a subvolume
+        // of the system disk and a share the system mounted for itself.
+        for (name, kind, system) in [
+            ("USB", VolumeKind::Removable, false),
+            ("nas", VolumeKind::Network, false),
+            ("log", VolumeKind::Fixed, true),
+            ("kubelet", VolumeKind::Network, true),
+        ] {
+            fake.add_volume(Volume {
+                name: name.into(),
+                mount_point: home.join(name),
+                kind,
+                fs_type: "btrfs".into(),
+                device: None,
+                total: Some(100),
+                free: Some(40),
+                read_only: false,
+                system,
+            });
+        }
+        runtime::block_on(async {
+            let names = |entries: Vec<Entry>| -> Vec<String> {
+                entries.into_iter().map(|e| e.name).collect()
+            };
+            assert_eq!(names(collect(&provider, Virtual::Machine).await), ["USB"]);
+            assert_eq!(names(collect(&provider, Virtual::Network).await), ["nas"]);
+            provider.show_system_volumes(true);
+            assert_eq!(
+                names(collect(&provider, Virtual::Machine).await),
+                ["USB", "log"]
+            );
+            assert_eq!(
+                names(collect(&provider, Virtual::Network).await),
+                ["nas", "kubelet"]
+            );
+            provider.show_system_volumes(false);
+            assert_eq!(names(collect(&provider, Virtual::Machine).await), ["USB"]);
+            assert_eq!(names(collect(&provider, Virtual::Network).await), ["nas"]);
+        });
     }
 
     #[test]
