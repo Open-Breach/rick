@@ -28,6 +28,11 @@ the pull request that brought the change.
 
 ### Fixed
 
+- Installer: when a command path is already taken by something Rick did
+  not create, the install dialog says what is there (a link and where it
+  points, a program, a file or a folder) and how to go on: replace it, or
+  untick that command. The replace box is shown above *Advanced options*
+  when it is needed (#358).
 - Installer: a command-line tool without a `bin/` folder gets one command
   named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
   installs the command `gossip` (#341).
