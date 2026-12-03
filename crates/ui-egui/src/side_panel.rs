@@ -1038,8 +1038,7 @@ fn connection_field(
                 .collect();
             let selected = options.iter().position(|o| o == value).unwrap_or(0);
             let id = egui::Id::new(("add-connection-choice", field.key));
-            let picked =
-                widgets::field_dropdown(ui, id, ui.available_width(), &shown, selected, false)?;
+            let picked = widgets::dropdown(ui, id, ui.available_width(), &shown, selected, false)?;
             value.clone_from(options.get(picked)?);
             Some(true)
         }

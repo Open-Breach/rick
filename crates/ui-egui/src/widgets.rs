@@ -183,61 +183,18 @@ pub fn check_at(ui: &mut egui::Ui, center: egui::Pos2, on: bool, name: &str) -> 
     response
 }
 
-/// A dropdown `width` wide at least: a `bg/pane` button with a
-/// `border/default` frame and `radius/control` corners showing the chosen
-/// option and a caret, the options listed when open. It grows for an
-/// option wider than that; [`field_dropdown`] does not. Returns the option
-/// clicked.
-pub fn dropdown(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    width: f32,
-    options: &[String],
-    selected: usize,
-    mono: bool,
-) -> Option<usize> {
-    let scheme = theme::scheme(ui);
-    let radius = theme::metrics(ui.ctx()).corner_radius();
-    let current = options.get(selected).map_or("", String::as_str).to_owned();
-    let font = if mono {
-        FontId::monospace(TEXT_BODY)
-    } else {
-        FontId::proportional(TEXT_BODY)
-    };
-    {
-        let visuals = ui.visuals_mut();
-        visuals.widgets.inactive.weak_bg_fill = scheme.bg_pane;
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, scheme.border_default);
-        visuals.widgets.hovered.weak_bg_fill = scheme.bg_pane;
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, scheme.border_strong);
-        visuals.widgets.open.weak_bg_fill = scheme.bg_pane;
-        visuals.widgets.inactive.corner_radius = radius;
-        visuals.widgets.hovered.corner_radius = radius;
-        visuals.widgets.open.corner_radius = radius;
-    }
-    ui.spacing_mut().interact_size.y = FIELD_HEIGHT;
-    ui.spacing_mut().button_padding = vec2(10.0, 8.0);
-    let mut picked = selected;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(
-            egui::RichText::new(current)
-                .font(font)
-                .color(scheme.text_primary),
-        )
-        .width(width)
-        .show_ui(ui, |ui| {
-            for (i, option) in options.iter().enumerate() {
-                ui.selectable_value(&mut picked, i, option);
-            }
-        });
-    (picked != selected).then_some(picked)
-}
+/// The room an open dropdown's list leaves to the window's edges.
+const LIST_EDGE: f32 = 16.0;
 
-/// A [`dropdown`] that fills a field and keeps its width: `width` wide and
-/// never wider, the options listed when open in a list of the same width.
-/// An option that does not fit, chosen or listed, is cut with an ellipsis
-/// and shows whole under the pointer. Returns the option clicked.
-pub fn field_dropdown(
+/// A dropdown `width` wide and never wider: a `bg/pane` button with a
+/// `border/default` frame and `radius/control` corners showing the chosen
+/// option and a caret. A chosen option that does not fit is cut with an
+/// ellipsis and shows whole under the pointer. The list that opens is as
+/// wide as its longest option, wider than the dropdown where that takes
+/// it, and stays inside the window: only an option longer than the window
+/// leaves room for is cut, and shows whole under the pointer then.
+/// Returns the option clicked.
+pub fn dropdown(
     ui: &mut egui::Ui,
     id: egui::Id,
     width: f32,
@@ -285,10 +242,20 @@ pub fn field_dropdown(
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
-                    // The list keeps the dropdown's width.
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+                    // As wide as the longest option, within the window: an
+                    // option is cut only where the window ends.
+                    let own = ui.available_width();
+                    let widest = (ui.ctx().content_rect().width() - 2.0 * LIST_EDGE).max(own);
                     let font = egui::TextStyle::Button.resolve(ui.style());
+                    let inset = 2.0 * ui.spacing().button_padding.x;
+                    let longest = options
+                        .iter()
+                        .map(|option| width_of(ui, option, font.clone()))
+                        .fold(0.0, f32::max);
+                    let list = (longest.ceil() + inset).clamp(own, widest);
+                    ui.set_max_width(list);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    let room = list - inset;
                     for (i, option) in options.iter().enumerate() {
                         let response = ui.selectable_value(&mut picked, i, option);
                         if !fits(ui, option, font.clone(), room) {
@@ -307,10 +274,15 @@ pub fn field_dropdown(
 
 /// Whether `text` on one line in `font` is no wider than `room`.
 fn fits(ui: &egui::Ui, text: &str, font: FontId, room: f32) -> bool {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
-    galley.size().x <= room
+    width_of(ui, text, font) <= room
+}
+
+/// How wide `text` is on one line in `font`.
+fn width_of(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+        .size()
+        .x
 }
 
 /// A segmented control in `rect`: a `bg/control` track with `radius`

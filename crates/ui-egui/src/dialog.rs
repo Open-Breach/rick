@@ -1231,7 +1231,7 @@ fn field_row(
         }
         FieldKind::Choice { options, .. } => {
             let selected = state.values.choice(field.key);
-            if let Some(picked) = widgets::field_dropdown(
+            if let Some(picked) = widgets::dropdown(
                 &mut control_ui,
                 egui::Id::new(("dialog-choice", field.key)),
                 control.width(),
@@ -2290,30 +2290,27 @@ mod tests {
 
     const ICON_PATH: &str = "share/icons/hicolor/512x512/apps/tmog-task-manager.png · 512×512";
 
-    /// PR 378, round 2, point 1: a dropdown keeps the width of its field
-    /// whatever it shows. The chosen option is cut inside it and shows
-    /// whole under the pointer; the list is as wide as the dropdown and
-    /// cuts its options the same way.
+    /// PR 378, round 2, point 1, with Serge's decision on the open list:
+    /// a dropdown keeps the width of its field whatever it shows, the
+    /// chosen option cut inside it and whole under the pointer. The open
+    /// list is as wide as its longest option, wider than the field, so
+    /// its entries show whole; it stays inside the window, and only an
+    /// option longer than that is cut.
     #[test]
-    fn a_dropdown_keeps_the_width_of_its_field_and_cuts_its_text() {
-        let form = Form::new("Test", "Install")
-            .field(Field::text("name", "Name", "fixture", ""))
-            .field(Field::choice(
-                "kind",
-                "Kind",
-                vec!["GUI application".to_owned(), "Command-line tool".to_owned()],
-                0,
-            ))
-            .field(
-                Field::choice(
-                    "icon",
-                    "Icon",
-                    vec![ICON_PATH.to_owned(), "(none)".to_owned()],
+    fn a_dropdown_keeps_the_width_of_its_field_and_its_list_shows_options_whole() {
+        let form = |options: Vec<String>| {
+            Form::new("Test", "Install")
+                .field(Field::text("name", "Name", "fixture", ""))
+                .field(Field::choice(
+                    "kind",
+                    "Kind",
+                    vec!["GUI application".to_owned(), "Command-line tool".to_owned()],
                     0,
-                )
-                .mono(),
-            );
-        let mut harness = shown(form);
+                ))
+                .field(Field::choice("icon", "Icon", options, 0).mono())
+        };
+        let mut harness = shown(form(vec![ICON_PATH.to_owned(), "(none)".to_owned()]));
+        let window = harness.ctx.content_rect();
         let dialogue = frame(&harness);
         let combos: Vec<Rect> = harness
             .get_all_by_role(egui::accesskit::Role::ComboBox)
@@ -2335,17 +2332,35 @@ mod tests {
         rest_at(&mut harness, kind.center());
         assert_eq!(count(&harness, "GUI application"), 0, "it fits");
 
-        // Open, the list is no wider than the dropdown.
+        // Open, the list is as wide as its longest option: wider than the
+        // field, inside the window, the option whole and so without a
+        // tooltip.
         click(&mut harness, icon.center(), egui::PointerButton::Primary);
-        let options: Vec<Rect> = harness
-            .get_all_by_label(ICON_PATH)
-            .map(|option| option.rect())
-            .collect();
-        assert_eq!(options.len(), 1, "the option in the list");
-        for option in options {
-            assert!(option.left() >= icon.left() - 0.5, "{option:?}");
-            assert!(option.right() <= icon.right() + 0.5, "{option:?}");
-        }
+        harness.run_steps(4);
+        let option = harness.get_by_label(ICON_PATH).rect();
+        assert!(option.width() > icon.width(), "{option:?} {icon:?}");
+        assert!(window.contains_rect(option), "{option:?}");
+        rest_at(&mut harness, option.center());
+        assert_eq!(count(&harness, ICON_PATH), 1, "the option, no tooltip");
+
+        // An option longer than the window is the one that is cut: the
+        // list ends inside the window, and the option shows whole under
+        // the pointer.
+        let endless = [ICON_PATH; 4].join("/");
+        let mut harness = shown(form(vec!["(none)".to_owned(), endless.clone()]));
+        let icon = harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .nth(1)
+            .unwrap_or_else(|| panic!("the Icon dropdown"))
+            .rect();
+        assert!((icon.width() - field).abs() < 1.0, "{icon:?}");
+        click(&mut harness, icon.center(), egui::PointerButton::Primary);
+        harness.run_steps(4);
+        let option = harness.get_by_label(&endless).rect();
+        assert!(window.contains_rect(option), "{option:?}");
+        assert!(option.width() > icon.width(), "{option:?}");
+        rest_at(&mut harness, option.center());
+        assert_eq!(count(&harness, &endless), 2, "the option and its tooltip");
     }
 
     /// PR 378, round 2, point 2: a form's dialogue is resized by its
