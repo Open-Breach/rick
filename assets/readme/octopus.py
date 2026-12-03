@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Writes crab.stl, the sample 3D model of the README's screenshot.
+"""Writes octopus.stl, the sample 3D model of the README's screenshot.
 
-An original low-poly crab made for this repository (specs/readme.md,
-"Screenshot"), the animal of release 0.6.1: convex blocks put together, in
-millimetres, Z up, standing across the 3D previewer's default view, which
-looks along Y: a crab is wider than long.
+An original low-poly octopus made for this repository (specs/readme.md,
+"Screenshot"), the animal of release 0.6.2: convex blocks put together, in
+millimetres, Z up, facing the 3D previewer's default view, which looks
+along Y, and standing on its eight arms.
 Run it to regenerate the file beside it; the output is the same bytes
 every time.
 
-    python3 assets/readme/crab.py
+    python3 assets/readme/octopus.py
 """
 
 import itertools
@@ -123,54 +123,53 @@ def turn(points, pivot, degrees):
     return out
 
 
-def crab():
+def octopus():
     parts = [
-        # The shell: wide, thick and chamfered, with a lower plate under it.
-        box((0, 2, 21), (15, 11, 8), 4.5),
-        box((0, 2, 13), (11.5, 8, 2.5), 1.5),
-        # A ridge along the back of the shell.
-        box((0, 5, 28), (8.5, 4.5, 2.4), 1.6),
+        # The body the arms grow from, widening upward.
+        frustum((0, 0, 12), (8, 8), (0, 0, 22), (11, 11)),
+        # The mantle: a big chamfered head leaning back a little, with a
+        # cap that rounds its top.
+        box((0, 2, 35), (13, 13, 13), 6.0),
+        box((0, 4, 47), (8, 8, 4), 3.0),
     ]
     for side in (-1, 1):
-        # The eyes on their stalks, at the front edge.
-        parts.append(frustum((side * 4.5, -7.5, 27), (1.6, 1.6), (side * 5, -9.5, 34), (1.1, 1.1)))
-        parts.append(ball((side * 5.1, -9.8, 35.8), 3.0))
-        # Four walking legs, fanned out a little: a thigh rising from the
-        # shell to the knee, and a sturdy shin coming down to the foot.
-        for n, angle in enumerate((-24, -8, 8, 24)):
-            hip = (side * 12, 2 + (n - 1.5) * 4.6, 18)
-            knee = (side * 20.5, hip[1], 25)
-            thigh = frustum((side * 12, hip[1], 17), (3.0, 2.0), knee, (2.6, 1.8))
-            shin = frustum((side * 24, hip[1], 0), (1.5, 1.3), knee, (2.6, 1.8))
-            for part in (thigh, shin):
-                parts.append(turn(part, hip, side * angle))
-        # The claw, raised: an arm reaching up and forward, a thick hand
-        # and two fingers pointing at the sky.
-        parts.append(frustum((side * 12, -6, 19), (3.0, 3.0), (side * 17, -13, 31), (2.6, 2.6)))
-        parts.append(box((side * 18, -14, 36), (4.8, 4.4, 5.6), 1.9))
-        parts.append(frustum((side * 15.5, -14, 40), (2.1, 2.3), (side * 15, -14.5, 49), (0.7, 0.7)))
-        parts.append(frustum((side * 20.7, -14, 40), (1.9, 2.1), (side * 21.6, -14.5, 47), (0.7, 0.7)))
-    # A crab is wider than it is long, and it walks sideways: it stands
-    # across the view, its wide side along Y, and centred on the origin,
-    # which the default view looks at.
-    turned = [[(-y, x, z) for x, y, z in part] for part in parts]
-    xs = [p[0] for part in turned for p in part]
-    ys = [p[1] for part in turned for p in part]
+        # The eyes, large and low on the front.
+        parts.append(ball((side * 6, -11.5, 29), 3.6))
+    # Eight arms around the body: each comes out of it, bends down to the
+    # ground and curls its tip up again. Every other arm reaches less far
+    # and curls higher, so the ring is not a gear.
+    for n in range(8):
+        reach = 1.0 if n % 2 == 0 else 0.84
+        curl = 6.0 if n % 2 == 0 else 9.0
+        shoulder = ((9, 0, 19), (3.4, 3.4))
+        elbow = ((9 + 11 * reach, 0, 9), (3.0, 3.0))
+        ground = ((9 + 20 * reach, 0, 0), (2.4, 2.4))
+        tip = ((9 + 25 * reach, 0, curl), (1.2, 1.2))
+        arm = [
+            frustum(elbow[0], elbow[1], shoulder[0], shoulder[1]),
+            frustum(ground[0], ground[1], elbow[0], elbow[1]),
+            frustum(ground[0], ground[1], tip[0], tip[1]),
+        ]
+        for part in arm:
+            parts.append(turn(part, (0, 0, 0), 22.5 + 45 * n))
+    # Centred on the origin, which the default view looks at.
+    xs = [p[0] for part in parts for p in part]
+    ys = [p[1] for part in parts for p in part]
     shift = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
     triangles = []
-    for part in turned:
+    for part in parts:
         triangles.extend(hull([(x - shift[0], y - shift[1], z) for x, y, z in part]))
     return triangles
 
 
 def main():
-    triangles = crab()
-    header = b"crab: an original low-poly model made for Rick (Apache-2.0)"
+    triangles = octopus()
+    header = b"octopus: an original low-poly model made for Rick (Apache-2.0)"
     data = bytearray(header.ljust(80, b" "))
     data += struct.pack("<I", len(triangles))
     for normal, a, b, c in triangles:
         data += struct.pack("<12fH", *normal, *a, *b, *c, 0)
-    path = pathlib.Path(__file__).with_name("crab.stl")
+    path = pathlib.Path(__file__).with_name("octopus.stl")
     path.write_bytes(data)
     print(f"{path}: {len(triangles)} triangles, {len(data)} bytes")
 

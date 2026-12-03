@@ -394,8 +394,14 @@ fn the_picture_shows_the_one_model_of_the_release() {
         .file_stem()
         .map(|stem| stem.to_string_lossy().replace('-', " "))
         .unwrap_or_default();
+    // "an octopus", "a crab": the article follows the animal's first letter.
+    let article = if animal.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
     assert!(
-        text.contains(&format!("showing a 3D model of a {animal}\" src=")),
+        text.contains(&format!("showing a 3D model of {article} {animal}\" src=")),
         "the picture's alt text does not name the {animal}"
     );
 }

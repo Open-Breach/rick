@@ -90,7 +90,7 @@ pub fn watch(changed: SchemeChanged) {
 /// its theme (issue 362). On Linux the accent is, in this order
 /// ([`Fallback`]): the portal's `accent-color` where it reports one; the
 /// `accent` of Omarchy's current theme where an Omarchy theme folder
-/// exists ([`omarchy`]); GNOME's `accent-color`, read only on a GNOME
+/// exists (`omarchy`); GNOME's `accent-color`, read only on a GNOME
 /// desktop ([`is_gnome`]); else none, Rick's blue. The theme is Omarchy's
 /// current one, read by the watcher that reads its accent; where there is
 /// no Omarchy theme folder `theme` is never called. On macOS and Windows

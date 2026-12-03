@@ -7,6 +7,16 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-03
+
+What turned up on a themed Wayland desktop, Omarchy on Linux arm64, is
+fixed: *Theme* on *System* follows the desktop's light or dark, copied
+text stays on the clipboard, *Install to the standard location* works
+from any folder, the installer names a tool's command after its binary,
+and *This Machine* lists drives, not mount points. Two experimental
+features ride along, both on by default: Rick follows the system's accent
+colour, and on Omarchy the whole theme.
+
 ### Added
 
 - **Experimental: Rick follows the system's accent colour** where the
@@ -2047,7 +2057,8 @@ text, code, images and PDF, and Git, on Linux, macOS and Windows.
   in the middle of a write can no longer read a truncated file and lose
   the pinned folders (#14).
 
-[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/Open-Breach/rick/releases/tag/v0.6.2
 [0.6.1]: https://github.com/Open-Breach/rick/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Open-Breach/rick/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Open-Breach/rick/releases/tag/v0.5.0
