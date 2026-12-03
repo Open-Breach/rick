@@ -113,6 +113,16 @@ pub struct Volume {
 }
 
 impl Volume {
+    /// Whether this is the mount of a running `AppImage`: a FUSE mount in
+    /// a folder named `.mount_*`, which is where an `AppImage`'s runtime
+    /// mounts its image, usually under `/tmp`. The mount is there only
+    /// while the application runs, and nothing is started from inside it
+    /// (SPEC.md *Executables and scripts*).
+    #[must_use]
+    pub fn is_app_image(&self) -> bool {
+        is_app_image_mount(&self.fs_type, &self.mount_point)
+    }
+
     /// Bytes in use, when both the capacity and the free space are known.
     #[must_use]
     pub fn used(&self) -> Option<u64> {
@@ -136,6 +146,15 @@ impl Volume {
     pub fn is_removable(&self) -> bool {
         matches!(self.kind, VolumeKind::Removable | VolumeKind::Optical)
     }
+}
+
+/// Whether a mount of the file system type `fs_type` at `mount_point` is
+/// that of a running `AppImage` ([`Volume::is_app_image`]).
+pub(crate) fn is_app_image_mount(fs_type: &str, mount_point: &Path) -> bool {
+    (fs_type == "fuse" || fs_type.starts_with("fuse."))
+        && mount_point
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(".mount_"))
 }
 
 /// What [`Volumes::watch_mounts`] calls on each mount and unmount.
