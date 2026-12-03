@@ -13,7 +13,7 @@ Default layout: the side panel on the left; one workspace tab holding one explor
 | Token | Light | Dark | Use |
 | --- | --- | --- | --- |
 | `bg/window` | `#ededed` | `#2b2b2b` | The window background behind the panes |
-| `bg/titlebar` | `#ece0db` | `#332c2c` | The band of the title row. The values are the *Dusty rose* preset; the *Title bar colour* setting, unless it is *Follow system*, writes the chosen pair into the token (see *Title row*) |
+| `bg/titlebar` | `#ece0db` | `#332c2c` | The band of the title row. The values are the *Dusty rose* preset; the *Title bar colour* setting, unless it is *Follow system*, which it can be only while *Follow system colours* is on (*System colours*), writes the chosen pair into the token (see *Title row*) |
 | `bg/panel` | `#f7f7f7` | `#262626` | The side panel, and the header band of the tables in previews |
 | `bg/pane` | `#fafafa` | `#1e1e1e` | Panes, the active workspace tab, text fields |
 | `bg/card` | `#ffffff` | `#2e2e2e` | Cards, menus, the operations drawer, the tables in dialogues |
@@ -55,6 +55,8 @@ Default layout: the side panel on the left; one workspace tab holding one explor
 3. **The user's own colour choices.** *Title bar colour*, when it is a preset or *Custom*, replaces the band and nothing else, whatever lies below it (*Title row*).
 
 The switch *Follow system colours (experimental)* in *Appearance* is the master switch of the second layer; its key stays `system_accent`, the name of the switch it began as, default `true`. Off, the whole application uses Rick's own scheme exactly and nothing comes from the desktop, neither a theme nor an accent. On, Rick takes what each desktop gives: the whole theme on Omarchy, just the accent elsewhere, and Rick's own scheme where there is neither. The theme folder is only read, never written; following a theme writes nothing to the user's settings either; and a theme switch while Rick runs is followed, the whole scheme at once.
+
+The switch takes the *Follow system* choice of *Title bar colour* with it, since that choice means something only while the second layer is there. Turned on, it sets *Title bar colour* to *Follow system*, whatever the choice was, so that the band follows the desktop at once; the user can pick another band afterwards. Turned off, a *Follow system* choice becomes *Dusty rose*, Rick's own band, and a preset or *Custom* stays; *Follow system* is then no choice at all, and the settings do not show its tile (*Settings window*, Appearance). A `rick.toml` with the switch off that names *Follow system* or no band is read as *Dusty rose*.
 
 While a theme is followed, light or dark comes from the theme, not from the `theme` setting and not from the portal: from its `mode` key, `light` or `dark`, or from `theme_type`, the key's older name; in a theme without either, light where the theme folder holds a file `light.mode`, or where the red, green and blue of `background` add up to more than 382, which is Omarchy's own rule, and dark otherwise. The *Theme* control keeps its value and decides again as soon as no theme is followed. Everything that asks for light or dark gets the theme's answer.
 
