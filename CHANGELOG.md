@@ -23,9 +23,9 @@ the pull request that brought the change.
   settings window and About: a long option is cut inside it and no
   longer pushes the dropdown past the dialogue's edge. Its open list is
   as wide as its longest option, inside the window. The settings
-  window's dropdowns are wider, 250 px, so each shows every option
-  whole while it is closed, *Continue where I left off* among them
-  (#378).
+  window's dropdowns are wider, 250 px and more where an option needs
+  it, so each shows every option whole while it is closed, *Continue
+  where I left off* among them (#378).
 
 ## [0.6.2] - 2026-12-03
 
