@@ -547,6 +547,78 @@ pub fn path_bar_menu(
     pick
 }
 
+/// What stands around a workspace tab, for its menu ([`tab_menu`]).
+#[derive(Debug, Clone, Copy)]
+// Four things that are there or not.
+#[allow(clippy::struct_excessive_bools)]
+pub struct TabsAround {
+    /// There are tabs to its left.
+    pub left: bool,
+    /// There are tabs to its right.
+    pub right: bool,
+    /// It can be closed.
+    pub closable: bool,
+    /// A tab was closed that can be opened again.
+    pub closed: bool,
+}
+
+/// The menu on a right-click of a workspace tab: the commands on tabs of
+/// SPEC.md *Functions*, about `tab`. One that has nothing to do — no tab on
+/// that side, none that was closed — is left out, as in the file list's
+/// menu. Returns the one that was clicked.
+#[must_use]
+pub fn tab_menu(tab: &egui::Response, keys: &KeyMap, around: TabsAround) -> Option<Intent> {
+    let copies = [
+        Some((
+            Some(icons::DUPLICATE),
+            t!("menu-duplicate-tab"),
+            Intent::DuplicateTab,
+        )),
+        Some((
+            Some(icons::NEW_WINDOW),
+            t!("menu-duplicate-tab-to-window"),
+            Intent::DuplicateTabToWindow,
+        )),
+    ];
+    let closes = [
+        around
+            .closable
+            .then(|| (Some(icons::CLOSE), t!("shell-close-tab"), Intent::CloseTab)),
+        (around.left || around.right)
+            .then(|| (None, t!("menu-close-other-tabs"), Intent::CloseOtherTabs)),
+        around
+            .left
+            .then(|| (None, t!("menu-close-tabs-left"), Intent::CloseTabsLeft)),
+        around
+            .right
+            .then(|| (None, t!("menu-close-tabs-right"), Intent::CloseTabsRight)),
+        Some((None, t!("menu-close-all-tabs"), Intent::CloseAllTabs)),
+    ];
+    let reopens = [around.closed.then(|| {
+        (
+            Some(icons::UNDO),
+            t!("menu-reopen-closed-tab"),
+            Intent::ReopenTab,
+        )
+    })];
+    let mut pick = None;
+    card(tab, |ui| {
+        for (at, group) in [&copies[..], &closes, &reopens].into_iter().enumerate() {
+            let mut entries = group.iter().flatten().peekable();
+            if at > 0 && entries.peek().is_some() {
+                separator(ui);
+            }
+            for (icon, label, intent) in entries {
+                if entry(ui, *icon, label, keys.text_for(*intent), false).clicked() {
+                    pick = Some(*intent);
+                    ui.close();
+                }
+            }
+        }
+    });
+    pick
+}
+
 /// One workspace tab in the list of all of them ([`all_tabs`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TabEntry<'a> {

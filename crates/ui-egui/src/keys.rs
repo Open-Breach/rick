@@ -77,8 +77,10 @@ pub enum Intent {
     CloseTab,
     /// Reopen the most recently closed tab.
     ReopenTab,
-    /// A new tab next to the current one at the same location.
+    /// A copy of the tab next to it.
     DuplicateTab,
+    /// A copy of the tab in a new window.
+    DuplicateTabToWindow,
     /// The next tab in the pane.
     NextTab,
     /// The previous tab in the pane.
@@ -95,8 +97,14 @@ pub enum Intent {
     SplitDown,
     /// Focus the pane in that direction.
     FocusPane(Direction),
-    /// Close every other tab in the pane.
+    /// Close every other tab of the window.
     CloseOtherTabs,
+    /// Close the tabs to the left of the tab.
+    CloseTabsLeft,
+    /// Close the tabs to the right of the tab.
+    CloseTabsRight,
+    /// Close every tab of the window, leaving one at Home.
+    CloseAllTabs,
     /// Focus the filter.
     Filter,
     /// Hidden files on or off.
@@ -370,6 +378,15 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         TABS,
         &["Mod+Shift+D"],
     ),
+    // This one and the three that close tabs to a side or all of them have
+    // no binding in the spec's table.
+    spec(
+        Intent::DuplicateTabToWindow,
+        "tabs.duplicate_to_window",
+        "Duplicate tab to new window",
+        TABS,
+        &[],
+    ),
     spec(
         Intent::NextTab,
         "tabs.next",
@@ -455,6 +472,27 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         "Close other tabs",
         TABS,
         &["Mod+Shift+W"],
+    ),
+    spec(
+        Intent::CloseTabsLeft,
+        "tabs.close_left",
+        "Close tabs to the left",
+        TABS,
+        &[],
+    ),
+    spec(
+        Intent::CloseTabsRight,
+        "tabs.close_right",
+        "Close tabs to the right",
+        TABS,
+        &[],
+    ),
+    spec(
+        Intent::CloseAllTabs,
+        "tabs.close_all",
+        "Close all tabs",
+        TABS,
+        &[],
     ),
     spec(Intent::Filter, "view.filter", "Filter", VIEW, &["Mod+F"]),
     spec(

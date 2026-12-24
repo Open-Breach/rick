@@ -460,6 +460,8 @@ pub struct WindowUi {
     /// after the spring-loading delay the window shows that workspace
     /// (SPEC.md *Workspace tabs*, Spring-loaded tabs).
     tab_rest: Option<TabRest>,
+    /// The tab whose menu the keyboard asked for, until the row shows it.
+    tab_menu: Option<WorkspaceId>,
     /// The workspace the window showed when the drag of a pane or a tab
     /// began: what it shows again when the drag ends and nothing moved.
     drag_origin: Option<WorkspaceId>,
@@ -496,6 +498,7 @@ impl WindowUi {
             slide_until: 0.0,
             pane_drop_slot: None,
             tab_rest: None,
+            tab_menu: None,
             drag_origin: None,
             offer: None,
             placed: false,
@@ -850,6 +853,11 @@ fn tab_label(model: &model::Model, tab: &Tab) -> (&'static str, String) {
     }
 }
 
+/// The widget of a workspace tab in the title row.
+fn workspace_tab_id(id: WorkspaceId) -> egui::Id {
+    egui::Id::new(("workspace-tab", id.0))
+}
+
 /// Draws one workspace tab at `rect`: a 16 px icon, the title truncated
 /// with an ellipsis and a close button. The active tab is filled `bg/pane`
 /// and drawn in the scheme's own colours, lifting out of the title row's
@@ -871,11 +879,7 @@ fn workspace_tab(
     use crate::theme::{ICON, TAB_CORNER, TEXT_BODY};
     let scheme = crate::theme::scheme(ui);
     let band = crate::theme::band(ui);
-    let response = ui.interact(
-        rect,
-        egui::Id::new(("workspace-tab", id.0)),
-        egui::Sense::click_and_drag(),
-    );
+    let response = ui.interact(rect, workspace_tab_id(id), egui::Sense::click_and_drag());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.title.as_str())
     });
@@ -1048,7 +1052,6 @@ pub struct RickUi {
     views: HashMap<TabId, ext::View>,
     /// Each console tab's own state.
     consoles: HashMap<TabId, ConsoleUi>,
-    closed_tabs: Vec<Location>,
     /// The operations area's rows: rates and when each job ended.
     operations: Operations,
     /// The side panel's own state: the keyboard focus, a reorder, the
@@ -1354,7 +1357,6 @@ impl RickUi {
             previews: Previews::default(),
             views: HashMap::new(),
             consoles: HashMap::new(),
-            closed_tabs: Vec::new(),
             operations: Operations::default(),
             side: SidePanelState::default(),
             conflict: conflict::DialogState::default(),
@@ -2307,7 +2309,13 @@ impl RickUi {
     fn route(&self, intent: Intent, pane: PaneId) -> PaneId {
         match intent {
             Intent::CloseTab
+            | Intent::ReopenTab
+            | Intent::DuplicateTab
+            | Intent::DuplicateTabToWindow
             | Intent::CloseOtherTabs
+            | Intent::CloseTabsLeft
+            | Intent::CloseTabsRight
+            | Intent::CloseAllTabs
             | Intent::NextTab
             | Intent::PrevTab
             | Intent::Tab(_)
@@ -2562,6 +2570,12 @@ impl RickUi {
             self.requests
                 .push(Request::Command(Command::Filter { pane, text }));
         }
+        // Asked before the control gives the focus up.
+        let on_tab = ctx.memory(egui::Memory::focused).and_then(|focus| {
+            let mut row = self.app.model().workspaces(window).iter();
+            row.find(|ws| workspace_tab_id(ws.id) == focus)
+                .map(|ws| ws.id)
+        });
         if control.is_some() && (backspace || !typed.is_empty() || !intents.is_empty()) {
             crate::focus::release(ctx);
         }
@@ -2569,6 +2583,13 @@ impl RickUi {
         for intent in intents {
             if intent == Intent::ContextMenu && self.side.focused() {
                 self.side.open_menu();
+                continue;
+            }
+            if intent == Intent::ContextMenu
+                && on_tab.is_some()
+                && let Some(w) = self.windows.get_mut(&window)
+            {
+                w.tab_menu = on_tab;
                 continue;
             }
             // The tab-strip intents act on the pane they were pressed in.
@@ -3393,22 +3414,24 @@ impl RickUi {
             Intent::Inspect => self.inspect(pane),
             Intent::Undo => self.handle(Command::Undo),
             Intent::Redo => self.handle(Command::Redo),
-            Intent::NewTab | Intent::DuplicateTab => {
+            Intent::NewTab => {
                 if let Some((_, tab)) = self.app.model().active_tab(pane) {
                     let location = tab.location.clone();
                     self.handle(Command::NewTab(location));
                 }
             }
+            Intent::DuplicateTab | Intent::DuplicateTabToWindow => {
+                if let Some((_, id)) = self.app.model().workspace_of(pane) {
+                    let new_window = intent == Intent::DuplicateTabToWindow;
+                    self.handle(Command::DuplicateWorkspace { id, new_window });
+                }
+            }
             Intent::CloseTab => {
                 if let Some((_, id)) = self.app.model().workspace_of(pane) {
-                    self.close_workspace(id);
+                    self.handle(Command::CloseWorkspace(id));
                 }
             }
-            Intent::ReopenTab => {
-                if let Some(location) = self.closed_tabs.pop() {
-                    self.handle(Command::NewTab(location));
-                }
-            }
+            Intent::ReopenTab => self.handle(Command::ReopenWorkspace(window)),
             Intent::NextTab => self.step_workspace(pane, 1),
             Intent::PrevTab => self.step_workspace(pane, -1),
             Intent::Tab(n) => {
@@ -3444,21 +3467,10 @@ impl RickUi {
                 dir: model::SplitDir::Down,
             }),
             Intent::FocusPane(direction) => self.focus_towards(pane, direction),
-            Intent::CloseOtherTabs => {
-                if let Some((window, keep)) = self.app.model().workspace_of(pane) {
-                    let others: Vec<WorkspaceId> = self
-                        .app
-                        .model()
-                        .workspaces(window)
-                        .iter()
-                        .map(|ws| ws.id)
-                        .filter(|id| *id != keep)
-                        .collect();
-                    for id in others {
-                        self.close_workspace(id);
-                    }
-                }
-            }
+            Intent::CloseOtherTabs
+            | Intent::CloseTabsLeft
+            | Intent::CloseTabsRight
+            | Intent::CloseAllTabs => self.close_tabs(intent, pane),
             Intent::Filter => {
                 if let Some((tab_id, _)) = self.app.model().active_tab(pane) {
                     self.tab_ui(tab_id).focus_filter = true;
@@ -3633,20 +3645,31 @@ impl RickUi {
             .map_or_default(|window| model.workspaces(window).iter().map(|ws| ws.id).collect())
     }
 
-    /// Closes a workspace tab, remembering the folder of its focused pane
-    /// so that *Reopen closed tab* brings it back. The tab that cannot be
-    /// closed stays and is not remembered: there is nothing to bring back.
-    fn close_workspace(&mut self, id: WorkspaceId) {
-        let model = self.app.model();
-        if model.can_close_workspace(id)
-            && let Some(window) = model.window_of_workspace(id)
-            && let Some(ws) = model.workspaces(window).iter().find(|ws| ws.id == id)
-            && let Some((_, tab)) = model.active_tab(ws.focused)
-            && tab.kind.lists()
-        {
-            self.closed_tabs.push(tab.location.clone());
+    /// Closes the tabs around the one of `pane`: the others, those to its
+    /// left or right, or every one, which leaves a fresh tab at Home.
+    fn close_tabs(&mut self, which: Intent, pane: PaneId) {
+        let Some((window, of)) = self.app.model().workspace_of(pane) else {
+            return;
+        };
+        let order = self.workspace_order(pane);
+        let Some(at) = order.iter().position(|id| *id == of) else {
+            return;
+        };
+        let gone: Vec<WorkspaceId> = match which {
+            Intent::CloseTabsLeft => order[..at].to_vec(),
+            Intent::CloseTabsRight => order[at + 1..].to_vec(),
+            Intent::CloseAllTabs => order,
+            _ => order.into_iter().filter(|id| *id != of).collect(),
+        };
+        if which == Intent::CloseAllTabs {
+            // The fresh one first, in this window: it keeps its window.
+            self.handle(Command::FocusWindow(window));
+            let home = self.app.home().clone();
+            self.handle(Command::NewTab(home));
         }
-        self.handle(Command::CloseWorkspace(id));
+        for id in gone {
+            self.handle(Command::CloseWorkspace(id));
+        }
     }
 
     fn open_selection(&mut self, pane: PaneId) {
@@ -4257,7 +4280,24 @@ impl RickUi {
             if response.middle_clicked() || close {
                 closed = Some(*id);
             }
-            if response.drag_started()
+            if w.tab_menu == Some(*id) {
+                w.tab_menu = None;
+                menus::open_for_keyboard(&response, false);
+            }
+            // The menu is about the tab it is opened on, shown or not.
+            if let Some(ws) = model.workspaces(window).get(i) {
+                let around = menus::TabsAround {
+                    left: i > 0,
+                    right: i + 1 < tabs.len(),
+                    closable: model.can_close_workspace(*id),
+                    closed: !model.closed.is_empty(),
+                };
+                if let Some(intent) = menus::tab_menu(&response, &self.keys, around) {
+                    let pane = ws.focused;
+                    self.requests.push(Request::Intent { intent, pane });
+                }
+            }
+            if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = pointer
             {
                 // Taken where the button went down, not where the drag was
@@ -4524,7 +4564,7 @@ impl RickUi {
                 .push(Request::Command(Command::ActivateWorkspace(id)));
         }
         if let Some(id) = closed {
-            self.close_workspace(id);
+            self.handle(Command::CloseWorkspace(id));
         }
         // Over another window, that window says where the tab lands.
         let elsewhere = roam
