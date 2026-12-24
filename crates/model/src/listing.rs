@@ -9,6 +9,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use types::{Attrs, Entry, EntryId, EntryKind};
 
+use crate::memo::{Memo, Revision};
+
 /// Views above this many rows sort on the compute pool.
 const PARALLEL_SORT_FROM: usize = 4096;
 
@@ -119,6 +121,31 @@ pub struct Group {
     pub rows: Vec<usize>,
 }
 
+/// How many folders and files there are, and the files' total size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// The folders.
+    pub folders: usize,
+    /// Everything else.
+    pub files: usize,
+    /// The sum of the files' sizes.
+    pub bytes: u64,
+}
+
+impl Counts {
+    fn of<'a>(entries: impl Iterator<Item = &'a Entry>) -> Self {
+        entries.fold(Self::default(), |mut counts, entry| {
+            if is_dir(entry) {
+                counts.folders += 1;
+            } else {
+                counts.files += 1;
+                counts.bytes += entry.size.unwrap_or(0);
+            }
+            counts
+        })
+    }
+}
+
 /// The entries of one location and the view over them.
 #[derive(Debug, Clone, Default)]
 pub struct Listing {
@@ -128,6 +155,12 @@ pub struct Listing {
     view: Vec<usize>,
     /// Whether the provider has delivered the last batch.
     pub complete: bool,
+    /// The state of the entries and the view: a new one after every change.
+    revision: Revision,
+    /// The counts of the view.
+    counts: Memo<Revision, Counts>,
+    /// The counts without the filter, with the two flags they are for.
+    all_counts: Memo<(Revision, bool, bool), Counts>,
 }
 
 impl Listing {
@@ -143,6 +176,27 @@ impl Listing {
         self.index.clear();
         self.view.clear();
         self.complete = false;
+        self.revision = Revision::next();
+    }
+
+    /// The state of the entries and the view.
+    pub(crate) fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// The counts of the visible rows, counted once per change of them.
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        *self.counts.get(self.revision, || Counts::of(self.rows()))
+    }
+
+    /// The counts of what [`unfiltered`](Self::unfiltered) lists, counted
+    /// once per change of the entries.
+    #[must_use]
+    pub fn unfiltered_counts(&self, hidden: bool, system: bool) -> Counts {
+        *self.all_counts.get((self.revision, hidden, system), || {
+            Counts::of(self.unfiltered(hidden, system))
+        })
     }
 
     /// Every entry known, in arrival order.
@@ -196,8 +250,10 @@ impl Listing {
     /// replaced. The visible ones are merged into the view in order, which
     /// costs one pass over the view rather than a sort.
     pub fn extend(&mut self, batch: Vec<Entry>, spec: &ViewSpec<'_>) {
+        self.revision = Revision::next();
         let mut fresh = Vec::with_capacity(batch.len());
         for entry in batch {
+            let entry = unmeasured(entry);
             if let Some(&existing) = self.index.get(&entry.id) {
                 self.entries[existing] = entry;
                 if passes(&self.entries[existing], spec) && !self.view.contains(&existing) {
@@ -237,6 +293,7 @@ impl Listing {
     /// Recomputes the view from scratch, after the sort, filter or hidden
     /// settings changed. Large views sort on the compute pool.
     pub fn refresh_view(&mut self, spec: &ViewSpec<'_>) {
+        self.revision = Revision::next();
         let entries = &self.entries;
         let mut view: Vec<usize> = (0..entries.len())
             .filter(|&i| passes(&entries[i], spec))
@@ -252,9 +309,11 @@ impl Listing {
 
     /// Inserts or replaces one entry, keeping the view in order.
     pub fn upsert(&mut self, entry: Entry, spec: &ViewSpec<'_>) {
+        let entry = unmeasured(entry);
         if self.index.contains_key(&entry.id) {
             self.remove(entry.id);
         }
+        self.revision = Revision::next();
         let position = self.entries.len();
         self.index.insert(entry.id, position);
         let visible = passes(&entry, spec);
@@ -274,6 +333,7 @@ impl Listing {
         let Some(position) = self.index.remove(&id) else {
             return false;
         };
+        self.revision = Revision::next();
         let last = self.entries.len() - 1;
         self.entries.swap_remove(position);
         self.view.retain(|&i| i != position);
@@ -367,6 +427,16 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle));
     }
     haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// The entry as a provider told it, a folder without its size: what a file
+/// system gives as one is the size of the folder's own entry, 4 KiB on
+/// Linux, and says nothing about what is in it.
+fn unmeasured(mut entry: Entry) -> Entry {
+    if is_dir(&entry) {
+        entry.size = None;
+    }
+    entry
 }
 
 fn is_dir(entry: &Entry) -> bool {

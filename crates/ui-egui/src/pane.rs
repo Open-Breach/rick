@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use app::Command;
 use egui::Align;
 use model::{IconSize, SettingsChange, TimelineState, ViewMode};
-use types::{EntryKind, Location};
+use types::Location;
 
 use crate::copy_button::{CopyButton, Hover};
 use crate::dnd::{self, Spring, Target, Zone};
@@ -1428,21 +1428,18 @@ fn hidden_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
 /// before `right`.
 fn statistics(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, right: f32) {
     let listing = &cx.tab.listing;
-    let count = |entries: &mut dyn Iterator<Item = &types::Entry>| {
-        entries.fold((0usize, 0usize, 0u64), |(d, f, b), e| {
-            if e.kind == EntryKind::Dir {
-                (d + 1, f, b)
-            } else {
-                (d, f + 1, b + e.size.unwrap_or(0))
-            }
-        })
-    };
-    let (folders, files, bytes) = count(&mut listing.rows());
+    let model::Counts {
+        folders,
+        files,
+        bytes,
+    } = listing.counts();
     let narrowed = !cx.tab.filter.is_empty() && !cx.tab.is_searching();
     let (folders_text, folders_label, files_text, files_label) = if narrowed {
         // Of the folder as the tab shows it: the hidden entries it leaves
         // out are no part of the total.
-        let (all_folders, all_files, _) = count(&mut cx.tab.unfiltered(&cx.app.model().settings));
+        let all =
+            listing.unfiltered_counts(cx.tab.show_hidden, cx.app.model().settings.show_system);
+        let (all_folders, all_files) = (all.folders, all.files);
         (
             t!("footer-of", shown = folders, total = all_folders),
             t!("footer-folders-of", shown = folders, total = all_folders),
@@ -1511,17 +1508,19 @@ fn secondary_text(ui: &mut egui::Ui, text: &str, label: &str) {
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.to_owned()));
 }
 
-/// What the selection pill says: *1 selected · 568 B*.
+/// What the selection pill says: *1 selected · 568 B*, the size being that
+/// of what has one, and *1 selected* alone where nothing has.
 fn selection_text(cx: &PaneCx<'_>) -> String {
-    let (count, bytes) = cx
-        .tab
-        .selected()
-        .fold((0usize, 0u64), |(n, b), e| (n + 1, b + e.size.unwrap_or(0)));
-    t!(
-        "footer-selected",
-        count = count,
-        size = format::size(Some(bytes)).as_str()
-    )
+    let selected = cx.tab.selected_rows();
+    let count = selected.rows.len();
+    match selected.bytes {
+        Some(bytes) => t!(
+            "footer-selected",
+            count = count,
+            size = format::size(Some(bytes)).as_str()
+        ),
+        None => t!("footer-selected-unsized", count = count),
+    }
 }
 
 /// The pill's text laid out for `width`, cut with an ellipsis where it is

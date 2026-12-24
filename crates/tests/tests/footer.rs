@@ -213,3 +213,36 @@ fn a_filter_narrows_the_counts_and_escape_clears_it() {
     harness.get_by_label("3 files");
     harness.get_by_label("apple.txt");
 }
+
+/// A folder's size is not known until it is asked for: the size the file
+/// system gives the folder's own entry, 4 KiB on Linux, is no part of the
+/// pill's sum, and sorting by size does not order folders by it.
+#[test]
+fn a_folders_own_entry_is_never_its_size() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let pane = harness.state().app().model().focused;
+    let select = |harness: &mut Harness<'_, RickUi>, names: &[&str]| {
+        let ids = names.iter().map(|name| entry_id(harness, name)).collect();
+        command(
+            harness,
+            app::Command::Select {
+                pane,
+                change: SelectionChange::Set(ids),
+            },
+        );
+    };
+    select(&mut harness, &["alpha"]);
+    harness.get_by_label("1 selected");
+    select(&mut harness, &["alpha", "apple.txt"]);
+    harness.get_by_label("2 selected · 5 B");
+    let model = harness.state().app().model();
+    let (_, tab) = model.active_tab(pane).unwrap_or_else(|| panic!("no tab"));
+    assert!(
+        tab.rows()
+            .filter(|e| e.kind == types::EntryKind::Dir)
+            .all(|e| e.size.is_none()),
+        "no folder has a size to sort by"
+    );
+}

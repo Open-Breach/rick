@@ -473,6 +473,7 @@ footer-files-of = { $shown } von { $total } Dateien
 footer-total-size = { $size } in Dateien
 footer-listing = wird gelesen…
 footer-selected = { $count } ausgewählt · { $size }
+footer-selected-unsized = { $count } ausgewählt
 footer-filter = Filter
 footer-subtree = Unterordner einbeziehen
 footer-subtree-on = Sucht auch in den Unterordnern; Klick filtert nur diesen Ordner

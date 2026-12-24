@@ -751,11 +751,11 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
         .model()
         .preview_follows()
         .and_then(|id| app.model().tab(id));
-    let selected: Vec<&Entry> = tab.map_or_default(|t| t.selected().collect());
-    let entry = match (target, selected.as_slice()) {
-        (Some(id), [one]) if one.id == id => Some(*one),
-        _ => None,
-    };
+    let selected = tab.map_or(0, |t| t.selected_rows().rows.len());
+    let entry = tab
+        .filter(|_| selected == 1)
+        .and_then(|t| t.selected().next())
+        .filter(|one| target == Some(one.id));
     let settings = &app.model().settings;
     let slot: Option<&Slot> = pane.map(|pane| previews.sync(ui.ctx(), pane, target));
     // The card belongs to a document that is shown: a file no previewer
@@ -785,7 +785,7 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
         pane,
         target,
         entry,
-        selected: selected.len(),
+        selected,
         previewer,
         is_text: shown.is_some_and(Slot::is_text),
         is_raster: shown.is_some_and(Slot::is_raster),

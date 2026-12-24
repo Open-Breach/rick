@@ -178,6 +178,9 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         ui.id().with(("empty-space", cx.tab_id)),
         egui::Sense::CLICK | egui::Sense::DRAG,
     );
+    if cx.tab_ui.menu_ctx.is_some() && !egui::Popup::is_any_open(ui.ctx()) {
+        cx.tab_ui.menu_ctx = None;
+    }
     let unseen = tab_stop(ui, cx, area);
     cx.tab_ui.arrangement = None;
     if let Some(offset) = restore_scroll(cx) {
@@ -245,16 +248,7 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         }
     }
     if background.secondary_clicked() || background.context_menu_opened() {
-        let action_ctx = ext::ActionCtx {
-            pane: cx.pane,
-            location: cx.tab.location.clone(),
-            selection: Vec::new(),
-            invoked_from: ext::Invocation::ContextMenu,
-            other: cx
-                .app
-                .action_ctx(cx.pane, ext::Invocation::ContextMenu)
-                .and_then(|c| c.other),
-        };
+        let action_ctx = menus::context_for(cx, Vec::new());
         menus::context_popup(&background).show(|ui| menus::context_menu(ui, cx, &action_ctx, None));
     }
 }
@@ -2069,8 +2063,10 @@ fn interact(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, index: usize, response: &egu
     if !cx.focused {
         cx.requests.push(Request::FocusPane(cx.pane));
     }
-    let action_ctx = menus::context_for(cx, if selected { None } else { Some(entry.clone()) });
-    menus::context_popup(response).show(|ui| menus::context_menu(ui, cx, &action_ctx, Some(entry)));
+    menus::context_popup(response).show(|ui| {
+        let action_ctx = menus::row_context(cx, entry);
+        menus::context_menu(ui, cx, &action_ctx, Some(entry));
+    });
 }
 
 #[cfg(test)]

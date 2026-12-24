@@ -137,6 +137,7 @@ footer-files-of = { $shown } of { $total } files
 footer-total-size = { $size } in files
 footer-listing = listing…
 footer-selected = { $count } selected · { $size }
+footer-selected-unsized = { $count } selected
 footer-filter = Filter
 footer-subtree = Include subfolders
 footer-subtree-on = Searching the subfolders too; click to filter this folder only

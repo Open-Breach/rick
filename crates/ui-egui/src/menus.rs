@@ -3,6 +3,7 @@
 //! as tall as fits and its entries scroll ([`context_popup`], SPEC.md *A
 //! menu that does not fit*).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use app::{App, Command};
@@ -1158,24 +1159,62 @@ fn layouts_menu(
     intent_item(ui, requests, pane, keys, None, &save_as, Intent::SaveLayout);
 }
 
-/// The action context for the pane: the selection, or `only` when the menu
-/// was opened on an entry outside the selection.
+/// The action context a menu in the pane acts on, `selection` being what it
+/// was opened on.
 #[must_use]
-pub fn context_for(cx: &PaneCx<'_>, only: Option<Entry>) -> ActionCtx {
-    let selection = match only {
-        Some(entry) => vec![entry],
-        None => cx.tab.selected().cloned().collect(),
-    };
+pub fn context_for(cx: &PaneCx<'_>, selection: Vec<Entry>) -> ActionCtx {
     ActionCtx {
         pane: cx.pane,
         location: cx.tab.location.clone(),
         selection,
         invoked_from: Invocation::ContextMenu,
-        other: cx
-            .app
-            .action_ctx(cx.pane, Invocation::ContextMenu)
-            .and_then(|c| c.other),
+        other: cx.app.other_location(cx.pane),
     }
+}
+
+/// The action context of the menu open on a row, kept while it is open: it
+/// holds every selected entry, and a menu is drawn in every frame.
+#[derive(Debug, Clone)]
+pub(crate) struct RowContext {
+    /// The row.
+    id: types::EntryId,
+    /// The selected rows it was built from; `None` for a row outside the
+    /// selection, which the menu is about alone.
+    from: Option<Arc<model::SelectedRows>>,
+    ctx: Arc<ActionCtx>,
+}
+
+/// The action context of the menu on `entry`: the selection when the entry
+/// is in it, the entry alone otherwise. Built when the menu opens, and
+/// again when the selection or the rows change under it.
+pub(crate) fn row_context(cx: &mut PaneCx<'_>, entry: &Entry) -> Arc<ActionCtx> {
+    let from = cx
+        .tab
+        .selection
+        .contains(&entry.id)
+        .then(|| cx.tab.selected_rows());
+    if let Some(kept) = &cx.tab_ui.menu_ctx
+        && kept.id == entry.id
+        && match (&kept.from, &from) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    {
+        return Arc::clone(&kept.ctx);
+    }
+    let selection = if from.is_some() {
+        cx.tab.selected().cloned().collect()
+    } else {
+        vec![entry.clone()]
+    };
+    let ctx = Arc::new(context_for(cx, selection));
+    cx.tab_ui.menu_ctx = Some(RowContext {
+        id: entry.id,
+        from,
+        ctx: Arc::clone(&ctx),
+    });
+    ctx
 }
 
 /// The context menu's width (SPEC.md *Context menu*).
@@ -1757,19 +1796,23 @@ fn available<'a>(
 /// Where a paste from the menu on `target` goes: into the folder the menu
 /// was opened on, when that one folder is what the menu is about; into the
 /// pane's folder on a file, on several entries and on the empty area.
-fn paste_ctx(cx: &PaneCx<'_>, action_ctx: &ActionCtx, target: Option<&Entry>) -> ActionCtx {
+fn paste_ctx<'a>(
+    cx: &PaneCx<'_>,
+    action_ctx: &'a ActionCtx,
+    target: Option<&Entry>,
+) -> Cow<'a, ActionCtx> {
     match target {
         Some(folder)
             if folder.kind == types::EntryKind::Dir
                 && matches!(action_ctx.selection.as_slice(), [one] if one.id == folder.id) =>
         {
-            ActionCtx {
+            Cow::Owned(ActionCtx {
                 location: cx.tab.location_of(folder),
                 selection: Vec::new(),
                 ..action_ctx.clone()
-            }
+            })
         }
-        _ => action_ctx.clone(),
+        _ => Cow::Borrowed(action_ctx),
     }
 }
 

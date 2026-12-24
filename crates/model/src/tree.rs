@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use types::{Entry, EntryId, EntryKind};
 
 use crate::listing::{Listing, ViewSpec};
+use crate::memo::Revision;
 
 /// One row of the tree view: an entry and how deep it sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,14 +27,22 @@ pub struct Tree {
     children: HashMap<EntryId, Listing>,
     /// The rows in display order, rebuilt when anything above changes.
     rows: Vec<TreeRow>,
+    /// The state of the rows: a new one whenever they are rebuilt.
+    revision: Revision,
 }
 
 impl Tree {
+    /// The state of the rows.
+    pub(crate) fn revision(&self) -> Revision {
+        self.revision
+    }
+
     /// Forgets everything.
     pub(crate) fn clear(&mut self) {
         self.expanded.clear();
         self.children.clear();
         self.rows.clear();
+        self.revision = Revision::next();
     }
 
     /// Drops the cached children but keeps the expanded set, so a refresh
@@ -41,6 +50,7 @@ impl Tree {
     pub(crate) fn clear_children(&mut self) {
         self.children.clear();
         self.rows.clear();
+        self.revision = Revision::next();
     }
 
     /// The rows in display order.
@@ -162,6 +172,7 @@ impl Tree {
         let mut rows = Vec::with_capacity(root.row_count());
         self.push_rows(root, 0, &mut rows);
         self.rows = rows;
+        self.revision = Revision::next();
     }
 
     fn push_rows(&self, listing: &Listing, depth: u16, rows: &mut Vec<TreeRow>) {

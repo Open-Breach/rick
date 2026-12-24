@@ -68,6 +68,8 @@ pub struct TabUi {
     pub scroll_to: Option<usize>,
     /// The context menu the keyboard asked for, until it is open.
     pub(crate) menu: Option<crate::menus::MenuAt>,
+    /// What the context menu open on a row acts on.
+    pub(crate) menu_ctx: Option<crate::menus::RowContext>,
     /// The list has the keyboard, no control beside it.
     pub(crate) keyboard: bool,
     /// The toolbar's widget rectangles of the last frame by group ("left",

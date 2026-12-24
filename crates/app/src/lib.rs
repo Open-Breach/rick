@@ -1808,7 +1808,8 @@ impl App {
 
     /// The location of the first other pane of the pane's window whose
     /// active tab is an explorer: the other side of a two-pane layout.
-    fn other_location(&self, pane: PaneId) -> Option<Location> {
+    #[must_use]
+    pub fn other_location(&self, pane: PaneId) -> Option<Location> {
         let (window, workspace) = self.model.workspace_of(pane)?;
         self.model
             .workspaces(window)

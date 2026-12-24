@@ -19,6 +19,7 @@
 
 mod integration;
 mod listing;
+mod memo;
 mod panel;
 pub mod placement;
 mod session;
@@ -28,6 +29,7 @@ mod tree;
 
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 pub use ext::PaneId;
 use ext::{CellValue, Decoration, FsChange};
@@ -36,9 +38,11 @@ pub use integration::{
     day_of, decline, fold_check, reset_choices, set_up,
 };
 pub use listing::{
-    Column, FOLDER_TYPE, Group, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec, is_media,
-    type_of,
+    Column, Counts, FOLDER_TYPE, Group, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec,
+    is_media, type_of,
 };
+pub use memo::Selection;
+use memo::{Memo, Revision};
 pub use panel::{
     ConnectionTestRun, ConnectionTestState, DEFAULT_PLACE_ICON, Place, Places, TrashView,
 };
@@ -422,7 +426,9 @@ pub struct Tab {
     /// The entries and the view over them.
     pub listing: Listing,
     /// Selected entry ids.
-    pub selection: BTreeSet<EntryId>,
+    pub selection: Selection,
+    /// The selected rows, as [`Tab::selected_rows`] found them last.
+    selected_rows: Memo<SelectedKey, SelectedRows>,
     /// What decorators said about the entries: badges, tints, cells.
     pub decorations: HashMap<EntryId, Decoration>,
     /// The expanded folders and their children, in [`ViewMode::Tree`].
@@ -478,7 +484,8 @@ impl Tab {
             flatten: false,
             subtree: false,
             listing: Listing::new(),
-            selection: BTreeSet::new(),
+            selection: Selection::default(),
+            selected_rows: Memo::default(),
             decorations: HashMap::new(),
             tree: Tree::default(),
             scroll: 0.0,
@@ -688,9 +695,40 @@ impl Tab {
             .hidden_left_out(&self.spec_with(settings, &filter, self.types.as_ref()))
     }
 
-    /// The selected entries, in view order.
+    /// The selected entries, in view order. Which rows they are is worked
+    /// out once per change of the rows or the selection.
     pub fn selected(&self) -> impl Iterator<Item = &Entry> + '_ {
-        self.rows().filter(|e| self.selection.contains(&e.id))
+        let found = self.selected_rows();
+        (0..found.rows.len()).filter_map(move |i| self.row(found.rows[i]))
+    }
+
+    /// The selected rows and their sum, worked out once per change of the
+    /// rows or the selection, so that every frame can ask.
+    #[must_use]
+    pub fn selected_rows(&self) -> Arc<SelectedRows> {
+        let key = SelectedKey {
+            rows: if self.is_tree() {
+                self.tree.revision()
+            } else {
+                self.listing.revision()
+            },
+            selection: self.selection.revision(),
+        };
+        self.selected_rows.get(key, || {
+            let mut found = SelectedRows::default();
+            if self.selection.is_empty() {
+                return found;
+            }
+            for (index, entry) in self.rows().enumerate() {
+                if self.selection.contains(&entry.id) {
+                    found.rows.push(index);
+                    if let Some(size) = entry.size {
+                        *found.bytes.get_or_insert(0) += size;
+                    }
+                }
+            }
+            found
+        })
     }
 
     /// The text the view filters on: nothing while searching, since the
@@ -729,6 +767,23 @@ impl Tab {
         self.tree.refresh_views(&spec);
         self.rebuild_tree();
     }
+}
+
+/// What [`Tab::selected_rows`] was worked out for: the rows and the
+/// selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectedKey {
+    rows: Revision,
+    selection: Revision,
+}
+
+/// The selected rows of a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelectedRows {
+    /// Their indices, ascending.
+    pub rows: Vec<usize>,
+    /// The sum of the sizes that are known; `None` when none is.
+    pub bytes: Option<u64>,
 }
 
 /// What the job table knows about one job.
@@ -2433,12 +2488,7 @@ impl Model {
         if tab.selection == before {
             return None;
         }
-        Some(
-            tab.row_ids()
-                .into_iter()
-                .filter(|id| tab.selection.contains(id))
-                .collect(),
-        )
+        Some(tab.selected().map(|e| e.id).collect())
     }
 
     /// Opens a tab of `kind` (a console or a comparison) titled `title` at
@@ -4183,6 +4233,54 @@ mod tests {
         model.listing_batch(pane, vec![dir(5, "/b/x")]);
         assert_eq!(active(&model, pane).row_count(), 1);
         assert_eq!(active(&model, pane).depth(0), 0);
+    }
+
+    /// The footer asks in every frame: the rows and the sums are worked
+    /// out once per change, and every change is seen.
+    #[test]
+    fn counts_and_sums_are_kept_until_something_changes() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let pane = model.focused;
+        let sized = |n, name: &str, size| Entry {
+            size: Some(size),
+            ..entry(n, name)
+        };
+        model.listing_batch(
+            pane,
+            vec![sized(1, "a", 5), sized(2, "b", 6), dir(3, "/a/c")],
+        );
+        let counts = |model: &Model| {
+            let counts = active(model, pane).listing.counts();
+            (counts.folders, counts.files, counts.bytes)
+        };
+        assert_eq!(counts(&model), (1, 2, 11));
+        assert_eq!(active(&model, pane).selected_rows().bytes, None);
+        model.select(pane, SelectionChange::All);
+        let found = active(&model, pane).selected_rows();
+        assert_eq!((found.rows.len(), found.bytes), (3, Some(11)));
+        assert!(
+            Arc::ptr_eq(&found, &active(&model, pane).selected_rows()),
+            "not worked out twice"
+        );
+        // The rows change under the selection, then the selection itself.
+        model.apply_change(pane, FsChange::Modified(sized(2, "b", 60)));
+        assert_eq!(counts(&model), (1, 2, 65));
+        assert_eq!(active(&model, pane).selected_rows().bytes, Some(65));
+        model.select(
+            pane,
+            SelectionChange::Toggle(EntryId::new(ProviderId("t"), 1)),
+        );
+        assert_eq!(active(&model, pane).selected_rows().bytes, Some(60));
+        model.set_filter(pane, "a");
+        assert_eq!(counts(&model), (0, 1, 5));
+        assert_eq!(active(&model, pane).selected_rows().rows.len(), 0);
+        let all = active(&model, pane).listing.unfiltered_counts(false, false);
+        assert_eq!((all.folders, all.files), (1, 2));
+        // In Tree view the rows are the tree's.
+        model.set_filter(pane, "");
+        model.set_view(pane, ViewMode::Tree);
+        model.select(pane, SelectionChange::All);
+        assert_eq!(active(&model, pane).selected_rows().rows, [0, 1, 2]);
     }
 
     #[test]
