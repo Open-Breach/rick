@@ -3229,6 +3229,15 @@ fn a_connection_test_runs_the_connector_s_checks_and_saves_nothing() {
         values: vec![("password".into(), "hunter2".into())],
     };
     assert!(!format!("{:?}", crate::command::Logged(&add)).contains("hunter2"));
+    // So does the answer to a question, a share's password.
+    let answer = Command::AnswerQuestion {
+        id: types::QuestionId(1),
+        answer: types::Answer::Secret {
+            secret: "hunter2".into(),
+            remember: false,
+        },
+    };
+    assert!(!format!("{:?}", crate::command::Logged(&answer)).contains("hunter2"));
 }
 
 /// Every file beneath `dir`.
