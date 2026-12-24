@@ -217,3 +217,102 @@ fn shift_click_in_tree_view_selects_the_visible_range() {
     names.sort();
     assert_eq!(names, ["m.txt", "three.txt", "two.txt"]);
 }
+
+/// Every point between two rows is one of the two: no strip below, above
+/// or beside a row's cells takes a click for the empty space.
+#[test]
+fn rows_leave_no_dead_strip_between_them() {
+    let dir = folder(&["a.txt", "b.txt", "c.txt"]);
+    let mut harness = window(dir.path());
+    let (a, b) = (row(&harness, "a.txt"), row(&harness, "b.txt"));
+    assert!(
+        (b.center().y - a.center().y - 32.0).abs() < 0.5,
+        "the rows are 32 px apart: {a:?} {b:?}"
+    );
+    let x = a.center().x;
+    let mut y = a.center().y;
+    while y <= b.center().y {
+        click(
+            &mut harness,
+            egui::pos2(x, y),
+            PointerButton::Primary,
+            Modifiers::NONE,
+        );
+        let name = selected(&harness);
+        // The border lies half way, within a pixel.
+        let half = f32::midpoint(a.center().y, b.center().y);
+        if y < half - 1.0 {
+            assert_eq!(name, ["a.txt"], "at {y}");
+        } else if y > half + 1.0 {
+            assert_eq!(name, ["b.txt"], "at {y}");
+        } else {
+            assert_eq!(name.len(), 1, "at {y}");
+        }
+        y += 2.0;
+    }
+    // Beside the cells as well: across the row, column gaps included.
+    let id = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane(&harness))
+        .unwrap_or_else(|| panic!("tab"))
+        .0;
+    for boundary in harness.state().column_boundaries(id) {
+        for (name, other) in [("a.txt", "c.txt"), ("c.txt", "a.txt")] {
+            let y = row(&harness, name).center().y;
+            click(
+                &mut harness,
+                egui::pos2(boundary, y),
+                PointerButton::Primary,
+                Modifiers::NONE,
+            );
+            assert_eq!(selected(&harness), [name], "at {boundary}, not {other}");
+        }
+    }
+    // A right click there opens the file's menu, its selection kept.
+    let edge = f32::midpoint(a.center().y, b.center().y) + 2.0;
+    click(
+        &mut harness,
+        egui::pos2(x, edge),
+        PointerButton::Secondary,
+        Modifiers::NONE,
+    );
+    assert_eq!(selected(&harness), ["b.txt"]);
+}
+
+/// A left click on the empty space below the rows leaves nothing selected,
+/// in every view.
+#[test]
+fn a_click_on_empty_space_clears_the_selection() {
+    let dir = folder(&["a.txt", "b.txt", "c.txt"]);
+    let mut harness = window(dir.path());
+    for mode in [
+        ViewMode::Details,
+        ViewMode::Tree,
+        ViewMode::List,
+        ViewMode::Icons(model::IconSize::Medium),
+    ] {
+        view(&mut harness, mode);
+        let pane = pane(&harness);
+        command(
+            &mut harness,
+            app::Command::Select {
+                pane,
+                change: model::SelectionChange::All,
+            },
+        );
+        assert_eq!(selected(&harness).len(), 3);
+        click(
+            &mut harness,
+            egui::pos2(900.0, 500.0),
+            PointerButton::Primary,
+            Modifiers::NONE,
+        );
+        assert!(
+            selected(&harness).is_empty(),
+            "{mode:?}: {:?}",
+            selected(&harness)
+        );
+    }
+}
