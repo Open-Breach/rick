@@ -1,13 +1,14 @@
 //! Acceptance of a pane with little room (specs/gui-main-area.md *File
-//! list*): the names stay readable while the default columns give way one
-//! after the other, and a width the user set stays.
+//! list*, *Footer*): the names stay readable while the default columns
+//! give way one after the other, a width the user set stays, and in the
+//! footer the filter field shrinks before the counts and the selection.
 
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{PointerButton, Pos2, Rect};
+use egui::{Key, PointerButton, Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use platform::{ConfigDir, Fake};
@@ -211,5 +212,77 @@ fn a_dragged_boundary_leaves_room_for_the_last_column() {
     assert!(
         left >= ui_egui::views::COLUMN_MIN,
         "Modified has {left} left"
+    );
+}
+
+/// Where a labelled thing of the footer is, when all of it is in view.
+fn in_footer(harness: &Harness<'_, RickUi>, label: &str) -> Option<Rect> {
+    let row = harness.state().footer_row(tab_id(harness))?;
+    harness
+        .query_all_by_label(label)
+        .map(|n| n.rect())
+        .find(|r| row.contains(r.center()) && r.right() <= row.right() && r.width() > 1.0)
+}
+
+/// The filter field gives its room to the counts and the selection pill:
+/// it narrows, and in the end it is its icon, which opens it.
+#[test]
+fn the_filter_field_shrinks_before_the_selection_and_the_counts() {
+    let dir = files();
+    let mut harness = window(dir.path());
+    harness.key_press(Key::ArrowDown);
+    settle(&mut harness);
+    let mut widths = Vec::new();
+    for width in [700.0, 430.0, 330.0, 260.0] {
+        pane_width(&mut harness, width);
+        let pill = in_footer(&harness, "1 selected \u{b7} 1 B")
+            .unwrap_or_else(|| panic!("no pill in {width}"));
+        in_footer(&harness, "2 files").unwrap_or_else(|| panic!("no count in {width}"));
+        let field = harness
+            .state()
+            .filter_rect(tab_id(&harness))
+            .unwrap_or_else(|| panic!("no filter in {width}"));
+        assert!(
+            field.left() >= pill.right(),
+            "{field:?} covers {pill:?} in {width}"
+        );
+        assert!(field.right() <= band(&harness).right());
+        widths.push(field.width());
+    }
+    assert!((widths[0] - 200.0).abs() < 0.5, "{widths:?}");
+    assert!(widths[1] < 200.0 && widths[1] > 60.0, "{widths:?}");
+    assert!(widths[2] < 40.0, "an icon: {widths:?}");
+    // The icon opens the field, and typing filters.
+    let icon = harness
+        .state()
+        .filter_rect(tab_id(&harness))
+        .unwrap_or_else(|| panic!("no filter"));
+    for pressed in [true, false] {
+        event(&mut harness, egui::Event::PointerMoved(icon.center()));
+        event(
+            &mut harness,
+            egui::Event::PointerButton {
+                pos: icon.center(),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        );
+    }
+    harness.step();
+    let open = harness
+        .state()
+        .filter_rect(tab_id(&harness))
+        .unwrap_or_else(|| panic!("no filter"));
+    assert!(open.width() > 90.0, "{open:?}");
+    event(&mut harness, egui::Event::Text("rep".to_owned()));
+    settle(&mut harness);
+    let model = harness.state().app().model();
+    assert_eq!(
+        model
+            .active_tab(model.focused)
+            .map(|(_, tab)| tab.filter.clone())
+            .as_deref(),
+        Some("rep")
     );
 }

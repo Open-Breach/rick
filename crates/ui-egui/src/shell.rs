@@ -73,6 +73,9 @@ pub struct TabUi {
     pub toolbar_row: Option<egui::Rect>,
     /// The footer row in the last frame, for tests.
     pub footer_row: Option<egui::Rect>,
+    /// The footer's filter field in the last frame, or the icon it shrank
+    /// to, for tests.
+    pub filter_rect: Option<egui::Rect>,
     /// The details list's column header band in the last frame, for tests.
     pub header_band: Option<egui::Rect>,
     /// The x of every boundary between two columns in the last frame, for
@@ -1678,6 +1681,13 @@ impl RickUi {
         self.tabs
             .get(&tab)
             .map_or_default(|t| t.toolbar_rects.clone())
+    }
+
+    /// Where the footer's filter field of a tab was in the last frame, or
+    /// the icon it shrank to, for tests.
+    #[must_use]
+    pub fn filter_rect(&self, tab: TabId) -> Option<egui::Rect> {
+        self.tabs.get(&tab).and_then(|t| t.filter_rect)
     }
 
     /// A tab's column header band in the last frame, for tests.
