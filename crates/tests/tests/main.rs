@@ -38,6 +38,7 @@ mod fixture;
 mod footer;
 mod form_clipboard;
 mod git;
+mod grouping;
 mod hash;
 mod install_dialog;
 mod installer;

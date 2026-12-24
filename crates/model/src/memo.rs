@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 
 use types::EntryId;
 
+use crate::grouping::GroupKey;
+
 /// A number no other revision has: two states with the same revision are
 /// the same state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,52 +62,67 @@ impl<K: PartialEq, V> Memo<K, V> {
     }
 }
 
-/// The selected entries' ids: a set that knows when it was changed, so that
-/// what is worked out from the selection is worked out once per change.
-#[derive(Debug, Clone, Default)]
-pub struct Selection {
-    ids: BTreeSet<EntryId>,
+/// The selected entries' ids.
+pub type Selection = Tracked<EntryId>;
+
+/// The groups whose rows are hidden under their header.
+pub type Collapsed = Tracked<GroupKey>;
+
+/// A set that knows when it was changed, so that what is worked out from it
+/// is worked out once per change.
+#[derive(Debug, Clone)]
+pub struct Tracked<T> {
+    items: BTreeSet<T>,
     revision: Revision,
 }
 
-impl Selection {
+impl<T> Tracked<T> {
     /// The state of the set.
     pub(crate) fn revision(&self) -> Revision {
         self.revision
     }
 }
 
-impl Deref for Selection {
-    type Target = BTreeSet<EntryId>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.ids
-    }
-}
-
-impl DerefMut for Selection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.revision = Revision::next();
-        &mut self.ids
-    }
-}
-
-impl FromIterator<EntryId> for Selection {
-    fn from_iter<T: IntoIterator<Item = EntryId>>(iter: T) -> Self {
+impl<T> Default for Tracked<T> {
+    fn default() -> Self {
         Self {
-            ids: iter.into_iter().collect(),
+            items: BTreeSet::new(),
             revision: Revision::next(),
         }
     }
 }
 
-impl PartialEq for Selection {
-    fn eq(&self, other: &Self) -> bool {
-        self.ids == other.ids
+impl<T> Deref for Tracked<T> {
+    type Target = BTreeSet<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
     }
 }
 
-impl Eq for Selection {}
+impl<T> DerefMut for Tracked<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = Revision::next();
+        &mut self.items
+    }
+}
+
+impl<T: Ord> FromIterator<T> for Tracked<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self {
+            items: iter.into_iter().collect(),
+            revision: Revision::next(),
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for Tracked<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<T: Eq> Eq for Tracked<T> {}
 
 #[cfg(test)]
 mod tests {

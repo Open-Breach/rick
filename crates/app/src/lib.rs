@@ -1962,6 +1962,15 @@ impl App {
             Command::GroupBy { pane, by } => {
                 self.model.set_group(pane, by);
             }
+            Command::CollapseGroup {
+                pane,
+                group,
+                collapsed,
+            } => {
+                self.model.collapse_group(pane, group, collapsed);
+            }
+            Command::Uncover { pane, entries } => self.model.uncover(pane, &entries),
+            Command::Days(days) => self.model.set_days(days),
             Command::Filter { pane, text } => {
                 self.model.set_filter(pane, &text);
             }
@@ -5991,6 +6000,7 @@ impl App {
         if ids.is_empty() {
             return;
         }
+        self.model.uncover(pane, &ids);
         if let Some(ids) = self.model.select(pane, SelectionChange::Set(ids)) {
             events.push(Event::SelectionChanged {
                 pane,

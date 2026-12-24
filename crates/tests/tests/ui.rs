@@ -434,6 +434,14 @@ fn scrolling_the_200k_fixture_in_details_view_holds_60_fps() {
         &mut Vec::new(),
     );
     scrolled(&mut harness, "scrolling with everything selected");
+    harness.state_mut().app_mut().handle(
+        app::Command::GroupBy {
+            pane,
+            by: Some(Column::Name),
+        },
+        &mut Vec::new(),
+    );
+    scrolled(&mut harness, "scrolling with everything selected, grouped");
     tests::bench::record("details-frame", &p95s);
 }
 

@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+mod grouping;
 mod integration;
 mod listing;
 mod memo;
@@ -33,15 +34,16 @@ use std::sync::Arc;
 
 pub use ext::PaneId;
 use ext::{CellValue, Decoration, FsChange};
+pub use grouping::{DateBand, Days, Group, GroupKey, Grouping, Line, SizeBand};
 pub use integration::{
     Applying, Integration, IntegrationItem, IntegrationSettings, ItemRecord, ItemState, ItemStatus,
     day_of, decline, fold_check, reset_choices, set_up,
 };
 pub use listing::{
-    Column, Counts, FOLDER_TYPE, Group, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec,
-    is_media, type_of,
+    Column, Counts, FOLDER_TYPE, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec, is_media,
+    type_of,
 };
-pub use memo::Selection;
+pub use memo::{Collapsed, Selection};
 use memo::{Memo, Revision};
 pub use panel::{
     ConnectionTestRun, ConnectionTestState, DEFAULT_PLACE_ICON, Place, Places, TrashView,
@@ -410,6 +412,13 @@ pub struct Tab {
     pub sort: Sort,
     /// Group headers, if any.
     pub group: Option<Column>,
+    /// The groups whose rows are hidden under their header. Not saved, and
+    /// forgotten when the tab leaves the folder.
+    pub collapsed: Collapsed,
+    /// The days the groups by date are told by.
+    days: Days,
+    /// The rows in their groups, until the rows or the groups change.
+    grouping: Memo<GroupingKey, Grouping>,
     /// The type-to-filter text.
     pub filter: String,
     /// The file types the list is narrowed to from the view options menu
@@ -487,6 +496,9 @@ impl Tab {
                 dir: settings.sort_dir,
             },
             group: None,
+            collapsed: Collapsed::default(),
+            days: Days::default(),
+            grouping: Memo::default(),
             filter: String::new(),
             types: None,
             show_hidden: settings.show_hidden,
@@ -530,6 +542,8 @@ impl Tab {
     pub fn row_count(&self) -> usize {
         if self.is_tree() {
             self.tree.rows().len()
+        } else if let Some(grouping) = self.grouping() {
+            grouping.rows().len()
         } else {
             self.listing.row_count()
         }
@@ -541,6 +555,8 @@ impl Tab {
         if self.is_tree() {
             let row = self.tree.rows().get(index)?;
             self.entry(row.id)
+        } else if let Some(grouping) = self.grouping() {
+            self.listing.row(*grouping.rows().get(index)?)
         } else {
             self.listing.row(index)
         }
@@ -557,6 +573,11 @@ impl Tab {
                     .iter()
                     .filter_map(move |row| self.entry(row.id)),
             )
+        } else if let Some(grouping) = self.grouping() {
+            Box::new(
+                (0..grouping.rows().len())
+                    .filter_map(move |index| self.listing.row(grouping.rows()[index])),
+            )
         } else {
             Box::new(self.listing.rows())
         }
@@ -568,8 +589,38 @@ impl Tab {
         if self.is_tree() {
             self.tree.rows().iter().map(|row| row.id).collect()
         } else {
-            self.listing.row_ids()
+            self.rows().map(|entry| entry.id).collect()
         }
+    }
+
+    /// What the grouping depends on, while the list shows groups: in the
+    /// Details view, when it is grouped.
+    fn grouping_key(&self) -> Option<GroupingKey> {
+        let by = self.group.filter(|_| self.view == ViewMode::Details)?;
+        Some(GroupingKey {
+            by,
+            sort: self.sort,
+            days: self.days,
+            rows: self.listing.revision(),
+            collapsed: self.collapsed.revision(),
+        })
+    }
+
+    /// The rows under their headers, while the list shows groups: worked
+    /// out once per change, so that every frame can ask. A row's index is
+    /// its place among the rows; headers are no rows.
+    #[must_use]
+    pub fn grouping(&self) -> Option<Arc<Grouping>> {
+        let key = self.grouping_key()?;
+        Some(self.grouping.get(key, || {
+            Grouping::of(
+                &self.listing,
+                key.by,
+                self.sort,
+                &self.days,
+                &self.collapsed,
+            )
+        }))
     }
 
     /// The depth of the visible row at `index`: 0 outside Tree view.
@@ -611,6 +662,7 @@ impl Tab {
         self.listing.clear();
         self.selection.clear();
         self.counting.clear();
+        self.collapsed.clear();
         self.decorations.clear();
         self.tree.clear();
         self.scroll = 0.0;
@@ -725,6 +777,7 @@ impl Tab {
             } else {
                 self.listing.revision()
             },
+            grouping: self.grouping_key(),
             selection: self.selection.revision(),
         };
         self.selected_rows.get(key, || {
@@ -782,11 +835,22 @@ impl Tab {
     }
 }
 
-/// What [`Tab::selected_rows`] was worked out for: the rows and the
-/// selection.
+/// What [`Tab::grouping`] was worked out for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GroupingKey {
+    by: Column,
+    sort: Sort,
+    days: Days,
+    rows: Revision,
+    collapsed: Revision,
+}
+
+/// What [`Tab::selected_rows`] was worked out for: the rows, how they are
+/// grouped and the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SelectedKey {
     rows: Revision,
+    grouping: Option<GroupingKey>,
     selection: Revision,
 }
 
@@ -1023,6 +1087,8 @@ pub struct Model {
     windows: BTreeMap<WindowId, Window>,
     panes: BTreeMap<PaneId, Pane>,
     tabs: BTreeMap<TabId, Tab>,
+    /// The days the groups by date are told by.
+    days: Days,
     /// The pane keyboard input goes to: the focused window's focused pane.
     pub focused: PaneId,
     /// The window that has the focus.
@@ -1159,6 +1225,7 @@ impl Model {
             windows: BTreeMap::new(),
             panes: BTreeMap::new(),
             tabs: BTreeMap::new(),
+            days: Days::default(),
             focused: PaneId(0),
             focused_window: WindowId(0),
             jobs: BTreeMap::new(),
@@ -1798,6 +1865,7 @@ impl Model {
                     state.view = saved_tab.view;
                     state.sort = saved_tab.sort;
                     state.group = saved_tab.group;
+                    state.days = self.days;
                     state.filter.clone_from(&saved_tab.filter);
                     state.show_hidden = saved_tab.show_hidden;
                     state.flatten = saved_tab.flatten;
@@ -2318,12 +2386,61 @@ impl Model {
 
     /// Groups the pane's active tab by `by`, or ungroups it.
     pub fn set_group(&mut self, pane: PaneId, by: Option<Column>) -> bool {
+        let days = self.days;
         match self.active_tab_mut(pane) {
             Some((_, tab)) => {
+                if tab.group != by {
+                    tab.collapsed.clear();
+                }
                 tab.group = by;
+                tab.days = days;
                 true
             }
             None => false,
+        }
+    }
+
+    /// Hides or shows the rows of a group of the pane's active tab.
+    pub fn collapse_group(&mut self, pane: PaneId, key: GroupKey, collapsed: bool) -> bool {
+        match self.active_tab_mut(pane) {
+            Some((_, tab)) => {
+                if collapsed {
+                    tab.collapsed.insert(key);
+                } else {
+                    tab.collapsed.remove(&key);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Shows the rows of the groups the entries `ids` are in, for what is
+    /// about to be selected and scrolled to.
+    pub fn uncover(&mut self, pane: PaneId, ids: &[EntryId]) {
+        let Some((_, tab)) = self.active_tab_mut(pane) else {
+            return;
+        };
+        if tab.collapsed.is_empty() {
+            return;
+        }
+        let Some(by) = tab.group else { return };
+        let keys: Vec<GroupKey> = ids
+            .iter()
+            .filter_map(|id| tab.listing.get(*id))
+            .map(|entry| grouping::key_of(entry, by, &tab.days))
+            .collect();
+        for key in keys {
+            tab.collapsed.remove(&key);
+        }
+    }
+
+    /// The days the groups by date are told by, once at the start and at
+    /// every midnight.
+    pub fn set_days(&mut self, days: Days) {
+        self.days = days;
+        for tab in self.tabs.values_mut() {
+            tab.days = days;
         }
     }
 
@@ -4398,6 +4515,58 @@ mod tests {
         assert_eq!(size(&model, 3), Some(None));
         assert!(model.folder_sized(pane, id(3), 7));
         assert_eq!(size(&model, 3), Some(Some(7)));
+    }
+
+    /// The rows of a grouped tab are those of its groups, the collapsed
+    /// ones left out; the groups follow what is listed, and leaving the
+    /// folder opens them all.
+    #[test]
+    fn a_grouped_tab_has_the_rows_of_its_open_groups() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let pane = model.focused;
+        model.listing_batch(
+            pane,
+            vec![entry(1, "a.txt"), entry(2, "b.md"), entry(3, "c.txt")],
+        );
+        let names = |model: &Model| {
+            let tab = active(model, pane);
+            assert_eq!(tab.rows().count(), tab.row_count());
+            assert_eq!(tab.row_ids().len(), tab.row_count());
+            (0..tab.row_count())
+                .filter_map(|i| tab.row(i).map(|e| e.name.clone()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        model.set_group(pane, Some(Column::Type));
+        assert_eq!(names(&model), "b.md a.txt c.txt");
+        let grouping = active(&model, pane).grouping();
+        assert!(
+            grouping
+                .zip(active(&model, pane).grouping())
+                .is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)),
+            "not worked out twice"
+        );
+        let txt = GroupKey::Type("TXT".to_owned());
+        model.collapse_group(pane, txt.clone(), true);
+        assert_eq!(names(&model), "b.md");
+        // An entry that arrives under a collapsed header, until something
+        // needs to be seen there.
+        model.apply_change(pane, FsChange::Created(entry(4, "d.txt")));
+        assert_eq!(names(&model), "b.md");
+        model.select(pane, SelectionChange::All);
+        assert_eq!(active(&model, pane).selected_rows().rows.len(), 1);
+        model.uncover(pane, &[EntryId::new(ProviderId("t"), 4)]);
+        assert_eq!(names(&model), "b.md a.txt c.txt d.txt");
+        assert_eq!(active(&model, pane).selected_rows().rows.len(), 1);
+
+        model.collapse_group(pane, txt, true);
+        model.set_view(pane, ViewMode::List);
+        assert_eq!(names(&model), "a.txt b.md c.txt d.txt", "no groups here");
+        model.set_view(pane, ViewMode::Details);
+        assert_eq!(names(&model), "b.md");
+        model.navigate(pane, loc("/b"));
+        assert!(active(&model, pane).collapsed.is_empty());
+        assert_eq!(active(&model, pane).group, Some(Column::Type));
     }
 
     #[test]

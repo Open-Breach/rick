@@ -455,6 +455,7 @@ fn view_options_menu(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             SettingsChange::FoldersFirst(!folders_first),
         )));
     }
+    crate::groups::submenu(ui, cx);
 
     menu_separator(ui);
     group_title(ui, &t!("pane-group-refresh"));

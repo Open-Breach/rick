@@ -158,6 +158,25 @@ pub enum Command {
         /// The column, or `None` for a flat list.
         by: Option<Column>,
     },
+    /// Hide or show the rows of one group of a grouped list.
+    CollapseGroup {
+        /// The pane.
+        pane: PaneId,
+        /// The group.
+        group: model::GroupKey,
+        /// Whether its rows are hidden under the header.
+        collapsed: bool,
+    },
+    /// Show the rows of the groups these entries are in.
+    Uncover {
+        /// The pane.
+        pane: PaneId,
+        /// The entries.
+        entries: Vec<EntryId>,
+    },
+    /// When today and the days before it begin where the user is, for the
+    /// groups by date: at the start and after every midnight.
+    Days(model::Days),
     /// Narrow a pane to the entries of these file types, as the Type
     /// column names them, from the view options menu; `None` shows every
     /// type again. The filter is per pane and clears on navigation.

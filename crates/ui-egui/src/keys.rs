@@ -145,6 +145,8 @@ pub enum Intent {
     SizeColumns,
     /// Sort by a column; a second time reverses.
     Sort(Column),
+    /// Show the rows under headers for this column.
+    GroupBy(Column),
     /// Back to the flat list.
     ClearGrouping,
     /// Full screen on or off.
@@ -647,6 +649,41 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         "Sort by type",
         VIEW,
         &["Mod+Alt+T"],
+    ),
+    spec(
+        Intent::GroupBy(Column::Name),
+        "view.group_name",
+        "Group by name",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Size),
+        "view.group_size",
+        "Group by size",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Created),
+        "view.group_created",
+        "Group by date created",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Modified),
+        "view.group_modified",
+        "Group by date modified",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Type),
+        "view.group_type",
+        "Group by type",
+        VIEW,
+        &[],
     ),
     spec(
         Intent::ClearGrouping,

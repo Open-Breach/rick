@@ -64,7 +64,8 @@ pub struct Arrangement {
     pub offset: Vec2,
     /// How large the content is.
     pub content: Vec2,
-    /// How many entries there are.
+    /// How many entries there are; in a grouped list how many lines, the
+    /// headers among them.
     pub count: usize,
     /// How they are laid out.
     pub order: Order,
@@ -182,7 +183,15 @@ pub fn follow(ui: &egui::Ui, cx: &mut PaneCx<'_>, empty: &egui::Response) {
     };
     let at = view.content_of(view.viewport.clamp(pointer));
     let area = Rect::from_two_pos(marquee.origin, at);
-    let touched = view.touched(area);
+    let mut touched = view.touched(area);
+    // Grouped, the lines are headers and rows.
+    if let Some(grouping) = cx.tab.grouping() {
+        touched = touched
+            .into_iter()
+            .map(|lines| grouping.rows_on(lines))
+            .filter(|rows| !rows.is_empty())
+            .collect();
+    }
     if marquee.touched.as_ref() != Some(&touched) {
         let mut ids = marquee.base.clone();
         let known: std::collections::HashSet<EntryId> = ids.iter().copied().collect();

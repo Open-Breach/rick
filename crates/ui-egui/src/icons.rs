@@ -204,6 +204,8 @@ pub const FIT: &str = ph::ARROWS_IN;
 pub const ACTUAL_SIZE: &str = ph::FRAME_CORNERS;
 /// The File info badge.
 pub const INFO: &str = ph::INFO;
+/// Group by.
+pub const GROUP: &str = ph::ROWS;
 /// Calculate size.
 pub const CALCULATE: &str = ph::CALCULATOR;
 /// *Update available* in the application menu.

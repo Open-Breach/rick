@@ -3,7 +3,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
-use std::time::{Duration, SystemTime};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -110,15 +109,6 @@ pub struct ViewSpec<'a> {
     pub show_hidden: bool,
     /// Show entries flagged system.
     pub show_system: bool,
-}
-
-/// A group header and the view rows under it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Group {
-    /// The header text.
-    pub label: String,
-    /// Indices into the entries, in view order.
-    pub rows: Vec<usize>,
 }
 
 /// How many folders and files there are, and the files' total size.
@@ -374,24 +364,6 @@ impl Listing {
         }
         true
     }
-
-    /// The visible rows under headers for `by`. `now` decides the date
-    /// buckets. Rows keep their view order within a group.
-    #[must_use]
-    pub fn groups(&self, by: Column, now: SystemTime) -> Vec<Group> {
-        let mut groups: Vec<Group> = Vec::new();
-        for &i in &self.view {
-            let label = group_label(&self.entries[i], by, now);
-            match groups.iter_mut().find(|g| g.label == label) {
-                Some(group) => group.rows.push(i),
-                None => groups.push(Group {
-                    label,
-                    rows: vec![i],
-                }),
-            }
-        }
-        groups
-    }
 }
 
 impl Listing {
@@ -553,62 +525,10 @@ fn compare(a: &Entry, b: &Entry, spec: &ViewSpec<'_>) -> Ordering {
     by_column.then(by_name).then_with(|| a.id.cmp(&b.id))
 }
 
-fn group_label(entry: &Entry, by: Column, now: SystemTime) -> String {
-    match by {
-        Column::Name => entry
-            .name
-            .chars()
-            .next()
-            .filter(char::is_ascii_alphabetic)
-            .map_or_else(|| "#".to_owned(), |c| c.to_ascii_uppercase().to_string()),
-        Column::Type => type_of(entry),
-        Column::Modified => date_bucket(entry.modified, now),
-        Column::Created => date_bucket(entry.created, now),
-        Column::Accessed => date_bucket(entry.accessed, now),
-        Column::Size | Column::Items => {
-            if is_dir(entry) {
-                return "Folders".to_owned();
-            }
-            match entry.size {
-                None => "Unknown",
-                Some(0) => "Empty",
-                Some(n) if n < 16 << 10 => "Tiny",
-                Some(n) if n < 1 << 20 => "Small",
-                Some(n) if n < 128 << 20 => "Medium",
-                Some(n) if n < 1 << 30 => "Large",
-                Some(_) => "Huge",
-            }
-            .to_owned()
-        }
-    }
-}
-
-fn date_bucket(time: Option<SystemTime>, now: SystemTime) -> String {
-    const DAY: Duration = Duration::from_hours(24);
-    let Some(time) = time else {
-        return "Unknown".to_owned();
-    };
-    let day = |t: SystemTime| {
-        t.duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() / DAY.as_secs())
-    };
-    let (today, that) = (day(now), day(time));
-    if that >= today {
-        "Today"
-    } else if that + 1 == today {
-        "Yesterday"
-    } else if that + 7 > today {
-        "This week"
-    } else if that + 31 > today {
-        "This month"
-    } else {
-        "Earlier"
-    }
-    .to_owned()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
     use types::{ProviderId, VPath};
 
@@ -879,45 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_follow_the_spec_buckets() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_hours(40 * 24);
-        let mut listing = Listing::new();
-        let s = spec(by(Column::Name, SortDir::Ascending), "");
-        listing.extend(
-            vec![
-                entry(1, "a", EntryKind::File, Some(0), 40 * 86_400),
-                entry(2, "b", EntryKind::File, Some(5 << 20), 39 * 86_400),
-                entry(3, "c", EntryKind::File, Some(2 << 30), 5 * 86_400),
-                entry(4, "d", EntryKind::Dir, None, 36 * 86_400),
-            ],
-            &s,
-        );
-        let labels = |by| {
-            listing
-                .groups(by, now)
-                .into_iter()
-                .map(|g| (g.label, g.rows.len()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            labels(Column::Size),
-            [
-                ("Folders".into(), 1),
-                ("Empty".into(), 1),
-                ("Medium".into(), 1),
-                ("Huge".into(), 1)
-            ]
-        );
-        assert_eq!(
-            labels(Column::Modified),
-            [
-                ("This week".into(), 1),
-                ("Today".into(), 1),
-                ("Yesterday".into(), 1),
-                ("Earlier".into(), 1)
-            ]
-        );
-        assert_eq!(labels(Column::Name).len(), 4);
+    fn a_type_is_the_last_extension() {
         assert_eq!(
             type_of(&entry(9, "x.tar.gz", EntryKind::File, None, 0)),
             "GZ"

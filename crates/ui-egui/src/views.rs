@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use egui::{Align, Sense};
 use egui_extras::{Column as TableColumn, TableBuilder};
 use ext::{ActionId, Badge, CellValue, ColumnDef, t};
-use model::{Column, IconSize, SelectionChange, Tab, ViewMode};
+use model::{Column, IconSize, Line, SelectionChange, Tab, ViewMode};
 use types::{Entry, EntryId, EntryKind};
 
 use crate::dnd::{self, Spring, Target, Zone};
@@ -162,7 +162,11 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     // Nothing to list yet, or nothing at all: the loading portal or the
     // empty-folder message take the view's place, unless a New file or New
     // folder is being named.
-    let bare = overview.is_none() && cx.tab.row_count() == 0 && cx.tab_ui.edit.is_none();
+    // Groups that are all collapsed are something to show.
+    let bare = overview.is_none()
+        && cx.tab.row_count() == 0
+        && cx.tab.grouping().is_none_or(|g| g.groups().is_empty())
+        && cx.tab_ui.edit.is_none();
     let table = overview.is_none()
         && !bare
         && cx.tab.lost.is_none()
@@ -803,7 +807,12 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let gap = ui.spacing().item_spacing.y;
     let height = theme::metrics(ui.ctx()).row_height;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let count = cx.tab.row_count();
+    // Grouped, the lines are headers and rows.
+    let grouping = cx.tab.grouping();
+    let count = match &grouping {
+        Some(grouping) => grouping.lines(),
+        None => cx.tab.row_count(),
+    };
     // A New file or New folder in progress is the first row.
     let new_row = usize::from(
         cx.tab_ui
@@ -871,7 +880,8 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         });
     }
     if let Some(row) = cx.tab_ui.scroll_to.take() {
-        builder = builder.scroll_to_row(row + new_row, Some(Align::Center));
+        let line = grouping.as_ref().map_or(row, |g| g.line_of(row));
+        builder = builder.scroll_to_row(line + new_row, Some(Align::Center));
     }
     if let Some(offset) = cx.tab_ui.pending_offset.take() {
         builder = builder.vertical_scroll_offset(offset);
@@ -900,6 +910,23 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let mut clicked: Vec<(usize, egui::Response)> = Vec::new();
     let mut drawn: Vec<(usize, egui::Rect)> = Vec::new();
     let mut toggled: Vec<EntryId> = Vec::new();
+    let mut folded: Option<usize> = None;
+    let look = RowLook {
+        ids: &ids,
+        depth: 0,
+        is_tree,
+        show_extensions,
+        dates,
+        focused,
+        cursor,
+        zebra: false,
+        row_x,
+        clip,
+        inset: gap / 2.0,
+        id: egui::Id::NULL,
+        scheme,
+        radius,
+    };
     let mut outcome: Option<EditOutcome> = None;
     let out = table.body(|body| {
         body.rows(height, count + new_row, |mut row| {
@@ -913,6 +940,21 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 }
                 index -= 1;
             }
+            match grouping.as_ref().map(|g| (g, g.line(index))) {
+                None => {}
+                Some((_, Some(Line::Row(row)))) => index = row,
+                Some((grouping, Some(Line::Header(at)))) => {
+                    let look = RowLook {
+                        id: egui::Id::new(("details-group", tab_id, &grouping.groups()[at].key)),
+                        ..look
+                    };
+                    if group_row(&mut row, &grouping.groups()[at], look) {
+                        folded = Some(at);
+                    }
+                    return;
+                }
+                Some((_, None)) => return,
+            }
             let Some(entry) = tab.row(index) else {
                 return;
             };
@@ -923,20 +965,10 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 edit,
                 entry,
                 RowLook {
-                    ids: &ids,
                     depth,
-                    is_tree,
-                    show_extensions,
-                    dates,
-                    focused,
-                    cursor,
                     zebra: zebra && index % 2 == 1,
-                    row_x,
-                    clip,
-                    inset: gap / 2.0,
                     id: egui::Id::new(("details-row", tab_id, index)),
-                    scheme,
-                    radius,
+                    ..look
                 },
             );
             if output.toggle {
@@ -985,6 +1017,14 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         } else {
             app::Command::TreeExpand { pane: cx.pane, id }
         }));
+    }
+    if let Some(group) = folded.and_then(|at| grouping?.groups().get(at).cloned()) {
+        cx.requests
+            .push(Request::Command(app::Command::CollapseGroup {
+                pane: cx.pane,
+                group: group.key,
+                collapsed: !group.collapsed,
+            }));
     }
     zones_for(ui, cx, &drawn, gap / 2.0);
     for (index, response) in clicked {
@@ -1129,6 +1169,81 @@ fn paint_row_states(
         painter.rect_stroke(rect, radius, scheme.focus_ring(), egui::StrokeKind::Inside);
     }
     text
+}
+
+/// The header of a group (specs/functions.md *Group by*), as high as a row
+/// and as wide as the list: the chevron, what the entries have in common
+/// and how many there are. Returns whether it was clicked, which hides the
+/// rows under it or shows them again.
+fn group_row(
+    row: &mut egui_extras::TableRow<'_, '_>,
+    group: &model::Group,
+    look: RowLook<'_>,
+) -> bool {
+    let mut clicked = false;
+    row.col(|ui| {
+        let response = look.row(ui);
+        let label = crate::groups::label(group);
+        let count = group.count.to_string();
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::CollapsingHeader,
+                true,
+                format!("{label}, {count}"),
+            )
+        });
+        clicked = response.clicked();
+        let rect = response.rect;
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(rect.expand(1.0).intersect(look.clip));
+        if response.hovered() {
+            painter.rect_filled(
+                rect.shrink2(egui::vec2(0.0, look.inset)),
+                look.radius,
+                look.scheme.bg_subtle,
+            );
+        }
+        let left = rect.left() + NAME_INSET - ROW_INSET;
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let chevron = if group.collapsed {
+            crate::icons::TREE_CLOSED
+        } else {
+            crate::icons::TREE_OPEN
+        };
+        let text = |x: f32, text: String, font: egui::FontId, colour: egui::Color32| {
+            painter
+                .text(
+                    egui::pos2(x, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    font,
+                    colour,
+                )
+                .right()
+        };
+        text(
+            left,
+            chevron.to_owned(),
+            egui::FontId::proportional(TEXT_SECONDARY),
+            look.scheme.icon_default,
+        );
+        let end = text(
+            left + CHEVRON + ui.spacing().item_spacing.x,
+            label,
+            body,
+            look.scheme.text_primary,
+        );
+        text(
+            end + 8.0,
+            count,
+            egui::FontId::proportional(TEXT_SECONDARY),
+            look.scheme.text_secondary,
+        );
+    });
+    for _ in 1..look.ids.len() {
+        row.col(|_ui| {});
+    }
+    clicked
 }
 
 /// What a details row produced.
@@ -1577,6 +1692,10 @@ fn fit_width(ui: &egui::Ui, cx: &PaneCx<'_>, id: &str, extra: &[ColumnDef]) -> f
         measure(&title, &small) + pad + spacing + measure(crate::icons::SORT_ASC, &small);
     let show_extensions = cx.app.model().settings.show_extensions;
     let first = (cx.tab_ui.scroll_offset / theme::metrics(ui.ctx()).row_height) as usize;
+    let first = cx
+        .tab
+        .grouping()
+        .map_or(first, |g| g.rows_on(0..first.min(g.lines())).end);
     for entry in cx
         .tab
         .rows()

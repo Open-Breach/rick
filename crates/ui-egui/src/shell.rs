@@ -1072,6 +1072,9 @@ pub struct RickUi {
     inline_commit: bool,
     applied: Option<Applied>,
     now: SystemTime,
+    /// The days the lists are grouped by and when they are over, `None`
+    /// before the first frame.
+    days: Option<(model::Days, SystemTime)>,
     /// Each model window's state.
     windows: BTreeMap<WindowId, WindowUi>,
     /// The model window the root viewport shows.
@@ -1370,6 +1373,7 @@ impl RickUi {
             inline_commit: false,
             applied: None,
             now: SystemTime::now(),
+            days: None,
             windows,
             root,
             roam: None,
@@ -2804,10 +2808,22 @@ impl RickUi {
             let Some(tab) = self.app.model().tab(*tab_id) else {
                 continue;
             };
+            let named = |e: &types::Entry| e.path.file_name() == Some(name.as_slice());
             let hit = tab
                 .rows()
-                .position(|e| e.path.file_name() == Some(name.as_slice()))
+                .position(named)
                 .and_then(|index| tab.row(index).map(|e| (index, e.id)));
+            // Under the header of a collapsed group: that opens first.
+            if hit.is_none()
+                && !tab.collapsed.is_empty()
+                && let Some(pane) = self.app.model().pane_of(*tab_id)
+                && let Some(entry) = tab.listing.rows().find(|e| named(e))
+            {
+                self.requests.push(Request::Command(Command::Uncover {
+                    pane,
+                    entries: vec![entry.id],
+                }));
+            }
             if hit.is_none() && now.duration_since(*since) < SELECT_FOR {
                 continue;
             }
@@ -2827,6 +2843,21 @@ impl RickUi {
                     change: SelectionChange::Set(vec![id]),
                 }));
             }
+        }
+    }
+
+    /// Tells the app when today and the days before it began, at the start
+    /// and once a new day has.
+    fn follow_days(&mut self) {
+        if self
+            .days
+            .is_some_and(|(days, end)| (days.today..end).contains(&self.now))
+        {
+            return;
+        }
+        if let Some((days, end)) = crate::format::days(self.now) {
+            self.days = Some((days, end));
+            self.handle(Command::Days(days));
         }
     }
 
@@ -3567,6 +3598,10 @@ impl RickUi {
                     });
                 }
             }
+            Intent::GroupBy(column) => self.handle(Command::GroupBy {
+                pane,
+                by: Some(column),
+            }),
             Intent::ClearGrouping => self.handle(Command::GroupBy { pane, by: None }),
             Intent::Fullscreen => {
                 let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -5981,6 +6016,7 @@ impl RickUi {
             self.windows.insert(window, state);
         }
         self.now = SystemTime::now();
+        self.follow_days();
         let mut events = Vec::new();
         if window == self.root
             && let Some(externals) = &mut self.externals

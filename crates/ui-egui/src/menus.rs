@@ -1591,7 +1591,7 @@ fn entry_button<'a>(
 /// A submenu row: the entry with a caret at its right, opening `content`
 /// to the right on hover. Its accessible name is the label with egui's
 /// arrow, as every submenu's.
-fn submenu(
+pub(crate) fn submenu(
     ui: &mut egui::Ui,
     icon: Option<&str>,
     label: &str,

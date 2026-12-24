@@ -44,6 +44,7 @@ mod focus;
 pub mod fonts;
 pub mod format;
 pub mod frame;
+mod groups;
 pub mod hash;
 pub mod host;
 pub mod icons;
