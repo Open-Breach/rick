@@ -162,7 +162,7 @@ fn row(harness: &Harness<'_, RickUi>, name: &str) -> Rect {
     harness
         .query_all_by_label(name)
         .map(|n| n.rect())
-        .find(|r| r.left() > 250.0)
+        .find(|r| r.left() > 229.0)
         .unwrap_or_else(|| panic!("no row {name}"))
 }
 
@@ -315,4 +315,154 @@ fn a_click_on_empty_space_clears_the_selection() {
             selected(&harness)
         );
     }
+}
+
+/// Presses the primary button at `from`, moves to `to` in small steps and
+/// stays there, the button down.
+fn pull(harness: &mut Harness<'_, RickUi>, from: Pos2, to: Pos2, modifiers: Modifiers) {
+    harness.event(egui::Event::PointerMoved(from));
+    harness.step();
+    button(harness, from, PointerButton::Primary, true, modifiers);
+    for i in 1..=10u8 {
+        let at = from + (to - from) * (f32::from(i) / 10.0);
+        harness.event_modifiers(egui::Event::PointerMoved(at), modifiers);
+        harness.step();
+    }
+}
+
+/// Lets go of the primary button at `at`.
+fn release(harness: &mut Harness<'_, RickUi>, at: Pos2, modifiers: Modifiers) {
+    button(harness, at, PointerButton::Primary, false, modifiers);
+    for _ in 0..10 {
+        harness.step();
+    }
+}
+
+fn sweep(harness: &mut Harness<'_, RickUi>, from: Pos2, to: Pos2, modifiers: Modifiers) {
+    pull(harness, from, to, modifiers);
+    release(harness, to, modifiers);
+}
+
+/// A drag that begins on empty space selects what its rectangle touches,
+/// in every view of the list; with Ctrl/Cmd or Shift held what was
+/// selected stays selected.
+#[test]
+fn a_drag_from_empty_space_selects_what_its_rectangle_touches() {
+    let dir = folder(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let mut harness = window(dir.path());
+    let empty = egui::pos2(900.0, 500.0);
+    for mode in [ViewMode::Details, ViewMode::Tree] {
+        view(&mut harness, mode);
+        let c = row(&harness, "c.txt").center();
+        sweep(&mut harness, empty, c, Modifiers::NONE);
+        assert_eq!(selected(&harness), ["c.txt", "d.txt"], "{mode:?}");
+        // Another without a modifier begins anew, and takes back what it
+        // no longer touches.
+        let b = row(&harness, "b.txt").center();
+        let d = row(&harness, "d.txt").center();
+        pull(&mut harness, empty, b, Modifiers::NONE);
+        assert_eq!(selected(&harness), ["b.txt", "c.txt", "d.txt"], "{mode:?}");
+        for at in [c, d] {
+            harness.event(egui::Event::PointerMoved(at));
+            harness.step();
+            harness.step();
+        }
+        release(&mut harness, d, Modifiers::NONE);
+        assert_eq!(selected(&harness), ["d.txt"], "{mode:?}");
+        // Held keys keep what was there.
+        for held in [Modifiers::COMMAND, Modifiers::SHIFT] {
+            let a = row(&harness, "a.txt").center();
+            click(&mut harness, a, PointerButton::Primary, Modifiers::NONE);
+            sweep(&mut harness, empty, d, held);
+            assert_eq!(selected(&harness), ["a.txt", "d.txt"], "{mode:?}");
+        }
+    }
+    // Two columns of the icon grid's one line.
+    view(&mut harness, ViewMode::Icons(model::IconSize::Medium));
+    let cells: Vec<Rect> = ["a.txt", "b.txt", "c.txt", "d.txt"]
+        .iter()
+        .map(|name| row(&harness, name))
+        .collect();
+    let to = egui::pos2(cells[1].left() + 4.0, cells[1].bottom() - 4.0);
+    let from = egui::pos2(cells[2].center().x, cells[2].bottom() + 60.0);
+    sweep(&mut harness, from, to, Modifiers::NONE);
+    assert_eq!(selected(&harness), ["b.txt", "c.txt"]);
+    // The List view's one column.
+    view(&mut harness, ViewMode::List);
+    let c = row(&harness, "c.txt").center();
+    sweep(&mut harness, empty, c, Modifiers::NONE);
+    assert_eq!(selected(&harness), ["c.txt", "d.txt"]);
+    // The keyboard goes on from it.
+    press(&mut harness, Key::ArrowUp);
+    assert_eq!(selected(&harness), ["c.txt"]);
+}
+
+/// A rectangle pulled past the list's edge scrolls the list, and what has
+/// scrolled out of view stays selected.
+#[test]
+fn the_rectangle_scrolls_the_list_at_its_edges() {
+    let names: Vec<String> = (0..120).map(|i| format!("file {i:03}.txt")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let dir = folder(&names);
+    let mut harness = window(dir.path());
+    let id = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane(&harness))
+        .unwrap_or_else(|| panic!("tab"))
+        .0;
+    // The margin beside the rows is empty space, also where they fill the
+    // list.
+    let band = harness
+        .state()
+        .header_band(id)
+        .unwrap_or_else(|| panic!("no header band"));
+    let from = egui::pos2(band.left() + 3.0, row(&harness, "file 002.txt").center().y);
+    let to = egui::pos2(band.left() + 200.0, 695.0);
+    pull(&mut harness, from, to, Modifiers::NONE);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while selected(&harness).len() < 118 {
+        harness.step();
+        assert!(
+            Instant::now() < deadline,
+            "{} selected",
+            selected(&harness).len()
+        );
+    }
+    assert_eq!(
+        selected(&harness).first().map(String::as_str),
+        Some("file 002.txt")
+    );
+    assert!(harness.state().scroll_offset(id) > 1000.0);
+    // Back up again: the list scrolls the other way.
+    let to = egui::pos2(band.left() + 200.0, band.top());
+    harness.event(egui::Event::PointerMoved(to));
+    while harness.state().scroll_offset(id) > 0.0 {
+        harness.step();
+        assert!(Instant::now() < deadline, "scrolling back");
+    }
+    harness.step();
+    harness.step();
+    assert_eq!(
+        selected(&harness),
+        ["file 000.txt", "file 001.txt", "file 002.txt"]
+    );
+    release(&mut harness, to, Modifiers::NONE);
+}
+
+/// A drag that begins on a row drags its file and draws no rectangle.
+#[test]
+fn a_drag_from_a_row_still_drags_the_file() {
+    let dir = folder(&["a.txt", "b.txt", "c.txt"]);
+    let mut harness = window(dir.path());
+    let from = row(&harness, "a.txt").center();
+    let to = row(&harness, "c.txt").center();
+    pull(&mut harness, from, to, Modifiers::NONE);
+    assert!(harness.state().drag().is_some(), "a drag of the file");
+    assert_eq!(selected(&harness), ["a.txt"]);
+    harness.key_press(Key::Escape);
+    harness.step();
+    release(&mut harness, to, Modifiers::NONE);
+    assert_eq!(selected(&harness), ["a.txt"]);
 }

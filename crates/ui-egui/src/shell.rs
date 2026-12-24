@@ -116,6 +116,11 @@ pub struct TabUi {
     pub pending_select: Option<(Vec<u8>, Instant)>,
     /// The name being edited in place, if any.
     pub edit: Option<RowEdit>,
+    /// Where the entries were in the last frame, for the selection
+    /// rectangle: `None` while the view shows no entries of its own.
+    pub arrangement: Option<crate::marquee::Arrangement>,
+    /// The selection rectangle, while one is being drawn.
+    pub marquee: Option<crate::marquee::Marquee>,
     /// The last plain click on a row and when, for the slow second click.
     pub last_click: Option<(EntryId, f64)>,
     /// The breadcrumbs of the location drawn last, so the filesystem is

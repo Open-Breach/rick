@@ -50,6 +50,7 @@ pub mod inspector;
 pub mod integration;
 pub mod keys;
 pub mod licences;
+pub mod marquee;
 pub mod menus;
 pub mod operations;
 pub mod overview;

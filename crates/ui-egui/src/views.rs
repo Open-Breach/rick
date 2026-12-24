@@ -14,6 +14,7 @@ use types::{Entry, EntryId, EntryKind};
 use crate::dnd::{self, Spring, Target, Zone};
 use crate::inline::{EditKind, EditOutcome, RowEdit, editor};
 use crate::keys::Intent;
+use crate::marquee::{self, Arrangement, Order};
 use crate::shell::{PaneCx, Request};
 use crate::theme::{self, COLUMN_HEADER, Scheme, TEXT_BODY, TEXT_SECONDARY};
 use crate::{format, menus, portal};
@@ -128,7 +129,8 @@ pub fn row_height(ui: &egui::Ui) -> f32 {
 
 /// Draws the active view of `cx`. A click on empty space, below the last
 /// row or anywhere in an empty folder, clears the selection; a right click
-/// there opens the context menu for the folder itself as well.
+/// there opens the context menu for the folder itself as well, and a drag
+/// that begins there draws the selection rectangle.
 pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let area = ui.available_rect_before_wrap();
     let overview = vfs_rick::Virtual::of(&cx.tab.location).filter(|v| v.is_overview());
@@ -149,8 +151,9 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             area.max,
         ),
         ui.id().with(("empty-space", cx.tab_id)),
-        egui::Sense::click(),
+        egui::Sense::CLICK | egui::Sense::DRAG,
     );
+    cx.tab_ui.arrangement = None;
     if let Some(offset) = restore_scroll(cx) {
         cx.tab_ui.pending_offset = Some(offset);
     }
@@ -193,6 +196,7 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             }
         }
     }
+    marquee::follow(ui, cx, &background);
     if background.clicked() || background.secondary_clicked() {
         cx.tab_ui.last_click = None;
         if !cx.focused {
@@ -324,6 +328,7 @@ fn restore_scroll(cx: &mut PaneCx<'_>) -> Option<f32> {
         if cx.tab_ui.last_location.is_some() {
             cx.tab_ui.restore_scroll = None;
         }
+        cx.tab_ui.marquee = None;
         cx.tab_ui.last_location = Some(cx.tab.location.clone());
     }
     if cx.tab_ui.restore_scroll.is_some() {
@@ -556,6 +561,17 @@ pub fn icons(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, size: IconSize) {
         }
     });
     cx.tab_ui.scroll_offset = out.state.offset.y;
+    cx.tab_ui.arrangement = Some(Arrangement {
+        viewport: out.inner_rect,
+        offset: out.state.offset,
+        content: out.content_size,
+        count,
+        order: Order::Grid {
+            columns,
+            cell: egui::vec2(cell_w, cell_h),
+            gap: spacing,
+        },
+    });
     zones_for(ui, cx, &drawn, 0.0);
     for (index, response) in clicked {
         drag_start(cx, index, &response);
@@ -897,6 +913,16 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         });
     });
     cx.tab_ui.scroll_offset = out.state.offset.y;
+    cx.tab_ui.arrangement = Some(Arrangement {
+        viewport: out.inner_rect,
+        offset: out.state.offset,
+        content: out.content_size,
+        count,
+        order: Order::Lines {
+            top: new_row as f32 * height,
+            height,
+        },
+    });
     column_boundaries(ui, cx, band, &edges, &ids, &widths, &extra);
     if let Some(outcome) = outcome {
         finish_edit(cx, outcome);
@@ -1768,6 +1794,17 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         }
     });
     cx.tab_ui.scroll_offset = out.state.offset.x;
+    cx.tab_ui.arrangement = Some(Arrangement {
+        viewport: out.inner_rect,
+        offset: out.state.offset,
+        content: out.content_size,
+        count,
+        order: Order::Columns {
+            rows,
+            cell: egui::vec2(column_width, row_height),
+            start: egui::vec2(LIST_LEFT, LIST_TOP),
+        },
+    });
     if let Some(outcome) = edit_outcome {
         finish_edit(cx, outcome);
     }
