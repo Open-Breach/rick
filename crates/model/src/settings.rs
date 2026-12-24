@@ -59,6 +59,46 @@ impl DateFormat {
     pub const ALL: [Self; 4] = [Self::SmartTime, Self::Smart, Self::Iso, Self::System];
 }
 
+/// A key whose value is one of a set of names: one Rick does not know
+/// reads as `fallback` instead of failing the whole file.
+pub(crate) fn known_or<'de, D, T>(deserializer: D, fallback: T) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value<T> {
+        Known(T),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Known(value) => value,
+        Value::Other(_) => fallback,
+    })
+}
+
+/// [`known_or`] with the default of the type.
+fn known_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    known_or(deserializer, T::default())
+}
+
+/// The `sort_by` key: a name that is no column reads as the name column.
+fn lenient_column<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Column, D::Error> {
+    known_or(deserializer, Column::Name)
+}
+
+/// The `sort_dir` key: anything but the two directions reads as ascending.
+fn lenient_direction<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SortDir, D::Error> {
+    known_or(deserializer, SortDir::Ascending)
+}
+
 /// The `icon_size` key: a value that is no size reads as medium instead
 /// of failing the whole file.
 fn lenient_icon_size<'de, D: serde::Deserializer<'de>>(
@@ -272,10 +312,13 @@ pub struct Settings {
     /// Alternate the row background colour.
     pub zebra_stripes: bool,
     /// Default sort column for new tabs.
+    #[serde(deserialize_with = "lenient_column")]
     pub sort_by: Column,
     /// Default sort direction for new tabs.
+    #[serde(deserialize_with = "lenient_direction")]
     pub sort_dir: SortDir,
     /// Light, dark or system.
+    #[serde(deserialize_with = "known_or_default")]
     pub theme: Theme,
     /// *Follow system colours* (experimental, issues 339 and 362): whether
     /// Rick takes what the desktop gives of its colours, the whole theme
@@ -286,6 +329,7 @@ pub struct Settings {
     /// UI font size in points.
     pub font_size: u8,
     /// The density of the interface.
+    #[serde(deserialize_with = "known_or_default")]
     pub density: Density,
     /// The icon size chosen last, which *Icons* opens in: `small`,
     /// `medium`, `large` or `extra_large` (SPEC.md *Configuration*).
@@ -385,6 +429,7 @@ impl ConnectionEntry {
 #[serde(default)]
 pub struct Archives {
     /// What Enter and a double-click do with an archive or a disk image.
+    #[serde(deserialize_with = "known_or_default")]
     pub on_open: OnOpen,
 }
 
@@ -482,6 +527,7 @@ pub struct Drag {
     pub spring_delay_ms: u64,
     /// Where a pane that spring-loaded during a drag is left when the drag
     /// ends.
+    #[serde(deserialize_with = "known_or_default")]
     pub after: AfterDrag,
 }
 

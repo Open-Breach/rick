@@ -33,10 +33,18 @@ pub enum ItemState {
     Missing,
 }
 
+/// The `state` key: a value that is no state reads as missing instead of
+/// failing the whole file.
+fn lenient_state<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ItemState, D::Error> {
+    crate::settings::known_or(deserializer, ItemState::Missing)
+}
+
 /// One item's record in `[integration.items]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRecord {
-    /// Set up, declined, unsupported or missing.
+    /// Set up, declined, unsupported or missing; a state Rick does not
+    /// know reads as missing, which the next check settles.
+    #[serde(deserialize_with = "lenient_state")]
     pub state: ItemState,
     /// The date of the last check, the calendar day in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]

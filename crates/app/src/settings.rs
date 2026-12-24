@@ -203,4 +203,52 @@ mod tests {
             assert_eq!(loaded.font_size, 16, "{text}: the rest is read");
         }
     }
+
+    /// One name this build does not know, a typo or a value of another
+    /// Rick, costs that key and nothing else of the file.
+    #[test]
+    fn an_unknown_name_reads_as_the_default_and_the_rest_is_read() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join(SETTINGS_FILE);
+        for unknown in [
+            "theme = \"drak\"\n",
+            "density = \"cosy\"\n",
+            "sort_by = \"colour\"\n",
+            "sort_dir = \"sideways\"\n",
+            "theme = 3\n",
+            "[archives]\non_open = \"explode\"\n",
+            "[drag]\nafter = \"wander\"\n",
+        ] {
+            let text = format!("font_size = 16\n{unknown}");
+            std::fs::write(&path, &text).unwrap_or_else(|e| panic!("{e}"));
+            let loaded = load(&path).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let expected = Settings {
+                font_size: 16,
+                ..Settings::default()
+            };
+            assert_eq!(loaded, expected, "{text}");
+        }
+
+        // An integration record in a state of another Rick: not set up as
+        // far as this one knows, and its files are still its own.
+        let text = "font_size = 16\n[integration.items.rick-command]\nstate = \"paused\"\n\
+                    files = [\"~/.local/bin/rick\"]\n";
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
+        let loaded = load(&path).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let record = &loaded.integration.items["rick-command"];
+        assert_eq!(record.state, model::ItemState::Missing);
+        assert_eq!(record.files, ["~/.local/bin/rick"]);
+
+        // The names it knows are read as before.
+        std::fs::write(
+            &path,
+            "theme = \"dark\"\ndensity = \"normal\"\nsort_by = \"size\"\nsort_dir = \"descending\"\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let loaded = load(&path).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(loaded.theme, Theme::Dark);
+        assert_eq!(loaded.density, model::Density::Comfortable);
+        assert_eq!(loaded.sort_by, Column::Size);
+        assert_eq!(loaded.sort_dir, SortDir::Descending);
+    }
 }
