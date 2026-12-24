@@ -9,7 +9,14 @@
 //! walking directories with `list` and `create_dir`, reporting bytes and
 //! stopping within one buffer of cancellation.
 
+//!
+//! Neither lets an entry stand in its own way: what is copied or moved onto
+//! itself, into itself, or over the folder that holds it is refused as an
+//! [`Overlap`] before anything is written or removed.
+
 #![forbid(unsafe_code)]
+
+mod overlap;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -22,6 +29,8 @@ use types::{CancelToken, Entry, EntryKind, Error, Location, Progress, ProviderId
 
 /// Bytes moved per read when streaming between providers.
 const BUFFER: usize = 1 << 20;
+
+pub use overlap::{Overlap, overlap};
 
 /// The provider table.
 #[derive(Default)]
@@ -109,7 +118,8 @@ impl std::fmt::Debug for Mounts {
 ///
 /// `Error::Cancelled` when cancelled; the provider's error otherwise. A
 /// target that exists is an `AlreadyExists` I/O error unless
-/// `opts.overwrite` is set.
+/// `opts.overwrite` is set. An I/O error holding an [`Overlap`], with
+/// nothing changed, when the target is the source, lies in it or holds it.
 pub async fn copy(
     mounts: &Mounts,
     from: &Location,
@@ -122,6 +132,7 @@ pub async fn copy(
     let src = mounts.resolve(from)?;
     let dst = mounts.resolve(to)?;
     let root = src.stat(from).await?;
+    refuse_overlap(mounts, from, &root, to, opts).await?;
     let plan = Plan::walk(&src, from, &root, &cancel).await?;
     tracing::debug!(files = plan.files.len(), bytes = plan.total, "copy planned");
     let mut done = 0u64;
@@ -191,7 +202,7 @@ pub async fn copy(
 
 /// Moves an entry into `to`.
 ///
-/// Within one provider this is `rename`; when the rename crosses devices, or
+/// Within one provider this is `rename`, which replaces nothing; when the rename crosses devices, or
 /// the providers differ, it is a [`copy`] followed by permanent removal of
 /// the source.
 ///
@@ -208,6 +219,7 @@ pub async fn move_entry(
     pause: &PauseGate,
 ) -> Result<(), Error> {
     let src = mounts.resolve(from)?;
+    refuse_overlap(mounts, from, &src.stat(from).await?, to, opts).await?;
     if from.provider == to.provider {
         match src.rename(from, to).await {
             Ok(_) => return Ok(()),
@@ -220,6 +232,20 @@ pub async fn move_entry(
     copy(mounts, from, to, opts, progress, cancel.clone(), pause).await?;
     check(&cancel)?;
     src.remove(from, RemoveMode::Permanent).await
+}
+
+/// The error of [`overlap`], if there is one.
+async fn refuse_overlap(
+    mounts: &Mounts,
+    from: &Location,
+    source: &Entry,
+    to: &Location,
+    opts: CopyOptions,
+) -> Result<(), Error> {
+    match overlap(mounts, from, source, to, opts.overwrite).await? {
+        Some(overlap) => Err(overlap.into()),
+        None => Ok(()),
+    }
 }
 
 fn check(cancel: &CancelToken) -> Result<(), Error> {

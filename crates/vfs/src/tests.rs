@@ -447,6 +447,49 @@ fn move_renames_within_a_provider_and_copies_across() {
     );
 }
 
+/// The guard of both operations, on a provider that would do as it is told:
+/// onto itself, into itself and over the folder that holds the source.
+#[test]
+fn an_entry_is_not_put_onto_itself_into_itself_or_over_its_folder() {
+    use super::Overlap;
+    for overwrite in [false, true] {
+        let a = tree_with_files("a");
+        a.put("/src/sub/sub", Node::File(b"inner".to_vec()));
+        let mounts = Mounts::new();
+        mounts.mount(a.clone());
+        let before = lock(&a.tree).clone();
+        let mut cases = vec![
+            ("/src/a.txt", "/src/a.txt", Overlap::Same),
+            ("/src", "/src", Overlap::Same),
+            ("/src", "/src/src", Overlap::TargetInSource),
+            ("/src", "/src/sub/deeper", Overlap::TargetInSource),
+        ];
+        if overwrite {
+            cases.push(("/src/sub/sub", "/src/sub", Overlap::SourceInTarget));
+        }
+        for (from, to, expected) in cases {
+            let (from, to) = (loc("a", from), loc("a", to));
+            let opts = CopyOptions { overwrite };
+            let results = runtime::block_on(async {
+                let sink = || ProgressSink::channel().0;
+                let (token, gate) = (CancelToken::new(), PauseGate::open());
+                [
+                    copy(&mounts, &from, &to, opts, sink(), token.clone(), &gate).await,
+                    move_entry(&mounts, &from, &to, opts, sink(), token, &gate).await,
+                ]
+            });
+            for result in results {
+                assert_eq!(
+                    result.err().as_ref().and_then(Overlap::of),
+                    Some(expected),
+                    "{from:?} to {to:?}"
+                );
+            }
+            assert_eq!(*lock(&a.tree), before, "{from:?} to {to:?}");
+        }
+    }
+}
+
 #[test]
 fn relocate_swaps_the_prefix() {
     use super::relocate;
