@@ -9163,7 +9163,11 @@ mod shares {
         });
         h.fake.set_share_host(FakeShareHost::Silent);
         connect(&mut h, "nfs://slow/export");
-        until(&mut h, "runs", |h| h.fake.shares_connected().len() == 2);
+        // The job is on its own thread: the host may be asked before the model
+        // has heard of the job.
+        until(&mut h, "runs", |h| {
+            h.fake.shares_connected().len() == 2 && state(h, "Connect export on slow").is_some()
+        });
         let job = h
             .app
             .model()
