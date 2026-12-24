@@ -1756,11 +1756,11 @@ fn interact(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, index: usize, response: &egu
             cx.tab_ui.cursor = Some(id);
         } else if modifiers.shift {
             let anchor = cx.tab_ui.anchor.or(cx.tab_ui.cursor);
-            let anchor_index = anchor.and_then(|a| cx.tab.listing.rows().position(|e| e.id == a));
+            // The rows as the view shows them: Tree view's expanded
+            // children count.
+            let anchor_index = anchor.and_then(|a| cx.tab.rows().position(|e| e.id == a));
             let range = anchor_index.map_or(index..=index, |a| a.min(index)..=a.max(index));
-            let ids = range
-                .filter_map(|i| cx.tab.listing.row(i).map(|e| e.id))
-                .collect();
+            let ids = range.filter_map(|i| cx.tab.row(i).map(|e| e.id)).collect();
             cx.requests.push(Request::Command(app::Command::Select {
                 pane: cx.pane,
                 change: SelectionChange::Set(ids),

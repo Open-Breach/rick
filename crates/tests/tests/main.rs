@@ -47,6 +47,7 @@ mod integration_linux;
 mod integration_settings;
 mod jobs;
 mod launching;
+mod list_input;
 mod list_view;
 mod listing;
 mod locales;
