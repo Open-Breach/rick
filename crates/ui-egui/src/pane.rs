@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use app::Command;
 use egui::Align;
+use ext::Level;
 use model::{IconSize, SettingsChange, TimelineState, ViewMode};
+use platform::ShareAddress;
 use types::{EntryKind, Location};
 
 use crate::copy_button::{CopyButton, Hover};
@@ -781,10 +783,12 @@ fn path_edit(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let radius = theme::metrics(ui.ctx()).corner_radius();
     let home = cx.app.platform().home_dir();
     // Text pasted into the field goes in expanded (SPEC.md *Path bar*,
-    // *Expansion*).
+    // *Expansion*); the address of a share is no path and stays as it is.
     ui.input_mut(|input| {
         for event in &mut input.events {
-            if let egui::Event::Paste(pasted) = event {
+            if let egui::Event::Paste(pasted) = event
+                && !ShareAddress::looks_like(pasted)
+            {
                 *pasted = paths::expand_here(pasted, &home);
             }
         }
@@ -821,22 +825,35 @@ fn path_edit(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let enter = output.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if enter {
-        // A leading `~` and the environment's variables are expanded
-        // before the path is used.
-        let typed = paths::expand_here(text.trim(), &home);
+        let typed = text.trim().to_owned();
         cx.tab_ui.path_edit = None;
         if !typed.is_empty() {
-            // A folder, a file in its folder, or as far as the path
-            // exists.
-            let location = paths::typed(&cx.tab.location, &typed);
-            cx.requests.push(Request::Command(Command::GoTo {
-                pane: cx.pane,
-                to: location,
-            }));
+            go_to_typed(cx, &typed);
         }
     } else if escape || (output.response.lost_focus() && !enter) {
         cx.tab_ui.path_edit = None;
     }
+}
+
+/// Goes where `text`, typed into the bar or pasted, leads: the address of
+/// a network share is handed to the system as the *Add network share*
+/// dialogue hands it, with a note where it is none; a path is a folder, a
+/// file in its folder, or as far as it exists, with a leading `~` and the
+/// environment's variables expanded before it is used.
+fn go_to_typed(cx: &mut PaneCx<'_>, text: &str) {
+    let pane = cx.pane;
+    cx.requests.push(if ShareAddress::looks_like(text) {
+        match ShareAddress::parse(text) {
+            Ok(address) => Request::Command(Command::ConnectShare { pane, address }),
+            Err(problem) => Request::Toast(Level::Error, crate::share_dialog::problem(problem)),
+        }
+    } else {
+        let typed = paths::expand_here(text, &cx.app.platform().home_dir());
+        Request::Command(Command::GoTo {
+            pane,
+            to: paths::typed(&cx.tab.location, &typed),
+        })
+    });
 }
 
 /// Which segments fit: the index of the first shown segment and the width
@@ -1103,12 +1120,7 @@ fn bar_menu(cx: &mut PaneCx<'_>, anchor: &egui::Response, bar: egui::Rect) {
         crate::menus::path_bar_menu(anchor, opened, cx.tab_ui.bar_clipboard.as_deref(), cx.keys);
     match pick {
         Some(crate::menus::BarPick::Paste(text)) => {
-            let home = cx.app.platform().home_dir();
-            let typed = paths::expand_here(&text, &home);
-            cx.requests.push(Request::Command(Command::GoTo {
-                pane: cx.pane,
-                to: paths::typed(&cx.tab.location, &typed),
-            }));
+            go_to_typed(cx, &text);
         }
         Some(crate::menus::BarPick::CopyPath) => copy_path(cx),
         Some(crate::menus::BarPick::Edit) => intent(cx, Intent::FocusPath),

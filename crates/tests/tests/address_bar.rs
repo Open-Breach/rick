@@ -545,3 +545,56 @@ fn a_typed_path_is_followed_on_any_provider_that_says_what_is_there() {
     assert!(t.missing.is_none());
     assert_eq!(selected(&harness), Vec::<String>::new());
 }
+
+/// The address of a network share, typed or pasted, goes to the system and
+/// not to the disk; one that is none says why and never repeats what was
+/// typed.
+#[test]
+fn the_address_of_a_share_connects_to_it() {
+    let dir = tree();
+    let docs = dir.path().join("docs");
+    let (mut harness, fake) = harness(&docs);
+    type_path(&mut harness, "smb://nas/projects/plans");
+    let shown = |h: &Harness<'_, RickUi>| {
+        platform::paths::to_path(&tab(h).1.location.path).unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert!(
+        shown(&harness).ends_with("nas-projects/plans"),
+        "{:?}",
+        shown(&harness)
+    );
+    assert_eq!(fake.shares_connected(), ["smb://nas/projects/plans"]);
+
+    // The Windows spelling: a path of the system's own there.
+    if !cfg!(windows) {
+        fake.set_text(r"\\nas\media")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let at = bar(&harness);
+        let at = egui::pos2(at.right() - 20.0, at.center().y);
+        click_at(&mut harness, at, egui::PointerButton::Secondary);
+        let paste = harness.get_by_label("Paste from clipboard").rect().center();
+        click_at(&mut harness, paste, egui::PointerButton::Primary);
+        settle(&mut harness);
+        assert!(shown(&harness).ends_with("nas-media"));
+        assert_eq!(
+            fake.shares_connected().last().map(String::as_str),
+            Some("smb://nas/media")
+        );
+    }
+
+    let before = (shown(&harness), fake.shares_connected());
+    for (typed, reason) in [
+        ("smb://me:se cret@nas/projects", "Leave the password out"),
+        ("smb://nas", "no share on it"),
+        ("davs://-oProxyCommand/x", "no valid server"),
+    ] {
+        type_path(&mut harness, typed);
+        let toasts = harness.state().toasts();
+        assert!(
+            toasts.iter().any(|(_, text)| text.contains(reason)),
+            "{typed}: {toasts:?}"
+        );
+        assert!(!format!("{toasts:?}").contains("se cret"));
+    }
+    assert_eq!((shown(&harness), fake.shares_connected()), before);
+}

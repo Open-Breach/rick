@@ -252,7 +252,8 @@ fn usage(card: &mut super::Card<'_>, volume: &Volume) {
 
 /// The footer: *Close*, and at the left the actions there are for the
 /// drive, with the rules they have in This Machine — *Eject* for a
-/// removable drive only, and *Format…* for a removable or a local one,
+/// removable drive only, *Disconnect* for a share the system can let go
+/// of, and *Format…* for a removable or a local one,
 /// disabled with its tooltip where no disk utility is installed.
 fn footer(ui: &mut egui::Ui, volume: &Volume, format_tool: bool, asked: &mut Option<Ask>) {
     let formattable = matches!(volume.kind, VolumeKind::Removable | VolumeKind::Fixed);
@@ -262,6 +263,11 @@ fn footer(ui: &mut egui::Ui, volume: &Volume, format_tool: bool, asked: &mut Opt
         |ui| {
             if volume.is_removable()
                 && widgets::button(ui, &t!("properties-eject"), false, true).clicked()
+            {
+                chosen.set(Some(Ask::Eject));
+            }
+            if volume.can_disconnect()
+                && widgets::button(ui, &t!("panel-disconnect"), false, true).clicked()
             {
                 chosen.set(Some(Ask::Eject));
             }

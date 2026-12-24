@@ -271,6 +271,8 @@ pub enum Request {
     },
     /// Open the side panel's *Add connection…* dialogue of a provider.
     AddConnection(types::ProviderId),
+    /// Open the *Add network share* dialogue.
+    AddShare,
     /// Open the side panel's *Edit…* dialogue of a connection.
     EditConnection(types::ProviderId, String),
 }
@@ -2365,6 +2367,7 @@ impl RickUi {
             || self.hash.is_open()
             || self.integration.is_open()
             || self.side.connection.is_some()
+            || self.side.share.is_some()
             || !self.app.model().conflicts.is_empty()
             || !self.app.model().questions.is_empty()
     }
@@ -2588,6 +2591,9 @@ impl RickUi {
                     }
                     Request::AddConnection(provider) => {
                         side_panel::begin_connection(&mut self.side, &self.app, provider);
+                    }
+                    Request::AddShare => {
+                        self.side.share = Some(crate::share_dialog::ShareDialog::default());
                     }
                     Request::EditConnection(provider, name) => {
                         side_panel::begin_edit_connection(

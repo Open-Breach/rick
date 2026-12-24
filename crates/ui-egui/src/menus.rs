@@ -229,8 +229,9 @@ pub fn divider(ui: &mut egui::Ui) {
 
 /// The entries a drive has in its card's menu and in its row of an
 /// overview (SPEC.md *This Machine*), after the ones that open it: under
-/// a hairline *Eject*, for a drive that can be taken out, and *Format…*,
-/// for a removable or a local one — greyed, with the reason as its
+/// a hairline *Eject*, for a drive that can be taken out, *Disconnect*,
+/// for a share the system can let go of, and *Format…*, for a removable or
+/// a local one — greyed, with the reason as its
 /// tooltip, where no disk utility is installed; then, under another,
 /// *Properties*.
 pub fn drive_items(
@@ -244,10 +245,15 @@ pub fn drive_items(
         volume.kind,
         model::VolumeKind::Removable | model::VolumeKind::Fixed
     );
-    if volume.is_removable() || formattable {
+    if volume.is_removable() || volume.can_disconnect() || formattable {
         divider(ui);
     }
     if volume.is_removable() && item(ui, Some(icons::EJECT), &t!("panel-eject-drive")).clicked() {
+        requests.push(Request::Command(Command::Eject(mount_point.clone())));
+        ui.close();
+    }
+    if volume.can_disconnect() && item(ui, Some(icons::UNLINKED), &t!("panel-disconnect")).clicked()
+    {
         requests.push(Request::Command(Command::Eject(mount_point.clone())));
         ui.close();
     }

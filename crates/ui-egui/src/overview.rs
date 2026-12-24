@@ -2,8 +2,9 @@
 //! `rick://network` and `rick://cloud`. This Machine and Network are the
 //! full drive table — name, mount point or drive letter, file system,
 //! total, used, free, a utilisation bar and whether the drive is removable,
-//! with Eject for removable media; Cloud lists each provider's accounts and
-//! containers. A double-click, or Enter on the row, opens the root in the
+//! with Eject for removable media and Disconnect for a share the system can
+//! let go of; under This Machine the plugged-in drives that are not mounted
+//! follow, with Mount; Cloud lists each provider's accounts and containers. A double-click, or Enter on the row, opens the root in the
 //! pane; the rows are the tab's listing, so the keyboard and the selection
 //! work as in any list.
 
@@ -14,6 +15,7 @@ use types::{Entry, Location};
 use vfs_rick::Virtual;
 
 use crate::shell::{PaneCx, Request};
+use crate::side_panel::AddKind;
 use crate::{format, icons};
 
 /// The icon of a volume's kind.
@@ -133,14 +135,17 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, which: Virtual) {
                     cloud_table(ui, cx, &connections, icons::NETWORK);
                 }
             }
-            _ => drive_table(ui, cx, &entries),
+            _ => {
+                drive_table(ui, cx, &entries);
+                unmounted_table(ui, cx);
+            }
         });
 }
 
 /// An overview with nothing in it: centred in the pane like the empty
 /// folder's message, the section's glyph, what is missing and, for Cloud
-/// and Network, a button per kind of connection a plugin offers, which
-/// opens its *Add connection…* dialogue right here.
+/// and Network, a button per kind of connection there is, which opens its
+/// dialogue right here.
 fn empty(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, which: Virtual) {
     let scheme = crate::theme::scheme(ui);
     let rect = ui.available_rect_before_wrap();
@@ -164,18 +169,14 @@ fn empty(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, which: Virtual) {
             None,
         ),
     };
-    let connectors = section.map_or_else(Vec::new, |s| crate::side_panel::connectors_of(cx.app, s));
-    let hint = if section.is_some() && connectors.is_empty() {
+    let kinds = section.map_or_else(Vec::new, |s| crate::side_panel::kinds_of(cx.app, s));
+    let hint = if section.is_some() && kinds.is_empty() {
         t!("overview-empty-no-plugin")
     } else {
         hint
     };
     // The block's height, so that it sits in the middle as a whole.
-    let buttons = if connectors.is_empty() {
-        0.0
-    } else {
-        36.0 + 20.0
-    };
+    let buttons = if kinds.is_empty() { 0.0 } else { 36.0 + 20.0 };
     let height = 64.0 + 16.0 + 20.0 + 6.0 + 18.0 + buttons;
     let top = (rect.center().y - height / 2.0).max(rect.top() + 12.0);
     let mut block = ui.new_child(
@@ -215,29 +216,18 @@ fn empty(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, which: Virtual) {
             .selectable(false),
         );
     }
-    if !connectors.is_empty() {
+    if !kinds.is_empty() {
         block.add_space(20.0);
-        add_buttons(&mut block, cx, &connectors, rect.width());
+        add_buttons(&mut block, cx, &kinds, rect.width());
     }
     ui.allocate_rect(rect, egui::Sense::hover());
 }
 
 /// The buttons of an empty overview, side by side and centred as a row:
 /// one per kind of connection, the first the filled one. A click opens
-/// that kind's *Add connection…* dialogue.
-fn add_buttons(
-    ui: &mut egui::Ui,
-    cx: &mut PaneCx<'_>,
-    connectors: &[std::sync::Arc<dyn ext::Connector>],
-    room: f32,
-) {
-    let labels: Vec<String> = connectors
-        .iter()
-        .map(|c| {
-            let kind = c.schema().title.to_string();
-            t!("panel-add-a-connection", kind = kind.as_str())
-        })
-        .collect();
+/// that kind's dialogue.
+fn add_buttons(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, kinds: &[AddKind], room: f32) {
+    let labels: Vec<String> = kinds.iter().map(AddKind::label).collect();
     let widths: f32 = labels
         .iter()
         .map(|label| text_width(ui, label) + 32.0)
@@ -249,10 +239,9 @@ fn add_buttons(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            for (i, (connector, label)) in connectors.iter().zip(&labels).enumerate() {
+            for (i, (kind, label)) in kinds.iter().zip(&labels).enumerate() {
                 if crate::widgets::button(ui, label, i == 0, true).clicked() {
-                    cx.requests
-                        .push(Request::AddConnection(connector.provider()));
+                    cx.requests.push(kind.request());
                 }
             }
         },
@@ -333,8 +322,8 @@ const BAR_WIDTH: f32 = 80.0;
 
 /// The drive table of This Machine and Network, in the overviews' table:
 /// the name, where the drive is mounted, its file system, its sizes, the
-/// utilisation bar with its percentage, whether it is removable and, for
-/// one that is, *Eject*.
+/// utilisation bar with its percentage, whether it is removable and *Eject*
+/// for one that is, *Disconnect* for a share the system can let go of.
 fn drive_table(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entries: &[Entry]) {
     use crate::table::Column;
     let columns = [
@@ -353,6 +342,13 @@ fn drive_table(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entries: &[Entry]) {
         .map(|entry| volume_of(cx, entry).cloned())
         .collect();
     let eject = format!("{} {}", icons::EJECT, t!("overview-eject"));
+    let disconnect = format!("{} {}", icons::UNLINKED, t!("overview-disconnect"));
+    // What the button of a row says, for a volume that has one.
+    let leave = |volume: Option<&Volume>| match volume {
+        Some(v) if v.is_removable() => Some(eject.as_str()),
+        Some(v) if v.can_disconnect() => Some(disconnect.as_str()),
+        _ => None,
+    };
     // The text of a cell, for the columns that are text.
     let text = |row: usize, col: usize| -> String {
         let Some(entry) = entries.get(row) else {
@@ -404,8 +400,10 @@ fn drive_table(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entries: &[Entry]) {
                     volume_bar(ui, rect, v);
                     ui.label(text(row, col));
                 }
-                (8, Some(v)) if v.is_removable() => {
-                    if ui.small_button(&eject).clicked() {
+                (8, Some(v)) => {
+                    if let Some(label) = leave(volume)
+                        && ui.small_button(label).clicked()
+                    {
                         cx.requests
                             .push(Request::Command(Command::Eject(v.mount_point.clone())));
                     }
@@ -417,16 +415,63 @@ fn drive_table(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entries: &[Entry]) {
         },
         &|ui, row, col| {
             let width = text_width(ui, &text(row, col));
-            let removable = volumes
-                .get(row)
-                .and_then(Option::as_ref)
-                .is_some_and(Volume::is_removable);
             match col {
                 0 => width + button,
                 6 => width + BAR_WIDTH + ui.spacing().item_spacing.x,
-                8 if removable => text_width(ui, &eject) + button,
+                8 => leave(volumes.get(row).and_then(Option::as_ref))
+                    .map_or(0.0, |label| text_width(ui, label) + button),
                 _ => width,
             }
+        },
+    );
+}
+
+/// The plugged-in drives that are not mounted, under those that are in the
+/// overview of This Machine: name, device, file system, size, and *Mount*,
+/// which opens the drive too. Nothing while there is none.
+fn unmounted_table(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
+    let drives = &cx.app.model().unmounted;
+    if drives.is_empty() {
+        return;
+    }
+    ui.add_space(12.0);
+    ui.strong(t!("panel-not-mounted"));
+    ui.add_space(4.0);
+    let columns = [
+        crate::table::Column::new(t!("overview-column-name")),
+        crate::table::Column::new(t!("overview-column-device")),
+        crate::table::Column::new(t!("overview-column-file-system")),
+        crate::table::Column::right(t!("overview-column-total")),
+        crate::table::Column::new(""),
+    ];
+    let mount = t!("panel-mount");
+    let text = |row: usize, col: usize| {
+        drives.get(row).map_or_default(|drive| match col {
+            0 => format!("{} {}", volume_icon(drive.kind), drive.name),
+            1 => drive.device.clone(),
+            2 => drive.fs_type.clone(),
+            3 => format::size(drive.size),
+            _ => mount.clone(),
+        })
+    };
+    let button = 2.0 * ui.spacing().button_padding.x;
+    fitted_table(
+        ui,
+        egui::Id::new(("overview-unmounted", cx.tab_id)),
+        &columns,
+        drives.len(),
+        &mut |ui, row, col| {
+            if col < 4 {
+                ui.add(egui::Label::new(text(row, col)).truncate());
+            } else if ui.small_button(&mount).clicked()
+                && let Some(drive) = drives.get(row)
+            {
+                crate::side_panel::mount(cx.requests, cx.pane, drive.device.clone());
+            }
+        },
+        &|ui, row, col| {
+            let width = text_width(ui, &text(row, col));
+            if col == 4 { width + button } else { width }
         },
     );
 }
