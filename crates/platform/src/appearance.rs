@@ -723,7 +723,8 @@ mod other {
     /// `0xAABBGGRR`.
     #[cfg(windows)]
     pub(super) fn windows_accent() -> Option<[u8; 3]> {
-        let out = std::process::Command::new("reg")
+        let mut reg = std::process::Command::new("reg");
+        let out = crate::process::no_window(&mut reg)
             .args([
                 "query",
                 r"HKCU\Software\Microsoft\Windows\DWM",

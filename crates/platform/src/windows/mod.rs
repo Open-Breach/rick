@@ -691,7 +691,8 @@ impl Mount for Native {
              else {{ $image | Get-Disk | Get-Partition | Get-Volume }}; \
              $volumes | Where-Object {{ $_.DriveLetter }} | ForEach-Object {{ $_.DriveLetter.ToString() }}"
         );
-        let output = std::process::Command::new("powershell.exe")
+        let mut powershell = std::process::Command::new("powershell.exe");
+        let output = crate::process::no_window(&mut powershell)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -1109,7 +1110,8 @@ impl Terminal for Native {
             process
         } else {
             let mut process = std::process::Command::new("cmd.exe");
-            process
+            // The one that runs `start`; the one it starts has a window.
+            crate::process::no_window(&mut process)
                 .args(["/c", "start", "", "/D"])
                 .arg(&dir)
                 .arg("cmd.exe");
