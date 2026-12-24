@@ -708,3 +708,12 @@ conflict-same-for-all-remaining = Für alle verbleibenden Konflikte ebenso verfa
 conflict-replace = Ersetzen
 conflict-merge = Zusammenführen
 conflict-keep-both = Beide behalten
+
+# Eine Einstellungsdatei, die sich nicht lesen lässt.
+config-unread-line = { $path } lässt sich nicht lesen, Zeile { $line }: { $error }
+config-unread = { $path } lässt sich nicht lesen: { $error }
+config-unread-defaults = Rick ist mit den Vorgaben gestartet und lässt die Datei, wie sie ist. Eine Änderung in Rick ersetzt sie und legt eine Kopie daneben.
+config-unread-kept = Rick arbeitet mit dem weiter, was es hatte, und lässt die Datei, wie sie ist. Eine Änderung in Rick ersetzt sie und legt eine Kopie daneben.
+config-kept = { $name } wurde ersetzt. Was nicht lesbar war, liegt in { $copy }.
+config-not-saved = { $path } wurde nicht gespeichert: { $error }
+config-open-file = Datei öffnen

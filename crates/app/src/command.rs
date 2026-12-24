@@ -419,6 +419,10 @@ pub enum Command {
     Redo,
     /// Change one setting and save the settings file.
     Settings(SettingsChange),
+    /// Open a file of the machine in the editor, as *Open in editor*
+    /// does: *Open file* on the notice about a configuration file that
+    /// does not parse.
+    EditFile(PathBuf),
     /// Change one setting an extension declared and save its TOML file.
     ExtSetting {
         /// The extension's id.
@@ -910,6 +914,19 @@ pub enum Event {
         /// The text.
         text: String,
     },
+    /// Something to show the user about a file, which stays until it is
+    /// dismissed and offers to open the file ([`Command::EditFile`]).
+    NotifyFile {
+        /// How serious.
+        level: Level,
+        /// The text.
+        text: String,
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file an [`Event::NotifyFile`] was about can be read again: that
+    /// notice has nothing left to say.
+    FileReadable(PathBuf),
     /// Raise and focus a window through the windowing backend and the
     /// platform's activation (`Command::Activate`).
     Activate {
@@ -1193,6 +1210,13 @@ impl fmt::Debug for Event {
                 .field("tab", tab)
                 .field("view", view)
                 .finish(),
+            Self::NotifyFile { level, text, path } => f
+                .debug_struct("NotifyFile")
+                .field("level", level)
+                .field("text", text)
+                .field("path", path)
+                .finish(),
+            Self::FileReadable(path) => f.debug_tuple("FileReadable").field(path).finish(),
             Self::Notify { level, text } => f
                 .debug_struct("Notify")
                 .field("level", level)

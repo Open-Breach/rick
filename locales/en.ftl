@@ -580,6 +580,15 @@ settings-show-system-files = Show system files
 settings-show-file-extensions = Show file extensions
 settings-zebra-stripes = Zebra stripes
 
+# A settings file that could not be read, and what became of it.
+config-unread-line = { $path } cannot be read, line { $line }: { $error }
+config-unread = { $path } cannot be read: { $error }
+config-unread-defaults = Rick started with the defaults and leaves the file as it is. A change you make in Rick replaces it and keeps a copy beside it.
+config-unread-kept = Rick goes on with what it had and leaves the file as it is. A change you make in Rick replaces it and keeps a copy beside it.
+config-kept = { $name } was replaced. What could not be read is kept as { $copy }.
+config-not-saved = { $path } was not saved: { $error }
+config-open-file = Open file
+
 # The core actions of the context menu and the palette, and why one is greyed out.
 action-copy = Copy
 action-cut = Cut

@@ -1,5 +1,6 @@
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -390,15 +391,7 @@ fn settings_changes_are_saved_and_disk_edits_are_picked_up() {
     // did the one above, and `settle` returns once nothing has arrived for
     // 80 ms: the warning is waited for, as the reload was (issue 263).
     let warned = wait_until(&mut h, Duration::from_secs(10), |h| {
-        h.events.iter().any(|e| {
-            matches!(
-                e,
-                Event::Notify {
-                    level: Level::Warning,
-                    ..
-                }
-            )
-        })
+        !file_notices(&h.events).is_empty()
     });
     assert!(warned, "no warning for the broken file: {:?}", h.events);
     assert_eq!(
@@ -406,6 +399,178 @@ fn settings_changes_are_saved_and_disk_edits_are_picked_up() {
         15,
         "a broken file keeps the last good settings"
     );
+}
+
+/// The notices about a file that offer to open it.
+fn file_notices(events: &[Event]) -> Vec<(Level, String, PathBuf)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::NotifyFile { level, text, path } => Some((*level, text.clone(), path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The copies kept beside the file at `path`.
+fn copies(path: &Path) -> Vec<PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let prefix = format!("{name}.broken-");
+    fs::read_dir(path.parent().unwrap_or(path))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Starts the application again on the configuration as it is.
+fn restart(h: &mut Harness) {
+    h.app = App::new(Config {
+        platform: h.fake.clone(),
+        ui: h.ui.clone(),
+        extensions: Vec::new(),
+        config_dir: Some(h.fake.config_dir()),
+        start: Some(local(h.root.path())),
+    });
+    h.events.clear();
+    h.settle();
+}
+
+const BROKEN_SETTINGS: &str = "font_size = 16\npinned = [\"local:/srv/work\"\ntheme = \"dark\"\n";
+
+/// A `rick.toml` that does not parse at the start: the notice names the
+/// file and the line and offers to open it; a change the user makes keeps
+/// a copy of what was there and says so.
+#[test]
+fn a_change_after_a_broken_settings_file_keeps_a_copy_of_it() {
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().to_path_buf();
+    fs::write(&path, BROKEN_SETTINGS).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let said = file_notices(&h.take_events());
+    let [(Level::Warning, text, about)] = said.as_slice() else {
+        panic!("one notice: {said:?}");
+    };
+    assert_eq!(*about, path);
+    assert!(text.contains(&path.display().to_string()), "{text}");
+    assert!(text.contains("line 3"), "{text}");
+
+    // *Open file*: the editor.
+    h.send(Command::EditFile(path.clone()));
+    h.settle();
+    assert_eq!(h.fake.edited(), [vec![path.clone()]]);
+    assert_eq!(copies(&path), [] as [PathBuf; 0]);
+
+    h.take_events();
+    h.send(Command::Settings(SettingsChange::FontSize(18)));
+    let text = read_until(&path, |t| t.contains("font_size = 18"));
+    assert!(text.contains("font_size = 18"), "{text}");
+    let kept = copies(&path);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        fs::read_to_string(&kept[0]).unwrap_or_default(),
+        BROKEN_SETTINGS
+    );
+    assert!(wait_until(&mut h, Duration::from_secs(10), |h| {
+        file_notices(&h.events).iter().any(|n| n.2 == kept[0])
+    }));
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::FileReadable(of) if *of == path)),
+        "the first notice is over: {:?}",
+        h.events
+    );
+
+    // The next change is an ordinary one.
+    h.settle();
+    h.send(Command::Settings(SettingsChange::FontSize(19)));
+    read_until(&path, |t| t.contains("font_size = 19"));
+    assert_eq!(copies(&path), kept);
+}
+
+/// The user repairs the file while Rick runs: it is read, and saving goes
+/// on as usual, the records Rick writes by itself included.
+#[test]
+fn a_settings_file_repaired_while_rick_runs_is_read_and_saved_again() {
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().to_path_buf();
+    fs::write(&path, BROKEN_SETTINGS).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let repaired = BROKEN_SETTINGS.replace("work\"", "work\"]");
+    fs::write(&path, &repaired).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        wait_until(&mut h, Duration::from_secs(10), |h| {
+            h.app.model().settings.font_size == 16
+        }),
+        "the repaired file is read"
+    );
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::FileReadable(of) if *of == path))
+    );
+    h.app
+        .record_settings(SettingsChange::IntegrationRecords(BTreeMap::from([(
+            "rick-command".to_owned(),
+            model::ItemRecord::new(model::ItemState::SetUp),
+        )])));
+    let text = read_until(&path, |t| t.contains("rick-command"));
+    assert!(text.contains("rick-command"), "{text}");
+    assert!(text.contains("local:/srv/work"), "{text}");
+    assert_eq!(copies(&path), [] as [PathBuf; 0], "nothing was lost");
+}
+
+/// The same for `places.toml`: a change of the list keeps a copy of a
+/// file that did not parse, and one that was repaired meanwhile is the
+/// list again instead of being written over.
+#[test]
+fn a_broken_places_file_is_kept_and_a_repaired_one_is_read() {
+    const BROKEN: &str = "[[place]]\ntitle = \"Work\"\nlocation = \nicon = \"STAR\"\n";
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().with_file_name(super::PLACES_FILE);
+    read_until(&path, |t| t.contains("Downloads"));
+    let add = |h: &mut Harness, name: &str| {
+        h.send(Command::PlaceAdd {
+            place: model::Place::new(name, local(&h.root.path().join(name))),
+            at: None,
+        });
+    };
+
+    fs::write(&path, BROKEN).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let said = file_notices(&h.take_events());
+    assert!(
+        matches!(said.as_slice(), [(Level::Warning, text, of)]
+            if *of == path && text.contains("line 3")),
+        "{said:?}"
+    );
+    add(&mut h, "sub");
+    let text = read_until(&path, |t| t.contains("\"sub\""));
+    assert!(text.contains("\"sub\""), "{text}");
+    let kept = copies(&path);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read_to_string(&kept[0]).unwrap_or_default(), BROKEN);
+
+    h.settle();
+    fs::write(&path, BROKEN).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    fs::write(&path, BROKEN.replace("= \n", "= \"local:/srv/work\"\n"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        wait_until(&mut h, Duration::from_secs(10), |h| {
+            h.app.model().places.rows().len() == 1
+        }),
+        "the repaired list is read: {:?}",
+        h.events
+    );
+    add(&mut h, "sub");
+    let text = read_until(&path, |t| t.contains("\"sub\""));
+    assert!(text.contains("local:/srv/work"), "{text}");
 }
 
 #[test]
@@ -4584,6 +4749,31 @@ mod integration {
         assert!(text.contains("state = \"set-up\""), "{text}");
         assert!(text.contains("state = \"missing\""), "{text}");
         assert!(text.contains("checked = 20"), "{text}");
+    }
+
+    /// A `rick.toml` that does not parse is the user's file with a slip
+    /// in it: the check that runs by itself at the start has records to
+    /// write, and leaves it alone.
+    #[test]
+    fn the_startup_check_leaves_a_settings_file_that_does_not_parse_alone() {
+        let (mut h, fake) = scripted();
+        h.settle();
+        let path = h.app.settings_path().to_path_buf();
+        fs::write(&path, BROKEN_SETTINGS).unwrap_or_else(|e| panic!("{e}"));
+        restart(&mut h);
+        check(&mut h, true);
+        assert!(!fake.calls().is_empty(), "the check ran");
+        assert_eq!(status(&h, Item::LauncherEntry), Some(ItemStatus::Missing));
+        // What the user declined is in that file: nobody is asked.
+        assert_eq!(asked(&h.take_events()), Some(false));
+        // Whatever is written is written off the loop: give it the time.
+        std::thread::sleep(Duration::from_millis(300));
+        h.settle();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            BROKEN_SETTINGS,
+            "the file stays as it is"
+        );
     }
 
     #[test]

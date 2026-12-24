@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use model::Settings;
-use runtime::mpsc;
-use tracing::warn;
 use types::Error;
+
+use crate::config_file::Kind;
 
 /// The file name under the config directory.
 pub const SETTINGS_FILE: &str = "rick.toml";
@@ -24,37 +24,22 @@ pub fn load(path: &Path) -> Result<Settings, Error> {
         }
         Err(error) => return Err(Error::from_io(error)),
     };
-    toml::from_str(&text).map_err(|error| {
-        Error::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            error.to_string(),
-        ))
-    })
+    toml::from_str(&text).map_err(|error| crate::config_file::not_parsed(&text, &error))
 }
 
-/// A writer that saves every settings snapshot sent to it, in order, off
-/// the caller's thread: two changes in a row can never land reversed.
-#[must_use]
-pub fn saver(path: PathBuf) -> mpsc::UnboundedSender<Settings> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Settings>();
-    runtime::handle().spawn(async move {
-        while let Some(mut settings) = rx.recv().await {
-            // Only the latest of a burst needs writing.
-            while let Ok(newer) = rx.try_recv() {
-                settings = newer;
-            }
-            let path = path.clone();
-            let written = runtime::handle()
-                .spawn_blocking(move || save(&path, &settings))
-                .await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => warn!(%error, "settings not saved"),
-                Err(error) => warn!(%error, "settings writer stopped"),
-            }
-        }
-    });
-    tx
+/// How `rick.toml` at `path` is written, for the saver.
+pub(crate) fn kind(path: PathBuf) -> Kind<Settings> {
+    Kind {
+        path,
+        text,
+        parses: |text| toml::from_str::<Settings>(text).is_ok(),
+    }
+}
+
+/// The settings as the file holds them.
+fn text(settings: &Settings) -> Result<String, Error> {
+    toml::to_string_pretty(settings)
+        .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))
 }
 
 /// Writes the settings file, creating its directory, through a temporary
@@ -66,9 +51,7 @@ pub fn saver(path: PathBuf) -> mpsc::UnboundedSender<Settings> {
 ///
 /// The I/O error.
 pub fn save(path: &Path, settings: &Settings) -> Result<(), Error> {
-    let text = toml::to_string_pretty(settings)
-        .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
-    crate::session::write_atomically(path, &text)
+    crate::session::write_atomically(path, &text(settings)?)
 }
 
 #[cfg(test)]

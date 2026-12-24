@@ -76,6 +76,7 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod config_file;
 mod ext_settings;
 mod external;
 mod integration;
@@ -112,6 +113,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use config_file::Save;
 use ext::{
     ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, DecorateCtx,
     Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState, FsChange,
@@ -260,6 +262,11 @@ enum Msg {
         change: FsChange,
     },
     Settings(Result<Settings, Error>),
+    /// `places.toml` changed on the disk and was read again.
+    Places(Result<Option<Vec<Place>>, Error>),
+    /// The settings or the Places file was written, with the copy that was
+    /// made of the file it replaced.
+    ConfigSaved(PathBuf, Result<Option<PathBuf>, Error>),
     Preview {
         pane: PaneId,
         generation: u64,
@@ -796,7 +803,7 @@ pub struct App {
     settings_path: PathBuf,
     settings_watch: CancelToken,
     /// Writes the settings file in order, one at a time.
-    settings_saver: mpsc::UnboundedSender<Settings>,
+    settings_saver: mpsc::UnboundedSender<Save<Settings>>,
     /// What this process wrote lately, after what the file held when it
     /// was read at the start: a reload that matches one is the watcher
     /// reporting our own write, or the file as it was before a change that
@@ -838,7 +845,12 @@ pub struct App {
     /// console's tab.
     console_links: BTreeMap<TabId, ConsoleLink>,
     /// Writes `places.toml`, latest snapshot wins.
-    places_saver: mpsc::UnboundedSender<Vec<Place>>,
+    places_saver: mpsc::UnboundedSender<Save<Vec<Place>>>,
+    places_path: PathBuf,
+    /// The configuration files that are there and could not be read, with
+    /// what is wrong with each: while `rick.toml` is one, nothing
+    /// Rick records by itself is written to it.
+    unread: BTreeMap<PathBuf, String>,
     /// Stops the volume poll.
     volumes_watch: CancelToken,
     /// The line the console that is being opened is to type: the script
@@ -1055,15 +1067,14 @@ impl App {
         ext_settings.load(registry.settings_schemas());
         let settings_path = config_dir.join(SETTINGS_FILE);
         let places_path = config_dir.join(PLACES_FILE);
+        // Told below, in the language the settings name.
+        let mut unread = Vec::new();
         let (places, seeded) = match places::load(&places_path) {
             Ok(Some(places)) => (places, false),
             Ok(None) => (places::defaults(&*platform), true),
             Err(error) => {
                 warn!(%error, path = %places_path.display(), "places not read");
-                pending.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Places file not read: {error}"),
-                });
+                unread.push((places_path.clone(), error));
                 (places::defaults(&*platform), false)
             }
         };
@@ -1080,10 +1091,7 @@ impl App {
             }
             Err(error) => {
                 warn!(%error, path = %settings_path.display(), "settings not read");
-                pending.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Settings file not read: {error}"),
-                });
+                unread.push((settings_path.clone(), error));
                 Settings::default()
             }
         };
@@ -1093,6 +1101,14 @@ impl App {
         ext::i18n::add_bundled("de", LOCALE_DE);
         ext::i18n::load_overrides(&config_dir);
         ext::i18n::set_language(settings.language.as_deref());
+        let unread: BTreeMap<PathBuf, String> = unread
+            .into_iter()
+            .map(|(path, error)| {
+                let wrong = config_file::wrong_with(&path, &error);
+                pending.push(config_file::unread_notice(&path, &wrong, true));
+                (path, wrong)
+            })
+            .collect();
         pins.sync(&settings.pinned);
         pins.sync_open(&settings);
         for connector in registry.connectors() {
@@ -1154,16 +1170,21 @@ impl App {
             .map(|index| index.id())
             .collect();
         let (tx, rx) = mpsc::unbounded_channel();
-        let settings_saver = settings::saver(settings_path.clone());
         let layouts = session::layouts(&layouts_dir);
-        let places_saver = {
-            let path = places_path;
-            saver(move |places: &Vec<Place>| places::save(&path, places))
-        };
         let mailbox = Mailbox {
             tx,
             waker: Arc::new(std::sync::Mutex::new(None)),
         };
+        let saved = |path: &Path| {
+            let (tx, path) = (mailbox.clone(), path.to_path_buf());
+            move |result| {
+                tx.send(Msg::ConfigSaved(path.clone(), result));
+            }
+        };
+        let settings_saver =
+            config_file::saver(settings::kind(settings_path.clone()), saved(&settings_path));
+        let places_saver =
+            config_file::saver(places::kind(places_path.clone()), saved(&places_path));
         {
             let tx = mailbox.clone();
             conflicts.set_waker(Arc::new(move || {
@@ -1249,6 +1270,8 @@ impl App {
             reveal_properties: None,
             console_links: BTreeMap::new(),
             places_saver,
+            places_path,
+            unread,
             volumes_watch: CancelToken::new(),
             console_line: None,
             mounts_watch: None,
@@ -2118,6 +2141,7 @@ impl App {
             Command::Undo => self.undo(events),
             Command::Redo => self.redo(events),
             Command::Settings(change) => self.change_settings(change),
+            Command::EditFile(path) => self.edit_file(&path, events),
             Command::ExtSetting { ext, key, value } => {
                 if let Err(error) = self.ext_settings.set(&ext, &key, value) {
                     events.push(Event::Notify {
@@ -2476,7 +2500,10 @@ impl App {
 
     /// Hands the saver the Places list as it is now.
     fn save_places(&self) {
-        let _ = self.places_saver.send(self.model.places.rows().to_vec());
+        let _ = self.places_saver.send(Save {
+            value: self.model.places.rows().to_vec(),
+            unread: self.unread.contains_key(&self.places_path),
+        });
     }
 
     /// Opens the system's own format tool on the volume at `mount_point`:
@@ -3079,11 +3106,7 @@ impl App {
         let mut settings = self.model.settings.clone();
         settings.connections = connections;
         self.model.apply_settings(settings.clone());
-        self.recent_saves.push_back(settings.clone());
-        while self.recent_saves.len() > RECENT_SAVES {
-            self.recent_saves.pop_front();
-        }
-        let _ = self.settings_saver.send(settings);
+        self.save_settings(settings);
     }
 
     /// Hands `provider`'s connector the connections as the settings have
@@ -3510,9 +3533,26 @@ impl App {
         self.attribute(pane, events);
     }
 
-    /// Applies one change and writes the file off the loop's thread; the
-    /// writes land in order.
+    /// Applies one change the user made and writes the file off the loop's
+    /// thread; the writes land in order.
     fn change_settings(&mut self, change: model::SettingsChange) {
+        self.apply_change(change);
+        self.save_settings(self.model.settings.clone());
+    }
+
+    /// Applies something Rick found out by itself, which no one asked it
+    /// to write down: a settings file that could not be read is left as it
+    /// is for the user to repair.
+    fn record_settings(&mut self, change: model::SettingsChange) {
+        self.apply_change(change);
+        if self.unread.contains_key(&self.settings_path) {
+            debug!("not recorded: the settings file could not be read");
+        } else {
+            self.save_settings(self.model.settings.clone());
+        }
+    }
+
+    fn apply_change(&mut self, change: model::SettingsChange) {
         let mut settings = self.model.settings.clone();
         let pinned_before = settings.pinned.clone();
         settings.apply(change);
@@ -3521,17 +3561,25 @@ impl App {
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
-        self.model.apply_settings(settings.clone());
-        if settings.pinned != pinned_before {
+        let pins_changed = settings.pinned != pinned_before;
+        self.model.apply_settings(settings);
+        if pins_changed {
             self.rick.changed(Virtual::Favorites);
         }
+    }
+
+    /// Hands the saver the settings to write.
+    fn save_settings(&mut self, settings: Settings) {
         self.recent_saves.push_back(settings.clone());
         while self.recent_saves.len() > RECENT_SAVES {
             self.recent_saves.pop_front();
         }
         // The saver lives as long as the runtime; a closed channel means
         // the process is going down.
-        let _ = self.settings_saver.send(settings);
+        let _ = self.settings_saver.send(Save {
+            value: settings,
+            unread: self.unread.contains_key(&self.settings_path),
+        });
     }
 
     /// Reads the selected entry's properties off the UI thread and answers
@@ -4801,7 +4849,11 @@ impl App {
                     });
                 }
             }
+            Msg::Places(result) => self.places_changed(result, events),
+            Msg::ConfigSaved(path, result) => self.config_saved(&path, result, events),
             Msg::Settings(Ok(settings)) => {
+                let path = self.settings_path.clone();
+                self.config_readable(&path, events);
                 if self.recent_saves.contains(&settings) {
                     // Our own write coming back through the watcher; an
                     // earlier one may have been written over by a later
@@ -4835,11 +4887,8 @@ impl App {
                 }
             }
             Msg::Settings(Err(error)) => {
-                warn!(%error, "settings file not read");
-                events.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Settings file not read: {error}"),
-                });
+                let path = self.settings_path.clone();
+                self.config_unread(&path, &error, events);
             }
             Msg::Preview {
                 pane,
@@ -6045,7 +6094,7 @@ impl App {
     }
 
     /// Watches the settings file's directory and reloads the file when it
-    /// changes.
+    /// changes, and the Places file with it.
     fn watch_settings(&mut self) {
         let Some(dir) = self.settings_path.parent().map(Path::to_path_buf) else {
             return;
@@ -6066,6 +6115,7 @@ impl App {
             }
         };
         let path = self.settings_path.clone();
+        let places_path = self.places_path.clone();
         let tx = self.mailbox.clone();
         let cancel = self.settings_watch.clone();
         runtime::handle().spawn(async move {
@@ -6077,12 +6127,22 @@ impl App {
                         None => break,
                     },
                 };
-                let concerns_file = match &change {
-                    FsChange::Created(e) | FsChange::Modified(e) => e.name == SETTINGS_FILE,
-                    FsChange::Renamed { to, .. } => to.name == SETTINGS_FILE,
+                let concerns = |file: &str| match &change {
+                    FsChange::Created(e) | FsChange::Modified(e) => e.name == file,
+                    FsChange::Renamed { to, .. } => to.name == file,
                     FsChange::Removed(_) | FsChange::Rescan => true,
                 };
-                if !concerns_file {
+                if concerns(PLACES_FILE) {
+                    let path = places_path.clone();
+                    let result = runtime::handle()
+                        .spawn_blocking(move || places::load(&path))
+                        .await
+                        .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                    if !tx.send(Msg::Places(result)) {
+                        break;
+                    }
+                }
+                if !concerns(SETTINGS_FILE) {
                     continue;
                 }
                 let path = path.clone();
@@ -6198,34 +6258,6 @@ fn poll_location(
             }
         }
     });
-}
-
-/// A writer that saves every snapshot sent to it, in order, off the
-/// caller's thread; only the latest of a burst is written.
-fn saver<T, F>(write: F) -> mpsc::UnboundedSender<T>
-where
-    T: Send + 'static,
-    F: Fn(&T) -> Result<(), Error> + Send + Sync + 'static,
-{
-    let (tx, mut rx) = mpsc::unbounded_channel::<T>();
-    let write = Arc::new(write);
-    runtime::handle().spawn(async move {
-        while let Some(mut value) = rx.recv().await {
-            while let Ok(newer) = rx.try_recv() {
-                value = newer;
-            }
-            let write = Arc::clone(&write);
-            let written = runtime::handle()
-                .spawn_blocking(move || write(&value))
-                .await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => warn!(%error, "not saved"),
-                Err(error) => warn!(%error, "writer stopped"),
-            }
-        }
-    });
-    tx
 }
 
 /// The text of a file's bytes for the clipboard: by its byte-order mark
