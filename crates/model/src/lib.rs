@@ -42,7 +42,7 @@ pub use listing::{
 pub use panel::{
     ConnectionTestRun, ConnectionTestState, DEFAULT_PLACE_ICON, Place, Places, TrashView,
 };
-pub use platform::{TrashedItem, Volume, VolumeKind};
+pub use platform::{TrashedItem, UnmountedVolume, Volume, VolumeKind};
 use serde::{Deserialize, Serialize};
 pub use session::{
     DockSession, Geometry, PaneSession, Session, TabSession, WindowSession, WorkspaceSession,
@@ -956,6 +956,9 @@ pub struct Model {
     pub places: Places,
     /// The mounted volumes: the machine's drives and the network mounts.
     pub volumes: Vec<Volume>,
+    /// The plugged-in drives that are not mounted, which *This Machine*
+    /// offers to mount.
+    pub unmounted: Vec<UnmountedVolume>,
     /// Whether the system has a tool of its own for formatting a drive:
     /// without one the side panel's *Format…* is disabled.
     pub format_tool: bool,
@@ -1079,6 +1082,7 @@ impl Model {
             questions: Vec::new(),
             places: Places::default(),
             volumes: Vec::new(),
+            unmounted: Vec::new(),
             format_tool: false,
             cloud_providers: Vec::new(),
             cloud: Vec::new(),

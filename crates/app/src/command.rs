@@ -11,7 +11,7 @@ use model::{
     SidePanelChange, SortDir, SplitDir, TabId, ViewMode, WindowId, WorkspaceId,
 };
 use ops::PermissionRequest;
-use platform::{FilePermissions, Principals};
+use platform::{FilePermissions, Principals, ShareAddress};
 use types::{
     Answer, Conflict, ConflictAnswer, ConflictId, Entry, EntryId, Error, ExtId, JobId, Location,
     Progress, ProviderId, Question, QuestionId,
@@ -252,8 +252,27 @@ pub enum Command {
         /// The new Phosphor icon name; empty keeps the old one.
         icon: String,
     },
-    /// Eject the removable volume mounted at this path, as a job.
+    /// Eject the removable volume mounted at this path, or disconnect the
+    /// network share there ([`Volume::can_disconnect`](platform::Volume::can_disconnect)),
+    /// as a job.
     Eject(PathBuf),
+    /// Mount a plugged-in drive that is not mounted, through the system,
+    /// and open it in the pane, as a job.
+    MountVolume {
+        /// The pane.
+        pane: PaneId,
+        /// The device, that of one of the model's unmounted drives.
+        device: String,
+    },
+    /// Connect to a network share through the system and open it in the
+    /// pane, as a job. A password is asked for while the job runs; Rick
+    /// keeps none.
+    ConnectShare {
+        /// The pane.
+        pane: PaneId,
+        /// The address, checked.
+        address: ShareAddress,
+    },
     /// Open the system's own format tool on the volume mounted at this
     /// path (SPEC.md *This Machine*, *Format…*). Rick formats nothing
     /// itself.

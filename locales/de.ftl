@@ -735,3 +735,19 @@ run-script-run = Ausführen
 run-disguised-title = Dieses Programm ausführen?
 run-disguised-text = { $name } ist ein Programm, obwohl der Name der eines Dokuments, eines Bildes, einer Aufnahme oder eines Archivs ist. Führe es nur aus, wenn du weißt, woher es kommt.
 run-failed = { $name } ließ sich nicht starten: { $error }
+
+# Netzwerkfreigaben, die das System verbindet, und angeschlossene Laufwerke,
+# die nicht eingehängt sind.
+job-connect-share = { $name } verbinden
+job-connecting-share = Verbindung zu { $name } wird hergestellt
+job-disconnect-share = { $name } trennen
+job-disconnecting-share = { $name } wird getrennt
+job-mount-drive = { $name } einhängen
+job-mounting-drive = { $name } wird eingehängt
+notice-drive-gone = { $device } ist nicht mehr da
+share-password-title = Passwort für { $name }
+share-password-refused = Das wurde nicht akzeptiert.
+share-password-text = { $name } fragt nach einem Passwort.
+share-password-of = { $name } fragt nach dem Passwort von { $user }.
+share-password-guest = Leer lassen, um als Gast zu verbinden.
+share-password-kept-nowhere = Rick gibt es an das System weiter und behält es nicht.

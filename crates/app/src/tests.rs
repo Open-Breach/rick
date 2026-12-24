@@ -8854,3 +8854,269 @@ fn a_paste_that_finds_nothing_or_nonsense_says_so() {
         "{far:?}"
     );
 }
+
+/// Network shares and plugged-in drives, which the system connects to and
+/// mounts for Rick.
+mod shares {
+    use super::*;
+    use platform::{FakeShareHost, ShareAddress};
+
+    fn address(text: &str) -> ShareAddress {
+        ShareAddress::parse(text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Where the focused pane is.
+    fn place(h: &Harness) -> PathBuf {
+        let location = &h.tab(h.app.model().focused).location;
+        platform::paths::to_path(&location.path).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn state(h: &Harness, name: &str) -> Option<model::JobState> {
+        let jobs = h.app.model().jobs.values();
+        jobs.filter(|job| job.name == name)
+            .map(|job| job.state.clone())
+            .next_back()
+    }
+
+    fn until(h: &mut Harness, what: &str, done: impl Fn(&Harness) -> bool) {
+        assert!(
+            wait_until(h, Duration::from_secs(10), |h| done(h)),
+            "{what}"
+        );
+    }
+
+    fn connect(h: &mut Harness, text: &str) {
+        let pane = h.app.model().focused;
+        h.send(Command::ConnectShare {
+            pane,
+            address: address(text),
+        });
+    }
+
+    #[test]
+    fn a_share_is_connected_opened_and_disconnected() {
+        let mut h = harness();
+        h.settle();
+        connect(&mut h, "smb://nas/projects/plans");
+        until(&mut h, "the pane shows the folder", |h| {
+            place(h).ends_with("nas-projects/plans")
+        });
+        assert_eq!(h.fake.shares_connected(), ["smb://nas/projects/plans"]);
+        assert_eq!(
+            state(&h, "Connect projects on nas"),
+            Some(model::JobState::Done)
+        );
+        let volumes = &h.app.model().volumes;
+        let share = volumes
+            .iter()
+            .find(|v| v.name == "projects on nas")
+            .unwrap_or_else(|| panic!("{volumes:?}"));
+        assert_eq!(share.kind, platform::VolumeKind::Network);
+        // Disconnected, the pane on it goes Home and the row is gone.
+        let mount_point = share.mount_point.clone();
+        h.send(Command::Eject(mount_point.clone()));
+        until(&mut h, "the share is gone", |h| {
+            h.fake.ejected() == [mount_point.clone()]
+                && !h
+                    .app
+                    .model()
+                    .volumes
+                    .iter()
+                    .any(|v| v.mount_point == mount_point)
+        });
+        assert!(!place(&h).starts_with(&mount_point));
+        assert!(state(&h, "Disconnect projects on nas").is_some());
+    }
+
+    #[test]
+    fn a_password_is_asked_for_and_never_kept_or_named() {
+        let mut h = harness();
+        h.settle();
+        h.fake
+            .set_share_host(FakeShareHost::Password("se cret".into()));
+        connect(&mut h, "smb://ann@nas/projects");
+        let question = |h: &Harness| h.app.model().questions.first().cloned();
+        until(&mut h, "asked", |h| question(h).is_some());
+        let first = question(&h).unwrap_or_else(|| panic!("no question"));
+        assert!(matches!(
+            first.kind,
+            types::QuestionKind::Secret { remember: None }
+        ));
+        assert!(first.text.contains("password of ann"), "{}", first.text);
+        assert!(!first.text.contains("guest"), "{}", first.text);
+        let secret = |text: &str| types::Answer::Secret {
+            secret: text.to_owned(),
+            remember: false,
+        };
+        h.send(Command::AnswerQuestion {
+            id: first.id,
+            answer: secret("wrong"),
+        });
+        until(&mut h, "asked again", |h| {
+            question(h).is_some_and(|q| q.id != first.id)
+        });
+        let second = question(&h).unwrap_or_else(|| panic!("no question"));
+        assert!(second.text.contains("not accepted"), "{}", second.text);
+        h.send(Command::AnswerQuestion {
+            id: second.id,
+            answer: secret("se cret"),
+        });
+        until(&mut h, "connected", |h| place(h).ends_with("nas-projects"));
+        assert!(h.fake.secrets().is_empty(), "the keychain has it");
+        // Nor in what the user, a log or the settings show.
+        h.settle();
+        let shown = format!("{:?} {:?}", h.events, h.app.model().jobs);
+        assert!(!shown.contains("se cret"), "{shown}");
+        for file in walk(&h.fake.config_dir()) {
+            let text = fs::read_to_string(&file).unwrap_or_default();
+            assert!(!text.contains("se cret"), "{}", file.display());
+        }
+    }
+
+    /// Every file under `dir`.
+    fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .flat_map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_address_without_a_user_offers_the_guest_and_a_dismissal_ends_it_quietly() {
+        let mut h = harness();
+        h.settle();
+        let before = place(&h);
+        h.fake.set_share_host(FakeShareHost::Password("x".into()));
+        connect(&mut h, "smb://nas/projects");
+        until(&mut h, "asked", |h| !h.app.model().questions.is_empty());
+        let question = h.app.model().questions[0].clone();
+        assert!(question.text.contains("guest"), "{}", question.text);
+        h.send(Command::AnswerQuestion {
+            id: question.id,
+            answer: types::Answer::Cancelled,
+        });
+        until(&mut h, "ended", |h| {
+            state(h, "Connect projects on nas") == Some(model::JobState::Cancelled)
+        });
+        assert_eq!(place(&h), before);
+        assert!(!h.events.iter().any(|e| matches!(
+            e,
+            Event::Notify {
+                level: Level::Error,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn a_host_that_refuses_is_an_error_and_one_that_is_silent_can_be_cancelled() {
+        let mut h = harness();
+        h.settle();
+        let before = place(&h);
+        h.fake
+            .set_share_host(FakeShareHost::Refuses("No route to host".into()));
+        connect(&mut h, "smb://nas/projects");
+        until(&mut h, "said", |h| {
+            h.events.iter().any(|e| {
+                matches!(e, Event::Notify { level: Level::Error, text }
+                    if text.contains("projects on nas") && text.contains("No route to host"))
+            })
+        });
+        h.fake.set_share_host(FakeShareHost::Silent);
+        connect(&mut h, "nfs://slow/export");
+        until(&mut h, "runs", |h| h.fake.shares_connected().len() == 2);
+        let job = h
+            .app
+            .model()
+            .jobs
+            .iter()
+            .find(|(_, job)| job.name == "Connect export on slow")
+            .map_or_else(|| panic!("no job"), |(id, _)| *id);
+        h.send(Command::CancelJob(job));
+        until(&mut h, "cancelled", |h| {
+            state(h, "Connect export on slow") == Some(model::JobState::Cancelled)
+        });
+        assert_eq!(place(&h), before);
+        assert_eq!(h.app.model().volumes, []);
+    }
+
+    #[test]
+    fn a_pane_that_moved_on_is_not_taken_to_the_share() {
+        let mut h = harness();
+        h.settle();
+        h.fake.set_share_host(FakeShareHost::Password("x".into()));
+        connect(&mut h, "smb://nas/projects");
+        until(&mut h, "asked", |h| !h.app.model().questions.is_empty());
+        let pane = h.app.model().focused;
+        let sub = h.root.path().join("sub");
+        h.send(Command::Navigate {
+            pane,
+            to: Location::new(types::ProviderId::LOCAL, platform::paths::from_path(&sub)),
+        });
+        until(&mut h, "moved on", |h| place(h) == sub);
+        let id = h.app.model().questions[0].id;
+        h.send(Command::AnswerQuestion {
+            id,
+            answer: types::Answer::Secret {
+                secret: "x".into(),
+                remember: false,
+            },
+        });
+        until(&mut h, "connected", |h| h.app.model().volumes.len() == 1);
+        h.settle();
+        assert_eq!(place(&h), sub);
+    }
+
+    fn stick() -> platform::UnmountedVolume {
+        platform::UnmountedVolume {
+            name: "STICK".into(),
+            device: "/dev/sdb1".into(),
+            kind: platform::VolumeKind::Removable,
+            fs_type: "vfat".into(),
+            size: Some(32_000_000_000),
+        }
+    }
+
+    #[test]
+    fn a_plugged_in_drive_is_offered_mounted_and_opened() {
+        let mut h = harness();
+        h.settle();
+        assert_eq!(h.app.model().unmounted, []);
+        // Plugged in while Rick runs: the poll finds it.
+        h.fake.set_unmounted(vec![stick()]);
+        until(&mut h, "offered", |h| h.app.model().unmounted == [stick()]);
+        let pane = h.app.model().focused;
+        let mount = |device: &str| Command::MountVolume {
+            pane,
+            device: device.into(),
+        };
+        // The system's refusal is shown, and the drive stays offered.
+        h.fake.set_mount_refusal(Some("wrong fs type"));
+        h.send(mount("/dev/sdb1"));
+        until(&mut h, "said", |h| {
+            h.events.iter().any(|e| {
+                matches!(e, Event::Notify { level: Level::Error, text }
+                    if text.contains("STICK") && text.contains("wrong fs type"))
+            })
+        });
+        assert_eq!(h.app.model().unmounted, [stick()]);
+        h.fake.set_mount_refusal(None);
+        h.send(mount("/dev/sdb1"));
+        until(&mut h, "opened", |h| place(h).ends_with("mounts/STICK"));
+        assert_eq!(h.app.model().unmounted, []);
+        assert_eq!(h.app.model().volumes.len(), 1);
+        // Never a device that is not offered.
+        h.send(mount("/dev/nvme0n1p3"));
+        assert!(h.events.iter().any(|e| {
+            matches!(e, Event::Notify { level: Level::Warning, text }
+                if text.contains("/dev/nvme0n1p3"))
+        }));
+    }
+}

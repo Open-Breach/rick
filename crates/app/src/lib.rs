@@ -86,6 +86,7 @@ mod program;
 mod registry;
 mod session;
 pub mod settings;
+mod shares;
 mod suggest;
 pub mod thumbnails;
 mod timeline;
@@ -125,7 +126,7 @@ use ext::{
 use futures::StreamExt;
 use model::{
     Column, ConnectionEntry, JobState, Model, PaneId, Place, SelectionChange, Session, Settings,
-    SettingsChange, SortDir, TabId, Volume,
+    SettingsChange, SortDir, TabId, UnmountedVolume, Volume,
 };
 use ops::{Applied, Conflicts, PermissionsCommand, PinStore, Scheduler};
 use platform::{Platform, TrashedItem};
@@ -418,6 +419,9 @@ enum Msg {
     Schedule,
     /// The mounted volumes were enumerated.
     Volumes(Result<Vec<Volume>, Error>),
+    /// The plugged-in drives that are not mounted, as looked up after the
+    /// volumes.
+    Unmounted(Vec<UnmountedVolume>),
     /// Whether the system has a tool for formatting a drive, as looked up
     /// with the volumes: one that is installed while Rick runs is found.
     FormatTool(bool),
@@ -467,6 +471,14 @@ enum Msg {
         from: Location,
         typed: Location,
         reached: Option<Reached>,
+    },
+    /// A drive was mounted, or a share connected, for a pane.
+    FolderReached {
+        pane: PaneId,
+        tab: TabId,
+        /// Where the tab was when it was asked for.
+        from: Location,
+        folder: PathBuf,
     },
     /// The pause after the search box's last keystroke is over: ask the
     /// indexes.
@@ -2047,6 +2059,8 @@ impl App {
                 }
             }
             Command::Eject(mount_point) => self.eject(&mount_point, events),
+            Command::MountVolume { pane, device } => self.mount_volume(pane, &device, events),
+            Command::ConnectShare { pane, address } => self.connect_share(pane, address),
             Command::Format(mount_point) => self.format(&mount_point, events),
             Command::AddConnection {
                 provider,
@@ -2477,12 +2491,9 @@ impl App {
     fn enumerate_volumes(&self) {
         let platform = Arc::clone(&self.platform);
         let tx = self.mailbox.clone();
-        runtime::handle().spawn(async move {
-            let result = runtime::handle()
-                .spawn_blocking(move || platform.volumes())
-                .await
-                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-            tx.send(Msg::Volumes(result));
+        runtime::handle().spawn_blocking(move || {
+            tx.send(Msg::Volumes(platform.volumes()));
+            tx.send(Msg::Unmounted(shares::unmounted(&*platform)));
         });
     }
 
@@ -2502,12 +2513,22 @@ impl App {
             .watch_mounts(Box::new(move || ring.notify_one()));
         runtime::handle().spawn(async move {
             loop {
+                let drives = Arc::clone(&platform);
                 let platform = Arc::clone(&platform);
                 let (result, format_tool) = runtime::handle()
                     .spawn_blocking(move || (platform.volumes(), platform.has_format_tool()))
                     .await
                     .unwrap_or_else(|join| (Err(Error::Io(std::io::Error::other(join))), false));
                 if !tx.send(Msg::Volumes(result)) || !tx.send(Msg::FormatTool(format_tool)) {
+                    break;
+                }
+                // After the volumes, which do not wait for the service that
+                // knows this.
+                let unmounted = runtime::handle()
+                    .spawn_blocking(move || shares::unmounted(&*drives))
+                    .await
+                    .unwrap_or_default();
+                if !tx.send(Msg::Unmounted(unmounted)) {
                     break;
                 }
                 tokio::select! {
@@ -2584,8 +2605,8 @@ impl App {
         }
     }
 
-    /// Ejects the removable volume at `mount_point` as a job, then lists
-    /// the volumes again.
+    /// Ejects the removable volume at `mount_point`, or disconnects the
+    /// network share there, as a job, then lists the volumes again.
     fn eject(&mut self, mount_point: &Path, events: &mut Vec<Event>) {
         let Some(volume) = self
             .model
@@ -2611,27 +2632,38 @@ impl App {
         self.sync_panes(events);
         let platform = Arc::clone(&self.platform);
         let name = volume.name.clone();
-        let handle = self
-            .jobs
-            .spawn_named(format!("Eject {name}"), move |job| async move {
-                job.progress
-                    .report(Progress::Message(format!("Ejecting {name}")));
-                runtime::handle()
-                    .spawn_blocking(move || platform.eject(&volume))
-                    .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
-            });
+        let share = volume.can_disconnect();
+        let (title, doing) = if share {
+            (
+                ext::t!("job-disconnect-share", name = name.clone()),
+                ext::t!("job-disconnecting-share", name = name),
+            )
+        } else {
+            (format!("Eject {name}"), format!("Ejecting {name}"))
+        };
+        let handle = self.jobs.spawn_named(title, move |job| async move {
+            job.progress.report(Progress::Message(doing));
+            runtime::handle()
+                .spawn_blocking(move || {
+                    if share {
+                        platform.disconnect_share(&volume)
+                    } else {
+                        platform.eject(&volume)
+                    }
+                })
+                .await
+                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
+        });
         let id = handle.id;
         // Whatever happened, the list may have changed.
         let tx = self.mailbox.clone();
         let platform = Arc::clone(&self.platform);
         runtime::handle().spawn(async move {
             let _ = handle.result.await;
-            let result = runtime::handle()
-                .spawn_blocking(move || platform.volumes())
-                .await
-                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-            tx.send(Msg::Volumes(result));
+            runtime::handle().spawn_blocking(move || {
+                tx.send(Msg::Volumes(platform.volumes()));
+                tx.send(Msg::Unmounted(shares::unmounted(&*platform)));
+            });
         });
         debug!(%id, "eject started");
         self.attribute(self.model.focused, events);
@@ -5503,6 +5535,8 @@ impl App {
                         );
                     }
                     self.model.volumes = volumes;
+                    let unmounted = std::mem::take(&mut self.model.unmounted);
+                    self.set_unmounted(unmounted);
                     // The trash's disk may be among them now.
                     let size = self.model.trash.size;
                     let share = self.trash_share(&self.model.trash.items, size);
@@ -5512,6 +5546,13 @@ impl App {
                 }
             }
             Msg::Volumes(Err(error)) => debug!(%error, "volumes not enumerated"),
+            Msg::Unmounted(unmounted) => self.set_unmounted(unmounted),
+            Msg::FolderReached {
+                pane,
+                tab,
+                from,
+                folder,
+            } => self.folder_reached(pane, tab, &from, &folder, events),
             Msg::FormatTool(installed) => self.model.format_tool = installed,
             Msg::Script { pane, entry, run } => self.script(pane, entry, run, events),
             Msg::Launched {

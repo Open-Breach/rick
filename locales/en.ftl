@@ -889,3 +889,19 @@ connection-test-not-good = The test did not pass, so the connection is not saved
 connection-back-to-fields = Back to the fields
 connection-save-anyway = Save anyway
 job-test-connection = Test connection { $name }
+
+# Network shares the system connects to, and plugged-in drives that are not
+# mounted (SPEC.md *This Machine*, *Network file systems*).
+job-connect-share = Connect { $name }
+job-connecting-share = Connecting to { $name }
+job-disconnect-share = Disconnect { $name }
+job-disconnecting-share = Disconnecting { $name }
+job-mount-drive = Mount { $name }
+job-mounting-drive = Mounting { $name }
+notice-drive-gone = { $device } is not there any more
+share-password-title = Password for { $name }
+share-password-refused = That was not accepted.
+share-password-text = { $name } asks for a password.
+share-password-of = { $name } asks for the password of { $user }.
+share-password-guest = Leave it empty to connect as a guest.
+share-password-kept-nowhere = Rick hands it to the system and does not keep it.
