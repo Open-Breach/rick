@@ -156,6 +156,57 @@ pub fn is_within(path: &Path, dir: &Path) -> io::Result<bool> {
         .any(|above| imp::identity(above).is_ok_and(|id| id == dir)))
 }
 
+/// Renames `from` to `to` unless something has that name already, decided
+/// by the system in one step where it can: `renameat2` with
+/// `RENAME_NOREPLACE` on Linux, `renameatx_np` with `RENAME_EXCL` on macOS,
+/// `MoveFileExW` without its replace flag on Windows. On a Unix file system
+/// that knows no such flag a file takes its new name by a hard link, which
+/// never replaces either, and what cannot be linked is looked up first. A
+/// name that changes only its case, where the file system takes both for
+/// one, is a rename like any other.
+///
+/// # Errors
+///
+/// `AlreadyExists` when `to` is taken, with both entries as they were;
+/// `CrossesDevices` when `to` is on another file system; otherwise the I/O
+/// error.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    imp::rename_no_replace(from, to)
+}
+
+/// Removes the folder at `path` if it is empty, in the one step the system
+/// has for it.
+///
+/// # Errors
+///
+/// `DirectoryNotEmpty` when something is in it, which stays; otherwise the
+/// I/O error, a link or a file at `path` included.
+pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory));
+    }
+    std::fs::remove_dir(path)
+}
+
+/// Removes the file at `path` if it holds nothing. Windows keeps writers
+/// out between the look and the removal; on Unix nothing can, so a program
+/// that writes in that instant is not seen.
+///
+/// # Errors
+///
+/// `DirectoryNotEmpty` when the file has content, or is no file; otherwise
+/// the I/O error.
+pub fn remove_empty_file(path: &Path) -> io::Result<()> {
+    if !is_empty_file(&std::fs::symlink_metadata(path)?) {
+        return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+    }
+    imp::remove_empty_file(path)
+}
+
+fn is_empty_file(meta: &std::fs::Metadata) -> bool {
+    meta.is_file() && meta.len() == 0
+}
+
 /// What [`copy_file`] answers when the target is the source itself.
 fn same_file_error() -> io::Error {
     io::Error::new(
@@ -474,6 +525,87 @@ mod tests {
             assert!(within(&link.join("new"), &a));
             assert!(!within(&link, &b), "the link leads out of it");
         }
+    }
+
+    /// A rename lands on a free name or fails; both entries are then as
+    /// they were. The same through the way for a file system without the
+    /// system's own "do not replace".
+    #[test]
+    fn a_rename_never_replaces_what_is_there() {
+        let ways: &[fn(&Path, &Path) -> io::Result<()>] = &[
+            rename_no_replace,
+            #[cfg(unix)]
+            unix::rename_unless_taken,
+        ];
+        for rename in ways {
+            let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+            let at = |name: &str| dir.path().join(name);
+            fs::write(at("a"), b"a").unwrap_or_else(|e| panic!("{e}"));
+            fs::write(at("b"), b"b").unwrap_or_else(|e| panic!("{e}"));
+            fs::create_dir(at("empty")).unwrap_or_else(|e| panic!("{e}"));
+            fs::create_dir(at("dir")).unwrap_or_else(|e| panic!("{e}"));
+            fs::write(at("dir/inner"), b"i").unwrap_or_else(|e| panic!("{e}"));
+
+            for (from, to) in [("a", "b"), ("a", "empty"), ("dir", "empty"), ("dir", "a")] {
+                let refused = rename(&at(from), &at(to));
+                assert!(
+                    matches!(&refused, Err(e) if e.kind() == io::ErrorKind::AlreadyExists),
+                    "{from} to {to}: {refused:?}"
+                );
+            }
+            assert_eq!(fs::read(at("a")).ok().as_deref(), Some(&b"a"[..]));
+            assert_eq!(fs::read(at("b")).ok().as_deref(), Some(&b"b"[..]));
+            assert!(at("empty").is_dir() && at("dir/inner").exists());
+
+            rename(&at("a"), &at("A2")).unwrap_or_else(|e| panic!("{e}"));
+            rename(&at("dir"), &at("dir2")).unwrap_or_else(|e| panic!("{e}"));
+            assert!(!at("a").exists() && !at("dir").exists());
+            assert_eq!(fs::read(at("A2")).ok().as_deref(), Some(&b"a"[..]));
+            assert!(at("dir2/inner").exists());
+            let missing = rename(&at("nothing"), &at("c"));
+            assert!(
+                matches!(&missing, Err(e) if e.kind() == io::ErrorKind::NotFound),
+                "{missing:?}"
+            );
+            assert!(rename(&at("dir2"), &at("dir2/inside")).is_err());
+            assert!(at("dir2/inner").exists());
+        }
+    }
+
+    /// A name that changes only its case: the entry keeps its content on
+    /// every file system, those included that take the two for one name.
+    #[test]
+    fn a_rename_may_change_only_the_case() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (lower, upper) = (dir.path().join("name.txt"), dir.path().join("NAME.txt"));
+        fs::write(&lower, b"x").unwrap_or_else(|e| panic!("{e}"));
+        rename_no_replace(&lower, &upper).unwrap_or_else(|e| panic!("{e}"));
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, ["NAME.txt"]);
+        assert_eq!(fs::read(&upper).ok().as_deref(), Some(&b"x"[..]));
+    }
+
+    #[test]
+    fn only_what_is_empty_is_removed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (folder, file) = (dir.path().join("folder"), dir.path().join("file"));
+        fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(folder.join("inner"), b"").unwrap_or_else(|e| panic!("{e}"));
+        fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
+        let kept = |result: io::Result<()>| matches!(result, Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty);
+        assert!(kept(remove_empty_dir(&folder)));
+        assert!(kept(remove_empty_file(&file)));
+        assert!(kept(remove_empty_file(&folder)));
+        assert!(remove_empty_dir(&file).is_err());
+        assert!(folder.join("inner").exists() && file.exists());
+
+        remove_empty_file(&folder.join("inner")).unwrap_or_else(|e| panic!("{e}"));
+        remove_empty_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!folder.exists());
     }
 
     #[test]

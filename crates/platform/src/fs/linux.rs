@@ -220,6 +220,14 @@ pub(super) fn identity(path: &Path) -> io::Result<u128> {
     unix::identity(path)
 }
 
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    unix::rename_no_replace(from, to)
+}
+
+pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}
+
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {
     unix::symlink(target, at)
 }

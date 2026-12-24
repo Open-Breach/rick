@@ -140,6 +140,70 @@ pub(super) fn identity(path: &Path) -> io::Result<u128> {
     Ok((u128::from(meta.dev()) << 64) | u128::from(meta.ino()))
 }
 
+/// `renameat2` or `renameatx_np` with the flag that never replaces, and
+/// [`rename_unless_taken`] where the file system refuses the flag.
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags};
+    use rustix::io::Errno;
+    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::EXIST) if is_its_own_target(from, to) => std::fs::rename(from, to),
+        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {
+            rename_unless_taken(from, to)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A rename that does not replace, without the flag: a file is linked to
+/// its new name, which fails when the name is taken, and loses the old one.
+/// A folder, and a file on a file system without hard links, is renamed
+/// after a look at the name; all a folder could still replace in between is
+/// an empty folder.
+pub(super) fn rename_unless_taken(from: &Path, to: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return if is_its_own_target(from, to) {
+            std::fs::rename(from, to)
+        } else {
+            Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        };
+    }
+    if !std::fs::symlink_metadata(from)?.is_dir() {
+        match std::fs::hard_link(from, to) {
+            Ok(()) => {
+                return std::fs::remove_file(from).inspect_err(|_| {
+                    let _ = std::fs::remove_file(to);
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
+    }
+    std::fs::rename(from, to)
+}
+
+/// Whether `to`, which exists, is `from` under a spelling of its name the
+/// file system does not tell apart (`a.txt` and `A.txt`, a composed and a
+/// decomposed `é`): the same entry, in the same folder, that the folder
+/// does not list as `to`.
+fn is_its_own_target(from: &Path, to: &Path) -> bool {
+    if from == to {
+        return true;
+    }
+    let id = |path: &Path| std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()));
+    let (Ok(source), Ok(target)) = (id(from), id(to)) else {
+        return false;
+    };
+    let (Some(from_dir), Some(to_dir)) = (from.parent(), to.parent()) else {
+        return false;
+    };
+    source == target
+        && super::same_file(from_dir, to_dir).unwrap_or(false)
+        && std::fs::read_dir(to_dir).is_ok_and(|mut names| {
+            !names.any(|e| e.is_ok_and(|e| Some(&*e.file_name()) == to.file_name()))
+        })
+}
+
 /// Copies `[offset, length)` of the source into the target, calling
 /// `report(done)` as bytes land; `report` returns whether to keep going.
 pub(super) type RangeCopier<'a> =

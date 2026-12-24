@@ -21,8 +21,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
     GetCompressedFileSizeW, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
-    INVALID_FILE_SIZE, LPPROGRESS_ROUTINE_CALLBACK_REASON, OPEN_EXISTING, PROGRESS_CANCEL,
-    PROGRESS_CONTINUE,
+    INVALID_FILE_SIZE, LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS, MoveFileExW,
+    OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
 };
 use windows::core::PCWSTR;
 
@@ -384,6 +384,62 @@ pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
         attrs,
         name,
     })
+}
+
+/// `MoveFileExW` with no flags: it replaces nothing, stays on its volume,
+/// and lets a name change its case.
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (verbatim(from)?, verbatim(to)?);
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVE_FILE_FLAGS(0),
+        )
+    }
+    .map_err(io_error)
+}
+
+/// `path` for a Win32 call that is to take more than `MAX_PATH`
+/// characters: a long one is made absolute and gets the `\\?\` prefix, as
+/// the standard library does it.
+fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
+    /// Below this a folder's path is taken as it is.
+    const SHORT: usize = 248;
+    const PREFIX: &str = r"\\?\";
+    let plain = wide(path);
+    if plain.len() < SHORT
+        || path
+            .as_os_str()
+            .as_encoded_bytes()
+            .starts_with(PREFIX.as_bytes())
+    {
+        return Ok(plain);
+    }
+    let absolute = wide(&std::path::absolute(path)?);
+    let unc = absolute.starts_with(&[u16::from(b'\\'); 2]);
+    let (prefix, rest) = if unc {
+        (r"\\?\UNC\", &absolute[2..])
+    } else {
+        (PREFIX, &absolute[..])
+    };
+    Ok(prefix.encode_utf16().chain(rest.iter().copied()).collect())
+}
+
+/// Removes the file if it is still empty while nobody can have it open for
+/// writing: a handle that does not share writing is held meanwhile, which
+/// cannot be had while a writer is there.
+pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+        .open(path)?;
+    if !super::is_empty_file(&held.metadata()?) {
+        return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+    }
+    std::fs::remove_file(path)
 }
 
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {
