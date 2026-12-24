@@ -8645,3 +8645,94 @@ mod suggest {
         assert_eq!(server.requests().len(), asked, "nobody was asked");
     }
 }
+
+/// The clipboard as another file manager fills it: `mode` and the files
+/// (specs/system-integration.md §5).
+fn copied_elsewhere(h: &Harness, mode: &str, files: &[&Path]) {
+    let uris: Vec<String> = files.iter().map(|f| platform::paths::file_uri(f)).collect();
+    h.fake.copy_elsewhere(&[
+        (
+            "x-special/gnome-copied-files",
+            format!("{mode}\n{}", uris.join("\n")).as_bytes(),
+        ),
+        ("text/uri-list", uris.join("\r\n").as_bytes()),
+    ]);
+}
+
+#[test]
+fn files_copied_in_another_program_are_pasted_and_cut_ones_moved() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let elsewhere = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (kept, taken) = (
+        elsewhere.path().join("a b.txt"),
+        elsewhere.path().join("cut.txt"),
+    );
+    for file in [&kept, &taken] {
+        fs::write(file, "x").unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    copied_elsewhere(&h, "copy", &[&kept]);
+    h.run(pane, "core.paste");
+    h.settle();
+    assert!(h.root.path().join("a b.txt").exists());
+    assert!(kept.exists(), "a copy leaves the source");
+
+    copied_elsewhere(&h, "cut", &[&taken]);
+    h.run(pane, "core.paste");
+    h.settle();
+    assert!(h.root.path().join("cut.txt").exists());
+    assert!(!taken.exists(), "the source said cut");
+}
+
+#[test]
+fn a_program_slow_to_give_its_clipboard_does_not_hold_the_window() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let sub = h.root.path().join("sub");
+    copied_elsewhere(&h, "copy", &[&h.root.path().join("a.txt")]);
+    h.fake.hold_clipboard(true);
+    h.send(Command::Navigate {
+        pane,
+        to: local(&sub),
+    });
+    // Returns at once; the owner has not answered.
+    h.run(pane, "core.paste");
+    assert!(h.app.model().jobs.is_empty(), "no row for the reading");
+    // The user goes on meanwhile, and the paste lands where it was asked.
+    let root = local(h.root.path());
+    h.send(Command::Navigate { pane, to: root });
+    assert!(!sub.join("a.txt").exists());
+    h.fake.hold_clipboard(false);
+    h.settle();
+    assert!(sub.join("a.txt").exists());
+}
+
+#[test]
+fn a_paste_that_finds_nothing_or_nonsense_says_so() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let mut said = |formats: &[(&str, &[u8])]| {
+        h.fake.copy_elsewhere(formats);
+        h.take_events();
+        h.run(pane, "core.paste");
+        h.settle();
+        let notices = h.take_events().into_iter().filter_map(|event| match event {
+            Event::Notify { level, text } => Some((level, text)),
+            _ => None,
+        });
+        notices.collect::<Vec<_>>()
+    };
+    let nothing = (Level::Warning, "Paste: nothing to paste".to_owned());
+    assert_eq!(said(&[("text/plain", b"/etc/hosts")]), [nothing.clone()]);
+    // The type is there, the files are not.
+    assert_eq!(said(&[("text/uri-list", b"# none\r\n")]), [nothing]);
+    let far = said(&[("text/uri-list", b"sftp://host/x\r\n")]);
+    assert!(
+        matches!(&far[..], [(Level::Error, text)] if text.contains("not on this machine")),
+        "{far:?}"
+    );
+}

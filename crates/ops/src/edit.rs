@@ -11,7 +11,7 @@ use runtime::{JobCtx, JobRunner};
 use types::{EntryKind, Error, Location, Progress};
 use vfs::Mounts;
 
-use crate::clipboard::{ClipMode, Clipboard};
+use crate::clipboard::{self, ClipMode};
 use crate::conflict::{Conflicts, Landing, Policy};
 use crate::schedule::{self, Scheduler};
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
@@ -44,10 +44,7 @@ impl Action for Copy {
         _jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        *self.0.clipboard() = Some(Clipboard {
-            items: ctx.selection,
-            mode: ClipMode::Copy,
-        });
+        self.0.write_clipboard(&ctx.selection, ClipMode::Copy)?;
         Ok(ActionOutcome::Done)
     }
 }
@@ -80,10 +77,7 @@ impl Action for Cut {
         _jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        *self.0.clipboard() = Some(Clipboard {
-            items: ctx.selection,
-            mode: ClipMode::Cut,
-        });
+        self.0.write_clipboard(&ctx.selection, ClipMode::Cut)?;
         Ok(ActionOutcome::Done)
     }
 }
@@ -93,7 +87,7 @@ pub(crate) struct Paste(pub(crate) Arc<State>);
 
 impl Action for Paste {
     fn id(&self) -> ActionId {
-        ActionId("core.paste")
+        clipboard::PASTE
     }
     fn label(&self) -> String {
         t!("action-paste")
@@ -112,12 +106,7 @@ impl Action for Paste {
             Availability::Enabled => {}
             hidden => return hidden,
         }
-        if self
-            .0
-            .clipboard()
-            .as_ref()
-            .is_some_and(|c| !c.items.is_empty())
-        {
+        if self.0.platform.holds_files() {
             Availability::Enabled
         } else {
             Availability::Disabled(t!("reason-nothing-to-paste"))
@@ -129,7 +118,7 @@ impl Action for Paste {
         jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let Some(clipboard) = self.0.clipboard().clone() else {
+        let Some(clipboard) = self.0.take_clipboard(self.id())? else {
             return Ok(ActionOutcome::Done);
         };
         let pairs: Vec<(Location, Location)> = clipboard
@@ -151,7 +140,6 @@ impl Action for Paste {
                 Ok(ActionOutcome::Started(handle.id))
             }
             ClipMode::Cut => {
-                *self.0.clipboard() = None;
                 let command = MoveCommand {
                     mounts: Arc::clone(&self.0.mounts),
                     conflicts: Arc::clone(&self.0.conflicts),

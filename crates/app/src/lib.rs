@@ -451,6 +451,12 @@ enum Msg {
         entry: Entry,
         folder: bool,
     },
+    /// The clipboard was read for a paste into the context's folder.
+    Clipboard {
+        action: ext::ActionId,
+        ctx: Box<ActionCtx>,
+        result: Result<Option<ops::Clipboard>, Error>,
+    },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
     WentTo {
@@ -802,6 +808,8 @@ pub struct App {
     prompts: Arc<Prompts>,
     /// The per-volume queue the copy and move jobs go through.
     scheduler: Arc<Scheduler>,
+    /// Reads the clipboard for a paste, on another thread.
+    clipboard: ops::ClipboardReader,
     /// The jobs shown as *Waiting* right now.
     waiting: BTreeSet<JobId>,
     /// The `rick://` provider, told when a view's contents changed.
@@ -1012,6 +1020,7 @@ impl App {
             Arc::clone(&scheduler),
         )
         .with_open_settings(Arc::clone(&pins) as Arc<dyn ops::OpenSettings>);
+        let clipboard = core.clipboard_reader();
         // Which extension an action came from, the kernel's own apart: the
         // Keyboard shortcuts dialogue files a plugin's actions under the
         // plugin.
@@ -1261,6 +1270,7 @@ impl App {
             conflicts,
             prompts,
             scheduler,
+            clipboard,
             waiting: BTreeSet::new(),
             rick,
             jobs,
@@ -4044,6 +4054,64 @@ impl App {
             }
             Availability::Hidden => return,
         }
+        if ops::ClipboardReader::feeds(action.id()) {
+            self.read_clipboard(action.id(), ctx);
+        } else {
+            self.perform(&*action, ctx, events);
+        }
+    }
+
+    /// Reads the clipboard for a paste, off the application's thread: the
+    /// program that owns it may take its time. Answered by
+    /// [`Msg::Clipboard`].
+    fn read_clipboard(&mut self, action: ext::ActionId, ctx: ActionCtx) {
+        let reader = self.clipboard.clone();
+        let tx = self.mailbox.clone();
+        let handle = self
+            .jobs
+            .spawn_named("Read the clipboard", move |_job| async move {
+                let result = tokio::task::spawn_blocking(move || reader.read(action))
+                    .await
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                tx.send(Msg::Clipboard {
+                    action,
+                    ctx: Box::new(ctx),
+                    result,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Pastes what was read from the clipboard, or says why not.
+    fn paste(
+        &mut self,
+        action: ext::ActionId,
+        ctx: ActionCtx,
+        result: Result<Option<ops::Clipboard>, Error>,
+        events: &mut Vec<Event>,
+    ) {
+        let action = self.registry.actions().iter().find(|a| a.id() == action);
+        let Some(action) = action.cloned() else {
+            return;
+        };
+        let (level, why) = match result {
+            Ok(Some(clipboard)) => {
+                self.clipboard.hand_over(clipboard);
+                self.perform(&*action, ctx, events);
+                return;
+            }
+            Ok(None) => (Level::Warning, ext::t!("reason-nothing-to-paste")),
+            Err(error) => (Level::Error, error.to_string()),
+        };
+        events.push(Event::Notify {
+            level,
+            text: format!("{}: {why}", action.label()),
+        });
+    }
+
+    /// Runs an action that is available in `ctx`.
+    fn perform(&mut self, action: &dyn ext::Action, ctx: ActionCtx, events: &mut Vec<Event>) {
         let pane = ctx.pane;
         let location = ctx.location.clone();
         let label = action.label();
@@ -5062,6 +5130,11 @@ impl App {
                     });
                 }
             }
+            Msg::Clipboard {
+                action,
+                ctx,
+                result,
+            } => self.paste(action, *ctx, result, events),
             Msg::PreviewText { result } => {
                 let outcome = result.and_then(|text| self.platform.set_text(&text).map(|()| text));
                 match outcome {

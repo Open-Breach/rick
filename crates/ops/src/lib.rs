@@ -46,6 +46,13 @@
 //! jobs on disjoint volumes run in parallel, and a queued job is shown as
 //! *Waiting* for the one it waits for.
 //!
+//! Copy and Cut write to the system's clipboard and Paste reads it
+//! (specs/system-integration.md §5): the native list other file managers
+//! know, with Rick's own type beside it, which names the entries of every
+//! provider. Reading waits for the program that owns the clipboard, so the
+//! application does it off its thread with a [`ClipboardReader`] and hands
+//! the files over before it runs the action.
+//!
 //! In the virtual locations (`rick://trash` and the other views of
 //! `vfs-rick`) the actions that would write to the location, or operate on
 //! trash entries as if they were files, are hidden; the trash actions are
@@ -85,7 +92,7 @@ use platform::Platform;
 use types::{Entry, EntryKind, Error, ExtId, Location};
 use vfs::Mounts;
 
-pub use clipboard::{ClipMode, Clipboard};
+pub use clipboard::{ClipMode, Clipboard, ClipboardReader};
 pub use conflict::{ConflictWaker, Conflicts};
 pub use open::{OpenSettings, split_command};
 pub use open_with::FILE as OPEN_WITH_FILE;
@@ -135,7 +142,10 @@ struct State {
     scheduler: Arc<Scheduler>,
     // Actions run on the app thread one at a time; the lock is for the
     // `Send + Sync` bound, not for contention.
+    /// What a [`ClipboardReader`] read for the paste about to run.
     clipboard: Mutex<Option<Clipboard>>,
+    /// Held while the system's clipboard is read, and emptied after a cut.
+    reading: Mutex<()>,
     /// The settings the open actions read; without them the defaults.
     open_settings: Option<Arc<dyn OpenSettings>>,
 }
@@ -242,6 +252,7 @@ impl Core {
                 conflicts,
                 scheduler,
                 clipboard: Mutex::new(None),
+                reading: Mutex::new(()),
                 open_settings: None,
             }),
         }
@@ -257,10 +268,11 @@ impl Core {
         self
     }
 
-    /// What Copy or Cut put on the clipboard, if anything.
+    /// The reader that fetches the clipboard for Paste and Paste as link,
+    /// off the thread the actions run on.
     #[must_use]
-    pub fn clipboard(&self) -> Option<Clipboard> {
-        self.state.clipboard().clone()
+    pub fn clipboard_reader(&self) -> ClipboardReader {
+        ClipboardReader(Arc::clone(&self.state))
     }
 }
 

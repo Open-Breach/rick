@@ -196,7 +196,7 @@ pub(crate) struct PasteAsLink(pub(crate) Arc<State>);
 
 impl Action for PasteAsLink {
     fn id(&self) -> ActionId {
-        ActionId("core.paste_link")
+        crate::clipboard::PASTE_LINK
     }
     fn label(&self) -> String {
         t!("action-paste-as-link")
@@ -217,7 +217,7 @@ impl Action for PasteAsLink {
         if kinds_for(self.0.capabilities(&ctx.location)).is_empty() {
             return Availability::Hidden;
         }
-        if self.0.clipboard().is_some() {
+        if self.0.platform.holds_files() {
             Availability::Enabled
         } else {
             Availability::Disabled(t!("reason-nothing-to-paste"))
@@ -229,7 +229,7 @@ impl Action for PasteAsLink {
         jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let Some(clipboard) = self.0.clipboard().clone() else {
+        let Some(clipboard) = self.0.take_clipboard(self.id())? else {
             return Ok(ActionOutcome::Done);
         };
         link_items(
