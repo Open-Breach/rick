@@ -15,8 +15,9 @@ use types::{Error, Location};
 use vfs::Mounts;
 
 use crate::conflict::Conflicts;
-use crate::edit::{MoveCommand, spawn_copies};
+use crate::edit::spawn_copies;
 use crate::inside;
+use crate::moving::MoveCommand;
 use crate::schedule::Scheduler;
 
 /// Move or copy.
@@ -80,13 +81,13 @@ pub fn transfer(
     let folder = folder_name(to);
     match kind {
         TransferKind::Move => {
-            let command = MoveCommand {
+            let command = MoveCommand::new(
                 mounts,
                 conflicts,
                 scheduler,
                 pairs,
-                label: format!("Move {what} to {folder}"),
-            };
+                format!("Move {what} to {folder}"),
+            );
             ext::UndoCommand::redo(&command, jobs)?;
             Ok(ActionOutcome::Undoable(Box::new(command)))
         }

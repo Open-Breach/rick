@@ -36,11 +36,14 @@
 //! folder) return [`ActionOutcome::Undoable`](ext::ActionOutcome::Undoable)
 //! with a command whose `undo` and `redo` spawn the reverse and forward jobs;
 //! copies and permanent deletes are not undoable, as the spec says, and
-//! return [`ActionOutcome::Started`](ext::ActionOutcome::Started). A new
-//! file or folder goes only while it is empty, and a rename replaces
-//! nothing in either direction. A step whose
+//! return [`ActionOutcome::Started`](ext::ActionOutcome::Started). An undo
+//! reverses what its job really did, not what was planned: a move moves
+//! back the items it moved, a new file or folder goes only while it is
+//! empty, and none of them replaces what has a name by now. A step whose
 //! job did nothing says so ([`did_nothing`]), and the application passes on
 //! to the one before it.
+//!
+//! No operation puts an entry onto itself.
 //!
 //! A copy or move that would land on an existing name asks through
 //! [`Conflicts`] — skip, overwrite, rename, apply to all, cancel — and waits
@@ -68,6 +71,7 @@ mod edit;
 pub mod hash;
 mod link;
 mod mount;
+mod moving;
 mod open;
 mod open_with;
 pub mod perms;

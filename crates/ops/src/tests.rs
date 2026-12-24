@@ -1967,6 +1967,30 @@ fn mkdir(path: &Path) {
     fs::create_dir_all(path).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// Cuts `items` of `src`, pastes them into `dst`, answers one conflict per
+/// answer, and returns the undo step.
+fn cut_and_paste(
+    h: &Harness,
+    src: &Path,
+    items: &[&Path],
+    dst: &Path,
+    answers: Vec<types::ConflictAnswer>,
+) -> Box<dyn ext::UndoCommand> {
+    h.run("core.cut", h.ctx(src, items));
+    let outcome = h
+        .action("core.paste")
+        .run(h.ctx(dst, &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    for answer in answers {
+        answer_conflict(h, answer);
+    }
+    h.settle();
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    command
+}
+
 /// Runs `undo`, or `redo`, and returns how the job ended; `None` when the
 /// step had nothing to do.
 fn last_result(
@@ -1990,6 +2014,63 @@ fn last_result(
         }
     }
     last
+}
+
+fn once(resolution: types::Resolution) -> types::ConflictAnswer {
+    types::ConflictAnswer::once(resolution)
+}
+
+/// Two names of one file, in two folders: *Replace* cannot replace the
+/// file with itself, so it is refused and both names keep the content.
+#[test]
+fn replacing_a_file_with_another_name_of_itself_is_refused() {
+    for id in ["core.copy", "core.cut"] {
+        let h = harness();
+        let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+        mkdir(&src);
+        mkdir(&dst);
+        write(&src.join("a.txt"), "precious");
+        fs::hard_link(src.join("a.txt"), dst.join("a.txt")).unwrap_or_else(|e| panic!("{e}"));
+        h.run(id, h.ctx(&src, &[&src.join("a.txt")]));
+        h.action("core.paste")
+            .run(h.ctx(&dst, &[]), &h.jobs, &h.ui)
+            .unwrap_or_else(|e| panic!("{e}"));
+        answer_conflict(&h, once(types::Resolution::Overwrite));
+        h.settle();
+        assert_eq!(
+            read(&src.join("a.txt")).as_deref(),
+            Some("precious"),
+            "{id}"
+        );
+        assert_eq!(
+            read(&dst.join("a.txt")).as_deref(),
+            Some("precious"),
+            "{id}"
+        );
+    }
+}
+
+/// `foo/foo`, a file, moved up over the folder `foo` that holds it:
+/// *Replace* would remove the folder, and the file with it.
+#[test]
+fn a_file_does_not_replace_the_folder_that_holds_it() {
+    for id in ["core.copy", "core.cut"] {
+        let h = harness();
+        let dir = h.dir.path().join("d");
+        mkdir(&dir.join("foo"));
+        write(&dir.join("foo/foo"), "precious");
+        h.run(id, h.ctx(&dir.join("foo"), &[&dir.join("foo/foo")]));
+        h.action("core.paste")
+            .run(h.ctx(&dir, &[]), &h.jobs, &h.ui)
+            .unwrap_or_else(|e| panic!("{e}"));
+        answer_conflict(&h, once(types::Resolution::Overwrite));
+        h.settle();
+        assert_eq!(
+            read(&dir.join("foo/foo")).as_deref(),
+            Some("precious"),
+            "{id}"
+        );
+    }
 }
 
 /// Undo of New folder and New file takes away what was created, and only
@@ -2074,4 +2155,215 @@ fn a_rename_and_its_undo_never_replace_another_entry() {
     assert!(matches!(result, Some(Err(_))), "{result:?}");
     assert_eq!(read(&dir.join("a.txt")).as_deref(), Some("a newer a.txt"));
     assert_eq!(read(&dir.join("b.txt")).as_deref(), Some("A"));
+}
+
+/// *Keep both*, then undo and redo: the file that was moved goes back, the
+/// one that was there never stirs.
+#[test]
+fn undo_after_keep_both_moves_the_file_that_was_moved() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src);
+    mkdir(&dst);
+    write(&src.join("a.txt"), "mine");
+    write(&dst.join("a.txt"), "theirs");
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("a.txt")],
+        &dst,
+        vec![once(types::Resolution::Rename("a (2).txt".into()))],
+    );
+    assert_eq!(read(&dst.join("a (2).txt")).as_deref(), Some("mine"));
+
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(read(&src.join("a.txt")).as_deref(), Some("mine"));
+    assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("theirs"));
+    assert!(!dst.join("a (2).txt").exists());
+
+    let result = last_result(&h, |jobs| command.redo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(read(&dst.join("a (2).txt")).as_deref(), Some("mine"));
+    assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("theirs"));
+}
+
+/// *Skip* moved nothing: there is nothing to undo, and nothing is asked.
+#[test]
+fn a_move_that_brought_nothing_has_nothing_to_undo() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src);
+    mkdir(&dst);
+    write(&src.join("a.txt"), "mine");
+    write(&dst.join("a.txt"), "theirs");
+    for answer in [types::Resolution::Skip, types::Resolution::Cancel] {
+        let command = cut_and_paste(&h, &src, &[&src.join("a.txt")], &dst, vec![once(answer)]);
+        let result = last_result(&h, |jobs| command.undo(jobs));
+        assert!(result.is_none(), "{result:?}");
+        assert_eq!(read(&src.join("a.txt")).as_deref(), Some("mine"));
+        assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("theirs"));
+    }
+}
+
+/// Cancelled at the second item: the undo brings back the first, and
+/// leaves the pair that was never moved alone.
+#[test]
+fn undo_of_a_cancelled_move_reverses_the_finished_part() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src);
+    mkdir(&dst);
+    write(&src.join("a.txt"), "a");
+    write(&src.join("b.txt"), "b");
+    write(&src.join("c.txt"), "c");
+    write(&dst.join("b.txt"), "theirs");
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("a.txt"), &src.join("b.txt"), &src.join("c.txt")],
+        &dst,
+        vec![once(types::Resolution::Cancel)],
+    );
+    assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("a"));
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    for (name, text) in [("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")] {
+        assert_eq!(read(&src.join(name)).as_deref(), Some(text));
+    }
+    assert_eq!(read(&dst.join("b.txt")).as_deref(), Some("theirs"));
+    assert_eq!(fs::read_dir(&dst).map(Iterator::count).ok(), Some(1));
+}
+
+/// A merge is undone file by file: what it brought goes back, what was in
+/// the folder before, or came since, stays. The redo merges again.
+#[test]
+fn undo_of_a_merge_takes_back_what_the_merge_brought() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("p/both"));
+    mkdir(&src.join("p/new"));
+    mkdir(&dst.join("p/both"));
+    write(&src.join("p/mine.txt"), "mine");
+    write(&src.join("p/same.txt"), "my version");
+    write(&src.join("p/both/deep.txt"), "deep");
+    write(&src.join("p/new/n.txt"), "n");
+    write(&dst.join("p/theirs.txt"), "theirs");
+    write(&dst.join("p/same.txt"), "their version");
+    write(&dst.join("p/both/resident.txt"), "resident");
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("p")],
+        &dst,
+        vec![once(types::Resolution::Overwrite)],
+    );
+    let merged = |context: &str| {
+        assert!(!src.join("p").exists(), "{context}");
+        for (path, text) in [
+            ("p/mine.txt", "mine"),
+            ("p/same.txt", "my version"),
+            ("p/both/deep.txt", "deep"),
+            ("p/both/resident.txt", "resident"),
+            ("p/new/n.txt", "n"),
+            ("p/theirs.txt", "theirs"),
+        ] {
+            assert_eq!(
+                read(&dst.join(path)).as_deref(),
+                Some(text),
+                "{context}: {path}"
+            );
+        }
+    };
+    merged("the merge");
+    write(&dst.join("p/later.txt"), "later");
+
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    for (path, text) in [
+        ("p/mine.txt", "mine"),
+        ("p/same.txt", "my version"),
+        ("p/both/deep.txt", "deep"),
+        ("p/new/n.txt", "n"),
+    ] {
+        assert_eq!(read(&src.join(path)).as_deref(), Some(text), "{path}");
+        assert!(!dst.join(path).exists(), "{path} left the target");
+    }
+    assert!(!src.join("p/theirs.txt").exists(), "not the merge's");
+    assert!(!src.join("p/both/resident.txt").exists());
+    assert_eq!(read(&dst.join("p/theirs.txt")).as_deref(), Some("theirs"));
+    assert_eq!(read(&dst.join("p/later.txt")).as_deref(), Some("later"));
+    assert_eq!(
+        read(&dst.join("p/both/resident.txt")).as_deref(),
+        Some("resident")
+    );
+
+    let result = last_result(&h, |jobs| command.redo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    merged("the redo");
+}
+
+/// An undo puts an item back only where its place is free, moves only the
+/// item it moved, and says what it left; the others still go back.
+#[test]
+fn undo_of_a_move_replaces_nothing_and_moves_nothing_else() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src);
+    mkdir(&dst);
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        write(&src.join(name), name);
+    }
+    let items = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| src.join(n));
+    let items: Vec<&Path> = items.iter().map(PathBuf::as_path).collect();
+    let command = cut_and_paste(&h, &src, &items, &dst, Vec::new());
+    // a: its old place is taken. b: another file has its new place.
+    // c: it is gone. d: edited where it is, still the same file.
+    write(&src.join("a.txt"), "a newer a.txt");
+    fs::remove_file(dst.join("b.txt")).unwrap_or_else(|e| panic!("{e}"));
+    write(&dst.join("b.txt"), "somebody else's b");
+    fs::remove_file(dst.join("c.txt")).unwrap_or_else(|e| panic!("{e}"));
+    write(&dst.join("d.txt"), "d, edited");
+
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    let Some(Err(error)) = result else {
+        panic!("{result:?}");
+    };
+    // The sentence for the first item, and that there are two more.
+    assert_eq!(super::said(&error), "ops-undo-and-more");
+    assert_eq!(read(&src.join("a.txt")).as_deref(), Some("a newer a.txt"));
+    assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("a.txt"));
+    assert_eq!(
+        read(&dst.join("b.txt")).as_deref(),
+        Some("somebody else's b")
+    );
+    assert!(!src.join("b.txt").exists());
+    assert!(!src.join("c.txt").exists());
+    assert_eq!(read(&src.join("d.txt")).as_deref(), Some("d, edited"));
+}
+
+/// A merge that meets a file where the other folder has a folder stops
+/// there, replaces neither, and is undone as far as it came.
+#[test]
+fn a_merge_that_stops_half_way_is_undone_as_far_as_it_came() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("p/x"));
+    mkdir(&dst.join("p"));
+    write(&src.join("p/x/inner.txt"), "inner");
+    write(&src.join("p/mine.txt"), "mine");
+    write(&dst.join("p/x"), "their file");
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("p")],
+        &dst,
+        vec![once(types::Resolution::Overwrite)],
+    );
+    assert_eq!(read(&dst.join("p/x")).as_deref(), Some("their file"));
+    let _ = last_result(&h, |jobs| command.undo(jobs));
+    assert_eq!(read(&src.join("p/x/inner.txt")).as_deref(), Some("inner"));
+    assert_eq!(read(&src.join("p/mine.txt")).as_deref(), Some("mine"));
+    assert_eq!(read(&dst.join("p/x")).as_deref(), Some("their file"));
+    assert!(!dst.join("p/mine.txt").exists());
 }

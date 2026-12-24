@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities,
-    CopyOptions, Key, Modifiers, RemoveMode, Shortcut, TransferMode, UiHost, UndoCommand,
+    CopyOptions, Key, Modifiers, RemoveMode, Shortcut, TransferMode, UiHost, UndoCommand as _,
 };
 use runtime::{JobCtx, JobRunner};
 use types::{EntryKind, Error, Location, Progress};
@@ -13,6 +13,8 @@ use vfs::Mounts;
 
 use crate::clipboard::{ClipMode, Clipboard};
 use crate::conflict::{Conflicts, Landing, Policy};
+use crate::moving::MoveCommand;
+use crate::place::{overlapping, taken};
 use crate::schedule::{self, Scheduler};
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
 
@@ -152,27 +154,18 @@ impl Action for Paste {
             }
             ClipMode::Cut => {
                 *self.0.clipboard() = None;
-                let command = MoveCommand {
-                    mounts: Arc::clone(&self.0.mounts),
-                    conflicts: Arc::clone(&self.0.conflicts),
-                    scheduler: Arc::clone(&self.0.scheduler),
+                let command = MoveCommand::new(
+                    Arc::clone(&self.0.mounts),
+                    Arc::clone(&self.0.conflicts),
+                    Arc::clone(&self.0.scheduler),
                     pairs,
-                    label: format!("Move {what}"),
-                };
+                    format!("Move {what}"),
+                );
                 command.redo(jobs)?;
                 Ok(ActionOutcome::Undoable(Box::new(command)))
             }
         }
     }
-}
-
-/// Moves `pairs` forward, or back again.
-pub(crate) struct MoveCommand {
-    pub(crate) mounts: Arc<Mounts>,
-    pub(crate) conflicts: Arc<Conflicts>,
-    pub(crate) scheduler: Arc<Scheduler>,
-    pub(crate) pairs: Vec<(Location, Location)>,
-    pub(crate) label: String,
 }
 
 /// Copies `from` to `to`; with `overwrite`, a target of another kind (a
@@ -186,56 +179,13 @@ async fn copy_one(
     overwrite: bool,
 ) -> Result<(), Error> {
     if overwrite {
+        let source = mounts.resolve(from)?.stat(from).await?;
+        if let Some(overlap) = vfs::overlap(mounts, from, &source, to, true).await? {
+            return Err(overlapping(overlap.into(), from));
+        }
         clear_mismatched_target(mounts, from, to).await?;
     }
     vfs::copy(
-        mounts,
-        from,
-        to,
-        CopyOptions { overwrite },
-        job.progress.clone(),
-        job.cancel.clone(),
-        &job.pause,
-    )
-    .await
-}
-
-/// Moves `from` to `to`; with `overwrite`, a folder over a folder merges
-/// (copy, then remove the source) and anything else replaces the target.
-async fn move_one(
-    mounts: &Mounts,
-    job: &JobCtx,
-    from: &Location,
-    to: &Location,
-    overwrite: bool,
-) -> Result<(), Error> {
-    if overwrite {
-        let dst = mounts.resolve(to)?;
-        let src = mounts.resolve(from)?;
-        let both_dirs = matches!(src.stat(from).await, Ok(e) if e.kind == EntryKind::Dir)
-            && matches!(dst.stat(to).await, Ok(e) if e.kind == EntryKind::Dir);
-        if both_dirs {
-            vfs::copy(
-                mounts,
-                from,
-                to,
-                CopyOptions { overwrite: true },
-                job.progress.clone(),
-                job.cancel.clone(),
-                &job.pause,
-            )
-            .await?;
-            if job.cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            return src.remove(from, RemoveMode::Permanent).await;
-        }
-        match dst.remove(to, RemoveMode::Permanent).await {
-            Ok(()) | Err(Error::NotFound) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    vfs::move_entry(
         mounts,
         from,
         to,
@@ -265,9 +215,16 @@ async fn clear_mismatched_target(
     Ok(())
 }
 
-/// Spawns a job that copies every pair in order, through the provider's
-/// fast path, asking about existing names, after waiting its turn on the
-/// volumes it touches, and returns its handle.
+/// Spawns a job that copies every pair in order, after waiting its turn on
+/// the volumes it touches, and returns its handle. Each lands
+/// through the conflict policy, which asks about existing names. Pairs whose source and target share one
+/// provider instance with `NATIVE_TRANSFER`, and that land under their own
+/// name without overwriting, are handed to the provider's `transfer` in one
+/// batch per target folder, so a copy inside an object-storage account
+/// never streams through the machine; a provider that answers `Unsupported`
+/// (an SFTP server copies nothing by itself) gets the kernel's path for
+/// those items. Everything else goes through [`copy_one`]. Moves are
+/// [`MoveCommand`]'s.
 pub(crate) fn spawn_copies(
     jobs: &JobRunner,
     mounts: Arc<Mounts>,
@@ -276,56 +233,7 @@ pub(crate) fn spawn_copies(
     name: String,
     pairs: Vec<(Location, Location)>,
 ) -> runtime::JobHandle<()> {
-    spawn_transfer(
-        jobs,
-        mounts,
-        conflicts,
-        scheduler,
-        name,
-        pairs,
-        TransferMode::Copy,
-    )
-}
-
-/// Spawns a job that moves every pair in order, asking about existing
-/// names, after waiting its turn on the volumes it touches.
-pub(crate) fn spawn_moves(
-    jobs: &JobRunner,
-    mounts: Arc<Mounts>,
-    conflicts: Arc<Conflicts>,
-    scheduler: Arc<Scheduler>,
-    name: String,
-    pairs: Vec<(Location, Location)>,
-) {
-    spawn_transfer(
-        jobs,
-        mounts,
-        conflicts,
-        scheduler,
-        name,
-        pairs,
-        TransferMode::Move,
-    );
-}
-
-/// The job behind [`spawn_copies`] and [`spawn_moves`]: every pair in
-/// order, each landed through the conflict policy. Pairs whose source and
-/// target share one provider instance with `NATIVE_TRANSFER`, and that
-/// land under their own name without overwriting, are handed to the
-/// provider's `transfer` in one batch per target folder, so a move inside
-/// an object-storage account or a remote rename never streams through the
-/// machine; a provider that answers `Unsupported` for the mode (an SFTP
-/// server copies nothing by itself) gets the kernel's path for those
-/// items. Everything else goes through [`copy_one`] and [`move_one`].
-fn spawn_transfer(
-    jobs: &JobRunner,
-    mounts: Arc<Mounts>,
-    conflicts: Arc<Conflicts>,
-    scheduler: Arc<Scheduler>,
-    name: String,
-    pairs: Vec<(Location, Location)>,
-    mode: TransferMode,
-) -> runtime::JobHandle<()> {
+    let mode = TransferMode::Copy;
     jobs.spawn_pausable(name.clone(), move |job| async move {
         let keys = schedule::volume_keys(&mounts, &pairs).await;
         let _lease = scheduler.acquire(&job, &name, keys).await;
@@ -353,7 +261,7 @@ fn spawn_transfer(
                 continue;
             }
             batch.flush(&mounts, &job, mode).await?;
-            one(&mounts, &job, from, &to, overwrite, mode).await?;
+            copy_one(&mounts, &job, from, &to, overwrite).await?;
         }
         batch.flush(&mounts, &job, mode).await?;
         job.progress.report(Progress::Items {
@@ -364,26 +272,45 @@ fn spawn_transfer(
     })
 }
 
-/// Copies or moves one pair through the kernel's path.
+/// Copies or moves one pair to a free place through the kernel's path.
 async fn one(
     mounts: &Mounts,
     job: &JobCtx,
     from: &Location,
     to: &Location,
-    overwrite: bool,
     mode: TransferMode,
 ) -> Result<(), Error> {
     match mode {
-        TransferMode::Copy => copy_one(mounts, job, from, to, overwrite).await,
-        TransferMode::Move => move_one(mounts, job, from, to, overwrite).await,
+        TransferMode::Copy => copy_one(mounts, job, from, to, false).await,
+        TransferMode::Move => move_one(mounts, job, from, to).await,
     }
+}
+
+/// Moves `from` to `to`, a free place.
+pub(crate) async fn move_one(
+    mounts: &Mounts,
+    job: &JobCtx,
+    from: &Location,
+    to: &Location,
+) -> Result<(), Error> {
+    vfs::move_entry(
+        mounts,
+        from,
+        to,
+        CopyOptions::default(),
+        job.progress.clone(),
+        job.cancel.clone(),
+        &job.pause,
+    )
+    .await
+    .map_err(|e| taken(overlapping(e, from), to))
 }
 
 /// The provider and the target folder of a pair the provider can transfer
 /// itself: `from` and `to` resolve to the same provider instance, the
 /// provider has `NATIVE_TRANSFER` at both ends, and `to` keeps the
 /// source's name, since `transfer` puts every item under its own name.
-fn native_target(
+pub(crate) fn native_target(
     mounts: &Mounts,
     from: &Location,
     to: &Location,
@@ -405,27 +332,32 @@ fn native_target(
 /// The items waiting for one `transfer` call: all for one provider
 /// instance and one target folder.
 #[derive(Default)]
-struct Batch {
+pub(crate) struct Batch {
     target: Option<(Arc<dyn ext::Provider>, Location)>,
     items: Vec<Location>,
 }
 
 impl Batch {
     /// Whether an item for `dir` can join the batch as it is.
-    fn takes(&self, dir: &Location) -> bool {
+    pub(crate) fn takes(&self, dir: &Location) -> bool {
         self.target.as_ref().is_none_or(|(_, d)| d == dir)
     }
 
-    fn push(&mut self, provider: Arc<dyn ext::Provider>, dir: Location, item: Location) {
+    pub(crate) fn push(&mut self, provider: Arc<dyn ext::Provider>, dir: Location, item: Location) {
         if self.target.is_none() {
             self.target = Some((provider, dir));
         }
         self.items.push(item);
     }
 
+    /// What waits, in order.
+    pub(crate) fn items(&self) -> &[Location] {
+        &self.items
+    }
+
     /// Hands the batch to the provider and empties it; items the provider
     /// has no native path for go through the kernel's path one by one.
-    async fn flush(
+    pub(crate) async fn flush(
         &mut self,
         mounts: &Mounts,
         job: &JobCtx,
@@ -446,48 +378,12 @@ impl Batch {
                     job.pause.wait().await;
                     let name = from.path.file_name().unwrap_or_default();
                     let to = crate::inside(&dir, name);
-                    one(mounts, job, from, &to, false, mode).await?;
+                    one(mounts, job, from, &to, mode).await?;
                 }
                 Ok(())
             }
             Err(error) => Err(error),
         }
-    }
-}
-
-impl UndoCommand for MoveCommand {
-    fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        let back = self
-            .pairs
-            .iter()
-            .rev()
-            .map(|(from, to)| (to.clone(), from.clone()))
-            .collect();
-        spawn_moves(
-            jobs,
-            Arc::clone(&self.mounts),
-            Arc::clone(&self.conflicts),
-            Arc::clone(&self.scheduler),
-            format!("Undo {}", self.label),
-            back,
-        );
-        Ok(())
-    }
-
-    fn redo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        spawn_moves(
-            jobs,
-            Arc::clone(&self.mounts),
-            Arc::clone(&self.conflicts),
-            Arc::clone(&self.scheduler),
-            self.label.clone(),
-            self.pairs.clone(),
-        );
-        Ok(())
-    }
-
-    fn label(&self) -> String {
-        self.label.clone()
     }
 }
 

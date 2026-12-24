@@ -623,8 +623,19 @@ pane-connection-lost = Connection lost to { $source }
 pane-connection-error = Error
 reason-select-an-entry-first = select an entry first
 reason-nothing-to-paste = nothing to paste
+ops-into-itself = “{ $name }” cannot be put into itself
+ops-same-item = “{ $name }” cannot replace itself: both names are the same item
+ops-replaces-its-folder = “{ $name }” cannot replace the folder that holds it
 ops-name-taken = “{ $name }” exists already and was not replaced
+ops-merge-mismatch = “{ $name }” is a file in one folder and a folder in the other; the merge stopped there
 ops-undo-not-empty = “{ $name }” is no longer empty; nothing was removed
+ops-undo-gone = “{ $name }” is no longer where it was moved to
+ops-undo-other-item = “{ $name }” is not the item that was moved there; it stays
+ops-undo-place-taken = “{ $name }” was not moved back: its old place is taken
+ops-undo-and-more = { $count ->
+    [one] { $first } (and { $count } more was not undone)
+   *[other] { $first } (and { $count } more were not undone)
+}
 reason-selection-in-this-folder = the selection is in this folder already
 reason-select-one-entry-to-rename = select one entry to rename
 reason-only-local-files-open-elsewhere = only local files open in another program

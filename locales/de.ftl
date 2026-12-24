@@ -708,5 +708,16 @@ conflict-same-for-all-remaining = Für alle verbleibenden Konflikte ebenso verfa
 conflict-replace = Ersetzen
 conflict-merge = Zusammenführen
 conflict-keep-both = Beide behalten
+ops-into-itself = „{ $name }“ kann nicht in sich selbst abgelegt werden
+ops-same-item = „{ $name }“ kann sich nicht selbst ersetzen: Beide Namen sind dasselbe Element
+ops-replaces-its-folder = „{ $name }“ kann nicht den Ordner ersetzen, in dem es liegt
 ops-name-taken = „{ $name }“ gibt es schon und wurde nicht ersetzt
+ops-merge-mismatch = „{ $name }“ ist in einem Ordner eine Datei und im anderen ein Ordner; das Zusammenführen hielt dort an
 ops-undo-not-empty = „{ $name }“ ist nicht mehr leer; nichts wurde entfernt
+ops-undo-gone = „{ $name }“ ist nicht mehr dort, wohin es verschoben wurde
+ops-undo-other-item = „{ $name }“ ist nicht das Element, das dorthin verschoben wurde; es bleibt
+ops-undo-place-taken = „{ $name }“ wurde nicht zurückverschoben: Der alte Platz ist belegt
+ops-undo-and-more = { $count ->
+    [one] { $first } (und { $count } weiteres nicht rückgängig gemacht)
+   *[other] { $first } (und { $count } weitere nicht rückgängig gemacht)
+}

@@ -3,7 +3,7 @@
 use ext::t;
 use futures::StreamExt as _;
 use types::{Entry, EntryKind, Error, ExtId, Location};
-use vfs::Mounts;
+use vfs::{Mounts, Overlap};
 
 use crate::conflict::name_of;
 
@@ -39,6 +39,17 @@ pub(crate) fn taken(error: Error, at: &Location) -> Error {
         refusal(t!("ops-name-taken", name = name_of(at)))
     } else {
         error
+    }
+}
+
+/// `error` with the sentence for `from` and its target overlapping.
+pub(crate) fn overlapping(error: Error, from: &Location) -> Error {
+    let name = name_of(from);
+    match Overlap::of(&error) {
+        Some(Overlap::Same) => refusal(t!("ops-same-item", name = name)),
+        Some(Overlap::TargetInSource) => refusal(t!("ops-into-itself", name = name)),
+        Some(Overlap::SourceInTarget) => refusal(t!("ops-replaces-its-folder", name = name)),
+        None => error,
     }
 }
 
