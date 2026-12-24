@@ -1,13 +1,15 @@
 //! Windows: the Recycle Bin through `IFileOperation`, `ShellExecute`, the
 //! shell Properties dialogue, `%APPDATA%\Rick`, the drives from
 //! `GetLogicalDrives` with `GetVolumeInformationW` and `GetDiskFreeSpaceExW`
-//! and ejected through `DeviceIoControl`, the known folders through
+//! and ejected through `DeviceIoControl`, network shares by their UNC path
+//! through `WNetAddConnection3W`, the known folders through
 //! `SHGetKnownFolderPath`, the Recent folder's shortcuts resolved with
 //! `IShellLinkW`, files on the clipboard as `CF_HDROP`, and drag and drop through OLE's `DoDragDrop` and the
 //! cursor position.
 
 pub(crate) mod clipboard;
 mod drag;
+mod shares;
 
 use std::ffi::c_void;
 use std::fs;
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::SystemTime;
 
-use types::Error;
+use types::{CancelToken, Error};
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Foundation::{HWND, PROPERTYKEY, RPC_E_CHANGED_MODE};
 use windows::Win32::Storage::FileSystem::{
@@ -64,6 +66,7 @@ use crate::traits::{
     StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
     WindowRef,
 };
+use crate::{AskShare, ShareAddress};
 
 /// `System.Recycle.DeletedFrom`: the folder a recycled item came from.
 const PKEY_RECYCLE_DELETED_FROM: PROPERTYKEY = PROPERTYKEY {
@@ -429,7 +432,8 @@ impl Volumes for Native {
     /// system and the free space; the system drive first. None is a system
     /// volume: a volume without a drive letter, the EFI or the recovery
     /// partition, has no path to open and is not listed (SPEC.md *System
-    /// volumes*).
+    /// volumes*). After the drives, the network shares Windows is connected
+    /// to without a drive letter.
     fn volumes(&self) -> Result<Vec<Volume>, Error> {
         // SAFETY: a plain query with no pointers.
         let mask = unsafe { GetLogicalDrives() };
@@ -513,6 +517,7 @@ impl Volumes for Native {
             let letter = v.mount_point.to_string_lossy().chars().next();
             (letter != system, letter)
         });
+        out.extend(shares::connected());
         Ok(out)
     }
 
@@ -564,6 +569,21 @@ impl Volumes for Native {
         // SAFETY: balances the successful `CreateFileW` above.
         let _ = unsafe { CloseHandle(handle) };
         result
+    }
+
+    /// By the UNC path, through `WNetAddConnection3W`, which asks for the
+    /// password itself.
+    fn connect_share(
+        &self,
+        address: &ShareAddress,
+        _ask: &AskShare<'_>,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, Error> {
+        shares::connect(address, cancel)
+    }
+
+    fn disconnect_share(&self, volume: &Volume) -> Result<(), Error> {
+        shares::disconnect(volume)
     }
 
     /// The shell's format dialogue is part of the system.
