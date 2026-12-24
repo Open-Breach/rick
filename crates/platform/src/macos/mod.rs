@@ -8,6 +8,7 @@
 //! through `mdfind` for the recently-used list, and drag and drop through
 //! an `NSDraggingSession` and the mouse location.
 
+pub(crate) mod clipboard;
 mod drag;
 
 use std::fs;

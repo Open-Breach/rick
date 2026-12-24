@@ -3,9 +3,10 @@
 //! `GetLogicalDrives` with `GetVolumeInformationW` and `GetDiskFreeSpaceExW`
 //! and ejected through `DeviceIoControl`, the known folders through
 //! `SHGetKnownFolderPath`, the Recent folder's shortcuts resolved with
-//! `IShellLinkW`, and drag and drop through OLE's `DoDragDrop` and the
+//! `IShellLinkW`, files on the clipboard as `CF_HDROP`, and drag and drop through OLE's `DoDragDrop` and the
 //! cursor position.
 
+pub(crate) mod clipboard;
 mod drag;
 
 use std::ffi::c_void;

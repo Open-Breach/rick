@@ -3,7 +3,8 @@
 //! the terminal, `pkexec` for a command run as root, Rick's own properties
 //! rows, `$XDG_CONFIG_HOME/rick`, the mount table from `/proc/mounts` with
 //! `udisksctl` for ejecting and for mounting a disk image through a loop
-//! device, XDG user-dirs and `recently-used.xbel`, drag and drop
+//! device, XDG user-dirs and `recently-used.xbel`, files on the clipboard
+//! through the data-control protocol or an X11 selection, drag and drop
 //! through a Wayland data device or XDND, the window raised through
 //! `xdg_activation_v1` or `_NET_ACTIVE_WINDOW`, and the integration items
 //! of specs/system-integration.md §7.1 ([`integration`]).
@@ -11,6 +12,8 @@
 mod activate;
 mod apps;
 mod background;
+pub(crate) mod clipboard;
+mod clipboard_x11;
 mod drag;
 mod elevate;
 pub(crate) mod file_manager;

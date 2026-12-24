@@ -12,7 +12,11 @@ had):
 `Trash` (trash, restore, list, remove, empty; on macOS `list` is Rick's own
 record of what it trashed, `trash.toml` in the config directory, since the
 system keeps the original paths to itself), `OpenWith`, `Properties`,
-`ConfigDir`, `NativeDialogs`, `Clipboard`, `Chrome`, `DragSource` (starting a
+`ConfigDir`, `NativeDialogs`, `Clipboard` (text through `arboard`, and file
+lists in one transaction as the platform's own list and Rick's own type
+together: the Wayland data-control protocol or an X11 selection owner on
+Linux, `CF_HDROP` and `Preferred DropEffect`, `NSPasteboard` file URLs; what
+is read is bounded and checked), `Chrome`, `DragSource` (starting a
 drag other applications receive, from the window `winit` describes through
 its raw handles: an `NSDraggingSession`, OLE's `DoDragDrop` with a `CF_HDROP`,
 a Wayland `wl_data_source`, an XDND source), `DropTarget` (where the cursor

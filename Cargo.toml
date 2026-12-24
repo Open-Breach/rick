@@ -245,6 +245,10 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 # token a second launch received from its launcher (issue 103).
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
 x11rb = "0.13"
+# The Wayland clipboard for file lists: several types in one offer, which
+# `arboard` cannot write. The crate `arboard` itself goes through for text,
+# so the lock file gains nothing.
+wl-clipboard-rs = "0.9"
 windows = "0.62"
 # Named directly for the `implement` macro, which spells out its paths.
 windows-core = "0.62"

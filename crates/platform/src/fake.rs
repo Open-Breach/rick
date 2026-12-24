@@ -11,18 +11,19 @@ use async_trait::async_trait;
 use tempfile::TempDir;
 use types::Error;
 
+use crate::clipboard::formats::{self, TEXTS};
 use crate::instance::Endpoint;
 use crate::integration::{self, FakeIntegration, Integration};
 use crate::perms::{
     FilePermissions, PermissionChange, Permissions, Principal, PrincipalKind, Principals,
 };
 use crate::traits::{
-    Activation, Application, Chrome, Clipboard, ConfigDir, ControlsSide, DesktopBackground,
-    DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput, ImageFormat, IncomingFiles,
-    Monitor, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Point, Properties,
-    PropertiesOutcome, RecentItem, RecentlyUsed, Secrets, SingleInstance, StandardFolder,
-    StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
-    WindowRef,
+    Activation, Application, Chrome, Clipboard, ClipboardFiles, ConfigDir, ControlsSide,
+    DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput, ImageFormat,
+    IncomingFiles, Monitor, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Point,
+    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, Secrets, SingleInstance,
+    StandardFolder, StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes,
+    WindowChrome, WindowRef,
 };
 
 /// The applications the fake offers for every file, the default first.
@@ -88,7 +89,15 @@ pub struct Fake {
     /// user: for a test of the helper itself.
     elevate_runs: Mutex<bool>,
     revealed: Mutex<Vec<PathBuf>>,
-    clipboard: Mutex<Option<String>>,
+    /// The clipboard: the formats on it by name, as a Linux one has them,
+    /// so what tests copy and paste goes through the real bytes.
+    clipboard: Mutex<Vec<(String, Vec<u8>)>>,
+    /// The clipboard holds what [`Clipboard::set_files`] wrote, not what a
+    /// test put there for another program.
+    clipboard_own: Mutex<bool>,
+    /// The next [`Clipboard::files`] waits: a test holds it back, as a
+    /// program that is slow to answer would.
+    clipboard_held: (Mutex<bool>, Condvar),
     /// Whether [`Permissions::permissions`] waits: a test holds the
     /// Properties dialogue's read back with it, as a slow volume would.
     permissions_held: (Mutex<bool>, Condvar),
@@ -201,7 +210,9 @@ impl Fake {
             elevated: Mutex::new(Vec::new()),
             elevate_runs: Mutex::new(false),
             revealed: Mutex::new(Vec::new()),
-            clipboard: Mutex::new(None),
+            clipboard: Mutex::new(Vec::new()),
+            clipboard_own: Mutex::new(false),
+            clipboard_held: (Mutex::new(false), Condvar::new()),
             permissions_held: (Mutex::new(false), Condvar::new()),
             dragged: Mutex::new(Vec::new()),
             drag_running: Mutex::new(false),
@@ -324,7 +335,32 @@ impl Fake {
     /// The text last put on the clipboard, if any.
     #[must_use]
     pub fn clipboard_text(&self) -> Option<String> {
+        let clipboard = lock(&self.clipboard);
+        let (_, text) = clipboard.iter().find(|(name, _)| *name == TEXTS[0])?;
+        Some(String::from_utf8_lossy(text).into_owned())
+    }
+
+    /// The formats on the clipboard by name, as a Linux one has them.
+    #[must_use]
+    pub fn clipboard_formats(&self) -> Vec<(String, Vec<u8>)> {
         lock(&self.clipboard).clone()
+    }
+
+    /// Puts `formats` on the clipboard as another program would, in place
+    /// of what is there.
+    pub fn copy_elsewhere(&self, formats: &[(&str, &[u8])]) {
+        *lock(&self.clipboard_own) = false;
+        *lock(&self.clipboard) = formats
+            .iter()
+            .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
+            .collect();
+    }
+
+    /// Holds every [`Clipboard::files`] back, or lets them go: a program
+    /// that takes its time to hand its contents over.
+    pub fn hold_clipboard(&self, held: bool) {
+        *lock(&self.clipboard_held.0) = held;
+        self.clipboard_held.1.notify_all();
     }
 
     /// The file URIs of every drag handed to [`DragSource::start_drag`],
@@ -838,12 +874,50 @@ impl Properties for Fake {
 
 impl Clipboard for Fake {
     fn set_text(&self, text: &str) -> Result<(), Error> {
-        *lock(&self.clipboard) = Some(text.to_owned());
+        let text: Vec<_> = formats::encode_text(text).collect();
+        let text: Vec<(&str, &[u8])> = text.iter().map(|(n, b)| (*n, &b[..])).collect();
+        self.copy_elsewhere(&text);
         Ok(())
     }
 
     fn text(&self) -> Result<Option<String>, Error> {
-        Ok(lock(&self.clipboard).clone())
+        Ok(self.clipboard_text())
+    }
+
+    fn set_files(&self, files: &ClipboardFiles) -> Result<(), Error> {
+        *lock(&self.clipboard) = formats::encode_linux(files)
+            .into_iter()
+            .map(|(name, bytes)| (name.to_owned(), bytes))
+            .collect();
+        *lock(&self.clipboard_own) = true;
+        Ok(())
+    }
+
+    fn files(&self) -> Result<Option<ClipboardFiles>, Error> {
+        let (held, released) = &self.clipboard_held;
+        let held = released
+            .wait_while(lock(held), |held| *held)
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(held);
+        let offered = self.clipboard_formats();
+        let names: Vec<&str> = offered.iter().map(|(name, _)| &**name).collect();
+        formats::read_linux(&names, |name| {
+            let found = offered.iter().find(|(n, _)| n == name);
+            Ok(found.map(|(_, bytes)| bytes.clone()))
+        })
+    }
+
+    fn holds_files(&self) -> bool {
+        let clipboard = lock(&self.clipboard);
+        let names: Vec<&str> = clipboard.iter().map(|(name, _)| &**name).collect();
+        formats::names_files(&names)
+    }
+
+    fn clear_files(&self) -> Result<(), Error> {
+        if std::mem::take(&mut *lock(&self.clipboard_own)) {
+            lock(&self.clipboard).clear();
+        }
+        Ok(())
     }
 }
 
@@ -1248,6 +1322,7 @@ mod tests {
         assert!(fake.config_dir().starts_with(fake.dir.path()));
         fake.set_text("/a\n/b").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(fake.clipboard_text().as_deref(), Some("/a\n/b"));
+        assert!(!fake.holds_files());
         assert!(matches!(
             fake.show(fake.dir.path()),
             Ok(PropertiesOutcome::Rows(rows)) if rows[0].0 == "Name"

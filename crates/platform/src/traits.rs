@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use types::Error;
+use types::{Error, VPath};
 
 use crate::instance::Endpoint;
 use crate::integration::Integration;
@@ -676,7 +676,36 @@ pub trait NativeDialogs: Send + Sync {
     async fn save_file(&self, title: &str, suggested: &str) -> Option<PathBuf>;
 }
 
-/// The system clipboard, as far as Rick needs it: text.
+/// One item of [`ClipboardFiles`]: the provider's id and the path, or the
+/// key, within it. The id is a name another program may have written, so
+/// it is text until somebody finds the provider it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardEntry {
+    /// The provider's id, `local` for the files of this machine.
+    pub provider: String,
+    /// The path inside the provider's tree.
+    pub path: VPath,
+}
+
+/// Files on the clipboard (specs/system-integration.md §5).
+///
+/// Written, it is everything at once: `entries` go out as Rick's own type,
+/// `paths` as the platform's native file list and `text` as plain text.
+/// Read, it is one of the two: `entries` when Rick's type is there, `paths`
+/// when only a native list is; `text` stays empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipboardFiles {
+    /// The files are to be moved: they were cut, not copied.
+    pub cut: bool,
+    /// The items with their providers.
+    pub entries: Vec<ClipboardEntry>,
+    /// The items that have a path on this machine, for other programs.
+    pub paths: Vec<PathBuf>,
+    /// The path or URL of every item, one per line.
+    pub text: String,
+}
+
+/// The system clipboard, as far as Rick needs it: text and files.
 pub trait Clipboard: Send + Sync {
     /// Replaces the clipboard's contents with `text`.
     ///
@@ -693,6 +722,49 @@ pub trait Clipboard: Send + Sync {
     /// `Error::Unsupported` when no clipboard is reachable; otherwise the
     /// platform error.
     fn text(&self) -> Result<Option<String>, Error>;
+
+    /// Replaces the clipboard's contents with `files`, every format of the
+    /// platform in one transaction: `text/uri-list`,
+    /// `x-special/gnome-copied-files` and `application/x-kde-cutselection`
+    /// on Linux, `CF_HDROP` with `Preferred DropEffect` on Windows, file
+    /// URLs on macOS, and Rick's own `application/x-rick-entries`
+    /// everywhere. Items without a path on this machine are in Rick's type
+    /// only; the text is written on Linux always, and on Windows and macOS
+    /// when there is such an item.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` when no clipboard is reachable; otherwise the
+    /// platform error.
+    fn set_files(&self, files: &ClipboardFiles) -> Result<(), Error>;
+
+    /// The files on the clipboard: Rick's own type when it is there, the
+    /// native file list otherwise, `None` when it holds neither. Waits for
+    /// the program that owns the clipboard, up to some seconds: never
+    /// called on the UI's thread.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` when no clipboard is reachable, when the list
+    /// names a file of another machine and when it is too large;
+    /// `Error::Io` when the owner does not answer.
+    fn files(&self) -> Result<Option<ClipboardFiles>, Error>;
+
+    /// Whether there may be files to paste: `false` only when the clipboard
+    /// is known to hold none. For a menu that is being drawn: it looks at
+    /// the formats, never at the contents, and does not wait for a program
+    /// that is slow to answer.
+    fn holds_files(&self) -> bool;
+
+    /// Empties the clipboard if it still holds what [`set_files`] of this
+    /// process put there, and leaves it alone otherwise.
+    ///
+    /// [`set_files`]: Clipboard::set_files
+    ///
+    /// # Errors
+    ///
+    /// The platform error.
+    fn clear_files(&self) -> Result<(), Error>;
 }
 
 /// Which side of the title row the window controls sit on.

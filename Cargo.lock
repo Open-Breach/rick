@@ -6641,6 +6641,7 @@ dependencies = [
  "wayland-protocols",
  "windows",
  "windows-core",
+ "wl-clipboard-rs",
  "x11rb",
  "zbus",
 ]

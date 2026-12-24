@@ -43,13 +43,14 @@ wayland-client = { workspace = true }
 wayland-backend = { workspace = true }
 wayland-protocols = { workspace = true }
 x11rb = { workspace = true, features = ["randr"] }
+wl-clipboard-rs = { workspace = true }
 # The session bus: `org.freedesktop.FileManager1` (`file_manager`).
 zbus = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
 objc2 = { workspace = true }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSFileManager", "NSURL", "NSError", "NSString", "NSGeometry", "NSDate"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSDictionary", "NSValue", "NSFileManager", "NSURL", "NSError", "NSString", "NSGeometry", "NSDate"] }
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
     "NSDragging",
@@ -59,6 +60,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSGraphicsContext",
     "NSImage",
     "NSPasteboard",
+    "NSPasteboardItem",
     "NSResponder",
     "NSScreen",
     "NSView",
@@ -77,6 +79,7 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",

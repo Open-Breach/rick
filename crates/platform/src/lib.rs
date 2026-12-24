@@ -50,8 +50,10 @@
 //! Service on Linux, Keychain on macOS, Credential Manager on Windows.
 //!
 //! This is the only crate allowed `unsafe` and `cfg(target_os)`. Every
-//! `unsafe` block carries a `// SAFETY:` comment. The [`Clipboard`] is text
-//! only and goes through `arboard` on all three platforms.
+//! `unsafe` block carries a `// SAFETY:` comment. The [`Clipboard`]'s
+//! text goes through `arboard` on all three platforms; its file lists, which
+//! `arboard` cannot write together with a type of Rick's own, go to each
+//! system directly.
 
 // The point of this crate: FFI to the OS lives here and nowhere else.
 #![allow(unsafe_code)]
@@ -113,13 +115,13 @@ pub use perms::{
 pub use raw_window_handle;
 pub use time::iso8601;
 pub use traits::{
-    AccentChanged, Activation, Appearance, Application, Chrome, Clipboard, ColorScheme, ConfigDir,
-    ControlsSide, DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput,
-    FontFile, Fonts, ImageFormat, IncomingFiles, Monitor, Motion, Mount, MountWatch, MountsChanged,
-    NativeDialogs, OpenWith, Platform, Point, Properties, PropertiesOutcome, RecentItem,
-    RecentlyUsed, SchemeChanged, Secrets, SingleInstance, StandardFolder, StandardFolders,
-    SystemFonts, Terminal, ThemeChanged, ThemeColours, Trash, TrashedItem, Volume, VolumeKind,
-    Volumes, WindowChrome, WindowRef,
+    AccentChanged, Activation, Appearance, Application, Chrome, Clipboard, ClipboardEntry,
+    ClipboardFiles, ColorScheme, ConfigDir, ControlsSide, DesktopBackground, DialogFilter,
+    DragSource, DropTarget, Elevate, ElevatedOutput, FontFile, Fonts, ImageFormat, IncomingFiles,
+    Monitor, Motion, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Platform, Point,
+    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, SchemeChanged, Secrets,
+    SingleInstance, StandardFolder, StandardFolders, SystemFonts, Terminal, ThemeChanged,
+    ThemeColours, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
 pub use trash_record::TRASH_FILE;
 use types::Error;
