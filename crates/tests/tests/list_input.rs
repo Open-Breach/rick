@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Modifiers, PointerButton, Pos2, Rect};
+use egui::{Key, Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use model::ViewMode;
@@ -97,6 +97,34 @@ fn view(harness: &mut Harness<'_, RickUi>, view: ViewMode) {
     command(harness, app::Command::SetView { pane, mode: view });
 }
 
+/// Presses and releases `key` with `modifiers` held, one frame for each.
+fn chord(harness: &mut Harness<'_, RickUi>, modifiers: Modifiers, key: Key) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.step();
+    harness.step();
+}
+
+fn press(harness: &mut Harness<'_, RickUi>, key: Key) {
+    chord(harness, Modifiers::NONE, key);
+}
+
+/// Types `text` as a keyboard does: the key with its text for a space, the
+/// text for the rest.
+fn typed(harness: &mut Harness<'_, RickUi>, text: &str) {
+    for c in text.chars() {
+        if c == ' ' {
+            harness.key_down(Key::Space);
+        }
+        harness.event(egui::Event::Text(c.to_string()));
+        harness.step();
+        if c == ' ' {
+            harness.key_up(Key::Space);
+            harness.step();
+        }
+    }
+    settle(harness);
+}
+
 fn button(
     harness: &mut Harness<'_, RickUi>,
     pos: Pos2,
@@ -136,6 +164,33 @@ fn row(harness: &Harness<'_, RickUi>, name: &str) -> Rect {
         .map(|n| n.rect())
         .find(|r| r.left() > 250.0)
         .unwrap_or_else(|| panic!("no row {name}"))
+}
+
+/// Typed text filters the list, and once it has begun a space belongs to
+/// it like any other character; with no filter Space is the selection's.
+#[test]
+fn a_space_belongs_to_the_filter_once_it_has_begun() {
+    let dir = folder(&["my report.txt", "myriad.txt", "other.txt"]);
+    let mut harness = window(dir.path());
+    typed(&mut harness, "my r");
+    assert_eq!(tab(&harness).filter, "my r");
+    let rows: Vec<_> = tab(&harness).rows().map(|e| e.name.clone()).collect();
+    assert_eq!(rows, ["my report.txt"]);
+    // Without a filter, Space toggles the focused entry's selection and
+    // begins no filter.
+    let pane = pane(&harness);
+    command(
+        &mut harness,
+        app::Command::Filter {
+            pane,
+            text: String::new(),
+        },
+    );
+    press(&mut harness, Key::ArrowDown);
+    assert_eq!(selected(&harness).len(), 1);
+    typed(&mut harness, " ");
+    assert!(selected(&harness).is_empty(), "{:?}", selected(&harness));
+    assert_eq!(tab(&harness).filter, "");
 }
 
 /// Shift+click in Tree view selects the rows between the two, as they are

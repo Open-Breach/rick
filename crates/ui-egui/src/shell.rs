@@ -2417,6 +2417,9 @@ impl RickUi {
         let mut typed = String::new();
         let mut backspace = false;
         intents.extend(self.clipboard_intents(ctx, window, in_preview));
+        // Once a filter has begun a space is part of it; before that, and
+        // where Space plays, it is the key's own.
+        let filtering = |typed: &str| !(in_preview || filter_text.is_empty() && typed.is_empty());
         ctx.input_mut(|input| {
             input.events.retain(|event| match event {
                 egui::Event::Key {
@@ -2438,6 +2441,10 @@ impl RickUi {
                         backspace = true;
                         return false;
                     }
+                    // The space itself comes as text, below.
+                    if *key == egui::Key::Space && modifiers.is_none() && filtering(&typed) {
+                        return false;
+                    }
                     match self
                         .keys
                         .match_key(*modifiers, *key, *physical_key, in_preview)
@@ -2451,7 +2458,9 @@ impl RickUi {
                 }
                 // Type-to-filter.
                 egui::Event::Text(text)
-                    if text.chars().all(|c| !c.is_control() && !c.is_whitespace()) =>
+                    if text
+                        .chars()
+                        .all(|c| !c.is_control() && (!c.is_whitespace() || filtering(&typed))) =>
                 {
                     typed.push_str(text);
                     false
