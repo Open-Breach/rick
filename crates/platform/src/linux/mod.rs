@@ -3,11 +3,12 @@
 //! the terminal, `pkexec` for a command run as root, Rick's own properties
 //! rows, `$XDG_CONFIG_HOME/rick`, the mount table from `/proc/mounts` with
 //! `udisksctl` for ejecting and for mounting a disk image through a loop
-//! device, `GVfs` through `gio` for network shares, XDG user-dirs and
-//! `recently-used.xbel`, files on the clipboard through the data-control protocol or an X11 selection, drag and drop
-//! through a Wayland data device or XDND, the window raised through
-//! `xdg_activation_v1` or `_NET_ACTIVE_WINDOW`, and the integration items
-//! of specs/system-integration.md §7.1 ([`integration`]).
+//! device, udisks2 over the system bus for the plugged-in drives nothing
+//! has mounted, `GVfs` through `gio` for network shares, XDG user-dirs and
+//! `recently-used.xbel`, files on the clipboard through the data-control
+//! protocol or an X11 selection, drag and drop through a Wayland data
+//! device or XDND, the window raised through `xdg_activation_v1` or
+//! `_NET_ACTIVE_WINDOW`, and the integration items of specs/system-integration.md §7.1 ([`integration`]).
 
 mod activate;
 mod apps;
@@ -23,6 +24,7 @@ mod monitors;
 mod mount;
 mod terminal;
 mod trash;
+mod udisks;
 mod user;
 mod volumes;
 mod wayland;
@@ -41,8 +43,8 @@ use crate::traits::{
     Activation, Application, Chrome, ConfigDir, ControlsSide, DesktopBackground, DragSource,
     DropTarget, Elevate, ElevatedOutput, ImageFormat, IncomingFiles, Monitor, Mount, MountWatch,
     MountsChanged, OpenWith, Point, Properties, PropertiesOutcome, RecentItem, RecentlyUsed,
-    StandardFolder, StandardFolders, Terminal, Trash, TrashedItem, Volume, Volumes, WindowChrome,
-    WindowRef,
+    StandardFolder, StandardFolders, Terminal, Trash, TrashedItem, UnmountedVolume, Volume,
+    Volumes, WindowChrome, WindowRef,
 };
 use crate::{AskShare, ShareAddress};
 
@@ -112,6 +114,20 @@ impl Volumes for Native {
 
     fn eject(&self, volume: &Volume) -> Result<(), Error> {
         volumes::eject(volume)
+    }
+
+    /// Through udisks2, which is asked only while a disk is there that
+    /// may be a plugged-in one.
+    fn unmounted_volumes(&self) -> Result<Vec<UnmountedVolume>, Error> {
+        if volumes::has_pluggable_disk(Path::new("/sys/block")) {
+            udisks::list(None)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn mount_volume(&self, device: &str, cancel: &CancelToken) -> Result<PathBuf, Error> {
+        udisks::mount(None, device, cancel)
     }
 
     /// Through `GVfs`, by `gio mount`.

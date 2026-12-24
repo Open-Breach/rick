@@ -176,6 +176,35 @@ fn disk_of(device: &str) -> Option<String> {
     (!disk.is_empty()).then_some(disk)
 }
 
+/// Whether a disk that a user can plug in is there with something on it,
+/// by `/sys/block` at `sys`: one the kernel calls removable, or one on
+/// USB, `FireWire` or a card reader. Asking this costs next to nothing, so
+/// udisks is asked for its drives only when it may have one to offer.
+pub(super) fn has_pluggable_disk(sys: &Path) -> bool {
+    let read = |disk: &Path, name: &str| {
+        fs::read_to_string(disk.join(name)).map_or_default(|text| text.trim().to_owned())
+    };
+    let Ok(disks) = fs::read_dir(sys) else {
+        return false;
+    };
+    disks.flatten().map(|entry| entry.path()).any(|disk| {
+        if matches!(read(&disk, "size").as_str(), "" | "0") {
+            // A card reader without a card, a drive without a disc.
+            return false;
+        }
+        // The disk's own folder names the way to it, bus by bus.
+        let bus = fs::canonicalize(&disk).unwrap_or_default();
+        let pluggable = |part: std::path::Component<'_>| {
+            let part = part.as_os_str().to_string_lossy();
+            ["usb", "mmc", "fw"].iter().any(|bus| {
+                part.strip_prefix(bus)
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            })
+        };
+        read(&disk, "removable") == "1" || bus.components().any(pluggable)
+    })
+}
+
 /// Whether the kernel flags the disk behind `device` as removable.
 fn removable(device: &str) -> bool {
     disk_of(device)
@@ -1086,6 +1115,44 @@ remote:photos /home/serge/Photos fuse.rclone rw,nosuid,nodev,relatime,user_id=10
         // Disconnected somewhere else: gone here.
         fs::remove_dir(&projects).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(listed().len(), 3);
+    }
+
+    #[test]
+    fn udisks_is_asked_only_where_a_disk_can_be_plugged_in() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let sys = dir.path().join("block");
+        fs::create_dir_all(&sys).unwrap_or_else(|e| panic!("{e}"));
+        let disk = |bus: &str, name: &str, removable: &str, size: &str| {
+            let own = dir
+                .path()
+                .join("devices")
+                .join(bus)
+                .join("block")
+                .join(name);
+            fs::create_dir_all(&own).unwrap_or_else(|e| panic!("{e}"));
+            for (file, text) in [("removable", removable), ("size", size)] {
+                fs::write(own.join(file), format!("{text}\n")).unwrap_or_else(|e| panic!("{e}"));
+            }
+            std::os::unix::fs::symlink(&own, sys.join(name)).unwrap_or_else(|e| panic!("{e}"));
+        };
+        let unplug = |name: &str| {
+            fs::remove_file(sys.join(name)).unwrap_or_else(|e| panic!("{e}"));
+        };
+        assert!(!has_pluggable_disk(&dir.path().join("nowhere")));
+        disk("pci0000:00/0000:00:17.0/ata1/host0", "sda", "0", "1000");
+        disk("virtual", "loop0", "0", "8");
+        disk("pci0000:00/ata2/host1", "sr0", "1", "0");
+        assert!(!has_pluggable_disk(&sys));
+        // A stick, a USB disk that does not call itself removable, a card.
+        disk("pci0000:00/usb2/2-1/host6", "sdb", "1", "1000");
+        assert!(has_pluggable_disk(&sys));
+        unplug("sdb");
+        assert!(!has_pluggable_disk(&sys));
+        disk("pci0000:00/usb2/2-2/host7", "sdc", "0", "1000");
+        assert!(has_pluggable_disk(&sys));
+        unplug("sdc");
+        disk("platform/mmc_host/mmc0/mmc0:0001", "mmcblk0", "0", "1000");
+        assert!(has_pluggable_disk(&sys));
     }
 
     #[test]
