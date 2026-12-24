@@ -74,7 +74,7 @@ Places list with its drag reorder, Edit… dialogue and keyboard, Favorites,
 Recent and the Trash view among the places, the Trash row's pill with the
 trash's size tinted by its disk share; the This Machine, Network and Cloud
 sections under small-capitals headers with a folding caret, This Machine
-as drive cards with a usage bar, Eject and Add… rows, nothing indented;
+as drive cards with a usage bar, Eject, a card for a drive that is not mounted yet, the *Add network share* dialogue of `share_dialog.rs`, and Add… rows, nothing indented;
 *Add…* and the menu of a section's header listing, after the kinds of
 connection the loaded plugins add, the kinds of the suggested plugins —
 the title with `DOWNLOAD_SIMPLE` and the size of the plugin's package,
