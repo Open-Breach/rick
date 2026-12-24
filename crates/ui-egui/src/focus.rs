@@ -73,7 +73,15 @@ struct Last {
 }
 
 fn last(ctx: &egui::Context) -> Option<Last> {
-    ctx.data(|d| d.get_temp(per_window(ctx, "focus-last")))
+    remembered(ctx, "focus-last")
+}
+
+/// What is remembered of the window under `what`. The id is made before the
+/// memory is opened: it asks the context for the window, and the context
+/// locked twice waits for ever once another thread wants a frame between.
+fn remembered<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, what: &str) -> Option<T> {
+    let id = per_window(ctx, what);
+    ctx.data(|d| d.get_temp(id))
 }
 
 /// The widget that has the focus, as it was last drawn. Read, not asked for
@@ -168,8 +176,7 @@ pub(crate) fn control(ctx: &egui::Context, list: Option<Id>) -> Option<Control> 
     let id = ctx
         .memory(egui::Memory::focused)
         .filter(|id| Some(*id) != list)?;
-    let keys = ctx
-        .data(|d| d.get_temp::<Keeps>(per_window(ctx, "focus-keeps")))
+    let keys = remembered::<Keeps>(ctx, "focus-keeps")
         .filter(|keeps| keeps.0 == id)
         .map_or(Keys::Bare(&[]), |keeps| keeps.1);
     Some(Control {
@@ -224,9 +231,7 @@ pub(crate) fn pointer_only(ctx: &egui::Context, id: Id) {
 /// be seen — a hidden tab bar of the dock keeps its widget, with no height.
 fn passed(ctx: &egui::Context, control: &egui::WidgetRect) -> bool {
     !control.rect.is_positive()
-        || ctx
-            .data(|d| d.get_temp::<Idle>(per_window(ctx, "focus-idle")))
-            .is_some_and(|idle| idle.0 == control.id)
+        || remembered::<Idle>(ctx, "focus-idle").is_some_and(|idle| idle.0 == control.id)
 }
 
 /// Follows Tab, and takes it past the controls that have no use for the
@@ -347,5 +352,44 @@ impl egui::Plugin for Ring {
             theme::scheme_of(ctx).focus_ring(),
             StrokeKind::Inside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// egui's context is behind one lock, and a reader that takes it again
+    /// inside itself waits for ever once a writer stands between the two:
+    /// a job that asks for a frame from its own thread, say.
+    #[test]
+    fn what_is_remembered_is_read_while_another_thread_asks_for_frames() {
+        let ctx = egui::Context::default();
+        let done = AtomicBool::new(false);
+        let control = egui::WidgetRect {
+            id: Id::new("control"),
+            parent_id: Id::NULL,
+            layer_id: egui::LayerId::background(),
+            rect: Rect::from_min_size(egui::Pos2::ZERO, vec2(50.0, 50.0)),
+            interact_rect: Rect::ZERO,
+            sense: Sense::click(),
+            enabled: true,
+        };
+        ctx.memory_mut(|m| m.request_focus(control.id));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    ctx.request_repaint();
+                }
+            });
+            for _ in 0..50_000 {
+                assert!(last(&ctx).is_none());
+                assert!(!passed(&ctx, &control));
+                assert!(super::control(&ctx, None).is_some());
+            }
+            done.store(true, Ordering::Relaxed);
+        });
     }
 }
