@@ -114,7 +114,7 @@ pub use place::said;
 pub use schedule::{Lease, ScheduleWaker, Scheduler, VolumeKey, volume_key, volume_keys};
 pub use select::{Matcher, matcher};
 pub use track::did_nothing;
-pub use transfer::{TransferKind, transfer};
+pub use transfer::{TransferKind, to_bring, transfer};
 
 /// Whether the context's location is a virtual one: a view or an overview
 /// of `vfs-rick`, which no file operation can write to.

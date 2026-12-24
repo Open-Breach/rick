@@ -937,6 +937,47 @@ fn pin_and_unpin_edit_the_settings_and_undo() {
     assert_eq!(h.app.model().settings.pinned, [local(&sub)]);
 }
 
+/// The items of a drop are looked at by a job, never by the command, which
+/// runs on the window's thread: a share that does not answer would hold it
+/// up. What the look finds counts as before.
+#[test]
+fn what_is_dropped_is_looked_at_off_the_loop() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let sub = h.root.path().join("sub");
+    let a = id_of(&h, "a.txt");
+    h.take_events();
+    h.send(Command::Transfer {
+        items: vec![a],
+        from: pane,
+        to: local(&sub),
+        mode: super::TransferMode::Move,
+    });
+    assert_eq!(h.app.undo_label(), None, "nothing is decided yet");
+    h.settle();
+    assert_eq!(h.app.undo_label().as_deref(), Some("Move a.txt to sub"));
+    assert!(sub.join("a.txt").exists());
+
+    // A link to the folder the item is in: nothing to bring, no word.
+    let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let link = outside.path().join("link");
+    if platform::fs::symlink(h.root.path(), &link).is_err() {
+        return; // Windows without developer mode has no links.
+    }
+    let b = id_of(&h, "b.txt");
+    h.take_events();
+    h.send(Command::Transfer {
+        items: vec![b],
+        from: pane,
+        to: local(&link),
+        mode: super::TransferMode::Copy,
+    });
+    h.settle();
+    let events = h.take_events();
+    assert!(events.is_empty(), "{events:?}");
+}
+
 #[test]
 fn transfer_noops_are_the_spec_cases() {
     let l = |p: &str| Location::new(vfs_local::PROVIDER_ID, p);

@@ -63,9 +63,22 @@ pub(crate) fn overlapping(error: Error, from: &Location) -> Error {
     }
 }
 
+/// Where an item is, seen from the folder it is to be put into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Somewhere else: it can be brought.
+    Elsewhere,
+    /// In the folder already.
+    Here,
+    /// Around it: it is the folder, or holds it.
+    Around,
+}
+
 /// The folder a paste or a drop puts items into, examined once. Folders of
 /// the local file system are compared by what they are, so one reached
-/// through a link is known; elsewhere by their paths.
+/// through a link is known; elsewhere by their paths. Making one and asking
+/// it both look at the file system, for every item, and block as long as
+/// that takes: never on the application's thread.
 pub(crate) struct Destination<'a> {
     mounts: &'a Mounts,
     dir: &'a Location,
@@ -89,8 +102,19 @@ impl<'a> Destination<'a> {
         }
     }
 
+    /// Where `item` is.
+    pub(crate) fn place_of(&mut self, item: &Location) -> Place {
+        if self.is_in(item) {
+            Place::Around
+        } else if self.holds(item) {
+            Place::Here
+        } else {
+            Place::Elsewhere
+        }
+    }
+
     /// Whether `item` is in the folder already.
-    pub(crate) fn holds(&mut self, item: &Location) -> bool {
+    fn holds(&mut self, item: &Location) -> bool {
         if item.provider != self.dir.provider {
             return false;
         }
@@ -112,7 +136,7 @@ impl<'a> Destination<'a> {
     }
 
     /// Whether the folder is `item` or lies in it.
-    pub(crate) fn is_in(&self, item: &Location) -> bool {
+    fn is_in(&self, item: &Location) -> bool {
         if item.provider != self.dir.provider {
             return false;
         }

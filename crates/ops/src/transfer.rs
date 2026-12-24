@@ -6,7 +6,7 @@
 //! permanent removal across providers or devices; a copy goes through
 //! [`vfs::copy`], the provider's fast path. A move is undoable, a copy is
 //! not, as for Cut and Copy with Paste. Items that are in the folder
-//! already, and a folder that holds it, are left out.
+//! already, and a folder that holds it, are left out first ([`to_bring`]).
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use crate::conflict::Conflicts;
 use crate::edit::spawn_copies;
 use crate::inside;
 use crate::moving::MoveCommand;
-use crate::place::Destination;
+use crate::place::{Destination, Place};
 use crate::schedule::Scheduler;
 
 /// Move or copy.
@@ -50,12 +50,22 @@ fn folder_name(folder: &Location) -> String {
     )
 }
 
+/// Those of `sources` that a drop into `to` brings: a source that is in `to`
+/// already, or that holds it, is left out (*No-ops and cancel*). Looks at
+/// the file system for each and blocks as long as that takes, so it is not
+/// for the application's thread.
+#[must_use]
+pub fn to_bring(mounts: &Mounts, mut sources: Vec<Location>, to: &Location) -> Vec<Location> {
+    let mut destination = Destination::new(mounts, to);
+    sources.retain(|source| destination.place_of(source) == Place::Elsewhere);
+    sources
+}
+
 /// Starts the job that moves or copies `sources` into `to`, each under its
 /// own name, asking about existing names through `conflicts` and waiting
 /// its turn on its volumes through `scheduler`. A move returns the undoable
-/// command, already running; a copy returns the job it started. A source
-/// that is in `to` already, or that holds it, is left out (*No-ops and
-/// cancel*); when none remains nothing starts and the outcome is `Done`.
+/// command, already running; a copy returns the job it started. The sources
+/// are those [`to_bring`] left; nothing here waits for a file system.
 ///
 /// # Errors
 ///
@@ -73,21 +83,15 @@ pub fn transfer(
     if sources.is_empty() {
         return Err(Error::Unsupported("nothing to transfer"));
     }
-    let mut destination = Destination::new(&mounts, to);
-    let mut sources = sources.to_vec();
-    sources.retain(|source| !destination.holds(source) && !destination.is_in(source));
-    if sources.is_empty() {
-        return Ok(ActionOutcome::Done);
-    }
     let mut pairs = Vec::with_capacity(sources.len());
-    for source in &sources {
+    for source in sources {
         let name = source
             .path
             .file_name()
             .ok_or(Error::Unsupported("a root cannot be moved or copied"))?;
         pairs.push((source.clone(), inside(to, name)));
     }
-    let what = describe(&sources);
+    let what = describe(sources);
     let folder = folder_name(to);
     match kind {
         TransferKind::Move => {

@@ -100,6 +100,7 @@ struct Harness {
     mounts: Arc<Mounts>,
     registry: Registry,
     core_clipboard: Arc<dyn Fn() -> Option<super::Clipboard> + Send + Sync>,
+    reader: super::ClipboardReader,
     jobs: JobRunner,
     ui: Scripted,
 }
@@ -131,6 +132,7 @@ fn harness() -> Harness {
         scheduler,
         mounts,
         registry,
+        reader: clip.clone(),
         core_clipboard: Arc::new(move || {
             // For a link nothing is taken off the clipboard.
             clip.read(ActionId("core.paste_link"), &anywhere)
@@ -2165,24 +2167,44 @@ fn a_folder_reached_through_a_link_is_the_same_folder() {
     assert!(matches!(outcome, ActionOutcome::Done), "{outcome:?}");
     h.run("core.copy", h.ctx(&dir, &[&dir.join("a.txt")]));
     paste(&h, &link);
-    for kind in [TransferKind::Move, TransferKind::Copy] {
-        let outcome = super::transfer(
-            &h.jobs,
-            Arc::clone(&h.mounts),
-            Arc::clone(&h.conflicts),
-            Arc::clone(&h.scheduler),
-            &[tests_local(&dir.join("a.txt"))],
-            &tests_local(&link),
-            kind,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-        assert!(matches!(outcome, ActionOutcome::Done), "{outcome:?}");
-    }
+    let dropped = vec![tests_local(&dir.join("a.txt"))];
+    let brought = super::to_bring(&h.mounts, dropped, &tests_local(&link));
+    assert_eq!(brought, [], "a drop brings nothing");
     h.settle();
     assert!(h.conflicts.take_new().is_empty(), "nothing is asked");
     assert_eq!(read(&dir.join("a.txt")).as_deref(), Some("precious"));
     assert_eq!(read(&dir.join("a (copy).txt")).as_deref(), Some("precious"));
     assert_eq!(fs::read_dir(&dir).map(Iterator::count).ok(), Some(2));
+}
+
+/// Where the items are is found out with the reading of the clipboard,
+/// which happens off the application's thread, and not again by the paste,
+/// which runs on it: one look at a file on a share that does not answer
+/// would hold the window up. Here the link that shows the folder to lie in
+/// the item is gone by the time the paste runs.
+#[test]
+fn a_paste_looks_at_no_file_system_once_the_clipboard_is_read() {
+    let h = harness();
+    let (dir, link) = (h.dir.path().join("d"), h.dir.path().join("link"));
+    mkdir(&dir.join("sub"));
+    if platform::fs::symlink(&dir.join("sub"), &link).is_err() {
+        return; // Windows without developer mode has no links.
+    }
+    h.run("core.copy", h.ctx(h.dir.path(), &[&dir]));
+    let reader = h.reader.clone();
+    let found = reader
+        .read(ActionId("core.paste"), &tests_local(&link))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("nothing on the clipboard"));
+    fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
+    reader.hand_over(found);
+    let pasted = h
+        .action("core.paste")
+        .run(h.ctx(&link, &[]), &h.jobs, &h.ui);
+    assert!(
+        matches!(&pasted, Err(error) if super::place::is_refusal(error)),
+        "a folder is not pasted into itself: {pasted:?}"
+    );
 }
 
 /// Two names of one file, in two folders: *Replace* cannot replace the

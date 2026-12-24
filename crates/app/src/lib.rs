@@ -469,6 +469,14 @@ enum Msg {
         ctx: Box<ActionCtx>,
         result: Result<Option<ops::Clipboard>, Error>,
     },
+    /// What was dropped on the folder `to` was looked at: `sources` are to
+    /// be brought there.
+    Dropped {
+        sources: Vec<Location>,
+        to: Location,
+        kind: ops::TransferKind,
+        pane: PaneId,
+    },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
     WentTo {
@@ -1977,11 +1985,11 @@ impl App {
                     .iter()
                     .filter_map(|id| self.locate(from, *id))
                     .collect();
-                self.transfer(sources, &to, mode, from, events);
+                self.transfer(sources, to, mode, from, events);
             }
             Command::Receive { items, to, mode } => {
                 let pane = self.model.focused;
-                self.transfer(items, &to, mode, pane, events);
+                self.transfer(items, to, mode, pane, events);
             }
             Command::Pin { items, at } => {
                 let command = ops::pin_command(self.pin_store(), items, at);
@@ -3726,18 +3734,20 @@ impl App {
     /// the refresh when it ends. Drops that would change nothing (an item
     /// into its own folder, a folder into itself or its subtree) are
     /// skipped without a word, as the spec asks; `Ask` is the UI's to
-    /// answer and is reported when it gets this far.
+    /// answer and is reported when it gets this far. Which items those are
+    /// is found out off the application's thread, the file system of either
+    /// side may take its time; [`Msg::Dropped`] goes on.
     fn transfer(
         &mut self,
         sources: Vec<Location>,
-        to: &Location,
+        to: Location,
         mode: TransferMode,
         pane: PaneId,
         events: &mut Vec<Event>,
     ) {
         let sources: Vec<Location> = sources
             .into_iter()
-            .filter(|source| !transfer_is_noop(source, to))
+            .filter(|source| !transfer_is_noop(source, &to))
             .collect();
         if sources.is_empty() {
             debug!(%to, "transfer with nothing to do");
@@ -3754,12 +3764,46 @@ impl App {
                 return;
             }
         };
+        let mounts = Arc::clone(&self.mounts);
+        let tx = self.mailbox.clone();
+        let handle = self
+            .jobs
+            .spawn_named("Look at what was dropped", move |_job| async move {
+                let (sources, to) =
+                    tokio::task::spawn_blocking(move || (ops::to_bring(&mounts, sources, &to), to))
+                        .await
+                        .map_err(|join| Error::Io(std::io::Error::other(join)))?;
+                tx.send(Msg::Dropped {
+                    sources,
+                    to,
+                    kind,
+                    pane,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Starts the job of a [`transfer`](Self::transfer) that brings
+    /// `sources`, unless none is left to bring.
+    fn bring(
+        &mut self,
+        sources: &[Location],
+        to: &Location,
+        kind: ops::TransferKind,
+        pane: PaneId,
+        events: &mut Vec<Event>,
+    ) {
+        if sources.is_empty() {
+            debug!(%to, "transfer with nothing to do");
+            return;
+        }
         match ops::transfer(
             &self.jobs,
             Arc::clone(&self.mounts),
             Arc::clone(&self.conflicts),
             Arc::clone(&self.scheduler),
-            &sources,
+            sources,
             to,
             kind,
         ) {
@@ -3769,7 +3813,7 @@ impl App {
             }
             Ok(ActionOutcome::Started(id)) => {
                 self.pane_jobs.insert(id, pane);
-                let what = match sources.as_slice() {
+                let what = match sources {
                     [one] => one.path.file_name().map_or_else(
                         || one.path.to_string(),
                         |n| String::from_utf8_lossy(n).into_owned(),
@@ -5365,6 +5409,12 @@ impl App {
                 ctx,
                 result,
             } => self.paste(action, *ctx, result, events),
+            Msg::Dropped {
+                sources,
+                to,
+                kind,
+                pane,
+            } => self.bring(&sources, &to, kind, pane, events),
             Msg::PreviewText { result } => {
                 let outcome = result.and_then(|text| self.platform.set_text(&text).map(|()| text));
                 match outcome {
