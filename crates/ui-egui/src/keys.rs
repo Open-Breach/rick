@@ -49,6 +49,8 @@ pub enum Intent {
     FocusPath,
     /// List the location again.
     Refresh,
+    /// Count what is in the selected folders, for the Size column.
+    CalculateSize,
     /// The command palette.
     Palette,
     /// Quick open by name (not in 0.1).
@@ -603,6 +605,13 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         "Smaller icons",
         VIEW,
         &["Mod+Minus"],
+    ),
+    spec(
+        Intent::CalculateSize,
+        "view.calculate_size",
+        "Calculate size",
+        VIEW,
+        &[],
     ),
     spec(
         Intent::SizeColumns,

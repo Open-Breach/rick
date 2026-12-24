@@ -1322,11 +1322,7 @@ fn details_row(
                 if look.shown.size_last {
                     ui.add_space(NAME_INSET);
                 }
-                let text = if entry.kind == EntryKind::Dir {
-                    "\u{2014}".to_owned()
-                } else {
-                    format::size(entry.size)
-                };
+                let text = size_text(tab, entry);
                 cell(ui, egui::RichText::new(text).color(secondary));
             });
         });
@@ -1596,6 +1592,17 @@ fn column_boundaries(
     }
 }
 
+/// What the Size column says of `entry`: its size, an em dash where there
+/// is none, as in a folder nobody asked about, and an ellipsis while the
+/// folder is counted.
+fn size_text(tab: &model::Tab, entry: &Entry) -> String {
+    if tab.counting.contains(&entry.id) {
+        "\u{2026}".to_owned()
+    } else {
+        format::size(entry.size)
+    }
+}
+
 /// The width that fits the column `id` to its content: the widest of its
 /// title and the cells of the rows in view, with the cells' padding, the
 /// Name column's icon and inset included.
@@ -1638,7 +1645,7 @@ fn fit_width(ui: &egui::Ui, cx: &PaneCx<'_>, id: &str, extra: &[ColumnDef]) -> f
                     + spacing
                     + measure(&shown_name(cx.tab, entry, show_extensions), &body)
             }
-            "size" => measure(&format::size(entry.size), &body),
+            "size" => measure(&size_text(cx.tab, entry), &body),
             "type" => measure(&model::type_of(entry), &body),
             "modified" => measure(
                 &format::date(entry.modified, cx.now, cx.app.model().settings.date_format).0,

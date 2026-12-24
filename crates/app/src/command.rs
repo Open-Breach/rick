@@ -125,6 +125,9 @@ pub enum Command {
     Forward(PaneId),
     /// List the pane's location again.
     Refresh(PaneId),
+    /// Count what is in the pane's selected folders of the local file
+    /// system, as a job, for the Size column.
+    CalculateSizes(PaneId),
     /// Change the pane's selection.
     Select {
         /// The pane.

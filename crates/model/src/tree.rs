@@ -151,6 +151,13 @@ impl Tree {
         }
     }
 
+    /// Gives a listed folder its counted size ([`Listing::set_size`]).
+    pub(crate) fn set_size(&mut self, id: EntryId, bytes: u64, spec: &ViewSpec<'_>) -> bool {
+        self.children
+            .values_mut()
+            .any(|listing| listing.set_size(id, bytes, spec))
+    }
+
     pub(crate) fn done(&mut self, folder: EntryId) -> bool {
         match self.listing_of(folder) {
             Some(listing) => {

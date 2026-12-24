@@ -246,3 +246,42 @@ fn a_folders_own_entry_is_never_its_size() {
         "no folder has a size to sort by"
     );
 }
+
+/// *Calculate size* in a folder's menu: the Size column shows what is in
+/// the folder, the pill sums it, and a file's menu does not offer it.
+#[test]
+fn calculate_size_in_the_menu_fills_the_size_column() {
+    let dir = tree();
+    fs::write(dir.path().join("alpha/deep.bin"), vec![0u8; 2048]).unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let pane = harness.state().app().model().focused;
+    harness.get_by_label("apple.txt").click_secondary();
+    settle(&mut harness);
+    assert!(harness.query_by_label("Properties").is_some());
+    assert!(harness.query_by_label("Calculate size").is_none());
+    harness.key_press(egui::Key::Escape);
+    settle(&mut harness);
+
+    assert!(harness.query_by_label("2.0 KiB").is_none());
+    harness.get_by_label("alpha").click_secondary();
+    settle(&mut harness);
+    harness.get_by_label("Calculate size").click();
+    settle(&mut harness);
+    harness.get_by_label("2.0 KiB");
+    harness.get_by_label("1 selected · 2.0 KiB");
+    let ids = ["alpha", "beta", "apple.txt"]
+        .map(|name| entry_id(&harness, name))
+        .to_vec();
+    command(
+        &mut harness,
+        app::Command::Select {
+            pane,
+            change: SelectionChange::Set(ids),
+        },
+    );
+    harness.get_by_label("3 selected · 2.0 KiB");
+    // A refresh takes it away again.
+    command(&mut harness, app::Command::Refresh(pane));
+    assert!(harness.query_by_label("2.0 KiB").is_none());
+}

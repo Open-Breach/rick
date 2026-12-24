@@ -429,6 +429,9 @@ pub struct Tab {
     pub selection: Selection,
     /// The selected rows, as [`Tab::selected_rows`] found them last.
     selected_rows: Memo<SelectedKey, SelectedRows>,
+    /// The folders whose contents are being counted for the Size column;
+    /// what the count finds becomes the entry's size. Not saved.
+    pub counting: BTreeSet<EntryId>,
     /// What decorators said about the entries: badges, tints, cells.
     pub decorations: HashMap<EntryId, Decoration>,
     /// The expanded folders and their children, in [`ViewMode::Tree`].
@@ -486,6 +489,7 @@ impl Tab {
             listing: Listing::new(),
             selection: Selection::default(),
             selected_rows: Memo::default(),
+            counting: BTreeSet::new(),
             decorations: HashMap::new(),
             tree: Tree::default(),
             scroll: 0.0,
@@ -598,6 +602,7 @@ impl Tab {
         self.types = None;
         self.listing.clear();
         self.selection.clear();
+        self.counting.clear();
         self.decorations.clear();
         self.tree.clear();
         self.scroll = 0.0;
@@ -2853,6 +2858,47 @@ impl Model {
         }
     }
 
+    /// Records that the folders `ids` of the pane's active tab are being
+    /// counted.
+    pub fn counting(&mut self, pane: PaneId, ids: &[EntryId]) {
+        if let Some((_, tab)) = self.active_tab_mut(pane) {
+            tab.counting.extend(ids);
+        }
+    }
+
+    /// Records that the folders `ids` are no longer being counted.
+    pub fn counted(&mut self, pane: PaneId, ids: &[EntryId]) {
+        if let Some((_, tab)) = self.active_tab_mut(pane) {
+            tab.counting.retain(|id| !ids.contains(id));
+        }
+    }
+
+    /// Records that no folder of the pane's active tab is being counted.
+    pub fn stop_counting(&mut self, pane: PaneId) {
+        if let Some((_, tab)) = self.active_tab_mut(pane) {
+            tab.counting.clear();
+        }
+    }
+
+    /// Gives a folder of the pane's active tab the size that was counted
+    /// for it: the list shows it, sums it and sorts by it, until the folder
+    /// changes or is listed again. Returns whether the tab has the folder.
+    pub fn folder_sized(&mut self, pane: PaneId, id: EntryId, bytes: u64) -> bool {
+        let settings = self.settings.clone();
+        let Some((_, tab)) = self.active_tab_mut(pane) else {
+            return false;
+        };
+        tab.counting.remove(&id);
+        let filter = tab.filter_text();
+        let types = tab.types.clone();
+        let spec = tab.spec_with(&settings, &filter, types.as_ref());
+        let known = tab.listing.set_size(id, bytes, &spec) || tab.tree.set_size(id, bytes, &spec);
+        if known {
+            tab.rebuild_tree();
+        }
+        known
+    }
+
     /// Marks the pane's active tab's listing complete.
     pub fn listing_done(&mut self, pane: PaneId) -> bool {
         match self.active_tab_mut(pane) {
@@ -4281,6 +4327,37 @@ mod tests {
         model.set_view(pane, ViewMode::Tree);
         model.select(pane, SelectionChange::All);
         assert_eq!(active(&model, pane).selected_rows().rows, [0, 1, 2]);
+    }
+
+    /// A folder's own entry has a size on disk that says nothing about
+    /// what is in it: it is unknown until it was counted, and again once
+    /// the folder changed. In Tree view a listed child takes one too.
+    #[test]
+    fn a_folder_has_a_size_only_while_a_count_of_it_holds() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let pane = model.focused;
+        let folder = |n, path: &str| Entry {
+            size: Some(4096),
+            ..dir(n, path)
+        };
+        let id = |n| EntryId::new(ProviderId("t"), n);
+        let size = |model: &Model, n| active(model, pane).entry(id(n)).map(|e| e.size);
+        model.listing_batch(pane, vec![folder(1, "/a/b"), entry(2, "f")]);
+        assert_eq!(size(&model, 1), Some(None));
+        model.counting(pane, &[id(1)]);
+        assert!(model.folder_sized(pane, id(1), 70));
+        assert_eq!(size(&model, 1), Some(Some(70)));
+        assert_eq!(active(&model, pane).counting.len(), 0);
+        assert!(!model.folder_sized(pane, id(2), 70), "a file is no folder");
+        model.apply_change(pane, FsChange::Modified(folder(1, "/a/b")));
+        assert_eq!(size(&model, 1), Some(None));
+
+        model.set_view(pane, ViewMode::Tree);
+        model.tree_expand(pane, id(1));
+        model.tree_batch(pane, id(1), vec![folder(3, "/a/b/c")]);
+        assert_eq!(size(&model, 3), Some(None));
+        assert!(model.folder_sized(pane, id(3), 7));
+        assert_eq!(size(&model, 3), Some(Some(7)));
     }
 
     #[test]

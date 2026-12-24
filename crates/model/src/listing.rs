@@ -319,13 +319,38 @@ impl Listing {
         let visible = passes(&entry, spec);
         self.entries.push(entry);
         if visible {
-            let entries = &self.entries;
-            let at = self
-                .view
-                .binary_search_by(|&i| compare(&entries[i], &entries[position], spec))
-                .unwrap_or_else(|at| at);
-            self.view.insert(at, position);
+            self.place(position, spec);
         }
+    }
+
+    /// Puts the entry at `position` into the view, in order.
+    fn place(&mut self, position: usize, spec: &ViewSpec<'_>) {
+        let entries = &self.entries;
+        let at = self
+            .view
+            .binary_search_by(|&i| compare(&entries[i], &entries[position], spec))
+            .unwrap_or_else(|at| at);
+        self.view.insert(at, position);
+    }
+
+    /// Gives a folder the size that was counted for it, and the place in
+    /// the view that goes with it. The provider's next word on the folder
+    /// takes it away again. Returns whether the folder is known.
+    pub(crate) fn set_size(&mut self, id: EntryId, bytes: u64, spec: &ViewSpec<'_>) -> bool {
+        let Some(&position) = self.index.get(&id) else {
+            return false;
+        };
+        if !is_dir(&self.entries[position]) {
+            return false;
+        }
+        self.revision = Revision::next();
+        self.entries[position].size = Some(bytes);
+        let shown = self.view.len();
+        self.view.retain(|&i| i != position);
+        if self.view.len() < shown {
+            self.place(position, spec);
+        }
+        true
     }
 
     /// Removes one entry. Returns whether it was known.
@@ -512,8 +537,8 @@ fn compare(a: &Entry, b: &Entry, spec: &ViewSpec<'_>) -> Ordering {
         Column::Modified => a.modified.cmp(&b.modified),
         Column::Created => a.created.cmp(&b.created),
         Column::Accessed => a.accessed.cmp(&b.accessed),
-        // Folders have no size and no provider counts items yet; both sort
-        // as unknown, which keeps them together.
+        // A folder has a size once it was counted, and no provider counts
+        // items yet; what is unknown sorts together.
         Column::Size | Column::Items => a.size.cmp(&b.size),
     };
     let by_column = match spec.sort.dir {

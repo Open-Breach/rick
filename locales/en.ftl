@@ -655,6 +655,9 @@ hash-from-clipboard = from clipboard
 menu-copy-as = Copy as
 menu-select-all = Select all
 menu-refresh = Refresh
+menu-calculate-size = Calculate size
+# Why "Calculate size" is grey in the command box.
+calculate-size-no-folder = No folder on this computer is selected
 menu-folder-properties = Folder properties
 menu-copy-as-name = Name
 menu-copy-as-path = Path

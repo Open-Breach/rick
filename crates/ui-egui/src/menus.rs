@@ -2047,9 +2047,19 @@ fn context_entries(
         action_entry(ui, cx, action_ctx, &***hash);
     }
 
-    // Info: Properties on a selection, Folder properties on the empty area.
+    // Info: Calculate size on folders, Properties on a selection, Folder
+    // properties on the empty area.
     let mut shown = false;
     group_start(ui, &mut any, &mut shown);
+    if action_ctx.selection.iter().any(app::has_contents) {
+        intent_entry(
+            ui,
+            cx,
+            Some(icons::CALCULATE),
+            &t!("menu-calculate-size"),
+            Intent::CalculateSize,
+        );
+    }
     let label = if entry_of.is_some() {
         t!("properties")
     } else {

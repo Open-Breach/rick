@@ -3325,6 +3325,7 @@ impl RickUi {
             Intent::Back => self.handle(Command::Back(pane)),
             Intent::Forward => self.handle(Command::Forward(pane)),
             Intent::Refresh => self.handle(Command::Refresh(pane)),
+            Intent::CalculateSize => self.handle(Command::CalculateSizes(pane)),
             Intent::Parent => {
                 if let Some((tab_id, tab)) = self.app.model().active_tab(pane) {
                     let location = tab.location.clone();

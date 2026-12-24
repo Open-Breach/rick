@@ -324,6 +324,13 @@ enum Msg {
         path: PathBuf,
         contents: FolderContents,
     },
+    /// A folder's contents were counted for the Size column.
+    FolderSized {
+        pane: PaneId,
+        generation: u64,
+        id: EntryId,
+        bytes: u64,
+    },
     /// A permission job ended.
     PermissionsApplied {
         pane: PaneId,
@@ -892,6 +899,8 @@ pub struct App {
     /// The count of that entry's contents, when it is a folder: running,
     /// or done and kept for as long as the dialogue shows the folder.
     properties_count: Option<PropertiesCount>,
+    /// The running counts of folder sizes for the lists.
+    size_jobs: BTreeMap<JobId, SizeJob>,
     /// The entries whose facts a background thread is still reading for
     /// the Properties dialogue: each ends in one `Msg::Properties`, and
     /// until then the application is busy.
@@ -1269,6 +1278,7 @@ impl App {
             index_search: None,
             properties_shown: None,
             properties_count: None,
+            size_jobs: BTreeMap::new(),
             properties_reading: 0,
             properties_asked: 0,
             properties_waiting: None,
@@ -1914,6 +1924,7 @@ impl App {
                 self.apply_undoable(command, events);
             }
             Command::Refresh(pane) => self.refresh(pane),
+            Command::CalculateSizes(pane) => self.calculate_sizes(pane),
             Command::Select { pane, change } => {
                 // Select all selects what the list shows and nothing else;
                 // the hidden entries it leaves out are named by their
@@ -3682,6 +3693,73 @@ impl App {
         Contents::Counting
     }
 
+    /// Counts the selected folders of the pane one after the other, as one
+    /// job the operations drawer lists, for the Size column. A folder being
+    /// counted already is left to that count; a new listing of the pane
+    /// ends them all ([`stop_sizes`](Self::stop_sizes)).
+    fn calculate_sizes(&mut self, pane: PaneId) {
+        let Some((_, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
+        let Some(generation) = self.live.get(&pane).map(|l| l.generation) else {
+            return;
+        };
+        let folders: Vec<(EntryId, String, PathBuf)> = tab
+            .selected()
+            .filter(|entry| has_contents(entry) && !tab.counting.contains(&entry.id))
+            .filter_map(|entry| {
+                let path = platform::paths::to_path(&entry.path).ok()?;
+                Some((entry.id, entry.name.clone(), path))
+            })
+            .collect();
+        let label = match folders.as_slice() {
+            [] => return,
+            [(_, name, _)] => format!("Calculate size of {name}"),
+            many => format!("Calculate size of {} folders", many.len()),
+        };
+        let ids: Vec<EntryId> = folders.iter().map(|(id, ..)| *id).collect();
+        let tx = self.mailbox.clone();
+        let handle = self.jobs.spawn_named(label, move |job| async move {
+            let total = Some(folders.len() as u64);
+            for (done, (id, _, path)) in (0..).zip(folders) {
+                job.progress.report(Progress::Items { done, total });
+                let cancel = job.cancel.clone();
+                let contents = runtime::handle()
+                    .spawn_blocking(move || count_tree(&path, &cancel))
+                    .await
+                    .map_err(|join| Error::Io(std::io::Error::other(join)))?
+                    .ok_or(Error::Cancelled)?;
+                tx.send(Msg::FolderSized {
+                    pane,
+                    generation,
+                    id,
+                    bytes: contents.bytes,
+                });
+            }
+            Ok(())
+        });
+        self.model.counting(pane, &ids);
+        self.size_jobs.insert(
+            handle.id,
+            SizeJob {
+                pane,
+                ids,
+                cancel: handle.cancel,
+            },
+        );
+    }
+
+    /// Ends the counts of folder sizes of a pane whose rows go.
+    fn stop_sizes(&mut self, pane: PaneId) {
+        self.size_jobs.retain(|_, job| {
+            if job.pane == pane {
+                job.cancel.cancel();
+            }
+            job.pane != pane
+        });
+        self.model.stop_counting(pane);
+    }
+
     /// The Properties dialogue for the pane's folder itself: the location
     /// is read as an entry through its provider, then as any entry.
     fn show_folder_properties(
@@ -4086,6 +4164,7 @@ impl App {
             .copied()
             .collect();
         for pane in gone {
+            self.stop_sizes(pane);
             if let Some(live) = self.live.remove(&pane) {
                 live.cancel.cancel();
             }
@@ -4115,6 +4194,7 @@ impl App {
                 }
                 Some(_) => {}
                 None => {
+                    self.stop_sizes(pane);
                     if let Some(live) = self.live.remove(&pane) {
                         live.cancel.cancel();
                     }
@@ -4148,6 +4228,7 @@ impl App {
     #[allow(clippy::too_many_lines)]
     fn relist(&mut self, pane: PaneId, key: ListKey, reconcile: bool) {
         let generation = self.live.get(&pane).map_or(0, |l| l.generation) + 1;
+        self.stop_sizes(pane);
         if let Some(old) = self.live.remove(&pane) {
             old.cancel.cancel();
             for child in old.children.values() {
@@ -5193,6 +5274,21 @@ impl App {
                     });
                 }
             }
+            Msg::FolderSized {
+                pane,
+                generation,
+                id,
+                bytes,
+            } => {
+                // A count of rows that have been listed again is dropped.
+                if self
+                    .live
+                    .get(&pane)
+                    .is_some_and(|l| l.generation == generation)
+                {
+                    self.model.folder_sized(pane, id, bytes);
+                }
+            }
             Msg::Properties(asked, result) => {
                 // The read is answered: nothing more comes of it.
                 self.properties_reading = self.properties_reading.saturating_sub(1);
@@ -6073,6 +6169,9 @@ impl App {
                         level: Level::Error,
                         text: format!("{name}: {}", said(error)),
                     });
+                }
+                if let Some(job) = self.size_jobs.remove(&id) {
+                    self.model.counted(job.pane, &job.ids);
                 }
                 self.waiting.remove(&id);
                 self.model.job_finished(id, state);
@@ -6962,6 +7061,24 @@ struct PropertiesCount {
     cancel: CancelToken,
     /// What it found, once it ended.
     result: Option<FolderContents>,
+}
+
+/// A running count of folder sizes for a list.
+struct SizeJob {
+    /// The pane whose folders are counted.
+    pane: PaneId,
+    /// The folders.
+    ids: Vec<EntryId>,
+    /// Stops the count.
+    cancel: CancelToken,
+}
+
+/// Whether the size of `entry` can be counted for the Size column: a
+/// folder of the local file system. What is in a folder elsewhere would
+/// have to be listed over the network, folder by folder.
+#[must_use]
+pub fn has_contents(entry: &Entry) -> bool {
+    entry.kind == EntryKind::Dir && entry.id.provider == vfs_local::PROVIDER_ID
 }
 
 /// A provider whose reads stop after `limit` bytes: what a prefix
