@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use ext::{
     API_VERSION, ActionId, Availability, Capabilities, Extension, Filter, Invocation, Level,
-    Manifest, Platforms, Points, Query, Registry, SearchHit, SearchIndex, SearchScope, UiHost,
-    Version,
+    Manifest, Platforms, Points, Query, QueryKind, Registry, SearchHit, SearchIndex, SearchScope,
+    UiHost, Version,
 };
 use futures::StreamExt;
 use futures::stream;
@@ -1224,6 +1224,109 @@ fn where_nothing_searches_beneath_the_toggle_stays_off_and_no_error_is_shown() {
     assert!(!h.tab(pane).is_searching());
     assert!(!h.app.is_busy());
     assert_eq!(h.names(), ["a.txt"], "the filter narrows the folder itself");
+}
+
+/// A walk that only notes what it is asked.
+struct NotingWalk(Arc<FakeIndex>);
+
+impl SearchIndex for NotingWalk {
+    fn id(&self) -> ExtId {
+        self.0.id()
+    }
+    fn availability(&self) -> Availability {
+        self.0.availability()
+    }
+    fn scope(&self) -> SearchScope {
+        SearchScope::Under(Location::new(vfs_local::PROVIDER_ID, VPath::new()))
+    }
+    fn query(
+        &self,
+        q: &Query,
+        cancel: CancelToken,
+    ) -> ext::BoxStream<'static, Result<Vec<SearchHit>, Error>> {
+        self.0.query(q, cancel)
+    }
+}
+
+/// The subtree search looks inside the files when it is told to, its rows
+/// are kept whatever their names, and it starts with the names again.
+#[test]
+fn the_subtree_search_can_look_inside_the_files() {
+    let mut found = hit(7, "/deep/contract.txt");
+    found.name = "a phrase of a contract, by its name".to_owned();
+    let walk = FakeIndex::new("noting-walk", vec![found]);
+    let mut h = harness_with(vec![IndexExtension::around(
+        "noting-walk",
+        Arc::new(NotingWalk(walk.clone())),
+    )]);
+    h.settle();
+    let pane = h.app.model().focused;
+    let kinds = || -> Vec<QueryKind> {
+        walk.queries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|q| q.kind)
+            .collect()
+    };
+    h.send(Command::SubtreeContents { pane, on: true });
+    assert!(!h.tab(pane).contents, "only with the subfolders");
+    h.send(Command::Subtree { pane, on: true });
+    h.send(Command::Filter {
+        pane,
+        text: "phrase".into(),
+    });
+    h.settle();
+    assert_eq!(kinds(), [QueryKind::Name]);
+    h.send(Command::SubtreeContents { pane, on: true });
+    h.settle();
+    assert_eq!(kinds(), [QueryKind::Name, QueryKind::Content]);
+    assert_eq!(h.names(), ["a phrase of a contract, by its name"]);
+    h.send(Command::Subtree { pane, on: false });
+    h.send(Command::Subtree { pane, on: true });
+    h.settle();
+    assert_eq!(kinds().last(), Some(&QueryKind::Name));
+}
+
+/// Where nothing walks the location there is no search inside files, and
+/// the reason is there to show.
+#[test]
+fn without_a_walk_the_contents_cannot_be_searched() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let location = h.tab(pane).location.clone();
+    assert!(matches!(
+        h.app.contents_search(&location),
+        Availability::Disabled(why) if !why.is_empty()
+    ));
+}
+
+/// The title row's search asks the indexes for names or for contents.
+#[test]
+fn the_title_row_search_asks_the_index_for_contents() {
+    let index = FakeIndex::new("fake-one", vec![hit(1, "/one/foo.txt")]);
+    let mut h = harness_with(vec![IndexExtension::around("fake-one", index.clone())]);
+    h.settle();
+    for contents in [false, true] {
+        h.send(Command::IndexSearch {
+            text: "foo".into(),
+            contents,
+        });
+        assert_eq!(h.app.model().index_search.contents, contents);
+        assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
+            h.app.model().index_search.done
+        }));
+        assert_eq!(h.app.model().index_search.hits.len(), 1);
+    }
+    let kinds: Vec<QueryKind> = index
+        .queries
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|q| q.kind)
+        .collect();
+    assert_eq!(kinds, [QueryKind::Name, QueryKind::Content]);
 }
 
 #[test]
@@ -3263,7 +3366,10 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     );
     assert!(h.app.model().index_search.done, "nothing asked yet");
 
-    h.send(Command::IndexSearch { text: "foo".into() });
+    h.send(Command::IndexSearch {
+        text: "foo".into(),
+        contents: false,
+    });
     assert_eq!(h.app.model().index_search.text, "foo");
     assert!(!h.app.model().index_search.done);
     assert!(
@@ -3297,9 +3403,13 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     );
 
     // Two texts within the pause: only the last one is asked.
-    h.send(Command::IndexSearch { text: "fo".into() });
+    h.send(Command::IndexSearch {
+        text: "fo".into(),
+        contents: false,
+    });
     h.send(Command::IndexSearch {
         text: " foobar ".into(),
+        contents: false,
     });
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
         h.app.model().index_search.done
@@ -3310,6 +3420,7 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     // An index that fails is reported beside the others' hits.
     h.send(Command::IndexSearch {
         text: "fail".into(),
+        contents: false,
     });
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
         h.app.model().index_search.done
@@ -3324,6 +3435,7 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     // An empty text ends the search.
     h.send(Command::IndexSearch {
         text: String::new(),
+        contents: false,
     });
     let search = &h.app.model().index_search;
     assert!(search.done && search.text.is_empty() && search.hits.is_empty());
@@ -3336,7 +3448,10 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     second.available.store(false, Ordering::SeqCst);
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
-    h.send(Command::IndexSearch { text: "foo".into() });
+    h.send(Command::IndexSearch {
+        text: "foo".into(),
+        contents: false,
+    });
     assert!(h.app.model().index_search.done);
     h.settle();
     assert_eq!(first.queries().len(), 3);

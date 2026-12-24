@@ -1415,7 +1415,8 @@ fn selection_pill(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
 
 /// The filter field (SPEC.md *Footer*): 200 × 26, a `MAGNIFYING_GLASS` at
 /// 60 % opacity, the placeholder *Filter*, and inside its right end the
-/// include-subfolders toggle when a subtree search is available. Typing
+/// include-subfolders toggle, with the one for the text inside the files
+/// beside it while the subfolders are searched. Typing
 /// narrows the list live, Escape clears the text and returns the focus to
 /// the list, Enter opens the first match.
 fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
@@ -1447,7 +1448,12 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         egui::vec2(FIELD_TOGGLE, FIELD_TOGGLE),
     );
     subtree_toggle(ui, cx, toggle);
-    let right = toggle.left() - 4.0;
+    let mut right = toggle.left() - 4.0;
+    if cx.tab.subtree {
+        let beside = toggle.translate(egui::vec2(-FIELD_TOGGLE - 2.0, 0.0));
+        contents_toggle(ui, cx, beside);
+        right = beside.left() - 4.0;
+    }
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(glass.right() + 6.0, rect.top()),
         egui::pos2(right.max(glass.right() + 6.0), rect.bottom()),
@@ -1495,64 +1501,103 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
 }
 
 /// The include-subfolders toggle inside the filter field: `TREE_STRUCTURE`,
-/// on `bg/selected-soft` while on. Where the location cannot be searched
+/// disabled with the reason where the location cannot be searched
 /// beneath — its provider has no `SEARCH_SUBTREE` and no search index is
-/// under it — the toggle is disabled, in `text/placeholder`, with the
-/// reason as its tooltip.
+/// under it.
 fn subtree_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let on = cx.tab.subtree;
-    let scheme = theme::scheme(ui);
-    if let ext::Availability::Disabled(reason) = cx.app.subtree_search(&cx.tab.location) {
-        let response = ui.interact(
-            rect,
-            ui.id().with(("subtree", cx.tab_id)),
-            egui::Sense::hover(),
-        );
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icons::SUBTREE,
-            egui::FontId::proportional(ICON),
-            scheme.text_placeholder,
-        );
-        let label = t!("footer-subtree");
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, false, label.clone())
-        });
-        response.on_hover_text(reason);
-        return;
-    }
-    let response = ui.interact(
-        rect,
-        ui.id().with(("subtree", cx.tab_id)),
-        egui::Sense::click(),
-    );
-    let colour = if on {
-        ui.painter().rect_filled(rect, 4.0, scheme.bg_selected_soft);
-        scheme.text_on_selected
-    } else {
-        if response.hovered() {
-            ui.painter().rect_filled(rect, 4.0, scheme.bg_subtle);
-        }
-        scheme.icon_default
-    };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icons::SUBTREE,
-        egui::FontId::proportional(ICON),
-        colour,
-    );
-    let label = t!("footer-subtree");
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label.clone())
-    });
     let hint = if on {
         t!("footer-subtree-on")
     } else {
         t!("footer-subtree-off")
     };
-    if response.on_hover_text(hint).clicked() {
+    let toggle = FieldToggle {
+        id: ui.id().with(("subtree", cx.tab_id)),
+        icon: icons::SUBTREE,
+        label: t!("footer-subtree"),
+        hint,
+        on,
+        available: cx.app.subtree_search(&cx.tab.location),
+    };
+    if toggle.show(ui, rect) {
         intent(cx, Intent::ToggleSubtree);
+    }
+}
+
+/// The toggle beside it, there while the subfolders are searched:
+/// `FILE_TEXT`, for the text inside the files in place of their names.
+/// Disabled with the reason where no search index walks the location.
+fn contents_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
+    let on = cx.tab.contents;
+    let hint = if on {
+        t!("footer-contents-on")
+    } else {
+        t!("footer-contents-off")
+    };
+    let toggle = FieldToggle {
+        id: ui.id().with(("contents", cx.tab_id)),
+        icon: icons::CONTENTS,
+        label: t!("footer-contents"),
+        hint,
+        on,
+        available: cx.app.contents_search(&cx.tab.location),
+    };
+    if toggle.show(ui, rect) {
+        cx.requests.push(Request::Command(Command::SubtreeContents {
+            pane: cx.pane,
+            on: !on,
+        }));
+    }
+}
+
+/// A toggle inside the filter field: an icon, on `bg/selected-soft` while
+/// on; disabled, in `text/placeholder` with the reason as its tooltip,
+/// where it is not available.
+struct FieldToggle {
+    id: egui::Id,
+    icon: &'static str,
+    label: String,
+    hint: String,
+    on: bool,
+    available: ext::Availability,
+}
+
+impl FieldToggle {
+    /// Draws it in `rect`; whether it was clicked.
+    fn show(self, ui: &mut egui::Ui, rect: egui::Rect) -> bool {
+        let scheme = theme::scheme(ui);
+        let glyph = |ui: &egui::Ui, colour| {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                self.icon,
+                egui::FontId::proportional(ICON),
+                colour,
+            );
+        };
+        if let ext::Availability::Disabled(reason) = self.available {
+            let response = ui.interact(rect, self.id, egui::Sense::hover());
+            glyph(ui, scheme.text_placeholder);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, false, self.label.clone())
+            });
+            response.on_hover_text(reason);
+            return false;
+        }
+        let response = ui.interact(rect, self.id, egui::Sense::click());
+        let colour = if self.on {
+            ui.painter().rect_filled(rect, 4.0, scheme.bg_selected_soft);
+            scheme.text_on_selected
+        } else {
+            if response.hovered() {
+                ui.painter().rect_filled(rect, 4.0, scheme.bg_subtle);
+            }
+            scheme.icon_default
+        };
+        glyph(ui, colour);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.on, self.label.clone())
+        });
+        response.on_hover_text(self.hint).clicked()
     }
 }

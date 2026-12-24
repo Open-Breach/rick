@@ -737,8 +737,9 @@ struct ListKey {
     tab: TabId,
     location: Location,
     opts: ListOptions,
-    /// The subtree search text, when the filter searches the subtree.
-    search: Option<String>,
+    /// The subtree search text, when the filter searches the subtree, and
+    /// what it is looked for in.
+    search: Option<(String, QueryKind)>,
 }
 
 /// The running listing of one expanded folder in Tree view.
@@ -1989,7 +1990,17 @@ impl App {
                     Self::selection_cleared(pane, before, events);
                 }
             }
-            Command::IndexSearch { text } => self.index_search(&text, events),
+            Command::SubtreeContents { pane, on } => {
+                let on =
+                    on && self.contents_search(&self.pane_location(pane)) == Availability::Enabled;
+                let before = self.selection_len(pane);
+                if self.model.set_contents(pane, on) {
+                    Self::selection_cleared(pane, before, events);
+                }
+            }
+            Command::IndexSearch { text, contents } => {
+                self.index_search(&text, contents, events);
+            }
             Command::TreeExpand { pane, id } => {
                 if self.model.tree_expand(pane, id) {
                     let location = self
@@ -4271,7 +4282,14 @@ impl App {
                     Depth::One
                 },
             },
-            search: state.is_searching().then(|| state.filter.clone()),
+            search: state.is_searching().then(|| {
+                let kind = if state.contents {
+                    QueryKind::Content
+                } else {
+                    QueryKind::Name
+                };
+                (state.filter.clone(), kind)
+            }),
         })
     }
 
@@ -4297,6 +4315,13 @@ impl App {
             });
             if unsearchable {
                 self.model.set_subtree(pane, false);
+            }
+            // The same for the contents, which only a walk looks into.
+            let unread = self.model.active_tab(pane).is_some_and(|(_, tab)| {
+                tab.contents && self.contents_search(&tab.location) != Availability::Enabled
+            });
+            if unread {
+                self.model.set_contents(pane, false);
             }
             let key = self.list_key(pane);
             let current = self.live.get(&pane).map(|l| &l.key);
@@ -4369,8 +4394,8 @@ impl App {
                 return;
             }
         };
-        if let Some(text) = key.search.clone() {
-            self.search(pane, key, generation, &text);
+        if let Some((text, kind)) = key.search.clone() {
+            self.search(pane, key, generation, &text, kind);
             return;
         }
         let tx = self.mailbox.clone();
@@ -4513,6 +4538,18 @@ impl App {
         }
     }
 
+    /// Whether the subtree search can look inside the files beneath
+    /// `location`: where a search index walks it. A provider that lists a
+    /// whole subtree gives names only.
+    #[must_use]
+    pub fn contents_search(&self, location: &Location) -> Availability {
+        if self.subtree_index(location).is_some() {
+            Availability::Enabled
+        } else {
+            Availability::Disabled(ext::t!("footer-contents-local-only"))
+        }
+    }
+
     /// The available search index whose scope is under `location`.
     fn subtree_index(&self, location: &Location) -> Option<Arc<dyn SearchIndex>> {
         self.registry
@@ -4535,7 +4572,7 @@ impl App {
     /// listing like a listing's batches, and a change of text or location
     /// cancels it. The pane's hidden toggle and the `[search] ignore` list
     /// narrow both.
-    fn search(&mut self, pane: PaneId, key: ListKey, generation: u64, text: &str) {
+    fn search(&mut self, pane: PaneId, key: ListKey, generation: u64, text: &str, kind: QueryKind) {
         let location = key.location.clone();
         let Some(index) = self.subtree_index(&location) else {
             self.search_listing(pane, key, generation, text);
@@ -4549,7 +4586,7 @@ impl App {
         let query = Query {
             text: text.to_owned(),
             root: Some(location.clone()),
-            kind: QueryKind::Name,
+            kind,
             filters,
         };
         let handle = self.jobs.spawn_named(
@@ -4709,10 +4746,10 @@ impl App {
         }
     }
 
-    /// The title-row search box's text changed: cancel the running index
-    /// search, start over for `text` after [`INDEX_SEARCH_AFTER`], or end
+    /// The title-row search box's text changed, or what it is looked for
+    /// in: cancel the running index search, start over for `text` after [`INDEX_SEARCH_AFTER`], or end
     /// the search when the text is empty.
-    fn index_search(&mut self, text: &str, events: &mut Vec<Event>) {
+    fn index_search(&mut self, text: &str, contents: bool, events: &mut Vec<Event>) {
         if let Some(job) = self.index_search.take() {
             for cancel in job.cancels {
                 cancel.cancel();
@@ -4722,7 +4759,7 @@ impl App {
         let generation = self.index_generation;
         let text = text.trim().to_owned();
         let same = self.model.index_search.text == text;
-        self.model.index_search.start(text.clone());
+        self.model.index_search.start(text.clone(), contents);
         if text.is_empty() {
             if !same {
                 events.push(Event::IndexSearched {
@@ -4768,7 +4805,11 @@ impl App {
         let query = Query {
             text: text.clone(),
             root: None,
-            kind: QueryKind::Name,
+            kind: if self.model.index_search.contents {
+                QueryKind::Content
+            } else {
+                QueryKind::Name
+            },
             filters: Vec::new(),
         };
         let mut cancels = Vec::new();

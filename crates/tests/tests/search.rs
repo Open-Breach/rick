@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::{
     API_VERSION, Availability, Capabilities, Extension, Manifest, Platforms, Points, Query,
     QueryKind, Registry, SearchHit, SearchIndex, SearchScope, Version,
@@ -196,10 +196,16 @@ fn the_walk_plugin_streams_the_subtree_search_through_the_host() {
 struct FixedIndex {
     manifest: Manifest,
     hits: Vec<Entry>,
+    text: &'static str,
 }
 
 impl FixedIndex {
     fn new(hits: Vec<Entry>) -> Arc<Self> {
+        Self::holding(hits, "")
+    }
+
+    /// The same with `text` inside every one of the files.
+    fn holding(hits: Vec<Entry>, text: &'static str) -> Arc<Self> {
         Arc::new(Self {
             manifest: Manifest {
                 id: ExtId("search-fixed"),
@@ -216,6 +222,7 @@ impl FixedIndex {
                 commands: &[],
             },
             hits,
+            text,
         })
     }
 }
@@ -225,12 +232,12 @@ impl Extension for FixedIndex {
         &self.manifest
     }
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.search_index(Arc::new(FixedSearch(self.hits.clone())));
+        reg.search_index(Arc::new(FixedSearch(self.hits.clone(), self.text)));
         Ok(())
     }
 }
 
-struct FixedSearch(Vec<Entry>);
+struct FixedSearch(Vec<Entry>, &'static str);
 
 impl SearchIndex for FixedSearch {
     fn id(&self) -> ExtId {
@@ -251,7 +258,10 @@ impl SearchIndex for FixedSearch {
         let hits: Vec<SearchHit> = self
             .0
             .iter()
-            .filter(|e| e.name.to_lowercase().contains(&needle))
+            .filter(|e| match q.kind {
+                QueryKind::Content => self.1.contains(&needle),
+                _ => e.name.to_lowercase().contains(&needle),
+            })
             .map(|e| SearchHit {
                 entry: e.clone(),
                 snippet: None,
@@ -429,6 +439,139 @@ fn the_search_box_lists_index_hits_with_their_paths_and_opens_one() {
     assert!(step_until(&mut harness, Duration::from_secs(2), |h| {
         h.state().app().model().index_search.text.is_empty()
     }));
+}
+
+/// A window on `start` with `extensions`, settled.
+fn window_on(start: &Path, extensions: Vec<Arc<dyn Extension>>) -> Harness<'static, RickUi> {
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Arc::new(EguiHost::new());
+    let app = App::new(Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions,
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(start)),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 720.0))
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle_ui(&mut harness);
+    harness
+}
+
+/// *Contents* above the hits asks the index for the text inside the files:
+/// the box stays open, the folder's own names go, and the next search is
+/// by name again.
+#[test]
+fn the_search_box_searches_the_contents_through_the_index() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let here = dir.path().join("here");
+    fs::create_dir_all(&here).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(here.join("notice period.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let contract = dir.path().join("contract.pdf");
+    fs::write(&contract, "x").unwrap_or_else(|e| panic!("{e}"));
+    let index = FixedIndex::holding(entries_of(&[contract]), "notice period");
+    let mut harness = window_on(&here, vec![index]);
+    let search = |harness: &mut Harness<'_, RickUi>| {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.step();
+        harness.event(egui::Event::Text("notice period".to_owned()));
+        assert!(step_until(harness, Duration::from_secs(5), |h| {
+            h.state().app().model().index_search.done
+                && h.state().app().model().index_search.text == "notice period"
+                && h.query_by_label("Contents").is_some()
+        }));
+        harness.step();
+    };
+    let rows = |harness: &Harness<'_, RickUi>| -> Vec<String> {
+        dropdown(harness)
+            .rows
+            .into_iter()
+            .map(|r| r.label)
+            .collect()
+    };
+    search(&mut harness);
+    assert_eq!(rows(&harness), ["notice period.txt"], "by name");
+
+    let at = harness.get_by_label("Contents").rect().center();
+    click_at(&mut harness, at);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state().app().model().index_search.hits.len() == 1
+    }));
+    harness.step();
+    assert!(
+        harness.state().search_active(),
+        "the box keeps the keyboard"
+    );
+    assert_eq!(rows(&harness), ["contract.pdf"], "by contents");
+
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    search(&mut harness);
+    assert_eq!(rows(&harness), ["notice period.txt"], "by name again");
+}
+
+/// Without an index *Contents* is there, cannot be chosen, and says what to
+/// use in its place.
+#[test]
+fn without_an_index_contents_cannot_be_chosen() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("plan.md"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = window_on(dir.path(), Vec::new());
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.step();
+    harness.event(egui::Event::Text("plan".to_owned()));
+    harness.step();
+    harness.step();
+    let contents = harness.get_by_label("Contents");
+    assert!(contents.accesskit_node().is_disabled());
+    let at = contents.rect().center();
+    click_at(&mut harness, at);
+    harness.step();
+    assert_eq!(dropdown(&harness).rows[0].label, "plan.md", "still by name");
+    harness.event(egui::Event::PointerMoved(at));
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.query_by_label_contains("No search index was found")
+            .is_some()
+    }));
+}
+
+/// The footer's search in the subfolders, through the real walk: the
+/// toggle for the contents is there while it is on.
+#[test]
+fn the_footer_searches_inside_the_files_of_the_subfolders() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let deep = dir.path().join("a/b");
+    fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(deep.join("contract.txt"), "the Notice Period").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(deep.join("other.txt"), "nothing").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = window_on(
+        dir.path(),
+        vec![Arc::new(ext_search_walk::WalkExtension::new())],
+    );
+    assert!(harness.query_by_label("Search inside files").is_none());
+    harness.get_by_label("Include subfolders").click();
+    harness.step();
+    harness.step();
+    harness.get_by_label("Search inside files").click();
+    harness.step();
+    let pane = harness.state().app().model().focused;
+    harness.state_mut().app_mut().handle(
+        Command::Filter {
+            pane,
+            text: "notice period".into(),
+        },
+        &mut Vec::new(),
+    );
+    settle_ui(&mut harness);
+    let (_, tab) = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .unwrap_or_else(|| panic!("tab"));
+    let names: Vec<&str> = tab.rows().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["contract.txt"]);
 }
 
 /// The dropdown has a width of its own, grows with its rows, and its rows
@@ -699,7 +842,7 @@ fn thirty_notes() -> (Harness<'static, RickUi>, tempfile::TempDir) {
     assert_eq!(drawn.rows.len(), 30);
     assert_eq!(drawn.selected, 0);
     assert!(
-        drawn.card.height() < 13.0 * 30.0,
+        drawn.card.height() < 13.0 * 30.0 + ui_egui::search::CHOICE_BAND,
         "twelve rows at once: {:?}",
         drawn.card
     );
@@ -762,7 +905,11 @@ fn the_arrow_keys_move_the_highlight_past_a_resting_pointer_and_out_of_view() {
 fn the_wheel_and_the_scroll_bar_reach_every_row_and_keep_the_dropdown_open() {
     let (mut harness, _dir) = thirty_notes();
     let card = dropdown(&harness).card;
-    let top = egui::pos2(card.center().x, card.top() + 20.0);
+    // On the first row, below the choice between names and contents.
+    let top = egui::pos2(
+        card.center().x,
+        card.top() + ui_egui::search::CHOICE_BAND + 20.0,
+    );
     harness.event(egui::Event::PointerMoved(top));
     harness.step();
     for _ in 0..40 {

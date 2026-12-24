@@ -189,8 +189,17 @@ pub enum Command {
         /// On or off.
         on: bool,
     },
+    /// The pane's search in subdirectories looks for the text inside the
+    /// files, or in their names. Only where a search index walks the
+    /// location ([`App::contents_search`](crate::App::contents_search)).
+    SubtreeContents {
+        /// The pane.
+        pane: PaneId,
+        /// Contents, or names.
+        on: bool,
+    },
     /// The title-row search box: query every available search index for
-    /// `text` by name, after a short pause for the next keystroke, and
+    /// `text`, by name or in the files' contents, after a short pause for the next keystroke, and
     /// stream the hits into the model's [`IndexSearch`](model::IndexSearch)
     /// with their paths; an empty text ends the search. Without an
     /// available index the box searches the current location alone, as in
@@ -198,6 +207,8 @@ pub enum Command {
     IndexSearch {
         /// What to look for; empty clears.
         text: String,
+        /// Look inside the files, not at their names.
+        contents: bool,
     },
     /// Tree view: expand a folder of the pane's active tab in place; its
     /// children are listed lazily on the first expand.

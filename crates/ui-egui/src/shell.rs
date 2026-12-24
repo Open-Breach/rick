@@ -4957,13 +4957,14 @@ impl RickUi {
         // The indexes are asked for the text once it changed, and told
         // when the box is cleared; without an available index there is
         // nothing to ask and 0.1's search of the current location stands.
-        if let Some(text) = w.search.take_query() {
+        if let Some((text, contents)) = w.search.take_query() {
             let model = self.app.model();
-            if text != model.index_search.text
+            let asked = &model.index_search;
+            if (text != asked.text || contents != asked.contents)
                 && (!model.search_indexes.is_empty() || text.is_empty())
             {
                 self.requests
-                    .push(Request::Command(Command::IndexSearch { text }));
+                    .push(Request::Command(Command::IndexSearch { text, contents }));
             }
         }
         match pick {

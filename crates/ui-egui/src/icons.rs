@@ -137,6 +137,8 @@ pub const PAUSE: &str = ph::PAUSE;
 pub const PLAY: &str = ph::PLAY;
 /// The footer's include-subfolders toggle (SPEC.md *Footer*).
 pub const SUBTREE: &str = ph::TREE_STRUCTURE;
+/// The toggle beside it, for the text inside the files.
+pub const CONTENTS: &str = ph::FILE_TEXT;
 /// Removable media.
 pub const USB: &str = ph::USB;
 /// An internal disk.
@@ -512,6 +514,7 @@ mod tests {
         RENDERED,
         VOLUME,
         SUBTREE,
+        CONTENTS,
         USB,
         DISK,
         DISC,
