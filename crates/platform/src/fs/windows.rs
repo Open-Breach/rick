@@ -27,6 +27,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::PCWSTR;
 
+use super::names::{Longest, NameRules};
 use super::{CopyMethod, RawEntry, RawKind};
 
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
@@ -474,6 +475,14 @@ fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
         (PREFIX, &absolute[..])
     };
     Ok(prefix.encode_utf16().chain(rest.iter().copied()).collect())
+}
+
+/// Windows has one set of rules, whatever the volume.
+pub(super) fn name_rules(_folder: &Path) -> NameRules {
+    NameRules {
+        windows: true,
+        longest: Longest::Utf16,
+    }
 }
 
 /// Removes the file if it is still empty while nobody can have it open for

@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Statx, StatxFlags, Uid, XattrFlags};
 use types::Attrs;
 
+use super::names::{Longest, NameRules};
 use super::unix;
 use super::{CopyMethod, RawEntry, RawKind};
 
@@ -330,6 +331,43 @@ pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     unix::rename_no_replace(from, to)
 }
 
+/// The rules of Windows on a volume Windows reads, told by the type of the
+/// mount in `/proc/self/mountinfo`; elsewhere the longest name `statvfs`
+/// reports, in bytes.
+pub(super) fn name_rules(folder: &Path) -> NameRules {
+    use std::os::unix::fs::MetadataExt as _;
+    let windows = std::fs::metadata(folder).is_ok_and(|meta| {
+        let device = (rustix::fs::major(meta.dev()), rustix::fs::minor(meta.dev()));
+        std::fs::read_to_string("/proc/self/mountinfo")
+            .is_ok_and(|mounts| is_of_windows(fs_type(&mounts, device).unwrap_or_default()))
+    });
+    let longest = if windows {
+        Longest::Utf16
+    } else {
+        rustix::fs::statvfs(folder).map_or(Longest::Unknown, |vfs| Longest::Bytes(vfs.f_namemax))
+    };
+    NameRules { windows, longest }
+}
+
+/// The file system type of the mounted device, from the text of
+/// `mountinfo`: `36 35 8:1 / /mnt rw,noatime shared:1 - exfat /dev/sda1 rw`.
+fn fs_type(mounts: &str, (major, minor): (u32, u32)) -> Option<&str> {
+    let device = format!("{major}:{minor}");
+    mounts.lines().find_map(|line| {
+        let (mount, source) = line.split_once(" - ")?;
+        (mount.split(' ').nth(2)? == device).then(|| source.split(' ').next())?
+    })
+}
+
+/// Whether a type is FAT, exFAT or NTFS. `fuseblk` is a block device behind
+/// a FUSE driver, which is what NTFS-3G and the exFAT driver are.
+fn is_of_windows(fs_type: &str) -> bool {
+    matches!(
+        fs_type,
+        "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "fuseblk"
+    )
+}
+
 pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
     std::fs::remove_file(path)
 }
@@ -472,5 +510,30 @@ pub(super) fn shared_extents(path: &Path) -> io::Result<Option<bool>> {
         }
         let last = buffer.extents[mapped - 1];
         start = last.fe_logical + last.fe_length;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_type_of_a_mount_is_found_by_its_device() {
+        let mounts = "\
+29 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw
+61 29 8:1 / /run/media/me/MY\\040STICK rw,nosuid shared:33 master:2 - exfat /dev/sda1 rw
+62 29 8:17 / /mnt/win rw - fuseblk /dev/sdb1 rw
+70 29 0:52 / /mnt/host rw - fuse.sshfs me@host:/ rw
+";
+        for (device, found, windows) in [
+            ((259, 2), Some("ext4"), false),
+            ((8, 1), Some("exfat"), true),
+            ((8, 17), Some("fuseblk"), true),
+            ((0, 52), Some("fuse.sshfs"), false),
+            ((8, 2), None, false),
+        ] {
+            assert_eq!(fs_type(mounts, device), found);
+            assert_eq!(is_of_windows(found.unwrap_or_default()), windows);
+        }
     }
 }

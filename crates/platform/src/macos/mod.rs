@@ -293,8 +293,9 @@ const NETWORK_FS: &[&str] = &[
     "nfs", "smbfs", "afpfs", "webdav", "cifs", "fuse", "osxfuse", "macfuse",
 ];
 
-/// The file system type name `statfs` reports for a mount point.
-fn fs_type_of(mount_point: &Path) -> String {
+/// The file system type name `statfs` reports for a mount point, or for
+/// anything on it.
+pub(crate) fn fs_type_of(mount_point: &Path) -> String {
     rustix::fs::statfs(mount_point).ok().map_or_default(|stat| {
         let bytes: Vec<u8> = stat
             .f_fstypename

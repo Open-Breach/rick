@@ -13,6 +13,7 @@
 //!   its place when it is complete: [`copy_file`] and [`NewFile`].
 //! - [`resolve_below`] tells where a path of an archive's entry leads once
 //!   the links on the way are followed, before anything is written there.
+//! - [`NameRules`] knows which names the file system of a folder refuses.
 //! - [`allocated_size`] and [`shared_extents`] answer what a copy did.
 
 use std::ffi::OsString;
@@ -26,6 +27,9 @@ use types::Attrs;
 
 mod below;
 pub use below::{Below, resolve_below};
+
+mod names;
+pub use names::{NameProblem, NameRules};
 
 #[cfg(unix)]
 mod unix;

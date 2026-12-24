@@ -12,6 +12,7 @@ use std::path::Path;
 use rustix::fs::{Mode, OFlags};
 use types::Attrs;
 
+use super::names::{Longest, NameRules};
 use super::unix;
 use super::{CopyMethod, RawEntry, RawKind};
 
@@ -394,6 +395,19 @@ pub(super) fn identity(path: &Path) -> io::Result<u128> {
 
 pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     unix::rename_no_replace(from, to)
+}
+
+/// The rules of Windows on a volume Windows reads. Every file system of
+/// macOS takes 255 UTF-16 units; what APFS makes of longer names in bytes
+/// is left to it.
+pub(super) fn name_rules(folder: &Path) -> NameRules {
+    NameRules {
+        windows: matches!(
+            crate::macos::fs_type_of(folder).as_str(),
+            "msdos" | "exfat" | "ntfs"
+        ),
+        longest: Longest::Utf16,
+    }
 }
 
 pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
