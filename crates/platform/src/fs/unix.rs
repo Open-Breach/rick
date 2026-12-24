@@ -112,26 +112,15 @@ pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
     Ok(std::fs::symlink_metadata(path)?.blocks() * 512)
 }
 
-/// Opens the copy target according to `overwrite`. An existing target is
-/// emptied only once it is known to be another file than `src`: compared
-/// by device and inode on the open files, so neither a link nor a second
-/// name of the source gets the source emptied.
-pub(super) fn open_target(src: &File, to: &Path, overwrite: bool) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).truncate(false);
-    if !overwrite {
-        return options.create_new(true).open(to);
-    }
-    let dst = options.create(true).open(to)?;
-    if same_metadata(&src.metadata()?, &dst.metadata()?) {
-        return Err(super::same_file_error());
-    }
-    dst.set_len(0)?;
-    Ok(dst)
-}
-
-fn same_metadata(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    a.dev() == b.dev() && a.ino() == b.ino()
+/// Creates the target of a copy, open to its owner alone; there must be
+/// nothing at `to`.
+pub(super) fn create_private(to: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)
 }
 
 /// Device and inode of what `path` leads to, following links.
@@ -281,25 +270,26 @@ pub(super) fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "copy cancelled")
 }
 
-/// Finishes a copy: keeps the source's modification time, or on failure
-/// removes the partial target.
+/// Ends the copy into `dst`, which [`create_private`] made at `to`: gives it
+/// the source's metadata through `keep` and, for one that is to take another
+/// file's place, waits until it is on the disk. A copy that failed is
+/// removed.
 pub(super) fn finish(
-    result: io::Result<super::CopyMethod>,
-    src: &File,
+    copied: io::Result<super::CopyMethod>,
+    (src, dst): (&File, &File),
     to: &Path,
+    sync: bool,
+    keep: impl FnOnce(&File, &File),
 ) -> io::Result<super::CopyMethod> {
-    match result {
-        Ok(method) => {
-            if let Ok(modified) = src.metadata().and_then(|m| m.modified())
-                && let Ok(dst) = File::options().write(true).open(to)
-            {
-                let _ = dst.set_modified(modified);
+    copied
+        .and_then(|method| {
+            keep(src, dst);
+            if sync {
+                dst.sync_all()?;
             }
             Ok(method)
-        }
-        Err(e) => {
+        })
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(to);
-            Err(e)
-        }
-    }
+        })
 }

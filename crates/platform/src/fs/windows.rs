@@ -14,15 +14,16 @@ use windows::Win32::Foundation::{
     ERROR_FILE_EXISTS, ERROR_NO_MORE_FILES, ERROR_REQUEST_ABORTED, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
-    COPY_FILE_FAIL_IF_EXISTS, COPYFILE_FLAGS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW,
-    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
-    GetCompressedFileSizeW, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
-    INVALID_FILE_SIZE, LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS, MoveFileExW,
-    OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, CreateFileW,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, GetCompressedFileSizeW,
+    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, INVALID_FILE_SIZE,
+    LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS, MoveFileExW, OPEN_EXISTING,
+    PROGRESS_CANCEL, PROGRESS_CONTINUE, SetFileAttributesW,
 };
 use windows::core::PCWSTR;
 
@@ -254,10 +255,11 @@ unsafe extern "system" fn progress_routine(
     }
 }
 
-pub(super) fn copy_file(
+/// Copies the regular file `from` to `to`, where nothing is.
+pub(super) fn copy_new(
     from: &Path,
     to: &Path,
-    overwrite: bool,
+    sync: bool,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> io::Result<CopyMethod> {
     let meta = std::fs::metadata(from)?;
@@ -267,17 +269,9 @@ pub(super) fn copy_file(
             "not a regular file",
         ));
     }
-    if overwrite && super::same_file(from, to)? {
-        return Err(super::same_file_error());
-    }
     let total = meta.len();
     let (from_wide, to_wide) = (wide(from), wide(to));
     let mut state = ProgressState { callback: progress };
-    let flags = if overwrite {
-        COPYFILE_FLAGS(0)
-    } else {
-        COPY_FILE_FAIL_IF_EXISTS
-    };
     // SAFETY: both paths are NUL-terminated and outlive the call; `state`
     // outlives the call and is only touched through the progress routine.
     let result = unsafe {
@@ -287,7 +281,7 @@ pub(super) fn copy_file(
             Some(progress_routine),
             Some(std::ptr::from_mut(&mut state).cast::<c_void>()),
             None,
-            flags,
+            COPY_FILE_FAIL_IF_EXISTS,
         )
     };
     match result {
@@ -295,6 +289,11 @@ pub(super) fn copy_file(
             if !(state.callback)(total, total) {
                 let _ = std::fs::remove_file(to);
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "copy cancelled"));
+            }
+            if sync {
+                sync_file(to).inspect_err(|_| {
+                    let _ = std::fs::remove_file(to);
+                })?;
             }
             Ok(CopyMethod::Kernel)
         }
@@ -307,6 +306,56 @@ pub(super) fn copy_file(
         }
         Err(error) => Err(io_error(error)),
     }
+}
+
+/// Waits until the file is on the disk. That takes a handle for writing,
+/// which a read-only file does not give; it is left to the system then.
+fn sync_file(path: &Path) -> io::Result<()> {
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => file.sync_all(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
+    super::sync_each(path, &|path| {
+        // Folders have nothing of their own to write out here.
+        if path.is_dir() {
+            Ok(())
+        } else {
+            sync_file(path)
+        }
+    })
+}
+
+/// The times, and the read-only, hidden, system and archive attributes; the
+/// access rights are those of the folder it lands in, as for a file.
+pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{FileTimesExt as _, MetadataExt as _, OpenOptionsExt as _};
+    let source = std::fs::metadata(from)?;
+    let kept = FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_ARCHIVE;
+    let attributes = FILE_FLAGS_AND_ATTRIBUTES(source.file_attributes()) & kept;
+    if attributes.0 != 0 {
+        let wide = verbatim(to)?;
+        // SAFETY: `wide` is NUL-terminated and outlives the call.
+        unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), attributes) }.map_err(io_error)?;
+    }
+    let mut times = std::fs::FileTimes::new();
+    if let Ok(created) = source.created() {
+        times = times.set_created(created);
+    }
+    if let Ok(modified) = source.modified() {
+        times = times.set_modified(modified);
+    }
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(to)?
+        .set_times(times)
 }
 
 /// Volume serial and file id of what `path` leads to, following links.

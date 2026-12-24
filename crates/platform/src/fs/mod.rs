@@ -7,13 +7,17 @@
 //! - [`copy_file`] copies one regular file the fastest way the volume allows:
 //!   a reflink (`FICLONE`, `clonefile`), an in-kernel copy
 //!   (`copy_file_range`, `CopyFileExW`), or a buffered copy, skipping holes
-//!   so sparse files stay sparse.
+//!   so sparse files stay sparse. The copy keeps the file's metadata, as
+//!   [`copy_folder_metadata`] does for a folder.
+//! - What replaces a file is written beside it under a hidden name and takes
+//!   its place when it is complete: [`copy_file`] and [`NewFile`].
 //! - [`allocated_size`] and [`shared_extents`] answer what a copy did.
 
 use std::ffi::OsString;
 use std::fmt;
+use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use types::Attrs;
@@ -324,22 +328,225 @@ pub enum CopyMethod {
 /// `progress(done, total)` is called as bytes land, with `done` counting
 /// logical bytes including holes; returning `false` cancels the copy, which
 /// then fails with `ErrorKind::Interrupted` and removes the partial target.
-/// Holes in the source stay holes in the target. The target keeps the
-/// source's modification time.
+/// Holes in the source stay holes in the target.
+///
+/// With `overwrite`, what has the name `to` stays as it is until the copy is
+/// complete: the bytes go into a hidden file beside it, which reaches the
+/// disk and then takes the name in one step. A symbolic link at `to` is
+/// itself replaced, not the file it points to.
+///
+/// The target keeps the source's modification time and, on Linux and macOS,
+/// its permissions, extended attributes and access control list, and its
+/// owner and group where the system permits that; what the file system
+/// cannot store is left out. Until the bytes are in, the target is open to
+/// its owner alone. The setuid and setgid bits, and what else Linux keeps
+/// among the `security` attributes, are not carried over. In a folder that
+/// hands its group down the copy gets that group. On Windows the copy keeps
+/// what `CopyFileExW` keeps: times, attributes and alternate streams, with
+/// the access rights of the folder it lands in.
 ///
 /// # Errors
 ///
 /// `AlreadyExists` when `to` exists and `overwrite` is `false`, and when
 /// `to` is `from` itself, under whatever name, which is left as it is;
-/// `InvalidInput` when `from` is not a regular file; `Interrupted` when
-/// cancelled; otherwise the I/O error.
+/// `IsADirectory` when `to` is a folder; `InvalidInput` when `from` is not a
+/// regular file; `Interrupted` when cancelled; otherwise the I/O error.
 pub fn copy_file(
     from: &Path,
     to: &Path,
     overwrite: bool,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> io::Result<CopyMethod> {
-    imp::copy_file(from, to, overwrite, progress)
+    let Some(target) = (if overwrite { existing(to)? } else { None }) else {
+        return imp::copy_new(from, to, false, progress);
+    };
+    if target.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+    if imp::stat(to)?.id == imp::identity(from)? {
+        return Err(same_file_error());
+    }
+    let staged = temporary().make_in(folder_of(to), |path| {
+        imp::copy_new(from, path, true, progress)
+    })?;
+    // Once renamed there is nothing left under the hidden name to remove.
+    rename_over(staged.path(), to)?;
+    Ok(*staged.as_file())
+}
+
+/// What is at `path` itself; `None` when nothing is.
+fn existing(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The folder `path` is in.
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// The hidden names of files that are not complete yet.
+fn temporary() -> tempfile::Builder<'static, 'static> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".rick-").suffix(".part").rand_bytes(10);
+    builder
+}
+
+/// Renames `from` to `to` in one step, in place of the file or link that has
+/// the name; at no moment is there nothing under it.
+///
+/// # Errors
+///
+/// The I/O error, with both entries as they were: `CrossesDevices` when
+/// `to` is on another file system, an error when `to` is a folder (on
+/// Windows also a link to one) and `from` is not.
+pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// A file that is being written and has not got its name yet, or not for
+/// good: dropped without [`place`](NewFile::place) it is gone, and what had
+/// the name before is as it was.
+#[derive(Debug)]
+pub struct NewFile {
+    /// Where the bytes go.
+    at: PathBuf,
+    /// The name it takes in place of another file; `None` when it was free
+    /// and the bytes went there from the start.
+    replaces: Option<PathBuf>,
+    placed: bool,
+}
+
+impl NewFile {
+    /// Begins a file that will be at `to`, returning it open for writing.
+    /// Where `to` is taken and `overwrite` is set the file is written under
+    /// a hidden name beside it, with the permissions of the file it is to
+    /// replace.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` when `to` is taken and `overwrite` is not set,
+    /// `IsADirectory` when a folder has the name; otherwise the I/O error.
+    pub fn create(to: &Path, overwrite: bool) -> io::Result<(File, Self)> {
+        let create = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+        };
+        let Some(old) = (if overwrite { existing(to)? } else { None }) else {
+            let new = Self {
+                at: to.to_path_buf(),
+                replaces: None,
+                placed: false,
+            };
+            // Nothing to clean up if this fails: the file is not ours.
+            return match create(to) {
+                Ok(file) => Ok((file, new)),
+                Err(e) => {
+                    std::mem::forget(new);
+                    Err(e)
+                }
+            };
+        };
+        if old.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+        let (file, at) = temporary()
+            .make_in(folder_of(to), create)?
+            .keep()
+            .map_err(|e| e.error)?;
+        let new = Self {
+            at,
+            replaces: Some(to.to_path_buf()),
+            placed: false,
+        };
+        if old.is_file()
+            && let Some(mode) = imp::unix_mode(to)?
+        {
+            imp::set_unix_mode(&new.at, mode & 0o777)?;
+        }
+        Ok((file, new))
+    }
+
+    /// Gives the complete file its name. One that replaces another reaches
+    /// the disk first.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, after which the new file is gone and the old one is
+    /// as it was.
+    pub fn place(mut self, file: File) -> io::Result<()> {
+        if let Some(to) = &self.replaces {
+            file.sync_all()?;
+            drop(file);
+            rename_over(&self.at, to)?;
+        }
+        self.placed = true;
+        Ok(())
+    }
+}
+
+impl Drop for NewFile {
+    fn drop(&mut self) {
+        if !self.placed {
+            let _ = std::fs::remove_file(&self.at);
+        }
+    }
+}
+
+/// Closes a new folder to everybody but its owner while things are copied
+/// into it, until [`copy_folder_metadata`] gives it its permissions; nothing
+/// happens on Windows.
+///
+/// # Errors
+///
+/// The I/O error setting the permissions.
+pub fn make_private(dir: &Path) -> io::Result<()> {
+    imp::set_unix_mode(dir, 0o700)
+}
+
+/// Gives the folder `to` the times and, as [`copy_file`] does, the other
+/// metadata of the folder `from`: to be called once everything is in it,
+/// since each entry that arrives changes its time and a folder may be closed
+/// to its own owner. A setgid bit stays with the group it was given for.
+/// What the file system cannot store is left out.
+///
+/// # Errors
+///
+/// The I/O error from opening either folder.
+pub fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
+    imp::copy_folder_metadata(from, to)
+}
+
+/// Waits until what is at `path`, and everything below it, has reached the
+/// disk: before a source is removed whose only copy it is.
+///
+/// # Errors
+///
+/// The I/O error from writing it out.
+pub fn sync_tree(path: &Path) -> io::Result<()> {
+    imp::sync_tree(path)
+}
+
+/// Runs `sync` on every file and folder at and below `path`, links aside.
+#[cfg(not(target_os = "linux"))]
+fn sync_each(path: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            sync_each(&entry?.path(), sync)?;
+        }
+    } else if !meta.is_file() {
+        return Ok(());
+    }
+    sync(path)
 }
 
 /// Bytes the entry occupies on disk, which is less than its size for sparse
@@ -496,9 +703,8 @@ mod tests {
         fs::hard_link(&file, &hard).unwrap_or_else(|e| panic!("{e}"));
         let mut names = vec![file.clone(), hard];
         // Windows without developer mode has no symbolic links.
-        let (soft, folder) = (dir.path().join("soft.txt"), dir.path().join("folder"));
-        if symlink(&file, &soft).is_ok() && symlink(dir.path(), &folder).is_ok() {
-            names.push(soft);
+        let folder = dir.path().join("folder");
+        if symlink(dir.path(), &folder).is_ok() {
             names.push(folder.join("a.txt"));
         }
         for to in &names {
@@ -637,6 +843,228 @@ mod tests {
             "{result:?}"
         );
         assert!(!to.exists());
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A replacement that is cancelled leaves the old file as it was, and
+    /// nothing beside it; one that ends well has the new content.
+    #[test]
+    fn a_cancelled_replacement_leaves_the_old_file() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("new.bin"), dir.path().join("old.bin"));
+        fs::write(&from, vec![7u8; 3 << 20]).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(&to, b"the old version").unwrap_or_else(|e| panic!("{e}"));
+        let old_is_there = || fs::read(&to).is_ok_and(|content| content == b"the old version");
+        let result = copy_file(&from, &to, true, &mut |_, _| {
+            assert!(old_is_there(), "while the new one is written");
+            false
+        });
+        assert!(
+            matches!(result, Err(ref e) if e.kind() == io::ErrorKind::Interrupted),
+            "{result:?}"
+        );
+        assert!(old_is_there());
+        assert_eq!(names_in(dir.path()), ["new.bin", "old.bin"]);
+
+        copy_file(&from, &to, true, &mut |_, _| true).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(fs::read(&to).map(|c| c.len()).ok(), Some(3 << 20));
+        assert_eq!(names_in(dir.path()), ["new.bin", "old.bin"]);
+    }
+
+    /// Replacing a name that is a symbolic link replaces the link; the file
+    /// it points to is another file, and stays.
+    #[test]
+    fn replacing_a_link_leaves_what_it_points_to() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("new.txt"), b"new").unwrap_or_else(|e| panic!("{e}"));
+        fs::write(at("elsewhere.txt"), b"precious").unwrap_or_else(|e| panic!("{e}"));
+        if symlink(&at("elsewhere.txt"), &at("link.txt")).is_err() {
+            return; // Windows without developer mode has no links.
+        }
+        copy_file(&at("new.txt"), &at("link.txt"), true, &mut |_, _| true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            fs::read(at("elsewhere.txt")).ok().as_deref(),
+            Some(&b"precious"[..])
+        );
+        assert_eq!(
+            stat(&at("link.txt")).map(|e| e.kind).ok(),
+            Some(RawKind::File)
+        );
+        assert_eq!(fs::read(at("link.txt")).ok().as_deref(), Some(&b"new"[..]));
+
+        // A link to the file itself: the link becomes a copy of it.
+        symlink(&at("new.txt"), &at("own.txt")).unwrap_or_else(|e| panic!("{e}"));
+        copy_file(&at("new.txt"), &at("own.txt"), true, &mut |_, _| true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(fs::read(at("new.txt")).ok().as_deref(), Some(&b"new"[..]));
+        assert_eq!(
+            stat(&at("own.txt")).map(|e| e.kind).ok(),
+            Some(RawKind::File)
+        );
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        unix_mode(path)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_default()
+    }
+
+    /// A copy has its source's permissions, new or in place of another
+    /// file, and is closed to everybody else until it is complete. The
+    /// setuid and setgid bits are not carried over.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_keeps_the_permissions_and_is_private_until_it_is_complete() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| dir.path().join(name);
+        for (name, bits, kept) in [
+            ("run.sh", 0o755, 0o755),
+            ("id_key", 0o600, 0o600),
+            ("locked", 0o444, 0o444),
+            ("open", 0o666, 0o666),
+            ("su", 0o6755, 0o755),
+        ] {
+            let (from, to) = (at(name), at(&format!("{name}.copy")));
+            fs::write(&from, vec![1u8; 100_000]).unwrap_or_else(|e| panic!("{e}"));
+            set_unix_mode(&from, bits).unwrap_or_else(|e| panic!("{e}"));
+            for overwrite in [false, true] {
+                copy_file(&from, &to, overwrite, &mut |_, _| {
+                    for entry in fs::read_dir(dir.path())
+                        .unwrap_or_else(|e| panic!("{e}"))
+                        .flatten()
+                    {
+                        let part = entry.file_name().to_string_lossy().starts_with(".rick-");
+                        if part || (!overwrite && entry.path() == to) {
+                            let mode = mode(&entry.path());
+                            // A clone has the source's permissions at once.
+                            assert!(mode == 0o600 || mode == kept, "{name}: {mode:o}");
+                        }
+                    }
+                    true
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(mode(&to), kept, "{name}, overwrite: {overwrite}");
+            }
+        }
+    }
+
+    /// A folder's permissions and time are set once its contents are in.
+    #[test]
+    fn a_folder_takes_the_metadata_of_another() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir(&from).unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir(&to).unwrap_or_else(|e| panic!("{e}"));
+        make_private(&to).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(to.join("inner"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        #[cfg(unix)]
+        {
+            assert_eq!(mode(&to), 0o700);
+            set_unix_mode(&from, 0o1750).unwrap_or_else(|e| panic!("{e}"));
+            File::open(&from)
+                .and_then(|f| {
+                    f.set_modified(
+                        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+                    )
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        copy_folder_metadata(&from, &to).unwrap_or_else(|e| panic!("{e}"));
+        #[cfg(unix)]
+        assert_eq!(mode(&to), 0o1750);
+        let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+        assert_eq!(modified(&to), modified(&from));
+        assert!(to.join("inner").exists());
+        sync_tree(&to).unwrap_or_else(|e| panic!("{e}"));
+        sync_tree(&to.join("inner")).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// A file written through [`NewFile`] is there when it is placed, and
+    /// one that is given up leaves what was there before, or nothing.
+    #[test]
+    fn a_new_file_takes_its_name_when_it_is_complete() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let to = dir.path().join("report.txt");
+        let write = |overwrite: bool, content: &[u8]| {
+            let (mut file, new) = NewFile::create(&to, overwrite).unwrap_or_else(|e| panic!("{e}"));
+            file.write_all(content).unwrap_or_else(|e| panic!("{e}"));
+            (file, new)
+        };
+        let (file, new) = write(false, b"half");
+        drop(file);
+        drop(new);
+        assert_eq!(names_in(dir.path()), [] as [&str; 0]);
+
+        let (file, new) = write(true, b"old");
+        new.place(file).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(fs::read(&to).ok().as_deref(), Some(&b"old"[..]));
+        #[cfg(unix)]
+        set_unix_mode(&to, 0o640).unwrap_or_else(|e| panic!("{e}"));
+
+        assert!(NewFile::create(&to, false).is_err());
+        let (file, new) = write(true, b"half");
+        assert_eq!(fs::read(&to).ok().as_deref(), Some(&b"old"[..]));
+        drop(file);
+        drop(new);
+        assert_eq!(fs::read(&to).ok().as_deref(), Some(&b"old"[..]));
+        assert_eq!(names_in(dir.path()), ["report.txt"]);
+
+        let (file, new) = write(true, b"new");
+        new.place(file).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(fs::read(&to).ok().as_deref(), Some(&b"new"[..]));
+        assert_eq!(names_in(dir.path()), ["report.txt"]);
+        #[cfg(unix)]
+        assert_eq!(mode(&to), 0o640, "the permissions of the file it replaced");
+    }
+
+    /// Extended attributes, and with them the POSIX ACLs, go with the file
+    /// where both file systems have them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_keeps_extended_attributes_and_acls() {
+        use rustix::fs::{XattrFlags, getxattr, setxattr};
+        // user::rw-, user:12345:r--, group::---, mask::r--, other::---
+        let acl: Vec<u8> = [
+            &2u32.to_le_bytes()[..],
+            &[1, 0, 6, 0, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[2, 0, 4, 0, 0x39, 0x30, 0, 0],
+            &[4, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[0x10, 0, 4, 0, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[0x20, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF],
+        ]
+        .concat();
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&from, b"x").unwrap_or_else(|e| panic!("{e}"));
+        let mut expected: Vec<(&str, &[u8])> = Vec::new();
+        for (name, value) in [
+            ("user.tag", &b"holiday"[..]),
+            ("system.posix_acl_access", &acl[..]),
+        ] {
+            // A file system without them has nothing to keep.
+            if setxattr(&from, name, value, XattrFlags::empty()).is_ok() {
+                expected.push((name, value));
+            }
+        }
+        copy_file(&from, &to, false, &mut |_, _| true).unwrap_or_else(|e| panic!("{e}"));
+        for (name, value) in expected {
+            let mut buffer = vec![0u8; 256];
+            let got =
+                getxattr(&to, name, &mut buffer[..]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(&buffer[..got], value, "{name}");
+        }
     }
 
     #[test]

@@ -270,10 +270,11 @@ fn parse_entry(entry: &[u8]) -> Option<RawEntry> {
     })
 }
 
-pub(super) fn copy_file(
+/// Copies the regular file `from` to `to`, where nothing is.
+pub(super) fn copy_new(
     from: &Path,
     to: &Path,
-    overwrite: bool,
+    sync: bool,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> io::Result<CopyMethod> {
     let src = File::open(from)?;
@@ -285,43 +286,102 @@ pub(super) fn copy_file(
         ));
     }
     let total = meta.len();
-    if std::fs::symlink_metadata(to).is_ok() {
-        if !overwrite {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-        }
-        if super::same_file(from, to)? {
-            return Err(super::same_file_error());
-        }
-        std::fs::remove_file(to)?;
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    let rc = unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), 0) };
+    if rc == 0 {
+        // The clone has every attribute of its source from the start.
+        let result = if progress(total, total) {
+            Ok(CopyMethod::Reflink)
+        } else {
+            Err(unix::cancelled())
+        };
+        return result
+            .and_then(|method| {
+                strip_set_id(&meta, to)?;
+                if sync {
+                    File::open(to)?.sync_all()?;
+                }
+                Ok(method)
+            })
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(to);
+            });
     }
-
-    let result = (|| {
-        let (c_from, c_to) = (
-            CString::new(from.as_os_str().as_bytes())?,
-            CString::new(to.as_os_str().as_bytes())?,
-        );
-        // SAFETY: both are valid NUL-terminated paths that outlive the call.
-        let rc = unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), 0) };
-        if rc == 0 {
-            if !progress(total, total) {
-                return Err(unix::cancelled());
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // Another volume, a filesystem without clones, or a file that
+        // cannot be cloned: copy the bytes.
+        Some(libc::ENOTSUP | libc::EXDEV | libc::EINVAL | libc::EPERM | libc::EACCES) => {}
+        _ => return Err(error),
+    }
+    let dst = unix::create_private(to)?;
+    let result = unix::copy_sparse(&src, &dst, total, progress, &mut |offset, len, report| {
+        unix::copy_range_buffered(&src, &dst, offset, len, report)
+    })
+    .map(|()| CopyMethod::Buffered);
+    unix::finish(result, (&src, &dst), to, sync, |src, dst| {
+        // SAFETY: both descriptors are open for the length of the call, and
+        // the call allows for no state.
+        let kept = unsafe {
+            libc::fcopyfile(
+                src.as_raw_fd(),
+                dst.as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_METADATA,
+            )
+        };
+        if kept != 0 {
+            // A file system without some of it: the permissions and the
+            // time are what every one has.
+            let _ = dst.set_permissions(meta.permissions());
+            if let Ok(modified) = meta.modified() {
+                let _ = dst.set_modified(modified);
             }
-            return Ok(CopyMethod::Reflink);
         }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            // Another volume, a filesystem without clones, or a file that
-            // cannot be cloned: copy the bytes.
-            Some(libc::ENOTSUP | libc::EXDEV | libc::EINVAL | libc::EPERM | libc::EACCES) => {}
-            _ => return Err(error),
-        }
-        let dst = unix::open_target(&src, to, true)?;
-        unix::copy_sparse(&src, &dst, total, progress, &mut |offset, len, report| {
-            unix::copy_range_buffered(&src, &dst, offset, len, report)
-        })?;
-        Ok(CopyMethod::Buffered)
-    })();
-    unix::finish(result, &src, to)
+        let _ = strip_set_id(&meta, to);
+    })
+}
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    Ok(CString::new(path.as_os_str().as_bytes())?)
+}
+
+/// Takes the setuid and setgid bits `source` has off the copy at `to`:
+/// whoever put them on the source did not put them on the copy.
+fn strip_set_id(source: &std::fs::Metadata, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    if source.mode() & 0o6000 == 0 {
+        return Ok(());
+    }
+    unix::set_unix_mode(to, source.mode() & 0o777)
+}
+
+pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
+    let source = std::fs::metadata(from)?;
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call,
+    // and the call allows for no state.
+    let kept = unsafe {
+        libc::copyfile(
+            c_from.as_ptr(),
+            c_to.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_METADATA,
+        )
+    };
+    let dir = File::open(to)?;
+    if kept != 0 {
+        dir.set_permissions(source.permissions())?;
+    }
+    if let Ok(modified) = source.modified() {
+        dir.set_modified(modified)?;
+    }
+    Ok(())
+}
+
+pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
+    super::sync_each(path, &|path| File::open(path)?.sync_all())
 }
 
 pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
