@@ -141,6 +141,18 @@ pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
 /// The I/O error from examining `dir`, or from following `path`.
 pub fn is_within(path: &Path, dir: &Path) -> io::Result<bool> {
     let dir = imp::identity(dir)?;
+    Ok(folders_above(path)?.contains(&dir))
+}
+
+/// What `path` is, followed by every folder above it up to the root, each
+/// by the id [`stat`] reports for it, links followed: for asking
+/// [`is_within`] about many folders at once. Where `path` does not exist
+/// the list begins with the nearest folder above it that does.
+///
+/// # Errors
+///
+/// The I/O error from following `path`.
+pub fn folders_above(path: &Path) -> io::Result<Vec<u128>> {
     let mut nearest = path;
     let real = loop {
         match std::fs::canonicalize(nearest) {
@@ -153,7 +165,8 @@ pub fn is_within(path: &Path, dir: &Path) -> io::Result<bool> {
     };
     Ok(real
         .ancestors()
-        .any(|above| imp::identity(above).is_ok_and(|id| id == dir)))
+        .filter_map(|above| imp::identity(above).ok())
+        .collect())
 }
 
 /// Renames `from` to `to` unless something has that name already, decided
@@ -516,6 +529,10 @@ mod tests {
         assert!(!within(&b, &a));
         assert!(!within(&a, &a.join("sub")));
         assert!(!within(&dir.path().join("ab"), &a));
+        let above = folders_above(&a.join("sub")).unwrap_or_else(|e| panic!("{e}"));
+        let id = |path: &Path| stat(path).map(|e| e.id).ok();
+        assert_eq!(above.first().copied(), id(&a.join("sub")));
+        assert_eq!(above.get(1).copied(), id(&a));
         assert!(same_file(&a, &a.join("sub/..")).unwrap_or(false));
         assert!(!same_file(&a, &b).unwrap_or(true));
         assert!(!same_file(&a.join("no"), &a.join("no")).unwrap_or(true));
