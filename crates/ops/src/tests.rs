@@ -1957,3 +1957,121 @@ fn an_editor_command_is_split_at_spaces_outside_double_quotes() {
     assert_eq!(split(""), [] as [&str; 0]);
     assert_eq!(split("   "), [] as [&str; 0]);
 }
+
+/// `path`'s text, `None` when it is not there.
+fn read(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+fn mkdir(path: &Path) {
+    fs::create_dir_all(path).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Runs `undo`, or `redo`, and returns how the job ended; `None` when the
+/// step had nothing to do.
+fn last_result(
+    h: &Harness,
+    step: impl Fn(&JobRunner) -> Result<(), types::Error>,
+) -> Option<Result<(), types::Error>> {
+    let (jobs, mut events) = JobRunner::with_events();
+    if step(&jobs).is_err() {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !jobs.running().is_empty() {
+        assert!(Instant::now() < deadline, "the job still runs");
+        assert!(h.conflicts.take_new().is_empty(), "the job asks");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut last = None;
+    while let Ok(event) = events.try_recv() {
+        if let runtime::JobEvent::Finished { result, .. } = event {
+            last = Some(result);
+        }
+    }
+    last
+}
+
+/// Undo of New folder and New file takes away what was created, and only
+/// that: once something is in it, it stays, and the job says why.
+#[test]
+fn undo_of_new_removes_nothing_that_has_content() {
+    let h = harness();
+    let dir = h.dir.path().join("d");
+    mkdir(&dir);
+    *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("Project".into());
+    let ActionOutcome::Undoable(folder) = h.run("core.new_folder", h.ctx(&dir, &[])) else {
+        panic!("new folder")
+    };
+    *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("notes.txt".into());
+    let ActionOutcome::Undoable(file) = h.run("core.new_file", h.ctx(&dir, &[])) else {
+        panic!("new file")
+    };
+    mkdir(&dir.join("Project/sub"));
+    write(&dir.join("Project/.hidden"), "thesis");
+    write(&dir.join("notes.txt"), "an hour of work");
+
+    for command in [&folder, &file] {
+        let result = last_result(&h, |jobs| command.undo(jobs));
+        assert!(matches!(result, Some(Err(_))), "{result:?}");
+    }
+    assert!(dir.join("Project/sub").is_dir());
+    assert_eq!(
+        read(&dir.join("Project/.hidden")).as_deref(),
+        Some("thesis")
+    );
+    assert_eq!(
+        read(&dir.join("notes.txt")).as_deref(),
+        Some("an hour of work")
+    );
+}
+
+/// A New folder that failed, because the name was taken, made nothing: its
+/// undo does not take away the folder that was there.
+#[test]
+fn undo_of_a_new_folder_that_failed_leaves_the_one_that_was_there() {
+    let h = harness();
+    let dir = h.dir.path().join("d");
+    mkdir(&dir.join("theirs"));
+    *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("theirs".into());
+    let ActionOutcome::Undoable(command) = h.run("core.new_folder", h.ctx(&dir, &[])) else {
+        panic!("new folder")
+    };
+    let _ = last_result(&h, |jobs| command.undo(jobs));
+    assert!(dir.join("theirs").is_dir());
+}
+
+/// A rename lands on a free name or not at all, and so does its undo.
+#[test]
+fn a_rename_and_its_undo_never_replace_another_entry() {
+    let h = harness();
+    let dir = h.dir.path().join("d");
+    mkdir(&dir);
+    write(&dir.join("a.txt"), "A");
+    write(&dir.join("taken.txt"), "theirs");
+
+    *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("taken.txt".into());
+    let ActionOutcome::Undoable(refused) = h.run("core.rename", h.ctx(&dir, &[&dir.join("a.txt")]))
+    else {
+        panic!("rename")
+    };
+    assert_eq!(read(&dir.join("a.txt")).as_deref(), Some("A"));
+    assert_eq!(read(&dir.join("taken.txt")).as_deref(), Some("theirs"));
+    // It renamed nothing, so its undo has nothing to put back: `taken.txt`
+    // stays under its name once `a.txt` is out of the way.
+    fs::remove_file(dir.join("a.txt")).unwrap_or_else(|e| panic!("{e}"));
+    let _ = last_result(&h, |jobs| refused.undo(jobs));
+    assert_eq!(read(&dir.join("taken.txt")).as_deref(), Some("theirs"));
+
+    write(&dir.join("a.txt"), "A");
+    *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("b.txt".into());
+    let ActionOutcome::Undoable(command) = h.run("core.rename", h.ctx(&dir, &[&dir.join("a.txt")]))
+    else {
+        panic!("rename")
+    };
+    write(&dir.join("a.txt"), "a newer a.txt");
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Err(_))), "{result:?}");
+    assert_eq!(read(&dir.join("a.txt")).as_deref(), Some("a newer a.txt"));
+    assert_eq!(read(&dir.join("b.txt")).as_deref(), Some("A"));
+}

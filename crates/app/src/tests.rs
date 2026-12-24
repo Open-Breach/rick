@@ -485,6 +485,53 @@ fn actions_run_through_the_registry_and_refresh_the_pane() {
     assert_eq!(h.app.model().jobs.len(), 2);
 }
 
+/// Undo passes over a step whose job did nothing, here a New folder whose
+/// name was taken, and takes the one before it; what it may not take back
+/// it says in the operation's own words, with the content where it was.
+#[test]
+fn undo_passes_over_a_step_that_did_nothing_and_removes_no_content() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let new_folder = |h: &mut Harness, name: &str| {
+        *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some(name.into());
+        h.send(Command::Run {
+            action: ActionId("core.new_folder"),
+            ctx: h
+                .app
+                .action_ctx(pane, Invocation::Shortcut)
+                .unwrap_or_else(|| panic!("ctx")),
+        });
+        h.settle();
+    };
+    new_folder(&mut h, "Mine");
+    new_folder(&mut h, "sub");
+    h.send(Command::Undo);
+    h.settle();
+    assert!(h.root.path().join("sub").is_dir(), "it was there before");
+    assert!(!h.root.path().join("Mine").exists());
+
+    h.send(Command::Redo);
+    h.settle();
+    let content = h.root.path().join("Mine/thesis.txt");
+    fs::write(&content, "thesis").unwrap_or_else(|e| panic!("{e}"));
+    h.take_events();
+    h.send(Command::Undo);
+    h.settle();
+    assert_eq!(fs::read_to_string(&content).ok().as_deref(), Some("thesis"));
+    let said = h.take_events().into_iter().find_map(|e| match e {
+        Event::Notify {
+            level: Level::Error,
+            text,
+        } => Some(text),
+        _ => None,
+    });
+    assert_eq!(
+        said.as_deref(),
+        Some("Undo New folder Mine: “Mine” is no longer empty; nothing was removed")
+    );
+}
+
 fn id_of(h: &Harness, name: &str) -> types::EntryId {
     let pane = h.app.model().focused;
     h.app

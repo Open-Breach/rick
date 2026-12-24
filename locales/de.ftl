@@ -708,3 +708,5 @@ conflict-same-for-all-remaining = Für alle verbleibenden Konflikte ebenso verfa
 conflict-replace = Ersetzen
 conflict-merge = Zusammenführen
 conflict-keep-both = Beide behalten
+ops-name-taken = „{ $name }“ gibt es schon und wurde nicht ersetzt
+ops-undo-not-empty = „{ $name }“ ist nicht mehr leer; nichts wurde entfernt
