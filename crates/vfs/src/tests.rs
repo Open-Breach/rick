@@ -1,6 +1,6 @@
 //! Tests against an in-memory provider, so two providers can be mounted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,12 +18,14 @@ use types::{
     Attrs, CancelToken, Entry, EntryId, EntryKind, Error, Location, Progress, ProviderId, VPath,
 };
 
-use super::{Mounts, copy, move_entry};
+use super::{Failures, LeftOut, Mounts, Transfer, Verdict, copy, move_entry};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
     File(Vec<u8>),
     Dir,
+    /// A socket, a pipe or a device.
+    Special,
 }
 
 type Tree = Arc<Mutex<BTreeMap<Vec<u8>, Node>>>;
@@ -37,6 +39,8 @@ struct Memory {
     id: ProviderId,
     tree: Tree,
     native_copies: AtomicUsize,
+    /// Paths that can be neither listed, read, copied nor removed.
+    denied: Mutex<BTreeSet<String>>,
 }
 
 impl Memory {
@@ -47,7 +51,28 @@ impl Memory {
             id: ProviderId(id),
             tree: Arc::new(Mutex::new(tree)),
             native_copies: AtomicUsize::new(0),
+            denied: Mutex::default(),
         })
+    }
+
+    fn denied(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.denied.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn allows(&self, loc: &Location) -> Result<(), Error> {
+        if self.denied().contains(&loc.path.to_string()) {
+            return Err(Error::PermissionDenied);
+        }
+        Ok(())
+    }
+
+    /// The paths below `/`.
+    fn paths(&self) -> Vec<String> {
+        lock(&self.tree)
+            .keys()
+            .skip(1)
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect()
     }
 
     fn put(&self, path: &str, node: Node) {
@@ -66,10 +91,11 @@ impl Memory {
             kind: match node {
                 Node::File(_) => EntryKind::File,
                 Node::Dir => EntryKind::Dir,
+                Node::Special => EntryKind::Other,
             },
             size: match node {
                 Node::File(bytes) => Some(bytes.len() as u64),
-                Node::Dir => None,
+                Node::Dir | Node::Special => None,
             },
             path: vpath,
             created: None,
@@ -131,6 +157,9 @@ impl Provider for Memory {
     }
 
     fn list(&self, loc: &Location, _opts: ListOptions, _cancel: CancelToken) -> EntryStream {
+        if let Err(error) = self.allows(loc) {
+            return stream::iter(vec![Err(error)]).boxed();
+        }
         let parent = loc.path.as_bytes().to_vec();
         let children: Vec<Entry> = lock(&self.tree)
             .iter()
@@ -153,9 +182,10 @@ impl Provider for Memory {
     }
 
     async fn open_read(&self, loc: &Location) -> Result<ReadHandle, Error> {
+        self.allows(loc)?;
         match lock(&self.tree).get(loc.path.as_bytes()) {
             Some(Node::File(bytes)) => Ok(Box::new(Cursor::new(bytes.clone()))),
-            Some(Node::Dir) => Err(Error::Unsupported("cannot read a directory")),
+            Some(Node::Dir | Node::Special) => Err(Error::Unsupported("cannot read it")),
             None => Err(Error::NotFound),
         }
     }
@@ -188,15 +218,27 @@ impl Provider for Memory {
         Ok(self.entry(&path, &Node::Dir))
     }
 
+    /// Takes what is in a folder along, and replaces nothing.
     async fn rename(&self, from: &Location, to: &Location) -> Result<Entry, Error> {
+        let (from, to) = (from.path.as_bytes(), to.path.as_bytes());
         let mut tree = lock(&self.tree);
-        let node = tree.remove(from.path.as_bytes()).ok_or(Error::NotFound)?;
-        tree.insert(to.path.as_bytes().to_vec(), node.clone());
+        if tree.contains_key(to) {
+            return Err(Error::Io(std::io::ErrorKind::AlreadyExists.into()));
+        }
+        let node = tree.get(from).cloned().ok_or(Error::NotFound)?;
+        *tree = std::mem::take(&mut *tree)
+            .into_iter()
+            .map(|(path, node)| match path.strip_prefix(from) {
+                Some(rest) if rest.is_empty() || rest[0] == b'/' => ([to, rest].concat(), node),
+                _ => (path, node),
+            })
+            .collect();
         drop(tree);
-        Ok(self.entry(to.path.as_bytes(), &node))
+        Ok(self.entry(to, &node))
     }
 
     async fn remove(&self, loc: &Location, _mode: RemoveMode) -> Result<(), Error> {
+        self.allows(loc)?;
         let prefix = loc.path.as_bytes().to_vec();
         let mut tree = lock(&self.tree);
         let before = tree.len();
@@ -230,6 +272,7 @@ impl Provider for Memory {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        self.allows(from)?;
         self.native_copies.fetch_add(1, Ordering::Relaxed);
         let mut tree = lock(&self.tree);
         let node = tree
@@ -241,7 +284,7 @@ impl Provider for Memory {
         }
         let size = match &node {
             Node::File(b) => b.len() as u64,
-            Node::Dir => 0,
+            Node::Dir | Node::Special => 0,
         };
         tree.insert(to.path.as_bytes().to_vec(), node);
         progress.report(Progress::Bytes {
@@ -490,9 +533,220 @@ fn an_entry_is_not_put_onto_itself_into_itself_or_over_its_folder() {
     }
 }
 
+/// Answers with what it was given, then with Skip, and writes down what it
+/// was asked and told.
+#[derive(Default)]
+struct Answers {
+    /// Called before each answer, with how many there were.
+    before: Option<Box<dyn Fn(usize) + Send + Sync>>,
+    verdicts: Vec<Verdict>,
+    asked: Mutex<Vec<String>>,
+    left: Mutex<Vec<(String, LeftOut)>>,
+}
+
+impl Answers {
+    fn asked(&self) -> MutexGuard<'_, Vec<String>> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn left(&self) -> MutexGuard<'_, Vec<(String, LeftOut)>> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl Failures for Answers {
+    async fn failed(&self, item: &Location, error: Error) -> Result<Verdict, Error> {
+        assert!(!matches!(error, Error::Cancelled));
+        let count = self.asked().len();
+        self.asked().push(item.path.to_string());
+        if let Some(before) = &self.before {
+            before(count);
+        }
+        Ok(self.verdicts.get(count).copied().unwrap_or(Verdict::Skip))
+    }
+    fn left_out(&self, item: &Location, why: LeftOut) -> Result<(), Error> {
+        self.left().push((item.path.to_string(), why));
+        Ok(())
+    }
+}
+
+/// Copies or moves `/src` of `a` to `/dst` of the provider `to`.
+fn bring(
+    mounts: &Mounts,
+    moving: bool,
+    to: &'static str,
+    overwrite: bool,
+    failures: &Answers,
+) -> Result<Vec<String>, Error> {
+    let gate = PauseGate::open();
+    let transfer = Transfer {
+        mounts,
+        opts: CopyOptions { overwrite },
+        progress: ProgressSink::channel().0,
+        cancel: CancelToken::new(),
+        pause: &gate,
+        failures,
+    };
+    let (from, to) = (loc("a", "/src"), loc(to, "/dst"));
+    runtime::block_on(async {
+        if moving {
+            let moved = transfer.move_entry(&from, &to).await?;
+            Ok(moved
+                .iter()
+                .map(|(from, _)| from.path.to_string())
+                .collect())
+        } else {
+            transfer.copy(&from, &to).await.map(|()| Vec::new())
+        }
+    })
+}
+
+/// One file and one folder that cannot be read, and a socket, do not keep
+/// the rest from arriving; a move leaves exactly them behind, with the
+/// folders they are in.
+#[test]
+fn what_fails_is_left_out_and_the_rest_arrives() {
+    for moving in [false, true] {
+        let (a, b) = (tree_with_files("a"), Memory::new("b"));
+        a.put("/src/sub/socket", Node::Special);
+        a.put("/src/closed", Node::Dir);
+        a.put("/src/closed/x", Node::File(b"x".to_vec()));
+        a.put("/src/whole", Node::Dir);
+        a.put("/src/whole/y", Node::File(b"y".to_vec()));
+        a.denied()
+            .extend(["/src/a.txt".to_owned(), "/src/closed".to_owned()]);
+        let mounts = Mounts::new();
+        mounts.mount(a.clone());
+        mounts.mount(b.clone());
+        let failures = Answers::default();
+        let moved = bring(&mounts, moving, "b", false, &failures).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(*failures.asked(), ["/src/closed", "/src/a.txt"]);
+        assert_eq!(
+            *failures.left(),
+            [("/src/sub/socket".to_owned(), LeftOut::Special)]
+        );
+        assert_eq!(
+            b.paths(),
+            [
+                "/dst",
+                "/dst/sub",
+                "/dst/sub/b.bin",
+                "/dst/sub/empty",
+                "/dst/whole",
+                "/dst/whole/y"
+            ]
+        );
+        if moving {
+            assert_eq!(moved, ["/src/sub/empty", "/src/whole", "/src/sub/b.bin"]);
+            assert_eq!(
+                a.paths(),
+                [
+                    "/src",
+                    "/src/a.txt",
+                    "/src/closed",
+                    "/src/closed/x",
+                    "/src/sub",
+                    "/src/sub/socket"
+                ]
+            );
+        }
+    }
+}
+
+/// A second try that works leaves nothing out.
+#[test]
+fn an_item_can_be_tried_again() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    a.denied().insert("/src/a.txt".to_owned());
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let freed = a.clone();
+    let failures = Answers {
+        before: Some(Box::new(move |count| {
+            if count == 1 {
+                freed.denied().clear();
+            }
+        })),
+        verdicts: vec![Verdict::Retry; 2],
+        ..Answers::default()
+    };
+    let moved = bring(&mounts, true, "b", false, &failures).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(*failures.asked(), ["/src/a.txt"; 2]);
+    assert_eq!(moved, ["/src"]);
+    assert_eq!(b.get("/dst/a.txt"), Some(Node::File(b"alpha".to_vec())));
+    assert_eq!(a.paths(), [] as [&str; 0]);
+}
+
+/// A folder takes the place of a file only when it is complete; until then,
+/// and when it never is, the file is there and nothing else.
+#[test]
+fn a_folder_replaces_a_file_only_when_it_is_complete() {
+    for (from_b, moving) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (a, b) = (tree_with_files("a"), Memory::new("b"));
+        let (dst, id) = if from_b { (&b, "b") } else { (&a, "a") };
+        dst.put("/dst", Node::File(b"old".to_vec()));
+        a.denied().insert("/src/a.txt".to_owned());
+        let mounts = Mounts::new();
+        mounts.mount(a.clone());
+        mounts.mount(b.clone());
+        if from_b || !moving {
+            let source = a.paths();
+            let result = runtime::block_on(copy(
+                &mounts,
+                &loc("a", "/src"),
+                &loc(id, "/dst"),
+                CopyOptions { overwrite: true },
+                ProgressSink::channel().0,
+                CancelToken::new(),
+                &PauseGate::open(),
+            ));
+            assert!(matches!(result, Err(Error::PermissionDenied)), "{result:?}");
+            assert_eq!(dst.get("/dst"), Some(Node::File(b"old".to_vec())));
+            assert_eq!(a.paths(), source);
+            if from_b {
+                assert_eq!(b.paths(), ["/dst"]);
+            }
+        }
+        a.denied().clear();
+        bring(&mounts, moving, id, true, &Answers::default()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(dst.get("/dst/a.txt"), Some(Node::File(b"alpha".to_vec())));
+        assert!(!dst.paths().iter().any(|path| path.contains(".rick-")));
+        assert_eq!(a.get("/src").is_none(), moving);
+    }
+}
+
+/// In a merge a file does not remove the folder that has its name, nor a
+/// folder the file; it is left out, and a move leaves it.
+#[test]
+fn a_merge_leaves_out_what_is_of_another_kind() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    b.put("/dst", Node::Dir);
+    b.put("/dst/a.txt", Node::Dir);
+    b.put("/dst/a.txt/kept", Node::File(b"kept".to_vec()));
+    b.put("/dst/sub", Node::File(b"kept".to_vec()));
+    a.put("/src/c.txt", Node::File(b"c".to_vec()));
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let failures = Answers::default();
+    let moved = bring(&mounts, true, "b", true, &failures).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        *failures.left(),
+        [
+            ("/src/sub".to_owned(), LeftOut::Mismatch),
+            ("/src/a.txt".to_owned(), LeftOut::Mismatch)
+        ]
+    );
+    assert_eq!(moved, ["/src/c.txt"]);
+    assert!(a.get("/src/sub/b.bin").is_some() && a.get("/src/a.txt").is_some());
+    assert_eq!(b.get("/dst/sub"), Some(Node::File(b"kept".to_vec())));
+    assert!(b.get("/dst/a.txt/kept").is_some());
+}
+
 #[test]
 fn relocate_swaps_the_prefix() {
-    use super::relocate;
+    use super::transfer::relocate;
     assert_eq!(
         relocate(&"/src/x/y".into(), &"/src".into(), &"/dst".into()).to_string(),
         "/dst/x/y"
