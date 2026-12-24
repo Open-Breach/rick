@@ -706,8 +706,12 @@ fn icon_cell_ui(
     // Pixels are points here: thumbnails are rendered at logical size.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let px = (thumb * ui.ctx().pixels_per_point()).round().max(1.0) as u32;
-    let wants_thumbnail = entry.kind == EntryKind::File;
-    let drawn = match cx.thumbnails.get(entry.id, px) {
+    let thumbnail = if entry.kind == EntryKind::File {
+        cx.thumbnails.get(cx.pane, entry, px)
+    } else {
+        crate::thumbs::Thumb::Unavailable
+    };
+    let drawn = match thumbnail {
         crate::thumbs::Thumb::Ready(texture) => {
             let size = texture.size_vec2();
             let scale = (thumb / size.x)
@@ -717,8 +721,7 @@ fn icon_cell_ui(
             egui::Image::new((texture.id(), fitted.size())).paint_at(ui, fitted);
             true
         }
-        crate::thumbs::Thumb::Missing if wants_thumbnail => {
-            cx.thumbnails.requested(entry.id, px);
+        crate::thumbs::Thumb::Missing => {
             cx.requests.push(Request::Command(app::Command::Thumbnail {
                 pane: cx.pane,
                 id: entry.id,
@@ -726,7 +729,7 @@ fn icon_cell_ui(
             }));
             false
         }
-        _ => false,
+        crate::thumbs::Thumb::Pending | crate::thumbs::Thumb::Unavailable => false,
     };
     if !drawn {
         let color = if selected && cx.focused {

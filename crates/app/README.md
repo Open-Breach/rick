@@ -76,7 +76,9 @@ in `ops` see it through the `PinStore` bridge it hands them. It feeds the
 side panel — the Places list from `places.toml`, seeded from the standard
 folders on the first start and edited through `PlaceAdd`, `PlaceRemove`,
 `PlaceMove` and `PlaceEdit`; the mounted volumes polled through the
-platform, with `Eject` as a job; the cloud and network providers' rows, one
+platform, with `Eject` as a job, and with them the plugged-in drives that
+are not mounted (`MountVolume`) and network shares the system connects to
+(`ConnectShare`), both jobs that open the folder when it is there; the cloud and network providers' rows, one
 per connection; the connections themselves (`AddConnection`, `Connection`
 with connect, disconnect and remove), whose non-secret fields are
 `[[connections]]` tables of `rick.toml` and whose secrets go to the

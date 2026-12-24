@@ -289,6 +289,8 @@ pub enum Request {
     },
     /// Open the side panel's *Add connection…* dialogue of a provider.
     AddConnection(types::ProviderId),
+    /// Open the *Add network share* dialogue.
+    AddShare,
     /// Open the side panel's *Edit…* dialogue of a connection.
     EditConnection(types::ProviderId, String),
 }
@@ -1946,8 +1948,19 @@ impl RickUi {
     /// is its button and `command` what the button sends. It stays until
     /// it is dismissed or the button is pressed.
     fn toast_with(&mut self, text: impl Into<String>, label: impl Into<String>, request: Request) {
+        self.toast_about(Level::Info, text, label, request);
+    }
+
+    /// [`Shell::toast_with`] at a level of its own.
+    fn toast_about(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        label: impl Into<String>,
+        request: Request,
+    ) {
         self.toasts.push(Toast {
-            level: Level::Info,
+            level,
             text: text.into(),
             until: None,
             window: None,
@@ -1981,6 +1994,34 @@ impl RickUi {
         }
     }
 
+    /// *2 plugins need their build for Rick 0.6.0*, with **Update all**.
+    fn say_updates(&mut self, count: usize) {
+        let version = self.app.plugin_registry().rick.clone();
+        self.toast_with(
+            t!("extensions-updates-toast", count = count, version = version),
+            t!("extensions-update-all"),
+            Request::Command(Command::UpdateAll),
+        );
+    }
+
+    /// A notice about the file at `path` with **Open file**, in place of
+    /// the one there may be: what that said is out of date.
+    fn toast_file(&mut self, level: Level, text: String, path: std::path::PathBuf) {
+        self.drop_file_notice(&path);
+        let open = Request::Command(Command::EditFile(path));
+        self.toast_about(level, text, t!("config-open-file"), open);
+    }
+
+    /// Drops the notice that offers to open the file at `path`.
+    fn drop_file_notice(&mut self, path: &std::path::Path) {
+        self.toasts.retain(|toast| {
+            !matches!(
+                &toast.action,
+                Some((_, Request::Command(Command::EditFile(of)))) if of == path
+            )
+        });
+    }
+
     /// The update notice's action: the release's page in the browser.
     /// Where there is none to open — a packaged Rick, a release without
     /// an address — the notice is said again.
@@ -2009,21 +2050,15 @@ impl RickUi {
                     let window = self.failed_in.take().filter(|_| level == Level::Error);
                     self.toast_in(level, text, window);
                 }
+                Event::NotifyFile { level, text, path } => self.toast_file(level, text, path),
+                Event::FileReadable(path) => self.drop_file_notice(&path),
                 Event::Activate { window, token } => self.activate(window, token.as_deref()),
                 Event::Properties(info) => self.properties.open(*info),
                 Event::PluginInstalled { path } => {
                     self.say_installed(&path);
                     self.extensions.installed(path);
                 }
-                Event::PluginUpdates { count } => {
-                    // *2 plugins need their build for Rick 0.6.0*.
-                    let version = self.app.plugin_registry().rick.clone();
-                    self.toast_with(
-                        t!("extensions-updates-toast", count = count, version = version),
-                        t!("extensions-update-all"),
-                        Request::Command(Command::UpdateAll),
-                    );
-                }
+                Event::PluginUpdates { count } => self.say_updates(count),
                 Event::RickUpdate { .. } => self.say_rick_update(),
                 Event::PropertiesCounted {
                     pane,
@@ -2246,6 +2281,9 @@ impl RickUi {
     }
 
     fn handle(&mut self, command: Command) {
+        if matches!(command, Command::Refresh(_)) {
+            self.thumbnails.forget_failures();
+        }
         let mut events = Vec::new();
         self.app.handle(command, &mut events);
         self.absorb(events);
@@ -2382,6 +2420,7 @@ impl RickUi {
             || self.hash.is_open()
             || self.integration.is_open()
             || self.side.connection.is_some()
+            || self.side.share.is_some()
             || !self.app.model().conflicts.is_empty()
             || !self.app.model().questions.is_empty()
     }
@@ -2696,6 +2735,9 @@ impl RickUi {
                     }
                     Request::AddConnection(provider) => {
                         side_panel::begin_connection(&mut self.side, &self.app, provider);
+                    }
+                    Request::AddShare => {
+                        self.side.share = Some(crate::share_dialog::ShareDialog::default());
                     }
                     Request::EditConnection(provider, name) => {
                         side_panel::begin_edit_connection(
@@ -5135,13 +5177,14 @@ impl RickUi {
         // The indexes are asked for the text once it changed, and told
         // when the box is cleared; without an available index there is
         // nothing to ask and 0.1's search of the current location stands.
-        if let Some(text) = w.search.take_query() {
+        if let Some((text, contents)) = w.search.take_query() {
             let model = self.app.model();
-            if text != model.index_search.text
+            let asked = &model.index_search;
+            if (text != asked.text || contents != asked.contents)
                 && (!model.search_indexes.is_empty() || text.is_empty())
             {
                 self.requests
-                    .push(Request::Command(Command::IndexSearch { text }));
+                    .push(Request::Command(Command::IndexSearch { text, contents }));
             }
         }
         match pick {
@@ -6257,6 +6300,9 @@ impl eframe::App for RickUi {
         self.settings.show(&ctx, &self.app, &mut self.requests);
         self.apply_requests(&ctx);
         self.sync_windows(&ctx);
+        for (pane, cells) in self.thumbnails.end_frame() {
+            self.handle(Command::ThumbnailsVisible { pane, cells });
+        }
     }
 
     fn on_exit(&mut self) {

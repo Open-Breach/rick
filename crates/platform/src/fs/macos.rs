@@ -34,6 +34,7 @@ const VREG: u32 = 1;
 const VDIR: u32 = 2;
 const VLNK: u32 = 5;
 const UF_HIDDEN: u32 = 0x8000;
+const SF_DATALESS: u32 = 0x4000_0000;
 
 #[repr(C)]
 struct AttrList {
@@ -412,6 +413,11 @@ pub(super) fn name_rules(folder: &Path) -> NameRules {
 
 pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
     std::fs::remove_file(path)
+}
+
+pub(super) fn is_downloaded(path: &Path) -> io::Result<bool> {
+    use std::os::macos::fs::MetadataExt as _;
+    Ok(std::fs::symlink_metadata(path)?.st_flags() & SF_DATALESS == 0)
 }
 
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {

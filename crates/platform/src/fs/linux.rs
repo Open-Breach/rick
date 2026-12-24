@@ -372,6 +372,10 @@ pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
     std::fs::remove_file(path)
 }
 
+pub(super) fn is_downloaded(path: &Path) -> io::Result<bool> {
+    std::fs::symlink_metadata(path).map(|_| true)
+}
+
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {
     unix::symlink(target, at)
 }

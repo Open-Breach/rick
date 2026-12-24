@@ -121,7 +121,8 @@ fn harness() -> Harness {
     ));
     let mut registry = Registry::new();
     registry.load(&*core).unwrap_or_else(|e| panic!("{e}"));
-    let clip = Arc::clone(&core);
+    let clip = core.clipboard_reader();
+    let anywhere = tests_local(dir.path());
     Harness {
         dir,
         fake,
@@ -130,7 +131,11 @@ fn harness() -> Harness {
         scheduler,
         mounts,
         registry,
-        core_clipboard: Arc::new(move || clip.clipboard()),
+        core_clipboard: Arc::new(move || {
+            // For a link nothing is taken off the clipboard.
+            clip.read(ActionId("core.paste_link"), &anywhere)
+                .unwrap_or_else(|e| panic!("{e}"))
+        }),
         jobs: JobRunner::new(),
         ui: Scripted {
             form: Mutex::new(Some(Vec::new())),
@@ -184,6 +189,18 @@ impl Harness {
         let outcome = action
             .run(ctx, &self.jobs, &self.ui)
             .unwrap_or_else(|e| panic!("{id}: {e}"));
+        // The rest of an action that asks first, as the application runs it.
+        let outcome = match outcome {
+            ActionOutcome::Later(mut later) => match later.try_take() {
+                ext::FormLaterState::Ready(form, then) => self
+                    .ui
+                    .form_later(PaneId(1), form, then)
+                    .unwrap_or_else(|| panic!("{id}: the host blocks"))
+                    .unwrap_or_else(|e| panic!("{id}: {e}")),
+                _ => ActionOutcome::Later(later),
+            },
+            outcome => outcome,
+        };
         self.settle();
         outcome
     }
@@ -1325,7 +1342,10 @@ mod native {
                 | Capabilities::REMOTE
                 | Capabilities::CREATE_DIR
                 | Capabilities::DOWNLOAD;
-            if key(loc).is_empty() {
+            if key(loc) == "/links" {
+                // As a Windows drive: a choice of links.
+                caps | Capabilities::SYMLINK | Capabilities::SHORTCUT
+            } else if key(loc).is_empty() {
                 caps
             } else {
                 caps | Capabilities::CREATE_FILE
@@ -2941,4 +2961,150 @@ fn undo_after_a_cancel_while_the_source_is_removed_takes_back_what_was_moved() {
     let result = last_result(&h, |jobs| command.undo(jobs));
     assert!(matches!(result, Some(Ok(()))), "{result:?}");
     assert_eq!(store.paths(), ["/bucket/f/a", "/bucket/f/b", "/bucket/f/c"]);
+}
+
+/// The bytes the clipboard has under `name`, as text.
+fn on_clipboard(h: &Harness, name: &str) -> Option<String> {
+    let formats = h.fake.clipboard_formats();
+    let (_, bytes) = formats.into_iter().find(|(n, _)| n == name)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[test]
+fn copy_and_cut_write_the_native_list_and_rick_s_own_type() {
+    let h = harness();
+    let dir = h.dir.path().join("d");
+    fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let file = dir.join("a b.txt");
+    write(&file, "A");
+    let uri = platform::paths::file_uri(&file);
+
+    h.run("core.cut", h.ctx(&dir, &[&file]));
+    assert_eq!(
+        on_clipboard(&h, "x-special/gnome-copied-files"),
+        Some(format!("cut\n{uri}"))
+    );
+    assert_eq!(
+        on_clipboard(&h, "text/uri-list"),
+        Some(format!("{uri}\r\n"))
+    );
+    let own = on_clipboard(&h, "application/x-rick-entries").unwrap_or_default();
+    assert!(own.contains(r#""mode":"cut""#), "{own}");
+    assert_eq!(h.fake.clipboard_text(), Some(file.display().to_string()));
+
+    h.run("core.copy", h.ctx(&dir, &[&file]));
+    assert_eq!(
+        on_clipboard(&h, "x-special/gnome-copied-files"),
+        Some(format!("copy\n{uri}"))
+    );
+}
+
+#[test]
+fn items_without_a_path_here_go_out_as_text_and_come_back_as_themselves() {
+    let h = harness();
+    let store = native::Native::new(true, &[("/in/a.txt", b"A"), ("/out/x", b"x")]);
+    h.mounts.mount(store.clone());
+    let at = |path: &str, selection| ActionCtx {
+        pane: PaneId(1),
+        location: Location::new(native::ID, path),
+        selection,
+        invoked_from: Invocation::Palette,
+        other: None,
+    };
+    let item = native::Native::entry("/in/a.txt", Some(1));
+    h.run("core.cut", at("/in", vec![item]));
+    assert_eq!(on_clipboard(&h, "text/uri-list"), None);
+    assert_eq!(h.fake.clipboard_text().as_deref(), Some("/in/a.txt"));
+
+    h.run("core.paste", at("/out", Vec::new()));
+    assert_eq!(store.paths(), ["/out/a.txt", "/out/x"]);
+    assert!(h.fake.clipboard_formats().is_empty(), "cleared after a cut");
+}
+
+#[test]
+fn only_rick_s_own_cut_is_cleared_after_the_paste() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    fs::create_dir_all(&src).unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(&dst).unwrap_or_else(|e| panic!("{e}"));
+    write(&src.join("a.txt"), "A");
+    let list = format!("cut\n{}", platform::paths::file_uri(&src.join("a.txt")));
+    h.fake
+        .copy_elsewhere(&[("x-special/gnome-copied-files", list.as_bytes())]);
+    h.run("core.paste", h.ctx(&dst, &[]));
+    assert!(dst.join("a.txt").exists());
+    assert!(!src.join("a.txt").exists());
+    assert_eq!(
+        on_clipboard(&h, "x-special/gnome-copied-files"),
+        Some(list),
+        "what another program put there is its own"
+    );
+}
+
+#[test]
+fn entries_from_the_clipboard_name_mounted_providers_and_plain_names_only() {
+    let h = harness();
+    let dst = h.dir.path().join("dst");
+    fs::create_dir_all(&dst).unwrap_or_else(|e| panic!("{e}"));
+    let paste = h.action("core.paste");
+    for (provider, path) in [
+        ("no-such-provider", "/a"),
+        ("local", "relative/a"),
+        ("local", "/"),
+        ("local", "/tmp/.."),
+        ("local", "/tmp/."),
+    ] {
+        let document = format!(
+            r#"{{"version":1,"mode":"cut","entries":[{{"provider":"{provider}","path":"{path}"}}]}}"#
+        );
+        h.fake
+            .copy_elsewhere(&[("application/x-rick-entries", document.as_bytes())]);
+        let result = paste.run(h.ctx(&dst, &[]), &h.jobs, &h.ui);
+        assert!(
+            matches!(result, Err(types::Error::Unsupported(_))),
+            "{provider} {path}: {result:?}"
+        );
+        assert_eq!(h.jobs.running(), []);
+        assert!(!h.fake.clipboard_formats().is_empty(), "left alone");
+    }
+}
+
+/// Where there is a choice of links the question is a form of its own: a
+/// shell that asks by running the action again would find the clipboard's
+/// files gone.
+#[test]
+fn paste_as_link_asks_for_the_kind_and_goes_on_with_the_files_it_read() {
+    let h = harness();
+    h.mounts
+        .mount(native::Native::new(true, &[("/links/x", b"x")]));
+    let file = h.dir.path().join("a.txt");
+    write(&file, "A");
+    h.run("core.copy", h.ctx(h.dir.path(), &[&file]));
+    let ctx = ActionCtx {
+        pane: PaneId(1),
+        location: Location::new(native::ID, "/links"),
+        selection: Vec::new(),
+        invoked_from: Invocation::Palette,
+        other: None,
+    };
+    let outcome = h
+        .action("core.paste_link")
+        .run(ctx, &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ActionOutcome::Later(mut later) = outcome else {
+        panic!("not asked: {outcome:?}");
+    };
+    let ext::FormLaterState::Ready(form, then) = later.try_take() else {
+        panic!("no form");
+    };
+    // Something else is copied while the form is open.
+    h.fake.copy_elsewhere(&[]);
+    let mut values = form.defaults();
+    values.set("kind", ext::Value::Choice(1));
+    let outcome = then.run(Some(values));
+    let Ok(ActionOutcome::Undoable(command)) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(command.label(), "Link a.txt into links");
+    h.settle();
 }

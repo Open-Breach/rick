@@ -11,7 +11,7 @@ use model::{
     SidePanelChange, SortDir, SplitDir, TabId, ViewMode, WindowId, WorkspaceId,
 };
 use ops::PermissionRequest;
-use platform::{FilePermissions, Principals};
+use platform::{FilePermissions, Principals, ShareAddress};
 use types::{
     Answer, Conflict, ConflictAnswer, ConflictId, Entry, EntryId, Error, ExtId, JobId, Location,
     Progress, ProviderId, Question, QuestionId,
@@ -211,8 +211,17 @@ pub enum Command {
         /// On or off.
         on: bool,
     },
+    /// The pane's search in subdirectories looks for the text inside the
+    /// files, or in their names. Only where a search index walks the
+    /// location ([`App::contents_search`](crate::App::contents_search)).
+    SubtreeContents {
+        /// The pane.
+        pane: PaneId,
+        /// Contents, or names.
+        on: bool,
+    },
     /// The title-row search box: query every available search index for
-    /// `text` by name, after a short pause for the next keystroke, and
+    /// `text`, by name or in the files' contents, after a short pause for the next keystroke, and
     /// stream the hits into the model's [`IndexSearch`](model::IndexSearch)
     /// with their paths; an empty text ends the search. Without an
     /// available index the box searches the current location alone, as in
@@ -220,6 +229,8 @@ pub enum Command {
     IndexSearch {
         /// What to look for; empty clears.
         text: String,
+        /// Look inside the files, not at their names.
+        contents: bool,
     },
     /// Tree view: expand a folder of the pane's active tab in place; its
     /// children are listed lazily on the first expand.
@@ -263,8 +274,27 @@ pub enum Command {
         /// The new Phosphor icon name; empty keeps the old one.
         icon: String,
     },
-    /// Eject the removable volume mounted at this path, as a job.
+    /// Eject the removable volume mounted at this path, or disconnect the
+    /// network share there ([`Volume::can_disconnect`](platform::Volume::can_disconnect)),
+    /// as a job.
     Eject(PathBuf),
+    /// Mount a plugged-in drive that is not mounted, through the system,
+    /// and open it in the pane, as a job.
+    MountVolume {
+        /// The pane.
+        pane: PaneId,
+        /// The device, that of one of the model's unmounted drives.
+        device: String,
+    },
+    /// Connect to a network share through the system and open it in the
+    /// pane, as a job. A password is asked for while the job runs; Rick
+    /// keeps none.
+    ConnectShare {
+        /// The pane.
+        pane: PaneId,
+        /// The address, checked.
+        address: ShareAddress,
+    },
     /// Open the system's own format tool on the volume mounted at this
     /// path (SPEC.md *This Machine*, *Format…*). Rick formats nothing
     /// itself.
@@ -454,6 +484,10 @@ pub enum Command {
     Redo,
     /// Change one setting and save the settings file.
     Settings(SettingsChange),
+    /// Open a file of the machine in the editor, as *Open in editor*
+    /// does: *Open file* on the notice about a configuration file that
+    /// does not parse.
+    EditFile(PathBuf),
     /// Change one setting an extension declared and save its TOML file.
     ExtSetting {
         /// The extension's id.
@@ -588,6 +622,15 @@ pub enum Command {
         id: EntryId,
         /// Width and height in pixels.
         size: u32,
+    },
+    /// The cells the pane shows that have no picture yet, in reading order:
+    /// they are drawn next, and what else the pane asked for with
+    /// [`Command::Thumbnail`] is dropped, and cancelled where it runs.
+    ThumbnailsVisible {
+        /// The pane.
+        pane: PaneId,
+        /// The entries on screen, each with the size it was asked for.
+        cells: Vec<(EntryId, u32)>,
     },
     /// Drag-and-drop (and later Move to / Copy to): move or copy `items`
     /// into `to`. `Ask` opens the move/copy prompt first. Runs as one job;
@@ -961,6 +1004,19 @@ pub enum Event {
         /// The text.
         text: String,
     },
+    /// Something to show the user about a file, which stays until it is
+    /// dismissed and offers to open the file ([`Command::EditFile`]).
+    NotifyFile {
+        /// How serious.
+        level: Level,
+        /// The text.
+        text: String,
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file an [`Event::NotifyFile`] was about can be read again: that
+    /// notice has nothing left to say.
+    FileReadable(PathBuf),
     /// Raise and focus a window through the windowing backend and the
     /// platform's activation (`Command::Activate`).
     Activate {
@@ -1244,6 +1300,13 @@ impl fmt::Debug for Event {
                 .field("tab", tab)
                 .field("view", view)
                 .finish(),
+            Self::NotifyFile { level, text, path } => f
+                .debug_struct("NotifyFile")
+                .field("level", level)
+                .field("text", text)
+                .field("path", path)
+                .finish(),
+            Self::FileReadable(path) => f.debug_tuple("FileReadable").field(path).finish(),
             Self::Notify { level, text } => f
                 .debug_struct("Notify")
                 .field("level", level)

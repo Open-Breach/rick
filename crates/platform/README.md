@@ -12,7 +12,11 @@ had):
 `Trash` (trash, restore, list, remove, empty; on macOS `list` is Rick's own
 record of what it trashed, `trash.toml` in the config directory, since the
 system keeps the original paths to itself), `OpenWith`, `Properties`,
-`ConfigDir`, `NativeDialogs`, `Clipboard`, `Chrome`, `DragSource` (starting a
+`ConfigDir`, `NativeDialogs`, `Clipboard` (text through `arboard`, and file
+lists in one transaction as the platform's own list and Rick's own type
+together: the Wayland data-control protocol or an X11 selection owner on
+Linux, `CF_HDROP` and `Preferred DropEffect`, `NSPasteboard` file URLs; what
+is read is bounded and checked), `Chrome`, `DragSource` (starting a
 drag other applications receive, from the window `winit` describes through
 its raw handles: an `NSDraggingSession`, OLE's `DoDragDrop` with a `CF_HDROP`,
 a Wayland `wl_data_source`, an XDND source), `DropTarget` (where the cursor
@@ -23,7 +27,12 @@ receives no drops at all, the files themselves through Rick's own
 the system's own flagged as system volumes,
 from `/proc/mounts` and sysfs, `NSFileManager.mountedVolumeURLs`, or
 `GetLogicalDrives`, and ejecting removable media through `udisksctl`,
-`diskutil` or `DeviceIoControl`), `Mount` (which disk-image formats this
+`diskutil` or `DeviceIoControl`; the plugged-in drives nothing has mounted
+and mounting one, through udisks2, since macOS and Windows mount them by
+themselves; and connecting to a network share by its checked
+`ShareAddress`, which the system does: `gio mount` and the shares `GVfs`
+shows on Linux, *mount volume* on macOS, `WNetAddConnection3W` on Windows,
+with the system's own question for the password or the caller's), `Mount` (which disk-image formats this
 OS mounts natively and mounting one through the OS and nothing else:
 `udisksctl loop-setup` for ISO and raw images on Linux, `hdiutil attach`
 for DMG, ISO and raw images on macOS, `Mount-DiskImage` for ISO, VHD and

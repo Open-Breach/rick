@@ -204,12 +204,21 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     std::fs::write(deep.join("one.txt"), "one").unwrap_or_else(|e| panic!("{e}"));
     let _rick = start(&binary, dir.path(), &deep);
 
-    // Copy: select all in deep, Mod+C, up to top, Mod+V. Nothing but the
-    // file is on the clipboard — no text — so the paste has no event of
-    // its own, only the release of its key.
+    // Copy: select all in deep, Mod+C, up to top, Mod+V. The paths are on
+    // the clipboard as text too, so the paste event comes besides the
+    // release of the key: still one paste.
     let copied = top.join("one.txt");
     send(&["key", "ctrl+a"]);
     send(&["key", "ctrl+c"]);
+    // Another program can paste it (issue 354).
+    if runs("xclip", "-version") {
+        let uri = format!("file://{}", deep.join("one.txt").display());
+        assert_eq!(
+            offered("x-special/gnome-copied-files"),
+            format!("copy\n{uri}")
+        );
+        assert_eq!(offered("text/uri-list"), format!("{uri}\r\n"));
+    }
     send(&["key", "alt+Up"]);
     send(&["key", "ctrl+v"]);
     assert!(
@@ -224,35 +233,13 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     std::thread::sleep(LIST_FOLLOWS);
 
     // Cut: in top, narrow the list to the file by typing, select it, Mod+X,
-    // clear the filter, up to root. This time the clipboard holds text, so
-    // the paste event comes too, and Mod is let go before the key: still
+    // clear the filter, up to root, and let Mod go before the key: still
     // one paste.
     send(&["type", "--delay", "120", "one"]);
     send(&["key", "ctrl+a"]);
     send(&["key", "ctrl+x"]);
     send(&["key", "Escape"]);
     send(&["key", "alt+Up"]);
-    if runs("xclip", "-version") {
-        let mut xclip = Command::new("xclip")
-            .args(["-selection", "clipboard"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|e| panic!("xclip: {e}"));
-        {
-            use std::io::Write as _;
-            let mut stdin = xclip
-                .stdin
-                .take()
-                .unwrap_or_else(|| panic!("xclip's stdin"));
-            stdin
-                .write_all(b"some text")
-                .unwrap_or_else(|e| panic!("xclip: {e}"));
-        }
-        let _ = xclip.wait();
-        std::thread::sleep(BEAT);
-    }
     send(&[
         "keydown", "ctrl", "keydown", "v", "keyup", "ctrl", "keyup", "v",
     ]);
@@ -272,6 +259,68 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     assert_eq!(names(&root), ["one.txt", "top"]);
     assert_eq!(names(&top), ["deep"]);
     assert!(deep.join("one.txt").exists());
+
+    if runs("xclip", "-version") {
+        std::thread::sleep(LIST_FOLLOWS);
+        paste_a_file_cut_elsewhere(dir.path(), &root);
+    }
+}
+
+/// A file another program cut: nothing but its list is on the clipboard,
+/// no text, so the paste has no event of its own, only the release of its
+/// key.
+fn paste_a_file_cut_elsewhere(dir: &Path, root: &Path) {
+    let foreign = dir.join("from elsewhere.txt");
+    std::fs::write(&foreign, "x").unwrap_or_else(|e| panic!("{e}"));
+    let uri = foreign.display().to_string().replace(' ', "%20");
+    offer(
+        "x-special/gnome-copied-files",
+        &format!("cut\nfile://{uri}"),
+    );
+    send(&["key", "ctrl+v"]);
+    assert!(
+        wait_for(
+            &root.join("from elsewhere.txt"),
+            true,
+            Duration::from_secs(20)
+        ),
+        "a file cut elsewhere was not pasted: root {:?}",
+        names(root)
+    );
+    assert!(wait_for(&foreign, false, Duration::from_secs(10)));
+}
+
+/// What the clipboard gives another program that asks for `kind`.
+fn offered(kind: &str) -> String {
+    let out = Command::new("xclip")
+        .args(["-o", "-selection", "clipboard", "-t", kind])
+        .output()
+        .unwrap_or_else(|e| panic!("xclip: {e}"));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Puts `contents` on the clipboard as `kind`, from another program.
+fn offer(kind: &str, contents: &str) {
+    use std::io::Write as _;
+    let mut xclip = Command::new("xclip")
+        .args(["-selection", "clipboard", "-t", kind])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("xclip: {e}"));
+    {
+        let mut stdin = xclip
+            .stdin
+            .take()
+            .unwrap_or_else(|| panic!("xclip's stdin"));
+        stdin
+            .write_all(contents.as_bytes())
+            .unwrap_or_else(|e| panic!("xclip: {e}"));
+    }
+    // It answers from the background until something else is copied.
+    let _ = xclip.wait();
+    std::thread::sleep(BEAT);
 }
 
 /// The Menu key opens the context menu, a key egui knows nothing of. With

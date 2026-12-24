@@ -8,8 +8,8 @@ use ext::t;
 use std::sync::Arc;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Field,
-    Form, Key, LinkKind, Modifiers, Shortcut, UiHost, UndoCommand,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities,
+    Continuation, Field, Form, FormLater, Key, LinkKind, Modifiers, Shortcut, UiHost, UndoCommand,
 };
 use runtime::JobRunner;
 use types::{Entry, EntryKind, Error, Location, Progress};
@@ -32,23 +32,14 @@ fn kinds_for(caps: Capabilities) -> Vec<LinkKind> {
     kinds
 }
 
-/// Asks which kind of link when the provider offers more than one;
-/// `None` when the form was dismissed.
-fn choose_kind(ui: &dyn UiHost, kinds: &[LinkKind], title: &str) -> Option<LinkKind> {
-    match kinds {
-        [] => None,
-        [one] => Some(*one),
-        many => {
-            let form = Form::new(title, "Create").field(Field::choice(
-                "kind",
-                "Kind of link",
-                many.iter().map(|k| k.label()).collect(),
-                0,
-            ));
-            let values = ui.form(form)?;
-            many.get(values.choice("kind")).copied()
-        }
-    }
+/// The question which kind of link to make, of the `kinds` on offer.
+fn kind_form(kinds: &[LinkKind], title: &str) -> Form {
+    Form::new(title, "Create").field(Field::choice(
+        "kind",
+        "Kind of link",
+        kinds.iter().map(|k| k.label()).collect(),
+        0,
+    ))
 }
 
 /// The name a link to `entry` takes in its folder: the entry's name, with
@@ -70,7 +61,7 @@ fn plan(
 ) -> Result<Vec<(Location, Location)>, Error> {
     let provider = mounts.resolve(folder)?;
     let mut links = Vec::with_capacity(items.len());
-    runtime::block_on(async {
+    let naming = async {
         for item in items {
             if kind == LinkKind::Junction && item.kind != EntryKind::Dir {
                 return Err(Error::Unsupported("a junction points to a folder"));
@@ -88,7 +79,11 @@ fn plan(
             links.push((location_of(item), at));
         }
         Ok(())
-    })?;
+    };
+    // A paste runs when the clipboard was read, and the caller may be
+    // inside the runtime then, where blocking on it is refused.
+    std::thread::scope(|scope| scope.spawn(|| runtime::block_on(naming)).join())
+        .unwrap_or(Err(Error::Unsupported("the links could not be named")))?;
     Ok(links)
 }
 
@@ -163,19 +158,15 @@ impl UndoCommand for LinkCommand {
     }
 }
 
-/// Builds and starts the command for `items` into `folder`.
+/// Builds and starts the command for links of `kind` to `items` in
+/// `folder`.
 fn link_items(
     state: &State,
     jobs: &JobRunner,
-    ui: &dyn UiHost,
     items: &[Entry],
     folder: &Location,
-    title: &str,
+    kind: LinkKind,
 ) -> Result<ActionOutcome, Error> {
-    let kinds = kinds_for(state.capabilities(folder));
-    let Some(kind) = choose_kind(ui, &kinds, title) else {
-        return Ok(ActionOutcome::Done);
-    };
     let links = plan(&state.mounts, items, folder, kind)?;
     let command = LinkCommand {
         mounts: Arc::clone(&state.mounts),
@@ -196,7 +187,7 @@ pub(crate) struct PasteAsLink(pub(crate) Arc<State>);
 
 impl Action for PasteAsLink {
     fn id(&self) -> ActionId {
-        ActionId("core.paste_link")
+        crate::clipboard::PASTE_LINK
     }
     fn label(&self) -> String {
         t!("action-paste-as-link")
@@ -217,7 +208,7 @@ impl Action for PasteAsLink {
         if kinds_for(self.0.capabilities(&ctx.location)).is_empty() {
             return Availability::Hidden;
         }
-        if self.0.clipboard().is_some() {
+        if self.0.platform.holds_files() {
             Availability::Enabled
         } else {
             Availability::Disabled(t!("reason-nothing-to-paste"))
@@ -227,19 +218,32 @@ impl Action for PasteAsLink {
         &self,
         ctx: ActionCtx,
         jobs: &JobRunner,
-        ui: &dyn UiHost,
+        _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let Some(clipboard) = self.0.clipboard().clone() else {
+        let Some(clipboard) = self.0.take_clipboard(self.id(), &ctx.location)? else {
             return Ok(ActionOutcome::Done);
         };
-        link_items(
-            &self.0,
-            jobs,
-            ui,
-            &clipboard.items,
-            &ctx.location,
-            "Paste as link",
-        )
+        let kinds = kinds_for(self.0.capabilities(&ctx.location));
+        let (items, folder) = (clipboard.items, ctx.location);
+        if let [kind] = kinds[..] {
+            return link_items(&self.0, jobs, &items, &folder, kind);
+        }
+        // Asked as a form of its own, not by running the action again with
+        // the answer: the clipboard was read for this run.
+        let title = "Paste as link";
+        let (sender, later) = FormLater::channel();
+        let form = kind_form(&kinds, title);
+        let (state, jobs) = (Arc::clone(&self.0), jobs.clone());
+        let then = Continuation::new(title, move |values| {
+            let kind = values.and_then(|values| kinds.get(values.choice("kind")).copied());
+            match kind {
+                Some(kind) => link_items(&state, &jobs, &items, &folder, kind),
+                None => Ok(ActionOutcome::Done),
+            }
+        });
+        // The receiver is right here.
+        let _ = sender.send((form, then));
+        Ok(ActionOutcome::Later(later))
     }
 }
 

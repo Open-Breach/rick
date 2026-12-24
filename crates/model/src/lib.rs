@@ -41,14 +41,14 @@ pub use integration::{
 };
 pub use listing::{
     Column, Counts, FOLDER_TYPE, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec, is_media,
-    type_of,
+    is_video, type_of,
 };
 pub use memo::{Collapsed, Selection};
 use memo::{Memo, Revision};
 pub use panel::{
     ConnectionTestRun, ConnectionTestState, DEFAULT_PLACE_ICON, Place, Places, TrashView,
 };
-pub use platform::{TrashedItem, Volume, VolumeKind};
+pub use platform::{TrashedItem, UnmountedVolume, Volume, VolumeKind};
 use serde::{Deserialize, Serialize};
 pub use session::{
     DockSession, Geometry, PaneSession, Session, TabSession, Unsaved, WindowSession,
@@ -398,6 +398,8 @@ impl MediaView {
 /// One tab: a location and everything shown for it. An explorer shows the
 /// location's entries; the preview tab carries a location for form's sake
 /// and lists nothing.
+// Four toggles of the pane, each on its own.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct Tab {
     /// What the tab shows.
@@ -432,6 +434,9 @@ pub struct Tab {
     /// The filter text searches the whole subtree: the listing then holds
     /// the matches the walk streams in, each with its full path.
     pub subtree: bool,
+    /// The subtree search looks for the text inside the files, not in their
+    /// names. Only while `subtree` is on.
+    pub contents: bool,
     /// The entries and the view over them.
     pub listing: Listing,
     /// Selected entry ids.
@@ -504,6 +509,7 @@ impl Tab {
             show_hidden: settings.show_hidden,
             flatten: false,
             subtree: false,
+            contents: false,
             listing: Listing::new(),
             selection: Selection::default(),
             selected_rows: Memo::default(),
@@ -1036,6 +1042,8 @@ static EMPTY_WORKSPACE: Workspace = Workspace {
 pub struct IndexSearch {
     /// The text the hits answer; empty when nothing is being searched.
     pub text: String,
+    /// The text is looked for inside the files, not in their names.
+    pub contents: bool,
     /// The hits in arrival order, each entry at most once.
     pub hits: Vec<Entry>,
     /// Every index has answered, or there was nothing to ask.
@@ -1049,6 +1057,7 @@ impl Default for IndexSearch {
     fn default() -> Self {
         Self {
             text: String::new(),
+            contents: false,
             hits: Vec::new(),
             done: true,
             errors: Vec::new(),
@@ -1057,10 +1066,11 @@ impl Default for IndexSearch {
 }
 
 impl IndexSearch {
-    /// Starts over for `text`: no hits yet; done at once when the text is
-    /// empty.
-    pub fn start(&mut self, text: String) {
+    /// Starts over for `text`, in the files' names or their contents: no
+    /// hits yet; done at once when the text is empty.
+    pub fn start(&mut self, text: String, contents: bool) {
         self.done = text.is_empty();
+        self.contents = contents;
         self.text = text;
         self.hits.clear();
         self.errors.clear();
@@ -1105,6 +1115,9 @@ pub struct Model {
     pub places: Places,
     /// The mounted volumes: the machine's drives and the network mounts.
     pub volumes: Vec<Volume>,
+    /// The plugged-in drives that are not mounted, which *This Machine*
+    /// offers to mount.
+    pub unmounted: Vec<UnmountedVolume>,
     /// Whether the system has a tool of its own for formatting a drive:
     /// without one the side panel's *Format…* is disabled.
     pub format_tool: bool,
@@ -1233,6 +1246,7 @@ impl Model {
             questions: Vec::new(),
             places: Places::default(),
             volumes: Vec::new(),
+            unmounted: Vec::new(),
             format_tool: false,
             cloud_providers: Vec::new(),
             cloud: Vec::new(),
@@ -2501,12 +2515,32 @@ impl Model {
         match self.active_tab_mut(pane) {
             Some((_, tab)) if tab.subtree != on => {
                 tab.subtree = on;
+                tab.contents = false;
                 if !tab.filter.is_empty() {
                     tab.listing.clear();
                     tab.selection.clear();
                     tab.tree.clear();
                 }
                 tab.refresh_view(&settings);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Sets whether the subtree search of the pane's active tab looks
+    /// inside the files. Returns whether it changed; the listing must then
+    /// be redone when a filter text is set. Without the subtree search
+    /// there is nothing to set.
+    pub fn set_contents(&mut self, pane: PaneId, on: bool) -> bool {
+        match self.active_tab_mut(pane) {
+            Some((_, tab)) if tab.subtree && tab.contents != on => {
+                tab.contents = on;
+                if tab.is_searching() {
+                    tab.listing.clear();
+                    tab.selection.clear();
+                    tab.tree.clear();
+                }
                 true
             }
             _ => false,
@@ -3098,6 +3132,7 @@ impl Model {
                 tab.location = home.clone();
                 tab.flatten = false;
                 tab.subtree = false;
+                tab.contents = false;
                 tab.failure = None;
                 tab.leave();
                 moved += 1;
@@ -4576,8 +4611,11 @@ mod tests {
         model.listing_batch(pane, vec![entry(1, "foo"), entry(2, "bar")]);
         model.set_filter(pane, "zzz");
         assert_eq!(active(&model, pane).row_count(), 0);
+        assert!(!model.set_contents(pane, true), "nothing is searched");
         assert!(model.set_subtree(pane, true));
         assert!(!model.set_subtree(pane, true));
+        assert!(model.set_contents(pane, true));
+        assert!(!model.set_contents(pane, true));
         assert!(active(&model, pane).is_searching());
         assert!(
             active(&model, pane).listing.is_empty(),
@@ -4587,6 +4625,7 @@ mod tests {
         model.listing_batch(pane, vec![entry(3, "x/zzz-match")]);
         assert_eq!(active(&model, pane).row_count(), 1);
         assert!(model.set_subtree(pane, false));
+        assert!(!active(&model, pane).contents, "the next search is by name");
         assert!(!active(&model, pane).is_searching());
 
         let conflict = Conflict {

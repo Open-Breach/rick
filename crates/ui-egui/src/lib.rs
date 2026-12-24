@@ -69,6 +69,7 @@ pub mod question;
 pub mod row;
 pub mod search;
 pub mod settings_ui;
+pub mod share_dialog;
 pub mod shell;
 pub mod shortcuts;
 pub mod side_panel;

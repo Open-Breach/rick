@@ -35,12 +35,16 @@ use ext::{
     ActionCtx, ActionGroup, Availability, ConnectionField, ConnectionFieldKind, ConnectionForm,
     ConnectionSection, Connector, Invocation, Level,
 };
-use model::{PaneId, Place, Section, SidePanel, SidePanelChange, Volume, VolumeKind, WindowId};
+use model::{
+    PaneId, Place, Section, SidePanel, SidePanelChange, UnmountedVolume, Volume, VolumeKind,
+    WindowId,
+};
 use types::{Entry, Location, ProviderId};
 use vfs_rick::Virtual;
 
 use crate::dnd::{Dnd, Target, Zone};
 use crate::overview::{percent, read_only_bar, utilisation_bar, volume_icon};
+use crate::share_dialog::{self, ShareDialog};
 use crate::shell::Request;
 use crate::suggestion::Answer;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_CAPS, TEXT_SECONDARY};
@@ -215,6 +219,8 @@ struct Row {
     /// The row's widget, which Tab stops at.
     widget: egui::Id,
     location: Option<Location>,
+    /// The device Enter mounts, for a drive that is not mounted.
+    device: Option<String>,
 }
 
 /// The Edit… dialogue of a place.
@@ -556,6 +562,8 @@ pub struct SidePanelState {
     pub edit: Option<PlaceEdit>,
     /// The *Add connection…* dialogue, when open.
     pub connection: Option<ConnectionDialog>,
+    /// The *Add network share* dialogue, when open.
+    pub share: Option<ShareDialog>,
 }
 
 impl SidePanelState {
@@ -617,8 +625,11 @@ impl SidePanelState {
             return true;
         }
         if enter || mod_enter {
-            if let Some(location) = at.and_then(|i| self.rows[i].location.clone()) {
+            let row = at.map(|i| &self.rows[i]);
+            if let Some(location) = row.and_then(|row| row.location.clone()) {
                 open(requests, app.model().focused, location, mod_enter);
+            } else if let Some(device) = row.and_then(|row| row.device.clone()) {
+                mount(requests, app.model().focused, device);
             }
             return true;
         }
@@ -632,6 +643,7 @@ impl SidePanelState {
             id,
             widget: response.id,
             location,
+            device: None,
         });
         if response.gained_focus() {
             self.take_focus(id);
@@ -677,6 +689,11 @@ fn open(requests: &mut Vec<Request>, pane: PaneId, location: Location, new_tab: 
     } else {
         requests.push(Request::Command(Command::Navigate { pane, to: location }));
     }
+}
+
+/// Mounts the drive `device` and opens it in the focused pane.
+pub(crate) fn mount(requests: &mut Vec<Request>, pane: PaneId, device: String) {
+    requests.push(Request::Command(Command::MountVolume { pane, device }));
 }
 
 /// The focused pane of `window`.
@@ -735,13 +752,44 @@ pub fn show(
         });
     edit_dialog(ui.ctx(), app, state, requests);
     connection_dialog(ui.ctx(), app, state, requests);
+    share_dialog::show(ui.ctx(), pane, &mut state.share, requests);
 }
 
-/// The connectors whose provider belongs to `section`: the cloud plugins
-/// under Cloud, the network plugins under Network, none under This
-/// Machine.
-pub(crate) fn connectors_of(app: &App, section: Section) -> Vec<Arc<dyn Connector>> {
-    app.registry()
+/// A kind of connection a section's *Add…* offers.
+pub(crate) enum AddKind {
+    /// One of a provider plugin.
+    Plugin(Arc<dyn Connector>),
+    /// A network share, which the system connects to.
+    Share,
+}
+
+impl AddKind {
+    /// The entry's text: *Add SSH connection…*, *Add network share…*.
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Plugin(connector) => {
+                let kind = connector.schema().title.to_string();
+                t!("panel-add-a-connection", kind = kind.as_str())
+            }
+            Self::Share => t!("panel-add-share"),
+        }
+    }
+
+    /// What opens its dialogue.
+    pub(crate) fn request(&self) -> Request {
+        match self {
+            Self::Plugin(connector) => Request::AddConnection(connector.provider()),
+            Self::Share => Request::AddShare,
+        }
+    }
+}
+
+/// The kinds of connection `section` offers: the cloud plugins' under
+/// Cloud, under Network the network plugins' and, after them, the network
+/// share, none under This Machine.
+pub(crate) fn kinds_of(app: &App, section: Section) -> Vec<AddKind> {
+    let mut kinds: Vec<AddKind> = app
+        .registry()
         .connectors()
         .iter()
         .filter(|c| match section {
@@ -750,7 +798,12 @@ pub(crate) fn connectors_of(app: &App, section: Section) -> Vec<Arc<dyn Connecto
             Section::Cloud => vfs_rick::is_cloud_provider(c.provider()),
         })
         .cloned()
-        .collect()
+        .map(AddKind::Plugin)
+        .collect();
+    if section == Section::Network {
+        kinds.push(AddKind::Share);
+    }
+    kinds
 }
 
 /// The kinds of connection the suggested plugins would add to `section`
@@ -1098,7 +1151,7 @@ fn connection_field(
 
 /// A glyph in `colour` and, after it, `text` in the same colour, wrapped:
 /// the reason of a refused save, the warning of a held one.
-fn status_line(ui: &mut egui::Ui, glyph: &str, text: &str, colour: egui::Color32) {
+pub(crate) fn status_line(ui: &mut egui::Ui, glyph: &str, text: &str, colour: egui::Color32) {
     ui.horizontal_top(|ui| {
         ui.add(
             egui::Label::new(egui::RichText::new(glyph).size(ICON).color(colour)).selectable(false),
@@ -1287,14 +1340,14 @@ fn connection_footer(ui: &mut egui::Ui, dialog: &ConnectionDialog) -> Option<Ask
 
 /// The menu of a section's header, on the menu card of the file list
 /// (SPEC.md *Context menu*): *Open in new tab* for its overview and,
-/// under a hairline, *Add … connection…* for each provider plugin of the
+/// under a hairline, *Add … connection…* for each kind of connection of the
 /// section, followed by the kinds the suggested plugins would add.
 fn header_menu(
     title: &egui::Response,
     requests: &mut Vec<Request>,
     pane: PaneId,
     overview: &Location,
-    connectors: &[Arc<dyn Connector>],
+    kinds: &[AddKind],
     suggested: &[SuggestedConnection],
 ) {
     menus::card(title, |ui| {
@@ -1302,23 +1355,28 @@ fn header_menu(
             open(requests, pane, overview.clone(), true);
             ui.close();
         }
-        if !connectors.is_empty() || !suggested.is_empty() {
+        if !kinds.is_empty() || !suggested.is_empty() {
             menus::divider(ui);
         }
-        add_items(ui, requests, connectors, suggested);
+        add_items(ui, requests, kinds, suggested);
     });
 }
 
-/// What a section's *Add…* lists: the *Add connection…* entries of its
-/// provider plugins and, after them, the kinds of the suggested plugins.
+/// What a section's *Add…* lists: the kinds of connection there are and,
+/// after them, those of the suggested plugins.
 fn add_items(
     ui: &mut egui::Ui,
     requests: &mut Vec<Request>,
-    connectors: &[Arc<dyn Connector>],
+    kinds: &[AddKind],
     suggested: &[SuggestedConnection],
 ) {
-    add_connection_items(ui, requests, connectors);
-    if !connectors.is_empty() && !suggested.is_empty() {
+    for kind in kinds {
+        if menus::item(ui, Some(icons::ADD), &kind.label()).clicked() {
+            requests.push(kind.request());
+            ui.close();
+        }
+    }
+    if !kinds.is_empty() && !suggested.is_empty() {
         menus::divider(ui);
     }
     suggested_items(ui, requests, suggested);
@@ -1356,23 +1414,6 @@ fn suggested_items(
         let entry = entry.on_hover_text(crate::suggestion::text(&kind.plugin));
         if entry.clicked() {
             requests.push(answer.request(&kind.plugin.id, crate::suggestion::Place::List));
-            ui.close();
-        }
-    }
-}
-
-/// The *Add connection…* entries of a section's menu, one per provider
-/// plugin of the section.
-fn add_connection_items(
-    ui: &mut egui::Ui,
-    requests: &mut Vec<Request>,
-    connectors: &[Arc<dyn Connector>],
-) {
-    for connector in connectors {
-        let kind = connector.schema().title.to_string();
-        let label = t!("panel-add-a-connection", kind = kind.as_str());
-        if menus::item(ui, Some(icons::ADD), &label).clicked() {
-            requests.push(Request::AddConnection(connector.provider()));
             ui.close();
         }
     }
@@ -1948,6 +1989,10 @@ fn titled_section(
                 any = true;
                 drive_card(ui, state, requests, pane, volume, density, format_tool);
             }
+            for drive in &app.model().unmounted {
+                any = true;
+                unmounted_card(ui, state, requests, pane, drive, density);
+            }
         }
         Section::Network => {
             for volume in &volumes {
@@ -2085,7 +2130,7 @@ fn section_header(
         requests,
         pane,
         overview,
-        &connectors_of(app, section),
+        &kinds_of(app, section),
         &suggested_kinds(app, section),
     );
     ui.add_space(SECTION_AIR_BELOW);
@@ -2285,6 +2330,118 @@ fn drive_card(
     });
 }
 
+/// The card of a plugged-in drive that is not mounted, after the drives
+/// that are: the icon and the name of a [`drive_card`] in
+/// `text/secondary`, its size where the percentage is, and *Not mounted*
+/// in the place of the bar; in Compact the one line has *Not mounted* at
+/// the right. A click, or Enter, mounts it through the system and opens it.
+fn unmounted_card(
+    ui: &mut egui::Ui,
+    state: &mut SidePanelState,
+    requests: &mut Vec<Request>,
+    pane: PaneId,
+    drive: &UnmountedVolume,
+    density: model::Density,
+) {
+    let metrics = theme::metrics(ui.ctx());
+    let scheme = theme::scheme(ui);
+    let compact = density == model::Density::Compact;
+    let height = if compact {
+        DRIVE_CARD_COMPACT
+    } else {
+        DRIVE_CARD
+    };
+    let (outer, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    ui.add_space(CARD_GAP);
+    let rect = inset(outer);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CARD_RADIUS, scheme.bg_subtle);
+    let glyph_x = rect.left() + metrics.space_row_x;
+    let label_x = glyph_x + ICON + ICON_GAP;
+    let right = rect.right() - metrics.space_row_x;
+    painter.text(
+        egui::pos2(glyph_x + ICON / 2.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        volume_icon(drive.kind),
+        egui::FontId::proportional(ICON),
+        scheme.icon_default,
+    );
+    let not_mounted = t!("panel-not-mounted");
+    let small = egui::FontId::proportional(TEXT_SECONDARY);
+    let (line_y, at_the_right) = if compact {
+        (rect.center().y, not_mounted.clone())
+    } else {
+        painter.text(
+            egui::pos2(label_x, rect.top() + 32.0),
+            egui::Align2::LEFT_CENTER,
+            &not_mounted,
+            small.clone(),
+            scheme.text_secondary,
+        );
+        (
+            rect.top() + 15.0,
+            drive.size.map_or_default(|size| format::size(Some(size))),
+        )
+    };
+    let taken = painter.text(
+        egui::pos2(right, line_y),
+        egui::Align2::RIGHT_CENTER,
+        at_the_right,
+        small,
+        scheme.text_secondary,
+    );
+    let name = truncated(
+        ui,
+        &drive.name,
+        TEXT_BODY,
+        scheme.text_secondary,
+        taken.left() - ICON_GAP - label_x,
+    );
+    let size = name.size();
+    ui.painter().galley(
+        egui::pos2(label_x, line_y - size.y / 2.0),
+        name,
+        scheme.text_secondary,
+    );
+    let id = egui::Id::new(("side-unmounted", &drive.device));
+    state.row(&response, id, None);
+    if let Some(row) = state.rows.last_mut() {
+        row.device = Some(drive.device.clone());
+    }
+    if state.focused && state.focus == Some(id) {
+        ui.painter().rect_stroke(
+            rect,
+            CARD_RADIUS,
+            scheme.focus_ring(),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let spoken = format!("{} · {not_mounted}", drive.name);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
+    if response.clicked() || response.secondary_clicked() {
+        state.take_focus(id);
+    }
+    if response.clicked() {
+        mount(requests, pane, drive.device.clone());
+    }
+    let response = response.on_hover_text(format!(
+        "{} · {}\n{}",
+        drive.device,
+        drive.fs_type,
+        t!("panel-mount-hint")
+    ));
+    menus::card(&response, |ui| {
+        if menus::item(ui, None, &t!("panel-mount")).clicked() {
+            mount(requests, pane, drive.device.clone());
+            ui.close();
+        }
+    });
+}
+
 /// The hover zone of a read-only drive's bar, a little taller than the 4 px
 /// bar: the tooltip *Read-only*, which is also the zone's accessible name
 /// and description (SPEC.md *Accessibility*).
@@ -2340,8 +2497,12 @@ fn eject_button(ui: &mut egui::Ui, card: egui::Rect, right: f32, name: &str) -> 
     response.on_hover_text(label)
 }
 
-/// The hover text of a drive: mount point, file system, free of total.
+/// The hover text of a drive: mount point, file system, free of total;
+/// without the last where the system does not say it.
 fn volume_hint(volume: &Volume) -> String {
+    if volume.total.is_none() {
+        return format!("{}\n{}", volume.mount_point.display(), volume.fs_type);
+    }
     format!(
         "{}\n{} · {} free of {}",
         volume.mount_point.display(),
@@ -2352,7 +2513,9 @@ fn volume_hint(volume: &Volume) -> String {
 }
 
 /// A mounted network file system under Network: a row with the network
-/// icon, the share's name and its utilisation percentage at the right.
+/// icon, the share's name and its utilisation percentage at the right,
+/// where the system says it. *Disconnect* is in the context menu of a share
+/// the system can let go of.
 fn network_volume_row(
     ui: &mut egui::Ui,
     state: &mut SidePanelState,
@@ -2376,11 +2539,11 @@ fn network_volume_row(
         right,
     };
     let mount_point = volume.mount_point.clone();
-    let removable = volume.is_removable();
+    let connected = volume.can_disconnect();
     let mut extra = |ui: &mut egui::Ui, requests: &mut Vec<Request>| {
-        if removable {
+        if connected {
             menus::divider(ui);
-            if menus::item(ui, Some(icons::EJECT), &t!("panel-eject-drive")).clicked() {
+            if menus::item(ui, Some(icons::UNLINKED), &t!("panel-disconnect")).clicked() {
                 requests.push(Request::Command(Command::Eject(mount_point.clone())));
                 ui.close();
             }
@@ -2401,9 +2564,9 @@ fn network_volume_row(
 }
 
 /// The *Add…* row of an empty section (`PLUS_CIRCLE`): how connections and
-/// accounts are created. With one provider plugin of the section it opens
-/// that plugin's *Add connection…* dialogue, with several it offers one
-/// entry per plugin, and without any it says what would create them.
+/// accounts are created. With one kind of connection in the section it
+/// opens that kind's dialogue, with several it offers one entry per kind,
+/// and without any it says what would create them.
 /// Where a plugin that is not there would add a kind of connection, the
 /// row lists the kinds: those of the loaded plugins, then the suggested
 /// ones, each with the size of its plugin.
@@ -2415,9 +2578,9 @@ fn add_row(
     section: Section,
 ) {
     let id = egui::Id::new(("side-add", section.name()));
-    let connectors = connectors_of(app, section);
+    let kinds = kinds_of(app, section);
     let suggested = suggested_kinds(app, section);
-    let label = if connectors.len() == 1 && suggested.is_empty() {
+    let label = if kinds.len() == 1 && suggested.is_empty() {
         t!("panel-add-connection")
     } else {
         t!("panel-add")
@@ -2433,23 +2596,20 @@ fn add_row(
     // One loaded kind and nothing suggested opens its dialogue at once;
     // anything else is a list to choose from. A suggested kind is never
     // chosen by the click on *Add…* itself: choosing it installs.
-    if connectors.len() > 1 || !suggested.is_empty() {
+    if kinds.len() > 1 || !suggested.is_empty() {
         menus::card_under(&response, |ui| {
-            add_items(ui, requests, &connectors, &suggested);
+            add_items(ui, requests, &kinds, &suggested);
         });
     }
     if response.clicked() {
         state.take_focus(id);
-        match connectors.as_slice() {
+        match kinds.as_slice() {
             _ if !suggested.is_empty() => {}
-            [one] => requests.push(Request::AddConnection(one.provider())),
+            [one] => requests.push(one.request()),
             [] => {
                 let text = match section {
                     Section::Machine => "Drives appear here as the system mounts them.",
-                    Section::Network => {
-                        "Connections are created by a network provider plugin, such as ext-ssh; none is installed."
-                    }
-                    Section::Cloud => {
+                    Section::Network | Section::Cloud => {
                         "Accounts are created by a cloud provider plugin; none is installed."
                     }
                 };

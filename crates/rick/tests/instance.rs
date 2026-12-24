@@ -1039,3 +1039,21 @@ mod routed {
         }
     }
 }
+
+/// Double-clicked in Explorer, `rick.exe` opens no console beside its
+/// window: its PE header names the subsystem of a program with a window,
+/// 2, and not the console's, 3. What it prints is caught all the same, as
+/// the tests above read it. The binary of another platform has no such
+/// header.
+#[test]
+fn rick_exe_is_a_program_with_a_window() {
+    let bytes = std::fs::read(rick()).unwrap_or_else(|e| panic!("{e}"));
+    if !bytes.starts_with(b"MZ") {
+        return;
+    }
+    let at = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]);
+    // The signature and the file header are 24 bytes; the subsystem is 68
+    // bytes into the optional header.
+    let at = usize::try_from(at).unwrap_or_else(|e| panic!("{e}")) + 24 + 68;
+    assert_eq!(u16::from_le_bytes([bytes[at], bytes[at + 1]]), 2);
+}

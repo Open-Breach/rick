@@ -76,15 +76,19 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod config_file;
 mod ext_settings;
 mod external;
 mod integration;
 mod places;
 pub mod plugins;
+mod program;
 mod registry;
 mod session;
 pub mod settings;
+mod shares;
 mod suggest;
+pub mod thumbnails;
 mod timeline;
 
 pub use command::{
@@ -112,6 +116,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use config_file::Save;
 use ext::{
     ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, DecorateCtx,
     Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState, FsChange,
@@ -121,10 +126,11 @@ use ext::{
 use futures::StreamExt;
 use model::{
     Column, ConnectionEntry, JobState, Model, PaneId, Place, SelectionChange, Session, Settings,
-    SettingsChange, SortDir, TabId, TabSession, Volume, WindowId, WorkspaceId,
+    SettingsChange, SortDir, TabId, TabSession, UnmountedVolume, Volume, WindowId, WorkspaceId,
 };
 use ops::{Applied, Conflicts, PermissionsCommand, PinStore, Scheduler};
 use platform::{Platform, TrashedItem};
+use program::Program;
 use runtime::{JobEvent, JobRunner, mpsc};
 use tracing::{debug, warn};
 use types::{
@@ -260,6 +266,11 @@ enum Msg {
         change: FsChange,
     },
     Settings(Result<Settings, Error>),
+    /// `places.toml` changed on the disk and was read again.
+    Places(Result<Option<Vec<Place>>, Error>),
+    /// The settings or the Places file was written, with the copy that was
+    /// made of the file it replaced.
+    ConfigSaved(PathBuf, Result<Option<PathBuf>, Error>),
     Preview {
         pane: PaneId,
         generation: u64,
@@ -291,10 +302,10 @@ enum Msg {
         pane: PaneId,
         generation: u64,
     },
-    /// A thumbnail render finished.
+    /// The work of a thumbnail ended and its place is free, whether it was
+    /// drawn, failed or was cancelled.
     Thumbnail {
-        id: EntryId,
-        size: u32,
+        ticket: u64,
         frame: Option<ext::Frame>,
     },
     /// A batch of an expanded folder's children, in Tree view.
@@ -415,6 +426,9 @@ enum Msg {
     Schedule,
     /// The mounted volumes were enumerated.
     Volumes(Result<Vec<Volume>, Error>),
+    /// The plugged-in drives that are not mounted, as looked up after the
+    /// volumes.
+    Unmounted(Vec<UnmountedVolume>),
     /// Whether the system has a tool for formatting a drive, as looked up
     /// with the volumes: one that is installed while Rick runs is found.
     FormatTool(bool),
@@ -424,6 +438,14 @@ enum Msg {
         entry: Entry,
         /// Run; Edit otherwise.
         run: bool,
+    },
+    /// A file with the execute bit turned out to be no program, or the
+    /// user let an AppImage run that is named like a document.
+    Launched {
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        what: Launched,
     },
     /// Open's job answered: the archive provider browses the file as a
     /// location (navigate there), or does not (the system default).
@@ -441,6 +463,12 @@ enum Msg {
         entry: Entry,
         folder: bool,
     },
+    /// The clipboard was read for a paste into the context's folder.
+    Clipboard {
+        action: ext::ActionId,
+        ctx: Box<ActionCtx>,
+        result: Result<Option<ops::Clipboard>, Error>,
+    },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
     WentTo {
@@ -450,6 +478,14 @@ enum Msg {
         from: Location,
         typed: Location,
         reached: Option<Reached>,
+    },
+    /// A drive was mounted, or a share connected, for a pane.
+    FolderReached {
+        pane: PaneId,
+        tab: TabId,
+        /// Where the tab was when it was asked for.
+        from: Location,
+        folder: PathBuf,
     },
     /// The pause after the search box's last keystroke is over: ask the
     /// indexes.
@@ -506,6 +542,16 @@ enum Msg {
     },
 }
 
+/// What a job that looks at a program before it starts leaves to do.
+enum Launched {
+    /// It is no program: open it by its type.
+    ByType,
+    /// The AppImage may run.
+    AppImage,
+    /// It could not be started.
+    Failed(Error),
+}
+
 /// How long changes are collected before the decorators run again.
 const REDECORATE_AFTER: Duration = Duration::from_millis(150);
 /// How often the mounted volumes are enumerated again, whatever the
@@ -541,21 +587,22 @@ const EMBEDDED_CONSOLE: ext::ActionId = ext::ActionId("terminal.console");
 /// double-click on an AppImage do where the plugin is loaded
 /// (specs/ext-installer.md "AppImages").
 const APPIMAGE_RUN: ext::ActionId = ext::ActionId("installer.run");
-/// How much of a file with the execute bit is read to tell a binary from
-/// a script.
-const PROGRAM_PROBE: u64 = 4096;
-
-/// Whether the file is a binary and no script: its first 4 KiB hold a NUL
-/// byte (SPEC.md *Executables and scripts*).
-fn is_binary(path: &Path) -> Result<bool, Error> {
-    use std::io::Read as _;
-    let mut head = Vec::new();
-    std::fs::File::open(path)
-        .map_err(Error::from_io)?
-        .take(PROGRAM_PROBE)
-        .read_to_end(&mut head)
-        .map_err(Error::from_io)?;
-    Ok(head.contains(&0))
+/// Asks before a program starts that goes by the name of a document, a
+/// picture, audio, video or an archive: whether to run it. Cancel is what
+/// Enter picks.
+async fn ask_disguised(prompts: &Prompts, name: &str) -> bool {
+    let answer = prompts
+        .ask(
+            ext::t!("run-disguised-title"),
+            ext::t!("run-disguised-text", name = name),
+            QuestionKind::Choice {
+                options: vec![ext::t!("cancel"), ext::t!("run-script-run")],
+                default: 0,
+            },
+            true,
+        )
+        .await;
+    answer == Answer::Choice(1)
 }
 
 /// The line that runs the script `name` of the console's folder, as it is
@@ -709,8 +756,9 @@ struct ListKey {
     tab: TabId,
     location: Location,
     opts: ListOptions,
-    /// The subtree search text, when the filter searches the subtree.
-    search: Option<String>,
+    /// The subtree search text, when the filter searches the subtree, and
+    /// what it is looked for in.
+    search: Option<(String, QueryKind)>,
 }
 
 /// The running listing of one expanded folder in Tree view.
@@ -781,6 +829,8 @@ pub struct App {
     prompts: Arc<Prompts>,
     /// The per-volume queue the copy and move jobs go through.
     scheduler: Arc<Scheduler>,
+    /// Reads the clipboard for a paste, on another thread.
+    clipboard: ops::ClipboardReader,
     /// The jobs shown as *Waiting* right now.
     waiting: BTreeSet<JobId>,
     /// The `rick://` provider, told when a view's contents changed.
@@ -803,7 +853,7 @@ pub struct App {
     settings_path: PathBuf,
     settings_watch: CancelToken,
     /// Writes the settings file in order, one at a time.
-    settings_saver: mpsc::UnboundedSender<Settings>,
+    settings_saver: mpsc::UnboundedSender<Save<Settings>>,
     /// What this process wrote lately, after what the file held when it
     /// was read at the start: a reload that matches one is the watcher
     /// reporting our own write, or the file as it was before a change that
@@ -824,8 +874,8 @@ pub struct App {
     /// it has no preview, as a folder has none, while it stays the
     /// selection.
     preview_folder: BTreeMap<PaneId, EntryId>,
-    /// Thumbnails being rendered, so a cell asked for twice renders once.
-    thumbnails: BTreeSet<(EntryId, u32)>,
+    /// The thumbnails waiting and being drawn.
+    thumbnails: thumbnails::Queue,
     /// The time slider's reads, answers and travels.
     timelines: timeline::Timelines,
     /// Events from start-up, delivered on the first poll.
@@ -845,7 +895,12 @@ pub struct App {
     /// console's tab.
     console_links: BTreeMap<TabId, ConsoleLink>,
     /// Writes `places.toml`, latest snapshot wins.
-    places_saver: mpsc::UnboundedSender<Vec<Place>>,
+    places_saver: mpsc::UnboundedSender<Save<Vec<Place>>>,
+    places_path: PathBuf,
+    /// The configuration files that are there and could not be read, with
+    /// what is wrong with each: while `rick.toml` is one, nothing
+    /// Rick records by itself is written to it.
+    unread: BTreeMap<PathBuf, String>,
     /// Stops the volume poll.
     volumes_watch: CancelToken,
     /// The line the console that is being opened is to type: the script
@@ -988,6 +1043,7 @@ impl App {
             Arc::clone(&scheduler),
         )
         .with_open_settings(Arc::clone(&pins) as Arc<dyn ops::OpenSettings>);
+        let clipboard = core.clipboard_reader();
         // Which extension an action came from, the kernel's own apart: the
         // Keyboard shortcuts dialogue files a plugin's actions under the
         // plugin.
@@ -1064,15 +1120,14 @@ impl App {
         ext_settings.load(registry.settings_schemas());
         let settings_path = config_dir.join(SETTINGS_FILE);
         let places_path = config_dir.join(PLACES_FILE);
+        // Told below, in the language the settings name.
+        let mut unread = Vec::new();
         let (places, seeded) = match places::load(&places_path) {
             Ok(Some(places)) => (places, false),
             Ok(None) => (places::defaults(&*platform), true),
             Err(error) => {
                 warn!(%error, path = %places_path.display(), "places not read");
-                pending.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Places file not read: {error}"),
-                });
+                unread.push((places_path.clone(), error));
                 (places::defaults(&*platform), false)
             }
         };
@@ -1089,10 +1144,7 @@ impl App {
             }
             Err(error) => {
                 warn!(%error, path = %settings_path.display(), "settings not read");
-                pending.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Settings file not read: {error}"),
-                });
+                unread.push((settings_path.clone(), error));
                 Settings::default()
             }
         };
@@ -1102,6 +1154,14 @@ impl App {
         ext::i18n::add_bundled("de", LOCALE_DE);
         ext::i18n::load_overrides(&config_dir);
         ext::i18n::set_language(settings.language.as_deref());
+        let unread: BTreeMap<PathBuf, String> = unread
+            .into_iter()
+            .map(|(path, error)| {
+                let wrong = config_file::wrong_with(&path, &error);
+                pending.push(config_file::unread_notice(&path, &wrong, true));
+                (path, wrong)
+            })
+            .collect();
         pins.sync(&settings.pinned);
         pins.sync_open(&settings);
         for connector in registry.connectors() {
@@ -1163,16 +1223,21 @@ impl App {
             .map(|index| index.id())
             .collect();
         let (tx, rx) = mpsc::unbounded_channel();
-        let settings_saver = settings::saver(settings_path.clone());
         let layouts = session::layouts(&layouts_dir);
-        let places_saver = {
-            let path = places_path;
-            saver(move |places: &Vec<Place>| places::save(&path, places))
-        };
         let mailbox = Mailbox {
             tx,
             waker: Arc::new(std::sync::Mutex::new(None)),
         };
+        let saved = |path: &Path| {
+            let (tx, path) = (mailbox.clone(), path.to_path_buf());
+            move |result| {
+                tx.send(Msg::ConfigSaved(path.clone(), result));
+            }
+        };
+        let settings_saver =
+            config_file::saver(settings::kind(settings_path.clone()), saved(&settings_path));
+        let places_saver =
+            config_file::saver(places::kind(places_path.clone()), saved(&places_path));
         {
             let tx = mailbox.clone();
             conflicts.set_waker(Arc::new(move || {
@@ -1228,6 +1293,7 @@ impl App {
             conflicts,
             prompts,
             scheduler,
+            clipboard,
             waiting: BTreeSet::new(),
             rick,
             jobs,
@@ -1251,13 +1317,15 @@ impl App {
             preview_force: BTreeMap::new(),
             preview_with: BTreeMap::new(),
             preview_folder: BTreeMap::new(),
-            thumbnails: BTreeSet::new(),
+            thumbnails: thumbnails::Queue::default(),
             pending,
             later: Vec::new(),
             reveal_pending: BTreeMap::new(),
             reveal_properties: None,
             console_links: BTreeMap::new(),
             places_saver,
+            places_path,
+            unread,
             volumes_watch: CancelToken::new(),
             console_line: None,
             mounts_watch: None,
@@ -1996,7 +2064,17 @@ impl App {
                     Self::selection_cleared(pane, before, events);
                 }
             }
-            Command::IndexSearch { text } => self.index_search(&text, events),
+            Command::SubtreeContents { pane, on } => {
+                let on =
+                    on && self.contents_search(&self.pane_location(pane)) == Availability::Enabled;
+                let before = self.selection_len(pane);
+                if self.model.set_contents(pane, on) {
+                    Self::selection_cleared(pane, before, events);
+                }
+            }
+            Command::IndexSearch { text, contents } => {
+                self.index_search(&text, contents, events);
+            }
             Command::TreeExpand { pane, id } => {
                 if self.model.tree_expand(pane, id) {
                     let location = self
@@ -2043,6 +2121,8 @@ impl App {
                 }
             }
             Command::Eject(mount_point) => self.eject(&mount_point, events),
+            Command::MountVolume { pane, device } => self.mount_volume(pane, &device, events),
+            Command::ConnectShare { pane, address } => self.connect_share(pane, address),
             Command::Format(mount_point) => self.format(&mount_point, events),
             Command::AddConnection {
                 provider,
@@ -2184,6 +2264,7 @@ impl App {
             Command::Undo => self.undo(events),
             Command::Redo => self.redo(events),
             Command::Settings(change) => self.change_settings(change),
+            Command::EditFile(path) => self.edit_file(&path, events),
             Command::ExtSetting { ext, key, value } => {
                 if let Err(error) = self.ext_settings.set(&ext, &key, value) {
                     events.push(Event::Notify {
@@ -2193,6 +2274,7 @@ impl App {
                 }
             }
             Command::Thumbnail { pane, id, size } => self.thumbnail(pane, id, size),
+            Command::ThumbnailsVisible { pane, cells } => self.thumbnails.visible(pane, &cells),
             Command::PreviewMore(pane) => {
                 if let Some(job) = self.preview.get(&pane) {
                     let id = job.entry;
@@ -2493,12 +2575,9 @@ impl App {
     fn enumerate_volumes(&self) {
         let platform = Arc::clone(&self.platform);
         let tx = self.mailbox.clone();
-        runtime::handle().spawn(async move {
-            let result = runtime::handle()
-                .spawn_blocking(move || platform.volumes())
-                .await
-                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-            tx.send(Msg::Volumes(result));
+        runtime::handle().spawn_blocking(move || {
+            tx.send(Msg::Volumes(platform.volumes()));
+            tx.send(Msg::Unmounted(shares::unmounted(&*platform)));
         });
     }
 
@@ -2518,12 +2597,22 @@ impl App {
             .watch_mounts(Box::new(move || ring.notify_one()));
         runtime::handle().spawn(async move {
             loop {
+                let drives = Arc::clone(&platform);
                 let platform = Arc::clone(&platform);
                 let (result, format_tool) = runtime::handle()
                     .spawn_blocking(move || (platform.volumes(), platform.has_format_tool()))
                     .await
                     .unwrap_or_else(|join| (Err(Error::Io(std::io::Error::other(join))), false));
                 if !tx.send(Msg::Volumes(result)) || !tx.send(Msg::FormatTool(format_tool)) {
+                    break;
+                }
+                // After the volumes, which do not wait for the service that
+                // knows this.
+                let unmounted = runtime::handle()
+                    .spawn_blocking(move || shares::unmounted(&*drives))
+                    .await
+                    .unwrap_or_default();
+                if !tx.send(Msg::Unmounted(unmounted)) {
                     break;
                 }
                 tokio::select! {
@@ -2560,7 +2649,10 @@ impl App {
 
     /// Hands the saver the Places list as it is now.
     fn save_places(&self) {
-        let _ = self.places_saver.send(self.model.places.rows().to_vec());
+        let _ = self.places_saver.send(Save {
+            value: self.model.places.rows().to_vec(),
+            unread: self.unread.contains_key(&self.places_path),
+        });
     }
 
     /// Opens the system's own format tool on the volume at `mount_point`:
@@ -2597,8 +2689,8 @@ impl App {
         }
     }
 
-    /// Ejects the removable volume at `mount_point` as a job, then lists
-    /// the volumes again.
+    /// Ejects the removable volume at `mount_point`, or disconnects the
+    /// network share there, as a job, then lists the volumes again.
     fn eject(&mut self, mount_point: &Path, events: &mut Vec<Event>) {
         let Some(volume) = self
             .model
@@ -2624,27 +2716,38 @@ impl App {
         self.sync_panes(events);
         let platform = Arc::clone(&self.platform);
         let name = volume.name.clone();
-        let handle = self
-            .jobs
-            .spawn_named(format!("Eject {name}"), move |job| async move {
-                job.progress
-                    .report(Progress::Message(format!("Ejecting {name}")));
-                runtime::handle()
-                    .spawn_blocking(move || platform.eject(&volume))
-                    .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
-            });
+        let share = volume.can_disconnect();
+        let (title, doing) = if share {
+            (
+                ext::t!("job-disconnect-share", name = name.clone()),
+                ext::t!("job-disconnecting-share", name = name),
+            )
+        } else {
+            (format!("Eject {name}"), format!("Ejecting {name}"))
+        };
+        let handle = self.jobs.spawn_named(title, move |job| async move {
+            job.progress.report(Progress::Message(doing));
+            runtime::handle()
+                .spawn_blocking(move || {
+                    if share {
+                        platform.disconnect_share(&volume)
+                    } else {
+                        platform.eject(&volume)
+                    }
+                })
+                .await
+                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
+        });
         let id = handle.id;
         // Whatever happened, the list may have changed.
         let tx = self.mailbox.clone();
         let platform = Arc::clone(&self.platform);
         runtime::handle().spawn(async move {
             let _ = handle.result.await;
-            let result = runtime::handle()
-                .spawn_blocking(move || platform.volumes())
-                .await
-                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-            tx.send(Msg::Volumes(result));
+            runtime::handle().spawn_blocking(move || {
+                tx.send(Msg::Volumes(platform.volumes()));
+                tx.send(Msg::Unmounted(shares::unmounted(&*platform)));
+            });
         });
         debug!(%id, "eject started");
         self.attribute(self.model.focused, events);
@@ -3163,11 +3266,7 @@ impl App {
         let mut settings = self.model.settings.clone();
         settings.connections = connections;
         self.model.apply_settings(settings.clone());
-        self.recent_saves.push_back(settings.clone());
-        while self.recent_saves.len() > RECENT_SAVES {
-            self.recent_saves.pop_front();
-        }
-        let _ = self.settings_saver.send(settings);
+        self.save_settings(settings);
     }
 
     /// Hands `provider`'s connector the connections as the settings have
@@ -3300,7 +3399,8 @@ impl App {
     /// goes to the system default application. Nothing opens a viewer:
     /// the preview pane is the only one. Inside the mount of a running
     /// AppImage nothing is started: a program there opens as a file
-    /// without the execute bit does.
+    /// without the execute bit does. So does a file with the bit whose
+    /// first bytes are no program's.
     fn open_file(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
@@ -3324,18 +3424,31 @@ impl App {
             let runs = self.registry.actions().iter().any(|action| {
                 action.id() == APPIMAGE_RUN && action.availability(&ctx) == Availability::Enabled
             });
+            if runs && program::looks_harmless(&entry.name) {
+                self.ask_app_image(pane, tab_id, entry);
+                return;
+            }
             if runs {
                 self.run(APPIMAGE_RUN, ctx, events);
                 return;
             }
         }
-        // A local file with the execute bit is a program, where that bit
-        // means one: it is started, not handed to the system (SPEC.md
-        // *Executables and scripts*).
+        // A local file with the execute bit may be a program, where that
+        // bit means one: its first bytes say so, and then it is started,
+        // not handed to the system (SPEC.md *Executables and scripts*).
         if runs && entry.attrs.contains(Attrs::EXECUTABLE) && self.platform.has_execute_bit() {
-            self.launch(pane, entry);
+            self.launch(pane, tab_id, entry);
             return;
         }
+        self.open_by_type(pane, entry, events);
+    }
+
+    /// Opens a file that is not started: a local archive as a location,
+    /// every other file with the system's default application.
+    fn open_by_type(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
+        let Some((tab_id, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
         let archive = (tab.location.provider == ProviderId::LOCAL
             && self.model.settings.archives.on_open == model::OnOpen::Enter)
             .then(|| self.mounts.provider(ProviderId::ARCHIVE))
@@ -3385,12 +3498,16 @@ impl App {
     }
 
     /// Starts a program the user opened (SPEC.md *Executables and
-    /// scripts*). A binary — its first 4 KiB hold a NUL byte — runs
-    /// detached from Rick, with its folder as the working directory and
-    /// without a question. An executable script is a readable file as
-    /// well, so Rick asks first: *Run script?* with **Cancel**, **Edit**
-    /// and **Run**; the answer comes back as [`Msg::Script`].
-    fn launch(&mut self, pane: PaneId, entry: Entry) {
+    /// scripts*). The execute bit alone makes no program: a drive without
+    /// such a bit shows it on every file, so the first bytes decide
+    /// ([`program::sniff`]). A binary runs detached from Rick, with its
+    /// folder as the working directory and without a question, unless its
+    /// name is a document's or the like: then Rick says what it is and
+    /// asks. An executable script is a readable file as well, so Rick
+    /// asks first: *Run script?* with **Cancel**, **Edit** and **Run**;
+    /// the answer comes back as [`Msg::Script`]. Everything else opens by
+    /// its type, and what could not be started is said.
+    fn launch(&mut self, pane: PaneId, tab: TabId, entry: Entry) {
         let Ok(path) = platform::paths::to_path(&entry.path) else {
             return;
         };
@@ -3401,14 +3518,39 @@ impl App {
         let handle = self
             .jobs
             .spawn_named(format!("Open {name}"), move |_job| async move {
+                let launched = |entry, what| {
+                    tx.send(Msg::Launched {
+                        pane,
+                        tab,
+                        entry,
+                        what,
+                    });
+                };
                 let probe = path.clone();
-                let binary = runtime::handle()
-                    .spawn_blocking(move || is_binary(&probe))
+                let sniffed = runtime::handle()
+                    .spawn_blocking(move || program::sniff(&probe))
                     .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?;
-                if binary {
-                    let dir = path.parent().unwrap_or(&path).to_path_buf();
-                    return platform.run_detached(&path, &[], &dir);
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                match sniffed {
+                    Ok(Some(Program::Script)) => {}
+                    Ok(Some(Program::Binary)) => {
+                        if program::looks_harmless(&name) && !ask_disguised(&prompts, &name).await {
+                            return Ok(());
+                        }
+                        let dir = path.parent().unwrap_or(&path).to_path_buf();
+                        if let Err(error) = platform.run_detached(&path, &[], &dir) {
+                            launched(entry, Launched::Failed(error));
+                        }
+                        return Ok(());
+                    }
+                    Ok(None) => {
+                        launched(entry, Launched::ByType);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        launched(entry, Launched::Failed(error));
+                        return Ok(());
+                    }
                 }
                 let answer = prompts
                     .ask(
@@ -3434,6 +3576,69 @@ impl App {
                 Ok(())
             });
         self.internal.insert(handle.id);
+    }
+
+    /// Asks before an AppImage runs that is named like a document.
+    fn ask_app_image(&mut self, pane: PaneId, tab: TabId, entry: Entry) {
+        let prompts = Arc::clone(&self.prompts);
+        let tx = self.mailbox.clone();
+        let handle =
+            self.jobs
+                .spawn_named(format!("Open {}", entry.name), move |_job| async move {
+                    if ask_disguised(&prompts, &entry.name).await {
+                        tx.send(Msg::Launched {
+                            pane,
+                            tab,
+                            entry,
+                            what: Launched::AppImage,
+                        });
+                    }
+                    Ok(())
+                });
+        self.internal.insert(handle.id);
+    }
+
+    /// What is left to do for a file with the execute bit once it was
+    /// looked at.
+    fn launched(
+        &mut self,
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        what: &Launched,
+        events: &mut Vec<Event>,
+    ) {
+        if let Launched::Failed(error) = what {
+            events.push(Event::Notify {
+                level: Level::Error,
+                text: ext::t!(
+                    "run-failed",
+                    name = entry.name.clone(),
+                    error = error.to_string()
+                ),
+            });
+            return;
+        }
+        // The pane may have moved on since; then the answer is moot.
+        let Some((_, shown)) = self
+            .model
+            .active_tab(pane)
+            .filter(|(id, shown)| *id == tab && shown.entry(entry.id).is_some())
+        else {
+            return;
+        };
+        if matches!(what, Launched::AppImage) {
+            let ctx = ActionCtx {
+                pane,
+                location: shown.location.clone(),
+                selection: vec![entry],
+                invoked_from: Invocation::Shortcut,
+                other: None,
+            };
+            self.run(APPIMAGE_RUN, ctx, events);
+        } else {
+            self.open_by_type(pane, entry, events);
+        }
     }
 
     /// What the user chose for an executable script: **Run** starts it in
@@ -3594,9 +3799,26 @@ impl App {
         self.attribute(pane, events);
     }
 
-    /// Applies one change and writes the file off the loop's thread; the
-    /// writes land in order.
+    /// Applies one change the user made and writes the file off the loop's
+    /// thread; the writes land in order.
     fn change_settings(&mut self, change: model::SettingsChange) {
+        self.apply_change(change);
+        self.save_settings(self.model.settings.clone());
+    }
+
+    /// Applies something Rick found out by itself, which no one asked it
+    /// to write down: a settings file that could not be read is left as it
+    /// is for the user to repair.
+    fn record_settings(&mut self, change: model::SettingsChange) {
+        self.apply_change(change);
+        if self.unread.contains_key(&self.settings_path) {
+            debug!("not recorded: the settings file could not be read");
+        } else {
+            self.save_settings(self.model.settings.clone());
+        }
+    }
+
+    fn apply_change(&mut self, change: model::SettingsChange) {
         let mut settings = self.model.settings.clone();
         let pinned_before = settings.pinned.clone();
         settings.apply(change);
@@ -3605,17 +3827,25 @@ impl App {
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
-        self.model.apply_settings(settings.clone());
-        if settings.pinned != pinned_before {
+        let pins_changed = settings.pinned != pinned_before;
+        self.model.apply_settings(settings);
+        if pins_changed {
             self.rick.changed(Virtual::Favorites);
         }
+    }
+
+    /// Hands the saver the settings to write.
+    fn save_settings(&mut self, settings: Settings) {
         self.recent_saves.push_back(settings.clone());
         while self.recent_saves.len() > RECENT_SAVES {
             self.recent_saves.pop_front();
         }
         // The saver lives as long as the runtime; a closed channel means
         // the process is going down.
-        let _ = self.settings_saver.send(settings);
+        let _ = self.settings_saver.send(Save {
+            value: settings,
+            unread: self.unread.contains_key(&self.settings_path),
+        });
     }
 
     /// Reads the selected entry's properties off the UI thread and answers
@@ -4020,6 +4250,65 @@ impl App {
             }
             Availability::Hidden => return,
         }
+        if ops::ClipboardReader::feeds(action.id()) {
+            self.read_clipboard(action.id(), ctx);
+        } else {
+            self.perform(&*action, ctx, events);
+        }
+    }
+
+    /// Reads the clipboard for a paste, off the application's thread: the
+    /// program that owns it may take its time. Answered by
+    /// [`Msg::Clipboard`].
+    fn read_clipboard(&mut self, action: ext::ActionId, ctx: ActionCtx) {
+        let reader = self.clipboard.clone();
+        let tx = self.mailbox.clone();
+        let handle = self
+            .jobs
+            .spawn_named("Read the clipboard", move |_job| async move {
+                let into = ctx.location.clone();
+                let result = tokio::task::spawn_blocking(move || reader.read(action, &into))
+                    .await
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                tx.send(Msg::Clipboard {
+                    action,
+                    ctx: Box::new(ctx),
+                    result,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Pastes what was read from the clipboard, or says why not.
+    fn paste(
+        &mut self,
+        action: ext::ActionId,
+        ctx: ActionCtx,
+        result: Result<Option<ops::Clipboard>, Error>,
+        events: &mut Vec<Event>,
+    ) {
+        let action = self.registry.actions().iter().find(|a| a.id() == action);
+        let Some(action) = action.cloned() else {
+            return;
+        };
+        let (level, why) = match result {
+            Ok(Some(clipboard)) => {
+                self.clipboard.hand_over(clipboard);
+                self.perform(&*action, ctx, events);
+                return;
+            }
+            Ok(None) => (Level::Warning, ext::t!("reason-nothing-to-paste")),
+            Err(error) => (Level::Error, error.to_string()),
+        };
+        events.push(Event::Notify {
+            level,
+            text: format!("{}: {why}", action.label()),
+        });
+    }
+
+    /// Runs an action that is available in `ctx`.
+    fn perform(&mut self, action: &dyn ext::Action, ctx: ActionCtx, events: &mut Vec<Event>) {
         let pane = ctx.pane;
         let location = ctx.location.clone();
         let label = action.label();
@@ -4177,7 +4466,14 @@ impl App {
                     Depth::One
                 },
             },
-            search: state.is_searching().then(|| state.filter.clone()),
+            search: state.is_searching().then(|| {
+                let kind = if state.contents {
+                    QueryKind::Content
+                } else {
+                    QueryKind::Name
+                };
+                (state.filter.clone(), kind)
+            }),
         })
     }
 
@@ -4204,6 +4500,13 @@ impl App {
             });
             if unsearchable {
                 self.model.set_subtree(pane, false);
+            }
+            // The same for the contents, which only a walk looks into.
+            let unread = self.model.active_tab(pane).is_some_and(|(_, tab)| {
+                tab.contents && self.contents_search(&tab.location) != Availability::Enabled
+            });
+            if unread {
+                self.model.set_contents(pane, false);
             }
             let key = self.list_key(pane);
             let current = self.live.get(&pane).map(|l| &l.key);
@@ -4278,8 +4581,8 @@ impl App {
                 return;
             }
         };
-        if let Some(text) = key.search.clone() {
-            self.search(pane, key, generation, &text);
+        if let Some((text, kind)) = key.search.clone() {
+            self.search(pane, key, generation, &text, kind);
             return;
         }
         let tx = self.mailbox.clone();
@@ -4422,6 +4725,18 @@ impl App {
         }
     }
 
+    /// Whether the subtree search can look inside the files beneath
+    /// `location`: where a search index walks it. A provider that lists a
+    /// whole subtree gives names only.
+    #[must_use]
+    pub fn contents_search(&self, location: &Location) -> Availability {
+        if self.subtree_index(location).is_some() {
+            Availability::Enabled
+        } else {
+            Availability::Disabled(ext::t!("footer-contents-local-only"))
+        }
+    }
+
     /// The available search index whose scope is under `location`.
     fn subtree_index(&self, location: &Location) -> Option<Arc<dyn SearchIndex>> {
         self.registry
@@ -4444,7 +4759,7 @@ impl App {
     /// listing like a listing's batches, and a change of text or location
     /// cancels it. The pane's hidden toggle and the `[search] ignore` list
     /// narrow both.
-    fn search(&mut self, pane: PaneId, key: ListKey, generation: u64, text: &str) {
+    fn search(&mut self, pane: PaneId, key: ListKey, generation: u64, text: &str, kind: QueryKind) {
         let location = key.location.clone();
         let Some(index) = self.subtree_index(&location) else {
             self.search_listing(pane, key, generation, text);
@@ -4458,7 +4773,7 @@ impl App {
         let query = Query {
             text: text.to_owned(),
             root: Some(location.clone()),
-            kind: QueryKind::Name,
+            kind,
             filters,
         };
         let handle = self.jobs.spawn_named(
@@ -4618,10 +4933,10 @@ impl App {
         }
     }
 
-    /// The title-row search box's text changed: cancel the running index
-    /// search, start over for `text` after [`INDEX_SEARCH_AFTER`], or end
+    /// The title-row search box's text changed, or what it is looked for
+    /// in: cancel the running index search, start over for `text` after [`INDEX_SEARCH_AFTER`], or end
     /// the search when the text is empty.
-    fn index_search(&mut self, text: &str, events: &mut Vec<Event>) {
+    fn index_search(&mut self, text: &str, contents: bool, events: &mut Vec<Event>) {
         if let Some(job) = self.index_search.take() {
             for cancel in job.cancels {
                 cancel.cancel();
@@ -4631,7 +4946,7 @@ impl App {
         let generation = self.index_generation;
         let text = text.trim().to_owned();
         let same = self.model.index_search.text == text;
-        self.model.index_search.start(text.clone());
+        self.model.index_search.start(text.clone(), contents);
         if text.is_empty() {
             if !same {
                 events.push(Event::IndexSearched {
@@ -4677,7 +4992,11 @@ impl App {
         let query = Query {
             text: text.clone(),
             root: None,
-            kind: QueryKind::Name,
+            kind: if self.model.index_search.contents {
+                QueryKind::Content
+            } else {
+                QueryKind::Name
+            },
             filters: Vec::new(),
         };
         let mut cancels = Vec::new();
@@ -4955,7 +5274,11 @@ impl App {
                     });
                 }
             }
+            Msg::Places(result) => self.places_changed(result, events),
+            Msg::ConfigSaved(path, result) => self.config_saved(&path, result, events),
             Msg::Settings(Ok(settings)) => {
+                let path = self.settings_path.clone();
+                self.config_readable(&path, events);
                 if self.recent_saves.contains(&settings) {
                     // Our own write coming back through the watcher; an
                     // earlier one may have been written over by a later
@@ -4989,11 +5312,8 @@ impl App {
                 }
             }
             Msg::Settings(Err(error)) => {
-                warn!(%error, "settings file not read");
-                events.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Settings file not read: {error}"),
-                });
+                let path = self.settings_path.clone();
+                self.config_unread(&path, &error, events);
             }
             Msg::Preview {
                 pane,
@@ -5040,6 +5360,11 @@ impl App {
                     });
                 }
             }
+            Msg::Clipboard {
+                action,
+                ctx,
+                result,
+            } => self.paste(action, *ctx, result, events),
             Msg::PreviewText { result } => {
                 let outcome = result.and_then(|text| self.platform.set_text(&text).map(|()| text));
                 match outcome {
@@ -5197,9 +5522,11 @@ impl App {
                     self.decorated(pane, items, events);
                 }
             }
-            Msg::Thumbnail { id, size, frame } => {
-                self.thumbnails.remove(&(id, size));
-                events.push(Event::Thumbnail { id, size, frame });
+            Msg::Thumbnail { ticket, frame } => {
+                if let Some((id, size)) = self.thumbnails.ended(ticket) {
+                    events.push(Event::Thumbnail { id, size, frame });
+                }
+                self.start_thumbnails();
             }
             Msg::TreeBatch {
                 pane,
@@ -5378,6 +5705,8 @@ impl App {
                         );
                     }
                     self.model.volumes = volumes;
+                    let unmounted = std::mem::take(&mut self.model.unmounted);
+                    self.set_unmounted(unmounted);
                     // The trash's disk may be among them now.
                     let size = self.model.trash.size;
                     let share = self.trash_share(&self.model.trash.items, size);
@@ -5387,8 +5716,21 @@ impl App {
                 }
             }
             Msg::Volumes(Err(error)) => debug!(%error, "volumes not enumerated"),
+            Msg::Unmounted(unmounted) => self.set_unmounted(unmounted),
+            Msg::FolderReached {
+                pane,
+                tab,
+                from,
+                folder,
+            } => self.folder_reached(pane, tab, &from, &folder, events),
             Msg::FormatTool(installed) => self.model.format_tool = installed,
             Msg::Script { pane, entry, run } => self.script(pane, entry, run, events),
+            Msg::Launched {
+                pane,
+                tab,
+                entry,
+                what,
+            } => self.launched(pane, tab, entry, &what, events),
             Msg::Opened {
                 pane,
                 tab,
@@ -5522,27 +5864,25 @@ impl App {
         }
     }
 
-    /// Points the preview at the focused pane's single selected file,
-    /// opening it through the best-scoring previewer as a job, and cancels
-    /// the previous one when the target changes.
-    /// Renders a thumbnail of `id` at `size` pixels through the previewer
-    /// that claims it, as an internal job; the answer is
-    /// [`Event::Thumbnail`], `None` when nothing can draw it.
+    /// Asks for a thumbnail of `id` at `size` pixels for `pane`; the answer
+    /// is [`Event::Thumbnail`], `None` when nothing can draw it.
     fn thumbnail(&mut self, pane: PaneId, id: EntryId, size: u32) {
-        if !self.thumbnails.insert((id, size)) {
-            return;
-        }
         let entry = self
             .model
             .active_tab(pane)
-            .and_then(|(_, tab)| tab.listing.get(id))
+            .and_then(|(_, tab)| tab.entry(id))
             .cloned();
-        let loc = entry
-            .as_ref()
-            .map(|e| Location::new(id.provider, e.path.clone()));
-        let provider = loc.as_ref().and_then(|l| self.mounts.resolve(l).ok());
-        let (Some(entry), Some(loc), Some(provider)) = (entry, loc, provider) else {
-            self.thumbnails.remove(&(id, size));
+        // A remote-latency provider thumbnails nothing by default (SPEC.md
+        // "Network file systems").
+        let drawable = entry.filter(|entry| {
+            let loc = Location::new(id.provider, entry.path.clone());
+            self.mounts.resolve(&loc).is_ok_and(|provider| {
+                !provider
+                    .capabilities(&loc)
+                    .contains(ext::Capabilities::REMOTE)
+            })
+        });
+        let Some(entry) = drawable else {
             self.pending.push(Event::Thumbnail {
                 id,
                 size,
@@ -5550,62 +5890,99 @@ impl App {
             });
             return;
         };
-        // A remote-latency provider thumbnails nothing by default (SPEC.md
-        // "Network file systems").
-        if provider
-            .capabilities(&loc)
-            .contains(ext::Capabilities::REMOTE)
-        {
-            self.thumbnails.remove(&(id, size));
-            self.pending.push(Event::Thumbnail {
-                id,
-                size,
-                frame: None,
-            });
-            return;
+        let office = thumbnails::through_office(self.registry.previewers(), &entry);
+        self.thumbnails.ask(pane, entry, size, office);
+        self.start_thumbnails();
+    }
+
+    /// Starts what waits as far as there are places for it.
+    fn start_thumbnails(&mut self) {
+        while let Some((ticket, ask)) = self.thumbnails.next(thumbnails::workers()) {
+            let (entry, size) = (ask.entry.clone(), ask.size);
+            let cancel = self.draw_thumbnail(ticket, entry, size);
+            self.thumbnails.started(ticket, cancel);
         }
+    }
+
+    /// Draws one thumbnail through the previewer that claims the entry, as
+    /// an internal job, and gives its token. Whatever happens to it,
+    /// [`Msg::Thumbnail`] follows once its work has ended: the work is a
+    /// task of its own that the job waits for, so a cancelled job gives
+    /// its place back when the previewer has let go of the picture, not
+    /// before.
+    fn draw_thumbnail(&mut self, ticket: u64, entry: Entry, size: u32) -> CancelToken {
+        /// Sends the answer when it is dropped, a panic included.
+        struct Place {
+            tx: Mailbox,
+            ticket: u64,
+            frame: Option<ext::Frame>,
+        }
+        impl Drop for Place {
+            fn drop(&mut self) {
+                self.tx.send(Msg::Thumbnail {
+                    ticket: self.ticket,
+                    frame: self.frame.take(),
+                });
+            }
+        }
+        let mut place = Place {
+            tx: self.mailbox.clone(),
+            ticket,
+            frame: None,
+        };
+        let loc = Location::new(entry.id.provider, entry.path.clone());
+        let provider = self.mounts.resolve(&loc);
         let previewers: Vec<Arc<dyn Previewer>> = self.registry.previewers().to_vec();
         let dark = self.model.dark();
-        let tx = self.mailbox.clone();
         let handle =
             self.jobs
                 .spawn_named(format!("Thumbnail {}", entry.name), move |job| async move {
-                    let frame = async {
-                        let sniff =
-                            ext::read_bytes(&*provider, &loc, Some(4096), &job.cancel).await?;
-                        // What only the fallback takes has no picture of
-                        // its own: the file-type icon stays.
-                        let best = previewers
-                            .iter()
-                            .map(|p| (p.score(&entry, &sniff), p))
-                            .filter(|(score, _)| *score > ext::FALLBACK_SCORE)
-                            .max_by_key(|(score, _)| *score)
-                            .map(|(_, p)| Arc::clone(p))
-                            .ok_or(Error::Unsupported("no previewer"))?;
-                        let mut doc = best.open(&loc, provider, job.cancel.clone()).await?;
-                        let req = ext::RenderRequest {
-                            width: size,
-                            height: size,
-                            scale: 1.0,
-                            dark,
-                        };
-                        ext::blocking(move || doc.render(0, req)).await
-                    }
-                    .await;
-                    let frame = match frame {
-                        Ok(frame @ ext::Frame::Rgba { .. }) => Some(frame),
-                        Ok(_) => None,
-                        Err(error) => {
-                            debug!(%error, "no thumbnail");
-                            None
+                    let cancel = job.cancel;
+                    let work = runtime::handle().spawn(async move {
+                        let frame = async {
+                            let provider = provider?;
+                            let sniff =
+                                ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
+                            // What only the fallback takes has no picture of
+                            // its own: the file-type icon stays.
+                            let best = previewers
+                                .iter()
+                                .map(|p| (p.score(&entry, &sniff), p))
+                                .filter(|(score, _)| *score > ext::FALLBACK_SCORE)
+                                .max_by_key(|(score, _)| *score)
+                                .map(|(_, p)| Arc::clone(p))
+                                .ok_or(Error::Unsupported("no previewer"))?;
+                            let mut doc = best.open(&loc, provider, cancel.clone()).await?;
+                            drained(&cancel)?;
+                            let req = ext::RenderRequest {
+                                width: size,
+                                height: size,
+                                scale: 1.0,
+                                dark,
+                            };
+                            ext::blocking(move || doc.render(0, req)).await
                         }
-                    };
-                    tx.send(Msg::Thumbnail { id, size, frame });
+                        .await;
+                        place.frame = match frame {
+                            Ok(frame @ ext::Frame::Rgba { .. }) => Some(frame),
+                            Ok(_) => None,
+                            Err(error) => {
+                                debug!(%error, "no thumbnail");
+                                None
+                            }
+                        };
+                        drop(place);
+                    });
+                    let _ = work.await;
                     Ok(())
                 });
         self.internal.insert(handle.id);
+        handle.cancel
     }
 
+    /// Points the preview at the focused pane's single selected file,
+    /// opening it through the best-scoring previewer as a job, and cancels
+    /// the previous one when the target changes.
     fn sync_preview(&mut self) {
         // The Preview tab's file is the single selected one of the explorer
         // tab it follows, shown in that tab's pane.
@@ -6218,7 +6595,7 @@ impl App {
     }
 
     /// Watches the settings file's directory and reloads the file when it
-    /// changes.
+    /// changes, and the Places file with it.
     fn watch_settings(&mut self) {
         let Some(dir) = self.settings_path.parent().map(Path::to_path_buf) else {
             return;
@@ -6239,6 +6616,7 @@ impl App {
             }
         };
         let path = self.settings_path.clone();
+        let places_path = self.places_path.clone();
         let tx = self.mailbox.clone();
         let cancel = self.settings_watch.clone();
         runtime::handle().spawn(async move {
@@ -6250,12 +6628,22 @@ impl App {
                         None => break,
                     },
                 };
-                let concerns_file = match &change {
-                    FsChange::Created(e) | FsChange::Modified(e) => e.name == SETTINGS_FILE,
-                    FsChange::Renamed { to, .. } => to.name == SETTINGS_FILE,
+                let concerns = |file: &str| match &change {
+                    FsChange::Created(e) | FsChange::Modified(e) => e.name == file,
+                    FsChange::Renamed { to, .. } => to.name == file,
                     FsChange::Removed(_) | FsChange::Rescan => true,
                 };
-                if !concerns_file {
+                if concerns(PLACES_FILE) {
+                    let path = places_path.clone();
+                    let result = runtime::handle()
+                        .spawn_blocking(move || places::load(&path))
+                        .await
+                        .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                    if !tx.send(Msg::Places(result)) {
+                        break;
+                    }
+                }
+                if !concerns(SETTINGS_FILE) {
                     continue;
                 }
                 let path = path.clone();
@@ -6371,34 +6759,6 @@ fn poll_location(
             }
         }
     });
-}
-
-/// A writer that saves every snapshot sent to it, in order, off the
-/// caller's thread; only the latest of a burst is written.
-fn saver<T, F>(write: F) -> mpsc::UnboundedSender<T>
-where
-    T: Send + 'static,
-    F: Fn(&T) -> Result<(), Error> + Send + Sync + 'static,
-{
-    let (tx, mut rx) = mpsc::unbounded_channel::<T>();
-    let write = Arc::new(write);
-    runtime::handle().spawn(async move {
-        while let Some(mut value) = rx.recv().await {
-            while let Ok(newer) = rx.try_recv() {
-                value = newer;
-            }
-            let write = Arc::clone(&write);
-            let written = runtime::handle()
-                .spawn_blocking(move || write(&value))
-                .await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => warn!(%error, "not saved"),
-                Err(error) => warn!(%error, "writer stopped"),
-            }
-        }
-    });
-    tx
 }
 
 /// The text of a file's bytes for the clipboard: by its byte-order mark

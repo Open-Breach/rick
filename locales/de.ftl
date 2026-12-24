@@ -479,6 +479,14 @@ footer-subtree = Unterordner einbeziehen
 footer-subtree-on = Sucht auch in den Unterordnern; Klick filtert nur diesen Ordner
 footer-subtree-off = Auch in den Unterordnern suchen
 list-name = Dateiliste
+footer-contents = In Dateien suchen
+footer-contents-on = Sucht den Text in den Dateien; Klick sucht in ihren Namen
+footer-contents-off = Den Text in den Dateien suchen, nicht in ihren Namen
+footer-contents-local-only = In Dateien suchen geht nur in den Ordnern dieses Rechners
+search-in-names = Namen
+search-in-contents = Inhalte
+search-contents-none = Keine Datei im Index enthält diesen Text
+search-contents-needs-an-index = Auf diesem Rechner wurde kein Suchindex gefunden. Um in den Dateien eines Ordners zu suchen, unten neben dem Filter „Unterordner einbeziehen“ einschalten, dann „In Dateien suchen“.
 list-column-name = Name
 list-column-size = Größe
 list-column-type = Typ
@@ -776,3 +784,57 @@ ops-undo-and-more = { $count ->
     [one] { $first } (und { $count } weiteres nicht rückgängig gemacht)
    *[other] { $first } (und { $count } weitere nicht rückgängig gemacht)
 }
+
+# Eine Einstellungsdatei, die sich nicht lesen lässt.
+config-unread-line = { $path } lässt sich nicht lesen, Zeile { $line }: { $error }
+config-unread = { $path } lässt sich nicht lesen: { $error }
+config-unread-defaults = Rick ist mit den Vorgaben gestartet und lässt die Datei, wie sie ist. Eine Änderung in Rick ersetzt sie und legt eine Kopie daneben.
+config-unread-kept = Rick arbeitet mit dem weiter, was es hatte, und lässt die Datei, wie sie ist. Eine Änderung in Rick ersetzt sie und legt eine Kopie daneben.
+config-kept = { $name } wurde ersetzt. Was nicht lesbar war, liegt in { $copy }.
+config-not-saved = { $path } wurde nicht gespeichert: { $error }
+config-open-file = Datei öffnen
+
+# Ein Skript, das gestartet werden soll.
+run-script-title = Skript ausführen?
+run-script-edit = Bearbeiten
+run-script-run = Ausführen
+
+# Ein Programm, das wie ein Dokument heißt, und eines, das nicht startet.
+run-disguised-title = Dieses Programm ausführen?
+run-disguised-text = { $name } ist ein Programm, obwohl der Name der eines Dokuments, eines Bildes, einer Aufnahme oder eines Archivs ist. Führe es nur aus, wenn du weißt, woher es kommt.
+run-failed = { $name } ließ sich nicht starten: { $error }
+
+# Netzwerkfreigaben, die das System verbindet, und angeschlossene Laufwerke,
+# die nicht eingehängt sind.
+job-connect-share = { $name } verbinden
+job-connecting-share = Verbindung zu { $name } wird hergestellt
+job-disconnect-share = { $name } trennen
+job-disconnecting-share = { $name } wird getrennt
+job-mount-drive = { $name } einhängen
+job-mounting-drive = { $name } wird eingehängt
+notice-drive-gone = { $device } ist nicht mehr da
+share-password-title = Passwort für { $name }
+share-password-refused = Das wurde nicht akzeptiert.
+share-password-text = { $name } fragt nach einem Passwort.
+share-password-of = { $name } fragt nach dem Passwort von { $user }.
+share-password-guest = Leer lassen, um als Gast zu verbinden.
+share-password-kept-nowhere = Rick gibt es an das System weiter und behält es nicht.
+share-add-title = Netzwerkfreigabe hinzufügen
+share-address = Adresse
+share-user = Benutzername
+share-user-hint = Optional
+share-connect = Verbinden
+share-address-note = smb://server/freigabe, \\server\freigabe, nfs://server/export oder davs://server/ordner
+share-problem-empty = Die Freigabe braucht eine Adresse.
+share-problem-scheme = Die Adresse beginnt mit smb://, nfs://, dav:// oder davs:// oder lautet \\server\freigabe.
+share-problem-host = Die Adresse nennt keinen gültigen Server.
+share-problem-share = Die Adresse nennt einen Server, aber keine Freigabe darauf, wie in smb://server/freigabe.
+share-problem-password = Lass das Passwort aus der Adresse weg. Es wird abgefragt, wenn die Freigabe eines braucht.
+share-problem-path = Der Ordner in der Adresse ist nicht gültig.
+share-problem-user = Das ist kein gültiger Benutzername.
+panel-add-share = Netzwerkfreigabe hinzufügen…
+panel-not-mounted = Nicht eingehängt
+panel-mount = Einhängen
+panel-mount-hint = Klicken, um es einzuhängen und zu öffnen
+overview-column-device = Gerät
+overview-disconnect = Trennen

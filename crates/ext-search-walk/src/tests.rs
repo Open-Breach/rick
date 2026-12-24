@@ -116,7 +116,7 @@ fn a_cancelled_search_ends_its_stream_and_a_missing_root_is_not_found() {
 }
 
 #[test]
-fn a_query_without_a_root_elsewhere_or_for_contents_is_refused() {
+fn a_query_without_a_root_or_elsewhere_is_refused() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let first = |q: &Query| {
         ext::runtime::block_on(async { WalkIndex.query(q, CancelToken::new()).next().await })
@@ -130,9 +130,79 @@ fn a_query_without_a_root_elsewhere_or_for_contents_is_refused() {
         first(&elsewhere),
         Some(Err(Error::Unsupported(_)))
     ));
-    let mut contents = query(dir.path(), "x");
-    contents.kind = QueryKind::Content;
-    assert!(matches!(first(&contents), Some(Err(Error::Unsupported(_)))));
+}
+
+#[test]
+fn a_contents_query_finds_the_text_in_text_files_and_each_file_once() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let deep = dir.path().join("contracts/2026");
+    fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir_all(dir.path().join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
+    let write = |name: &str, bytes: &[u8]| {
+        fs::write(dir.path().join(name), bytes).unwrap_or_else(|e| panic!("{e}"));
+    };
+    write(
+        "contracts/2026/office.txt",
+        b"The Notice Period is...\nnotice period",
+    );
+    write("notice period.txt", b"nothing of the kind");
+    write("program.bin", b"\0\0notice period");
+    write("empty.txt", b"");
+    write("node_modules/skipped.txt", b"notice period");
+    write(".hidden.txt", b"notice period");
+    let huge = fs::File::create(dir.path().join("huge.txt")).unwrap_or_else(|e| panic!("{e}"));
+    std::io::Write::write_all(&mut &huge, b"notice period").unwrap_or_else(|e| panic!("{e}"));
+    huge.set_len(contents::MAX_SIZE + 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let names = |kind: QueryKind, filters: Vec<Filter>| {
+        let mut q = query(dir.path(), "notice PERIOD");
+        q.kind = kind;
+        q.filters.extend(filters);
+        let mut names: Vec<String> = collect(&q).1.into_iter().map(|h| h.entry.name).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(QueryKind::Content, Vec::new()), ["office.txt"]);
+    assert_eq!(names(QueryKind::Name, Vec::new()), ["notice period.txt"]);
+    assert_eq!(
+        names(QueryKind::Both, Vec::new()),
+        ["notice period.txt", "office.txt"]
+    );
+    assert_eq!(
+        names(QueryKind::Content, vec![Filter::Extension("md".into())]),
+        [] as [&str; 0]
+    );
+
+    let mut q = query(dir.path(), "notice period");
+    q.kind = QueryKind::Content;
+    let hit = collect(&q).1.remove(0).entry;
+    assert_eq!(
+        hit.path,
+        loc(&deep.join("office.txt")).path,
+        "its full path"
+    );
+}
+
+/// The hits come while the walk goes on, and a cancel ends it.
+#[test]
+fn a_contents_query_streams_and_stops_when_cancelled() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for i in 0..2000 {
+        fs::write(dir.path().join(format!("{i}.txt")), "a needle here")
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut q = query(dir.path(), "needle");
+    q.kind = QueryKind::Content;
+    let cancel = CancelToken::new();
+    ext::runtime::block_on(async {
+        let mut stream = WalkIndex.query(&q, cancel.clone());
+        let first = stream.next().await;
+        assert!(matches!(first, Some(Ok(batch)) if !batch.is_empty()));
+        cancel.cancel();
+        assert!(stream.next().await.is_none(), "cancelled");
+    });
+    assert_eq!(collect(&q).1.len(), 2000);
 }
 
 #[test]

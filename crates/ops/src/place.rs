@@ -111,17 +111,6 @@ impl<'a> Destination<'a> {
         same
     }
 
-    /// Whether the folder is `item` or lies in it, for an entry as listed.
-    pub(crate) fn is_in_entry(&self, item: &Entry) -> bool {
-        item.kind == EntryKind::Dir
-            && item.id.provider == self.dir.provider
-            && if self.above.is_empty() {
-                self.dir.path.is_inside(&item.path)
-            } else {
-                self.above.contains(&item.id.key)
-            }
-    }
-
     /// Whether the folder is `item` or lies in it.
     pub(crate) fn is_in(&self, item: &Location) -> bool {
         if item.provider != self.dir.provider {

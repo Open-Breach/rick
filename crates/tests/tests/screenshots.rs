@@ -7021,7 +7021,8 @@ fn readme_window(theme: Theme) -> Harness<'static, RickUi> {
 }
 
 /// One provider's connection dialogue in the shell: only its plugin is
-/// loaded, so its section offers the one *Add connection…* row.
+/// loaded, so a cloud section offers the one *Add connection…* row, and
+/// Network *Add…* with the network share beside it.
 fn connection_shell(
     extension: Arc<dyn ext::Extension>,
     theme: Theme,
@@ -7071,6 +7072,119 @@ fn click_point(harness: &mut Harness<'_, RickUi>, at: egui::Pos2, button: egui::
     }
 }
 
+/// Network shares and drives that are not mounted: the side panel with a
+/// connected share and a plugged-in drive, the overview of This Machine
+/// with *Mount*, the *Add network share* dialogue at rest and with a
+/// refused address, and the question for a password.
+#[test]
+#[ignore = "renders screenshots; run with --ignored on a machine with a GPU adapter"]
+fn screenshots_of_network_shares_and_unmounted_drives() {
+    let volume = |name: &str, mount_point: &str, kind, total: Option<u64>| platform::Volume {
+        name: name.into(),
+        mount_point: mount_point.into(),
+        kind,
+        fs_type: "ext4".into(),
+        device: None,
+        total,
+        free: total.map(|total| total / 3),
+        read_only: false,
+        system: false,
+    };
+    for (theme, density) in LOOKS {
+        let look = look(theme, density);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let fixed = platform::VolumeKind::Fixed;
+        fake.add_volume(volume("System", "/", fixed, Some(512 << 30)));
+        fake.set_unmounted(vec![
+            platform::UnmountedVolume {
+                name: "HOLIDAY".into(),
+                device: "/dev/sdb1".into(),
+                kind: platform::VolumeKind::Removable,
+                fs_type: "exfat".into(),
+                size: Some(64 << 30),
+            },
+            platform::UnmountedVolume {
+                name: "Kingston DataTraveler with a long name".into(),
+                device: "/dev/sdc1".into(),
+                kind: platform::VolumeKind::Removable,
+                fs_type: "vfat".into(),
+                size: Some(32 << 30),
+            },
+        ]);
+        let host = Arc::new(EguiHost::new());
+        let app = app::App::new(app::Config {
+            platform: fake.clone(),
+            ui: host.clone(),
+            extensions: vec![Arc::new(ext_ssh::SshExtension::new())],
+            config_dir: Some(fake.config_dir()),
+            start: Some(local(dir.path())),
+        });
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .with_pixels_per_point(2.0)
+            .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+        let send = |harness: &mut Harness<'_, RickUi>, command: app::Command| {
+            let app = harness.state_mut().app_mut();
+            app.handle(command, &mut Vec::new());
+            settle(harness);
+        };
+        for change in [
+            SettingsChange::Theme(theme),
+            SettingsChange::Density(density),
+        ] {
+            send(&mut harness, app::Command::Settings(change));
+        }
+        let pane = harness.state().app().model().focused;
+        let address =
+            |text: &str| platform::ShareAddress::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        for text in ["smb://nas/projects", "nfs://nas/media"] {
+            let address = address(text);
+            send(&mut harness, app::Command::ConnectShare { pane, address });
+        }
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-panel-{look}"));
+        for (at, name) in [("This Machine", "machine"), ("Network", "network")] {
+            let header = harness.get_by_label(at).rect().center();
+            click_point(&mut harness, header, egui::PointerButton::Primary);
+            settle(&mut harness);
+            shoot(&mut harness, &format!("shares-overview-{name}-{look}"));
+        }
+        let header = harness
+            .query_all_by_label("Network")
+            .map(|node| node.rect().center())
+            .find(|at| at.x < 250.0)
+            .unwrap_or_else(|| panic!("no Network header"));
+        click_point(&mut harness, header, egui::PointerButton::Secondary);
+        let add = harness.get_by_label("Add network share…").rect().center();
+        shoot(&mut harness, &format!("shares-menu-{look}"));
+        click_point(&mut harness, add, egui::PointerButton::Primary);
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-add-{look}"));
+        harness.event(egui::Event::Text("smb://nas".into()));
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-add-refused-{look}"));
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        fake.set_share_host(platform::FakeShareHost::Password("x".into()));
+        let address = address("smb://nas/private");
+        let connect = app::Command::ConnectShare { pane, address };
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(connect, &mut Vec::new());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while harness.state().app().model().questions.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no question");
+            harness.step();
+        }
+        hold_still(&mut harness, 8);
+        shoot(&mut harness, &format!("shares-password-{look}"));
+    }
+}
+
 /// Issue 311: the *Add connection…* and *Edit…* dialogues of S3, Azure
 /// Blob, Google Cloud Storage and SSH, in light and dark, Comfortable and
 /// Compact, for the pull request to show against the style guide.
@@ -7115,13 +7229,23 @@ fn screenshots_of_the_connection_dialogues() {
         for (theme, density) in LOOKS {
             let look = look(theme, density);
             let (mut harness, _dir) = connection_shell(make(), theme, density);
+            let row = if name == "ssh" {
+                "Add…"
+            } else {
+                "Add connection…"
+            };
             let add = harness
-                .query_all_by_label_contains("Add connection")
-                .next()
-                .unwrap_or_else(|| panic!("{name}: the Add connection row"))
+                .query_all_by_label(row)
+                .last()
+                .unwrap_or_else(|| panic!("{name}: the {row} row"))
                 .rect()
                 .center();
             click_point(&mut harness, add, egui::PointerButton::Primary);
+            if name == "ssh" {
+                let kind = harness.get_by_label("Add SSH connection…");
+                let at = kind.rect().center();
+                click_point(&mut harness, at, egui::PointerButton::Primary);
+            }
             // A long form finds its height over a few frames.
             hold_still(&mut harness, 8);
             shoot(&mut harness, &format!("connection-add-{name}-{look}"));

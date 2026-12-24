@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use app::Command;
 use egui::Align;
+use ext::Level;
 use model::{IconSize, SettingsChange, TimelineState, ViewMode};
+use platform::ShareAddress;
 use types::Location;
 
 use crate::copy_button::{CopyButton, Hover};
@@ -816,10 +818,12 @@ fn path_edit(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let radius = theme::metrics(ui.ctx()).corner_radius();
     let home = cx.app.platform().home_dir();
     // Text pasted into the field goes in expanded (SPEC.md *Path bar*,
-    // *Expansion*).
+    // *Expansion*); the address of a share is no path and stays as it is.
     ui.input_mut(|input| {
         for event in &mut input.events {
-            if let egui::Event::Paste(pasted) = event {
+            if let egui::Event::Paste(pasted) = event
+                && !ShareAddress::looks_like(pasted)
+            {
                 *pasted = paths::expand_here(pasted, &home);
             }
         }
@@ -857,22 +861,35 @@ fn path_edit(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let enter = output.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if enter {
-        // A leading `~` and the environment's variables are expanded
-        // before the path is used.
-        let typed = paths::expand_here(text.trim(), &home);
+        let typed = text.trim().to_owned();
         cx.tab_ui.path_edit = None;
         if !typed.is_empty() {
-            // A folder, a file in its folder, or as far as the path
-            // exists.
-            let location = paths::typed(&cx.tab.location, &typed);
-            cx.requests.push(Request::Command(Command::GoTo {
-                pane: cx.pane,
-                to: location,
-            }));
+            go_to_typed(cx, &typed);
         }
     } else if escape || (output.response.lost_focus() && !enter) {
         cx.tab_ui.path_edit = None;
     }
+}
+
+/// Goes where `text`, typed into the bar or pasted, leads: the address of
+/// a network share is handed to the system as the *Add network share*
+/// dialogue hands it, with a note where it is none; a path is a folder, a
+/// file in its folder, or as far as it exists, with a leading `~` and the
+/// environment's variables expanded before it is used.
+fn go_to_typed(cx: &mut PaneCx<'_>, text: &str) {
+    let pane = cx.pane;
+    cx.requests.push(if ShareAddress::looks_like(text) {
+        match ShareAddress::parse(text) {
+            Ok(address) => Request::Command(Command::ConnectShare { pane, address }),
+            Err(problem) => Request::Toast(Level::Error, crate::share_dialog::problem(problem)),
+        }
+    } else {
+        let typed = paths::expand_here(text, &cx.app.platform().home_dir());
+        Request::Command(Command::GoTo {
+            pane,
+            to: paths::typed(&cx.tab.location, &typed),
+        })
+    });
 }
 
 /// Which segments fit: the index of the first shown segment and the width
@@ -1140,12 +1157,7 @@ fn bar_menu(cx: &mut PaneCx<'_>, anchor: &egui::Response, bar: egui::Rect) {
         crate::menus::path_bar_menu(anchor, opened, cx.tab_ui.bar_clipboard.as_deref(), cx.keys);
     match pick {
         Some(crate::menus::BarPick::Paste(text)) => {
-            let home = cx.app.platform().home_dir();
-            let typed = paths::expand_here(&text, &home);
-            cx.requests.push(Request::Command(Command::GoTo {
-                pane: cx.pane,
-                to: paths::typed(&cx.tab.location, &typed),
-            }));
+            go_to_typed(cx, &text);
         }
         Some(crate::menus::BarPick::CopyPath) => copy_path(cx),
         Some(crate::menus::BarPick::Edit) => intent(cx, Intent::FocusPath),
@@ -1271,7 +1283,13 @@ fn foot(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let in_use = !cx.tab.filter.is_empty()
         || cx.tab_ui.focus_filter
         || ui.memory(|memory| memory.has_focus(field));
-    let least = if in_use { FILTER_LEAST } else { FOOTER_CONTROL };
+    // The second toggle takes its width from the text.
+    let text_least = if cx.tab.subtree {
+        FILTER_LEAST + FIELD_TOGGLE + 2.0
+    } else {
+        FILTER_LEAST
+    };
+    let least = if in_use { text_least } else { FOOTER_CONTROL };
     // The counts and the pill from the left, clipped before the least the
     // field can be.
     let left_rect = egui::Rect::from_min_max(
@@ -1304,7 +1322,7 @@ fn foot(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let taken = left.min_rect().right();
     // The filter field at the right, as wide as they leave.
     let room = (inner.right() - gap - taken).clamp(least, FILTER_FIELD.x);
-    let as_icon = room < FILTER_LEAST;
+    let as_icon = room < text_least;
     let width = if as_icon { FOOTER_CONTROL } else { room };
     let field_rect =
         egui::Rect::from_min_max(egui::pos2(inner.right() - width, inner.top()), inner.max);
@@ -1560,7 +1578,8 @@ fn selection_pill(ui: &mut egui::Ui, text: &str, right: f32) {
 /// The filter field (SPEC.md *Footer*): `width` × 26, 200 px of it where
 /// there is room, a `MAGNIFYING_GLASS` at
 /// 60 % opacity, the placeholder *Filter*, and inside its right end the
-/// include-subfolders toggle when a subtree search is available. Typing
+/// include-subfolders toggle, with the one for the text inside the files
+/// beside it while the subfolders are searched. Typing
 /// narrows the list live, Escape clears the text and returns the focus to
 /// the list, Enter opens the first match.
 fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
@@ -1592,7 +1611,11 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
         egui::pos2(rect.right() - 2.0 - FIELD_TOGGLE / 2.0, rect.center().y),
         egui::vec2(FIELD_TOGGLE, FIELD_TOGGLE),
     );
-    let right = toggle.left() - 4.0;
+    let beside = cx
+        .tab
+        .subtree
+        .then(|| toggle.translate(egui::vec2(-FIELD_TOGGLE - 2.0, 0.0)));
+    let right = beside.unwrap_or(toggle).left() - 4.0;
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(glass.right() + 6.0, rect.top()),
         egui::pos2(right.max(glass.right() + 6.0), rect.bottom()),
@@ -1639,68 +1662,110 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
             }));
         }
     }
+    if let Some(beside) = beside {
+        contents_toggle(ui, cx, beside);
+    }
     subtree_toggle(ui, cx, toggle);
 }
 
 /// The include-subfolders toggle inside the filter field: `TREE_STRUCTURE`,
-/// on `bg/selected-soft` while on. Where the location cannot be searched
+/// disabled with the reason where the location cannot be searched
 /// beneath — its provider has no `SEARCH_SUBTREE` and no search index is
-/// under it — the toggle is disabled, in `text/placeholder`, with the
-/// reason as its tooltip.
+/// under it.
 fn subtree_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let on = cx.tab.subtree;
-    let scheme = theme::scheme(ui);
-    if let ext::Availability::Disabled(reason) = cx.app.subtree_search(&cx.tab.location) {
-        let response = ui.interact(
-            rect,
-            ui.id().with(("subtree", cx.tab_id)),
-            egui::Sense::hover(),
-        );
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icons::SUBTREE,
-            egui::FontId::proportional(ICON),
-            scheme.text_placeholder,
-        );
-        let label = t!("footer-subtree");
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, false, label.clone())
-        });
-        response.on_hover_text(reason);
-        return;
-    }
-    let response = ui.interact(
-        rect,
-        ui.id().with(("subtree", cx.tab_id)),
-        egui::Sense::click(),
-    );
-    let colour = if on {
-        ui.painter().rect_filled(rect, 4.0, scheme.bg_selected_soft);
-        scheme.text_on_selected
-    } else {
-        if response.hovered() {
-            ui.painter().rect_filled(rect, 4.0, scheme.bg_subtle);
-        }
-        scheme.icon_default
-    };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icons::SUBTREE,
-        egui::FontId::proportional(ICON),
-        colour,
-    );
-    let label = t!("footer-subtree");
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label.clone())
-    });
     let hint = if on {
         t!("footer-subtree-on")
     } else {
         t!("footer-subtree-off")
     };
-    if response.on_hover_text(hint).clicked() {
+    let toggle = FieldToggle {
+        id: ui.id().with(("subtree", cx.tab_id)),
+        icon: icons::SUBTREE,
+        label: t!("footer-subtree"),
+        hint,
+        on,
+        available: cx.app.subtree_search(&cx.tab.location),
+    };
+    if toggle.show(ui, rect) {
         intent(cx, Intent::ToggleSubtree);
+    }
+}
+
+/// The toggle beside it, there while the subfolders are searched:
+/// `FILE_TEXT`, for the text inside the files in place of their names.
+/// Disabled with the reason where no search index walks the location.
+fn contents_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
+    let on = cx.tab.contents;
+    let hint = if on {
+        t!("footer-contents-on")
+    } else {
+        t!("footer-contents-off")
+    };
+    let toggle = FieldToggle {
+        id: ui.id().with(("contents", cx.tab_id)),
+        icon: icons::CONTENTS,
+        label: t!("footer-contents"),
+        hint,
+        on,
+        available: cx.app.contents_search(&cx.tab.location),
+    };
+    if toggle.show(ui, rect) {
+        cx.requests.push(Request::Command(Command::SubtreeContents {
+            pane: cx.pane,
+            on: !on,
+        }));
+    }
+}
+
+/// A toggle inside the filter field: an icon, on `bg/selected-soft` while
+/// on; disabled, in `text/placeholder` with the reason as its tooltip,
+/// where it is not available.
+struct FieldToggle {
+    id: egui::Id,
+    icon: &'static str,
+    label: String,
+    hint: String,
+    on: bool,
+    available: ext::Availability,
+}
+
+impl FieldToggle {
+    /// Draws it in `rect`; whether it was clicked.
+    fn show(self, ui: &mut egui::Ui, rect: egui::Rect) -> bool {
+        let scheme = theme::scheme(ui);
+        let glyph = |ui: &egui::Ui, colour| {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                self.icon,
+                egui::FontId::proportional(ICON),
+                colour,
+            );
+        };
+        if let ext::Availability::Disabled(reason) = self.available {
+            let response = ui.interact(rect, self.id, egui::Sense::hover());
+            glyph(ui, scheme.text_placeholder);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, false, self.label.clone())
+            });
+            response.on_hover_text(reason);
+            return false;
+        }
+        let response = ui.interact(rect, self.id, egui::Sense::click());
+        let colour = if self.on {
+            ui.painter().rect_filled(rect, 4.0, scheme.bg_selected_soft);
+            scheme.text_on_selected
+        } else {
+            if response.hovered() {
+                ui.painter().rect_filled(rect, 4.0, scheme.bg_subtle);
+            }
+            scheme.icon_default
+        };
+        glyph(ui, colour);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.on, self.label.clone())
+        });
+        response.on_hover_text(self.hint).clicked()
     }
 }
