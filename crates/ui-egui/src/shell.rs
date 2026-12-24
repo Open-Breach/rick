@@ -87,6 +87,10 @@ pub struct TabUi {
     /// The x of every boundary between two columns in the last frame, for
     /// tests.
     pub column_boundaries: Vec<f32>,
+    /// The columns of the last frame, in order, for tests.
+    pub columns: Vec<&'static str>,
+    /// The column being dragged by its title.
+    pub column_drag: Option<crate::columns::ColumnDrag>,
     /// How many rows the last frame could show, for Page Up and Down.
     pub visible_rows: usize,
     /// The List view of the last frame: how many rows a column holds and
@@ -1714,6 +1718,12 @@ impl RickUi {
         self.tabs.get(&tab).and_then(|t| t.header_band)
     }
 
+    /// The columns a tab's details list shows, in order, for tests.
+    #[must_use]
+    pub fn shown_columns(&self, tab: TabId) -> Vec<&'static str> {
+        self.tabs.get(&tab).map_or_default(|t| t.columns.clone())
+    }
+
     /// The x of every boundary between two columns of a tab's details
     /// list in the last frame, left to right, for tests.
     #[must_use]
@@ -2393,7 +2403,8 @@ impl RickUi {
 
     /// What Escape calls off before the key clears a filter or the
     /// selection: Properties that is on its way, its entry still being
-    /// read (issue 178), and a download for the preview (SPEC.md *Remote
+    /// read (issue 178), a column on its way to another place, and a
+    /// download for the preview (SPEC.md *Remote
     /// sources*). Returns whether the key was taken for one of them.
     fn escape_calls_off(&mut self, ctx: &egui::Context) -> bool {
         let escape = |ctx: &egui::Context| {
@@ -2402,6 +2413,13 @@ impl RickUi {
         if self.app.properties_pending() && escape(ctx) {
             self.requests
                 .push(Request::Command(Command::PropertiesClosed));
+            return true;
+        }
+        if self.tabs.values().any(|tab| tab.column_drag.is_some()) && escape(ctx) {
+            for tab in self.tabs.values_mut() {
+                tab.column_drag = None;
+            }
+            ctx.stop_dragging();
             return true;
         }
         if let Some(preview) = self.app.preview_pane()

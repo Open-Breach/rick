@@ -444,6 +444,12 @@ pub struct Tab {
     /// column's id); a column not in the map takes its default width.
     /// Restored with the session (SPEC.md *File list*).
     pub columns: BTreeMap<String, f32>,
+    /// The order the user gave the details list's columns, by column id,
+    /// the hidden ones included; empty for the default order.
+    pub column_order: Vec<String>,
+    /// The columns the user showed or hid, by column id; every other one is
+    /// as the list has it by default.
+    pub columns_shown: BTreeMap<String, bool>,
     /// A note for the status line: why the tab is not where the session
     /// left it. Cleared by the next navigation.
     pub note: Option<String>,
@@ -494,6 +500,8 @@ impl Tab {
             tree: Tree::default(),
             scroll: 0.0,
             columns: BTreeMap::new(),
+            column_order: Vec::new(),
+            columns_shown: BTreeMap::new(),
             note: None,
             missing: None,
             media: MediaView::default(),
@@ -1801,6 +1809,8 @@ impl Model {
                         .filter(|(_, w)| w.is_finite() && **w > 0.0)
                         .map(|(id, w)| (id.clone(), *w))
                         .collect();
+                    state.column_order.clone_from(&saved_tab.column_order);
+                    state.columns_shown.clone_from(&saved_tab.columns_shown);
                     state.note.clone_from(&saved_tab.note);
                     state.history = saved_tab.unsaved.history.clone();
                     state.types.clone_from(&saved_tab.unsaved.types);
@@ -1949,6 +1959,8 @@ impl Model {
                                 selection: tab.selection.iter().copied().collect(),
                                 scroll: tab.scroll,
                                 columns: tab.columns.clone(),
+                                column_order: tab.column_order.clone(),
+                                columns_shown: tab.columns_shown.clone(),
                                 note: None,
                                 unsaved: if whole {
                                     tab.unsaved()
@@ -2109,6 +2121,34 @@ impl Model {
                     .into_iter()
                     .filter(|(_, w)| w.is_finite() && *w > 0.0)
                     .collect();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Puts a tab's columns in the order of `order`, a list of column ids.
+    /// `false` when the tab is unknown.
+    pub fn set_column_order(&mut self, tab: TabId, order: Vec<String>) -> bool {
+        match self.tabs.get_mut(&tab) {
+            Some(t) => {
+                t.column_order = order;
+                t.columns.remove("name");
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Shows or hides columns of a tab, by column id; the ones `columns`
+    /// does not name stay as they are. `false` when the tab is unknown.
+    pub fn show_columns(&mut self, tab: TabId, columns: BTreeMap<String, bool>) -> bool {
+        match self.tabs.get_mut(&tab) {
+            Some(t) => {
+                t.columns_shown.extend(columns);
+                // The widths are of the columns there were: Name takes what
+                // the new ones leave.
+                t.columns.remove("name");
                 true
             }
             None => false,

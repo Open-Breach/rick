@@ -244,6 +244,13 @@ pub struct TabSession {
     /// absent in a file written before they were kept.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, f32>,
+    /// The order the user gave the columns, by column id; absent while it
+    /// is the default one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_order: Vec<String>,
+    /// The columns the user showed or hid, by column id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns_shown: BTreeMap<String, bool>,
     /// A note for the status line, set while restoring when the tab could
     /// not open where it was; never written to the file.
     #[serde(skip)]
@@ -285,6 +292,8 @@ impl Default for TabSession {
             selection: Vec::new(),
             scroll: 0.0,
             columns: BTreeMap::new(),
+            column_order: Vec::new(),
+            columns_shown: BTreeMap::new(),
             note: None,
             unsaved: Unsaved::default(),
         }

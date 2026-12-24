@@ -2232,6 +2232,12 @@ impl App {
             Command::ColumnWidths { tab, columns } => {
                 self.model.set_column_widths(tab, columns);
             }
+            Command::ColumnOrder { tab, order } => {
+                self.model.set_column_order(tab, order);
+            }
+            Command::ShowColumns { tab, columns } => {
+                self.model.show_columns(tab, columns);
+            }
             Command::WindowGeometry {
                 window,
                 geometry,

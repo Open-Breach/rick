@@ -654,6 +654,22 @@ pub enum Command {
         /// The widths in logical points.
         columns: std::collections::BTreeMap<String, f32>,
     },
+    /// The order the user gave a tab's details columns (SPEC.md *File
+    /// list*).
+    ColumnOrder {
+        /// The tab.
+        tab: TabId,
+        /// The ids of all columns, the hidden ones included.
+        order: Vec<String>,
+    },
+    /// Show or hide columns of a tab's details list (SPEC.md *File list*);
+    /// Name always shows.
+    ShowColumns {
+        /// The tab.
+        tab: TabId,
+        /// Whether each of these columns shows, by column id.
+        columns: std::collections::BTreeMap<String, bool>,
+    },
     /// Where a window is on the screen.
     WindowGeometry {
         /// The window.

@@ -28,6 +28,7 @@
 
 pub mod about;
 mod chords;
+pub mod columns;
 pub mod compare;
 pub mod conflict;
 pub mod console;
