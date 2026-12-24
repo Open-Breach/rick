@@ -30,7 +30,7 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ext::Text;
@@ -634,8 +634,28 @@ impl std::fmt::Display for ConvertError {
     }
 }
 
+/// Held while a conversion runs: they share one LibreOffice profile, and a
+/// second LibreOffice on a profile in use ends without a PDF.
+static CONVERTING: Mutex<()> = Mutex::new(());
+
+/// Waits for the conversions before this one, unless it is cancelled first.
+fn turn(cancel: &CancelToken) -> Result<MutexGuard<'static, ()>, Error> {
+    loop {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match CONVERTING.try_lock() {
+            Ok(turn) => return Ok(turn),
+            // The lock guards no data a panic could have left half done.
+            Err(TryLockError::Poisoned(turn)) => return Ok(turn.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 /// Converts `input` to a PDF with `soffice`, writing it to `pdf`; the
 /// process is killed when `cancel` fires or [`CONVERT_TIMEOUT`] passes.
+/// One conversion runs at a time, the others wait for it.
 /// Blocking: call it on the blocking pool.
 ///
 /// # Errors
@@ -648,6 +668,7 @@ pub fn convert(
     pdf: &Path,
     cancel: &CancelToken,
 ) -> Result<(), Error> {
+    let _turn = turn(cancel)?;
     let cache = pdf.parent().map_or_else(cache_dir, Path::to_path_buf);
     std::fs::create_dir_all(&cache).map_err(Error::from_io)?;
     let work = tempfile::Builder::new()

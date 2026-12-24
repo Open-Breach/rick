@@ -319,3 +319,49 @@ fn every_fixture_converts_to_a_pdf_when_libreoffice_is_present() {
     let outcome = convert(&soffice, &input, &dir.path().join("x.pdf"), &cancelled);
     assert!(matches!(outcome, Err(Error::Cancelled)), "{outcome:?}");
 }
+
+/// Of two conversions on one profile at once the second ends without a PDF. A
+/// program that does the same stands in for it, a shell script, so the
+/// test runs where there is a shell.
+#[test]
+fn conversions_started_together_take_turns() {
+    if std::env::consts::FAMILY != "unix" {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let program = dir.path().join("soffice");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\n\
+         cd \"$(dirname \"$0\")\"\n\
+         mkdir in-use || exit 1\n\
+         while [ \"$1\" != --outdir ]; do shift; done\n\
+         sleep 0.2\n\
+         echo %PDF- > \"$2/out.pdf\"\n\
+         rmdir in-use\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let made = Command::new("chmod")
+        .arg("+x")
+        .arg(&program)
+        .status()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(made.success());
+    let input = dir.path().join("a.docx");
+    std::fs::write(&input, "x").unwrap_or_else(|e| panic!("{e}"));
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4)
+            .map(|i| {
+                let pdf = dir.path().join(format!("{i}.pdf"));
+                let (program, input) = (&program, &input);
+                scope.spawn(move || convert(program, input, &pdf, &CancelToken::new()))
+            })
+            .collect();
+        for run in runs {
+            let outcome = run
+                .join()
+                .unwrap_or_else(|_| panic!("a conversion panicked"));
+            assert!(outcome.is_ok(), "{outcome:?}");
+        }
+    });
+}
