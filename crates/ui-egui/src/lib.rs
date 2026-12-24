@@ -52,6 +52,7 @@ pub mod integration;
 pub mod keys;
 pub mod licences;
 pub mod marquee;
+mod menu_key;
 pub mod menus;
 pub mod operations;
 pub mod overview;
@@ -137,7 +138,7 @@ pub fn run(
     let mut externals = externals;
     let mut relaunch = relaunch;
     let mut build = Some(build);
-    eframe::run_native(
+    menu_key::run(
         title,
         options,
         Box::new(move |cc| {

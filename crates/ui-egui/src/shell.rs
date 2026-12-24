@@ -2446,6 +2446,7 @@ impl RickUi {
         let chords = self.chords.entry(window).or_default();
         ctx.input(|input| chords.track(input, now));
         crate::focus::follow_tab(ctx);
+        let menu_key = ctx.input(|i| i.focused) && crate::menu_key::taken(ctx);
         let pane = self.explorer_pane(self.focused_in(window));
         // An open menu owns the keyboard: Escape closes it, and its own
         // keys go through it. Nothing else gets one, not even the side
@@ -2489,6 +2490,7 @@ impl RickUi {
         let mut typed = String::new();
         let mut backspace = false;
         intents.extend(self.clipboard_intents(ctx, window, in_preview));
+        intents.extend(menu_key.then_some(Intent::ContextMenu));
         // Once a filter has begun a space is part of it; before that, and
         // where Space plays, it is the key's own.
         let filtering = |typed: &str| !(in_preview || filter_text.is_empty() && typed.is_empty());

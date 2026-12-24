@@ -20,6 +20,7 @@ jiff = { workspace = true }
 sys-locale = { workspace = true }
 pure-rust-locales = { workspace = true }
 eframe = { workspace = true }
+winit = { workspace = true }
 egui = { workspace = true }
 egui_dock = { workspace = true }
 egui_extras = { workspace = true }
