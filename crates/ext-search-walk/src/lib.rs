@@ -1,6 +1,6 @@
 //! The subdirectory search as a plugin: the `ignore` crate's parallel
 //! walker, streaming the entries under a location whose name contains the
-//! text, behind the [`SearchIndex`] extension point.
+//! text, or the files whose contents do ([`contents`]), behind the [`SearchIndex`] extension point.
 //!
 //! The index's scope is [`SearchScope::Under`] the local provider's root
 //! (an empty path, the whole tree), so it answers only a [`Query`] with a
@@ -11,7 +11,8 @@
 //! ignore` list of `rick.toml` reach the walk as the query's
 //! [`Filter::NoHidden`](ext::Filter::NoHidden) and
 //! [`Filter::SkipNames`](ext::Filter::SkipNames) (QUESTIONS.md 119); the
-//! other filters narrow what the walk reports.
+//! other filters narrow what the walk reports. The query's kind says
+//! whether names or contents are looked at.
 //!
 //! Matches arrive in batches as the walk proceeds, so the first screen
 //! shows before the walk finishes; cancelling the token ends the walk
@@ -22,6 +23,7 @@
 // allowance (QUESTIONS.md 82).
 #![deny(unsafe_code)]
 
+pub mod contents;
 pub mod walk;
 
 use std::sync::Arc;

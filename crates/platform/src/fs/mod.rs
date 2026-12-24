@@ -112,6 +112,18 @@ pub fn stat(path: &Path) -> io::Result<RawEntry> {
     imp::stat(path)
 }
 
+/// Whether the content of the file at `path` is on this machine: `false`
+/// for a file that a cloud drive (`OneDrive`, `iCloud`) lists and would
+/// download when it is read. Always `true` on Linux, where nothing marks
+/// such a file.
+///
+/// # Errors
+///
+/// The I/O error from examining the entry.
+pub fn is_downloaded(path: &Path) -> io::Result<bool> {
+    imp::is_downloaded(path)
+}
+
 /// Creates a symbolic link at `at` pointing to `target`. On Windows the link
 /// is a directory link when `target` is a directory.
 ///
