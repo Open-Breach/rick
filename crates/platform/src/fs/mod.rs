@@ -11,6 +11,8 @@
 //!   [`copy_folder_metadata`] does for a folder.
 //! - What replaces a file is written beside it under a hidden name and takes
 //!   its place when it is complete: [`copy_file`] and [`NewFile`].
+//! - [`resolve_below`] tells where a path of an archive's entry leads once
+//!   the links on the way are followed, before anything is written there.
 //! - [`allocated_size`] and [`shared_extents`] answer what a copy did.
 
 use std::ffi::OsString;
@@ -21,6 +23,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use types::Attrs;
+
+mod below;
+pub use below::{Below, resolve_below};
 
 #[cfg(unix)]
 mod unix;
