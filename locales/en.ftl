@@ -24,6 +24,11 @@ conflict-same-for-all-remaining = Do the same for all remaining conflicts
 conflict-replace = Replace
 conflict-merge = Merge
 conflict-keep-both = Keep both
+failed-copy = This item could not be copied
+failed-move = This item could not be moved
+failed-delete = This item could not be deleted
+failed-waits = The operation waits for your answer
+failed-skip-all = Skip all
 skip = Skip
 cancel = Cancel
 inspector-select-a-file-to-preview = Select a file to preview it here
@@ -627,7 +632,21 @@ ops-into-itself = “{ $name }” cannot be put into itself
 ops-same-item = “{ $name }” cannot replace itself: both names are the same item
 ops-replaces-its-folder = “{ $name }” cannot replace the folder that holds it
 ops-name-taken = “{ $name }” exists already and was not replaced
-ops-merge-mismatch = “{ $name }” is a file in one folder and a folder in the other; the merge stopped there
+ops-merge-mismatch = “{ $name }” is a file in one folder and a folder in the other; it was left out
+ops-left-out = { $count ->
+    [one] One item was left out: { $items }
+   *[other] { $count } items were left out: { $items }
+}
+ops-left-out-more = { $items }; and { $count } more
+ops-left-out-item = { $path } ({ $reason })
+ops-reason-permission = permission denied
+ops-reason-not-found = it is not there
+ops-reason-no-space = no space is left at the destination
+ops-reason-read-only = the file system is read-only
+ops-reason-too-large = it is too large for the file system at the destination
+ops-reason-name = the destination does not allow this name
+ops-reason-special = a socket, a pipe or a device has no content to copy
+ops-reason-old-kept = the replaced item could not be removed and is still there
 ops-undo-not-empty = “{ $name }” is no longer empty; nothing was removed
 ops-undo-gone = “{ $name }” is no longer where it was moved to
 ops-undo-other-item = “{ $name }” is not the item that was moved there; it stays

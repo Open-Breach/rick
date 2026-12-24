@@ -708,11 +708,30 @@ conflict-same-for-all-remaining = Für alle verbleibenden Konflikte ebenso verfa
 conflict-replace = Ersetzen
 conflict-merge = Zusammenführen
 conflict-keep-both = Beide behalten
+failed-copy = Dieses Element konnte nicht kopiert werden
+failed-move = Dieses Element konnte nicht verschoben werden
+failed-delete = Dieses Element konnte nicht gelöscht werden
+failed-waits = Der Vorgang wartet auf eine Antwort
+failed-skip-all = Alle überspringen
 ops-into-itself = „{ $name }“ kann nicht in sich selbst abgelegt werden
 ops-same-item = „{ $name }“ kann sich nicht selbst ersetzen: Beide Namen sind dasselbe Element
 ops-replaces-its-folder = „{ $name }“ kann nicht den Ordner ersetzen, in dem es liegt
 ops-name-taken = „{ $name }“ gibt es schon und wurde nicht ersetzt
-ops-merge-mismatch = „{ $name }“ ist in einem Ordner eine Datei und im anderen ein Ordner; das Zusammenführen hielt dort an
+ops-merge-mismatch = „{ $name }“ ist in einem Ordner eine Datei und im anderen ein Ordner; es wurde ausgelassen
+ops-left-out = { $count ->
+    [one] Ein Element wurde ausgelassen: { $items }
+   *[other] { $count } Elemente wurden ausgelassen: { $items }
+}
+ops-left-out-more = { $items }; und { $count } weitere
+ops-left-out-item = { $path } ({ $reason })
+ops-reason-permission = Zugriff verweigert
+ops-reason-not-found = es ist nicht vorhanden
+ops-reason-no-space = am Ziel ist kein Platz mehr
+ops-reason-read-only = das Dateisystem ist schreibgeschützt
+ops-reason-too-large = es ist zu groß für das Dateisystem am Ziel
+ops-reason-name = das Ziel lässt diesen Namen nicht zu
+ops-reason-special = ein Socket, eine Pipe oder ein Gerät hat keinen Inhalt zum Kopieren
+ops-reason-old-kept = das ersetzte Element ließ sich nicht entfernen und ist noch da
 ops-undo-not-empty = „{ $name }“ ist nicht mehr leer; nichts wurde entfernt
 ops-undo-gone = „{ $name }“ ist nicht mehr dort, wohin es verschoben wurde
 ops-undo-other-item = „{ $name }“ ist nicht das Element, das dorthin verschoben wurde; es bleibt
