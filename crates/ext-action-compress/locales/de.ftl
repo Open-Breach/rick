@@ -10,3 +10,10 @@ compress-extract = Entpacken
 compress-archive-name = Archivname
 compress-format = Format
 compress-into = In
+compress-left-out = { $count ->
+    [one] Alles bis auf einen Eintrag wurde entpackt: { $items }
+   *[other] Alles bis auf { $count } Einträge wurde entpackt: { $items }
+}
+compress-left-out-more = { $items }; und { $count } weitere
+compress-left-out-outside = { $path } (eine Verknüpfung führt aus dem Ordner hinaus)
+compress-left-out-hard-link = { $path } (eine harte Verknüpfung auf etwas, das nicht entpackt wurde)

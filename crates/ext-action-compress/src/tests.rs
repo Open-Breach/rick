@@ -354,6 +354,53 @@ fn an_existing_name_asks_through_the_conflict_queue_and_a_folder_merges() {
     assert!(docs.join("extra.txt").is_file(), "merged, not replaced");
 }
 
+/// Extract here: an entry behind a link that leads out of the folder is not
+/// written, nobody is asked about it, the rest is extracted and the job
+/// says which one is missing.
+#[test]
+fn what_a_link_would_carry_out_of_the_folder_is_left_out_and_named() {
+    let mut h = harness();
+    let (jobs, mut events) = JobRunner::with_events();
+    h.jobs = jobs;
+    let root = h.dir.path().join("downloads");
+    let outside = h.dir.path().join("outside");
+    for folder in [&root, &outside] {
+        fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+    }
+    if ext::platform::fs::symlink(&outside, &root.join("probe")).is_err() {
+        // Not every Windows user may make links.
+        return;
+    }
+    fs::write(outside.join("taken"), "mine").unwrap_or_else(|e| panic!("{e}"));
+    let archive = root.join("made.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap_or_else(|e| panic!("{e}")));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.add_symlink("docs", "../outside", options)
+        .unwrap_or_else(|e| panic!("{e}"));
+    for name in ["docs/marker", "docs/taken", "last"] {
+        zip.start_file(name, options)
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::io::Write::write_all(&mut zip, b"theirs").unwrap_or_else(|e| panic!("{e}"));
+    }
+    zip.finish().unwrap_or_else(|e| panic!("{e}"));
+
+    h.run(EXTRACT_HERE, h.ctx(&root, &[archive]));
+    assert_eq!(
+        contents(&outside),
+        [("taken".to_owned(), "mine".to_owned())]
+    );
+    assert!(root.join("last").is_file());
+    let failed = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+        runtime::JobEvent::Finished { result, .. } => result.err().map(|e| e.to_string()),
+        _ => None,
+    });
+    let said = failed.unwrap_or_else(|| panic!("the job says nothing"));
+    assert!(
+        said.contains("docs/marker") && said.contains("docs/taken"),
+        "{said}"
+    );
+}
+
 #[test]
 fn the_extension_registers_five_actions() {
     let h = harness();
