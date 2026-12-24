@@ -87,6 +87,7 @@ mod registry;
 mod session;
 pub mod settings;
 mod suggest;
+pub mod thumbnails;
 mod timeline;
 
 pub use command::{
@@ -300,10 +301,10 @@ enum Msg {
         pane: PaneId,
         generation: u64,
     },
-    /// A thumbnail render finished.
+    /// The work of a thumbnail ended and its place is free, whether it was
+    /// drawn, failed or was cancelled.
     Thumbnail {
-        id: EntryId,
-        size: u32,
+        ticket: u64,
         frame: Option<ext::Frame>,
     },
     /// A batch of an expanded folder's children, in Tree view.
@@ -853,8 +854,8 @@ pub struct App {
     /// it has no preview, as a folder has none, while it stays the
     /// selection.
     preview_folder: BTreeMap<PaneId, EntryId>,
-    /// Thumbnails being rendered, so a cell asked for twice renders once.
-    thumbnails: BTreeSet<(EntryId, u32)>,
+    /// The thumbnails waiting and being drawn.
+    thumbnails: thumbnails::Queue,
     /// The time slider's reads, answers and travels.
     timelines: timeline::Timelines,
     /// Events from start-up, delivered on the first poll.
@@ -1294,7 +1295,7 @@ impl App {
             preview_force: BTreeMap::new(),
             preview_with: BTreeMap::new(),
             preview_folder: BTreeMap::new(),
-            thumbnails: BTreeSet::new(),
+            thumbnails: thumbnails::Queue::default(),
             pending,
             later: Vec::new(),
             reveal_pending: BTreeMap::new(),
@@ -2182,6 +2183,7 @@ impl App {
                 }
             }
             Command::Thumbnail { pane, id, size } => self.thumbnail(pane, id, size),
+            Command::ThumbnailsVisible { pane, cells } => self.thumbnails.visible(pane, &cells),
             Command::PreviewMore(pane) => {
                 if let Some(job) = self.preview.get(&pane) {
                     let id = job.entry;
@@ -5292,9 +5294,11 @@ impl App {
                     self.decorated(pane, items, events);
                 }
             }
-            Msg::Thumbnail { id, size, frame } => {
-                self.thumbnails.remove(&(id, size));
-                events.push(Event::Thumbnail { id, size, frame });
+            Msg::Thumbnail { ticket, frame } => {
+                if let Some((id, size)) = self.thumbnails.ended(ticket) {
+                    events.push(Event::Thumbnail { id, size, frame });
+                }
+                self.start_thumbnails();
             }
             Msg::TreeBatch {
                 pane,
@@ -5608,27 +5612,25 @@ impl App {
         }
     }
 
-    /// Points the preview at the focused pane's single selected file,
-    /// opening it through the best-scoring previewer as a job, and cancels
-    /// the previous one when the target changes.
-    /// Renders a thumbnail of `id` at `size` pixels through the previewer
-    /// that claims it, as an internal job; the answer is
-    /// [`Event::Thumbnail`], `None` when nothing can draw it.
+    /// Asks for a thumbnail of `id` at `size` pixels for `pane`; the answer
+    /// is [`Event::Thumbnail`], `None` when nothing can draw it.
     fn thumbnail(&mut self, pane: PaneId, id: EntryId, size: u32) {
-        if !self.thumbnails.insert((id, size)) {
-            return;
-        }
         let entry = self
             .model
             .active_tab(pane)
-            .and_then(|(_, tab)| tab.listing.get(id))
+            .and_then(|(_, tab)| tab.entry(id))
             .cloned();
-        let loc = entry
-            .as_ref()
-            .map(|e| Location::new(id.provider, e.path.clone()));
-        let provider = loc.as_ref().and_then(|l| self.mounts.resolve(l).ok());
-        let (Some(entry), Some(loc), Some(provider)) = (entry, loc, provider) else {
-            self.thumbnails.remove(&(id, size));
+        // A remote-latency provider thumbnails nothing by default (SPEC.md
+        // "Network file systems").
+        let drawable = entry.filter(|entry| {
+            let loc = Location::new(id.provider, entry.path.clone());
+            self.mounts.resolve(&loc).is_ok_and(|provider| {
+                !provider
+                    .capabilities(&loc)
+                    .contains(ext::Capabilities::REMOTE)
+            })
+        });
+        let Some(entry) = drawable else {
             self.pending.push(Event::Thumbnail {
                 id,
                 size,
@@ -5636,62 +5638,99 @@ impl App {
             });
             return;
         };
-        // A remote-latency provider thumbnails nothing by default (SPEC.md
-        // "Network file systems").
-        if provider
-            .capabilities(&loc)
-            .contains(ext::Capabilities::REMOTE)
-        {
-            self.thumbnails.remove(&(id, size));
-            self.pending.push(Event::Thumbnail {
-                id,
-                size,
-                frame: None,
-            });
-            return;
+        let office = thumbnails::through_office(self.registry.previewers(), &entry);
+        self.thumbnails.ask(pane, entry, size, office);
+        self.start_thumbnails();
+    }
+
+    /// Starts what waits as far as there are places for it.
+    fn start_thumbnails(&mut self) {
+        while let Some((ticket, ask)) = self.thumbnails.next(thumbnails::workers()) {
+            let (entry, size) = (ask.entry.clone(), ask.size);
+            let cancel = self.draw_thumbnail(ticket, entry, size);
+            self.thumbnails.started(ticket, cancel);
         }
+    }
+
+    /// Draws one thumbnail through the previewer that claims the entry, as
+    /// an internal job, and gives its token. Whatever happens to it,
+    /// [`Msg::Thumbnail`] follows once its work has ended: the work is a
+    /// task of its own that the job waits for, so a cancelled job gives
+    /// its place back when the previewer has let go of the picture, not
+    /// before.
+    fn draw_thumbnail(&mut self, ticket: u64, entry: Entry, size: u32) -> CancelToken {
+        /// Sends the answer when it is dropped, a panic included.
+        struct Place {
+            tx: Mailbox,
+            ticket: u64,
+            frame: Option<ext::Frame>,
+        }
+        impl Drop for Place {
+            fn drop(&mut self) {
+                self.tx.send(Msg::Thumbnail {
+                    ticket: self.ticket,
+                    frame: self.frame.take(),
+                });
+            }
+        }
+        let mut place = Place {
+            tx: self.mailbox.clone(),
+            ticket,
+            frame: None,
+        };
+        let loc = Location::new(entry.id.provider, entry.path.clone());
+        let provider = self.mounts.resolve(&loc);
         let previewers: Vec<Arc<dyn Previewer>> = self.registry.previewers().to_vec();
         let dark = self.model.dark();
-        let tx = self.mailbox.clone();
         let handle =
             self.jobs
                 .spawn_named(format!("Thumbnail {}", entry.name), move |job| async move {
-                    let frame = async {
-                        let sniff =
-                            ext::read_bytes(&*provider, &loc, Some(4096), &job.cancel).await?;
-                        // What only the fallback takes has no picture of
-                        // its own: the file-type icon stays.
-                        let best = previewers
-                            .iter()
-                            .map(|p| (p.score(&entry, &sniff), p))
-                            .filter(|(score, _)| *score > ext::FALLBACK_SCORE)
-                            .max_by_key(|(score, _)| *score)
-                            .map(|(_, p)| Arc::clone(p))
-                            .ok_or(Error::Unsupported("no previewer"))?;
-                        let mut doc = best.open(&loc, provider, job.cancel.clone()).await?;
-                        let req = ext::RenderRequest {
-                            width: size,
-                            height: size,
-                            scale: 1.0,
-                            dark,
-                        };
-                        ext::blocking(move || doc.render(0, req)).await
-                    }
-                    .await;
-                    let frame = match frame {
-                        Ok(frame @ ext::Frame::Rgba { .. }) => Some(frame),
-                        Ok(_) => None,
-                        Err(error) => {
-                            debug!(%error, "no thumbnail");
-                            None
+                    let cancel = job.cancel;
+                    let work = runtime::handle().spawn(async move {
+                        let frame = async {
+                            let provider = provider?;
+                            let sniff =
+                                ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
+                            // What only the fallback takes has no picture of
+                            // its own: the file-type icon stays.
+                            let best = previewers
+                                .iter()
+                                .map(|p| (p.score(&entry, &sniff), p))
+                                .filter(|(score, _)| *score > ext::FALLBACK_SCORE)
+                                .max_by_key(|(score, _)| *score)
+                                .map(|(_, p)| Arc::clone(p))
+                                .ok_or(Error::Unsupported("no previewer"))?;
+                            let mut doc = best.open(&loc, provider, cancel.clone()).await?;
+                            drained(&cancel)?;
+                            let req = ext::RenderRequest {
+                                width: size,
+                                height: size,
+                                scale: 1.0,
+                                dark,
+                            };
+                            ext::blocking(move || doc.render(0, req)).await
                         }
-                    };
-                    tx.send(Msg::Thumbnail { id, size, frame });
+                        .await;
+                        place.frame = match frame {
+                            Ok(frame @ ext::Frame::Rgba { .. }) => Some(frame),
+                            Ok(_) => None,
+                            Err(error) => {
+                                debug!(%error, "no thumbnail");
+                                None
+                            }
+                        };
+                        drop(place);
+                    });
+                    let _ = work.await;
                     Ok(())
                 });
         self.internal.insert(handle.id);
+        handle.cancel
     }
 
+    /// Points the preview at the focused pane's single selected file,
+    /// opening it through the best-scoring previewer as a job, and cancels
+    /// the previous one when the target changes.
     fn sync_preview(&mut self) {
         // The Preview tab's file is the single selected one of the explorer
         // tab it follows, shown in that tab's pane.

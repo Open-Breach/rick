@@ -558,6 +558,15 @@ pub enum Command {
         /// Width and height in pixels.
         size: u32,
     },
+    /// The cells the pane shows that have no picture yet, in reading order:
+    /// they are drawn next, and what else the pane asked for with
+    /// [`Command::Thumbnail`] is dropped, and cancelled where it runs.
+    ThumbnailsVisible {
+        /// The pane.
+        pane: PaneId,
+        /// The entries on screen, each with the size it was asked for.
+        cells: Vec<(EntryId, u32)>,
+    },
     /// Drag-and-drop (and later Move to / Copy to): move or copy `items`
     /// into `to`. `Ask` opens the move/copy prompt first. Runs as one job;
     /// a move within a provider is a rename, a copy uses the provider's

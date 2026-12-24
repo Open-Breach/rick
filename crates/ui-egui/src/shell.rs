@@ -2232,6 +2232,9 @@ impl RickUi {
     }
 
     fn handle(&mut self, command: Command) {
+        if matches!(command, Command::Refresh(_)) {
+            self.thumbnails.forget_failures();
+        }
         let mut events = Vec::new();
         self.app.handle(command, &mut events);
         self.absorb(events);
@@ -6054,6 +6057,9 @@ impl eframe::App for RickUi {
         self.settings.show(&ctx, &self.app, &mut self.requests);
         self.apply_requests(&ctx);
         self.sync_windows(&ctx);
+        for (pane, cells) in self.thumbnails.end_frame() {
+            self.handle(Command::ThumbnailsVisible { pane, cells });
+        }
     }
 
     fn on_exit(&mut self) {

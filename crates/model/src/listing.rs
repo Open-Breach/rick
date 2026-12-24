@@ -403,17 +403,26 @@ const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "m4v"];
 /// the type its name gives. Audio is not, and nothing is read from disk.
 #[must_use]
 pub fn is_media(entry: &Entry) -> bool {
+    has_extension(entry, IMAGE_EXTENSIONS) || is_video(entry)
+}
+
+/// Whether an entry is a video by the type its name gives.
+#[must_use]
+pub fn is_video(entry: &Entry) -> bool {
+    has_extension(entry, VIDEO_EXTENSIONS)
+}
+
+fn has_extension(entry: &Entry, extensions: &[&str]) -> bool {
     entry.kind == EntryKind::File
         && entry
             .name
             .rsplit_once('.')
             .filter(|(stem, _)| !stem.is_empty())
+            // No copy of the name: the media rule looks at every file of a
+            // folder that may hold 200,000.
             .is_some_and(|(_, ext)| {
-                // No copy of the name: the rule looks at every file of a
-                // folder that may hold 200,000.
-                IMAGE_EXTENSIONS
+                extensions
                     .iter()
-                    .chain(VIDEO_EXTENSIONS)
                     .any(|known| ext.eq_ignore_ascii_case(known))
             })
 }

@@ -37,7 +37,7 @@ pub use integration::{
 };
 pub use listing::{
     Column, FOLDER_TYPE, Group, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec, is_media,
-    type_of,
+    is_video, type_of,
 };
 pub use panel::{
     ConnectionTestRun, ConnectionTestState, DEFAULT_PLACE_ICON, Place, Places, TrashView,

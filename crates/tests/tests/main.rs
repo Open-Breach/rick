@@ -88,6 +88,7 @@ mod svn;
 mod system_accent;
 mod system_clipboard;
 mod system_scheme;
+mod thumbnails;
 mod timeline;
 mod titlebar;
 mod tracker_missing;
