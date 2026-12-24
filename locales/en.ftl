@@ -141,6 +141,7 @@ footer-filter = Filter
 footer-subtree = Include subfolders
 footer-subtree-on = Searching the subfolders too; click to filter this folder only
 footer-subtree-off = Search the subfolders too
+list-name = File list
 list-column-name = Name
 list-column-size = Size
 list-column-type = Type

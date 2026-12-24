@@ -437,7 +437,10 @@ fn scrolling(ui: &mut egui::Ui, entries: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .max_height(most)
         .min_scrolled_height(most)
-        .show(ui, entries);
+        .show(ui, |ui| {
+            entries(ui);
+            crate::focus::reveal(ui);
+        });
 }
 
 /// The burger menu at the top of the window, the application menu

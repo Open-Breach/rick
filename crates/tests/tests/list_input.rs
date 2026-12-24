@@ -467,6 +467,207 @@ fn a_drag_from_a_row_still_drags_the_file() {
     assert_eq!(selected(&harness), ["a.txt"]);
 }
 
+/// The widget that has the keyboard focus, and where it is.
+fn focus(harness: &Harness<'_, RickUi>) -> Option<(egui::Id, Rect)> {
+    let id = harness.ctx.memory(egui::Memory::focused)?;
+    Some((id, harness.ctx.read_response(id)?.rect))
+}
+
+/// Whether the frame shows the focus ring, 2 px of `accent/focus`, on
+/// `rect`: on its edge, or a few pixels beside it.
+fn ringed(harness: &Harness<'_, RickUi>, rect: Rect) -> bool {
+    fn on(shape: &egui::Shape, clip: Rect, rect: Rect, colour: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| on(s, clip, rect, colour)),
+            egui::Shape::Rect(shape) => {
+                shape.stroke.color == colour
+                    && (shape.stroke.width - 2.0).abs() < 0.01
+                    && rect.expand(6.0).contains_rect(shape.rect)
+                    && shape.rect.expand(7.0).contains_rect(rect)
+                    && clip.contains(shape.rect.center())
+            }
+            _ => false,
+        }
+    }
+    let colour = ui_egui::theme::scheme_of(&harness.ctx).accent_focus;
+    harness
+        .output()
+        .shapes
+        .iter()
+        .any(|s| on(&s.shape, s.clip_rect, rect, colour))
+}
+
+/// Tab moves the focus and leaves the list its keys: only a text field, or
+/// a control for the keys it uses itself, keeps one from it. Enter and
+/// Space are the focused control's.
+#[test]
+fn the_list_keeps_its_keys_when_tab_moves_the_focus() {
+    let dir = folder(&["a.txt", "b.txt", "c.txt"]);
+    let mut harness = window(dir.path());
+    press(&mut harness, Key::ArrowDown);
+    assert_eq!(selected(&harness), ["a.txt"]);
+    let ring = row(&harness, "a.txt");
+    press(&mut harness, Key::Tab);
+    let (first, _) = focus(&harness).unwrap_or_else(|| panic!("Tab moved the focus nowhere"));
+    // The next key of the list is the list's, and brings the keyboard back
+    // to it; the arrow does not move the focus between the controls too.
+    press(&mut harness, Key::ArrowDown);
+    settle(&mut harness);
+    assert_eq!(selected(&harness), ["b.txt"]);
+    assert_ne!(focus(&harness).map(|(id, _)| id), Some(first));
+    assert_eq!(focus(&harness).map(|(id, _)| id), None);
+    assert!(!ringed(&harness, ring));
+    // Escape brings it back as well, and takes nothing else with it.
+    press(&mut harness, Key::Tab);
+    press(&mut harness, Key::Escape);
+    settle(&mut harness);
+    assert_eq!(focus(&harness).map(|(id, _)| id), None);
+    assert_eq!(selected(&harness), ["b.txt"]);
+    // Typing goes to the filter.
+    press(&mut harness, Key::Tab);
+    typed(&mut harness, "c");
+    assert_eq!(tab(&harness).filter, "c");
+    press(&mut harness, Key::Escape);
+    settle(&mut harness);
+    // Space is the focused button's.
+    let up = harness.get_by_label("Parent directory");
+    up.focus();
+    harness.step();
+    harness.step();
+    let before = selected(&harness);
+    typed(&mut harness, " ");
+    assert_ne!(
+        tab(&harness).location,
+        local(dir.path()),
+        "Space did not press the focused Up button; selected {before:?}"
+    );
+    assert_eq!(tab(&harness).filter, "");
+}
+
+/// Tab goes through the window in reading order — the side panel, the
+/// toolbar, the list, the footer, the preview — with the list as one stop,
+/// Shift+Tab goes back, and every stop shows the focus ring.
+#[test]
+fn tab_goes_through_the_window_in_order_and_shows_where_it_is() {
+    let dir = folder(&["a.txt", "b.txt", "c.txt"]);
+    let mut harness = window(dir.path());
+    let explorer = pane(&harness);
+    let tab_id = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(explorer)
+        .map_or_else(|| panic!("no tab"), |(id, _)| id);
+    if harness.state().inspector_rect().is_none() {
+        harness
+            .state_mut()
+            .queue(ui_egui::keys::Intent::ToggleInspector, explorer);
+        settle(&mut harness);
+    }
+    let preview = harness
+        .state()
+        .inspector_rect()
+        .unwrap_or_else(|| panic!("no preview"));
+    let toolbar = harness
+        .state()
+        .toolbar_row(tab_id)
+        .unwrap_or_else(|| panic!("no toolbar"));
+    let filter = harness
+        .state()
+        .filter_rect(tab_id)
+        .unwrap_or_else(|| panic!("no filter"));
+    let place = |rect: Rect| {
+        let at = rect.center();
+        if rect.width() < 6.0 {
+            "divider"
+        } else if preview.contains(at) {
+            "preview"
+        } else if at.y < toolbar.top() {
+            "title"
+        } else if at.x < toolbar.left() {
+            "side panel"
+        } else if toolbar.contains(at) {
+            "toolbar"
+        } else if at.y >= filter.top() - 6.0 {
+            "footer"
+        } else {
+            "list"
+        }
+    };
+    // Once around, from the list, which has the keyboard to begin with.
+    let mut stops: Vec<(egui::Id, Rect)> = Vec::new();
+    loop {
+        press(&mut harness, Key::Tab);
+        settle(&mut harness);
+        let (id, rect) = focus(&harness).unwrap_or_else(|| panic!("no focus after {stops:?}"));
+        if stops.first().is_some_and(|(first, _)| *first == id) {
+            break;
+        }
+        assert!(
+            ringed(&harness, rect) || filter.contains_rect(rect) && ringed(&harness, filter),
+            "no ring on {rect:?}, {}",
+            place(rect)
+        );
+        stops.push((id, rect));
+        assert!(stops.len() < 100, "Tab does not come around: {stops:?}");
+    }
+    let mut places: Vec<&str> = stops.iter().map(|(_, rect)| place(*rect)).collect();
+    assert_eq!(places.iter().filter(|p| **p == "list").count(), 1);
+    // The toolbar from left to right.
+    let lefts: Vec<f32> = stops
+        .iter()
+        .filter(|(_, rect)| place(*rect) == "toolbar")
+        .map(|(_, rect)| rect.left())
+        .collect();
+    assert!(lefts.is_sorted(), "{lefts:?}");
+    places.dedup();
+    assert_eq!(
+        places,
+        [
+            "footer",
+            "preview",
+            "divider",
+            "title",
+            "side panel",
+            "toolbar",
+            "list"
+        ]
+    );
+    // And back: the first stop has the focus, the list is before it.
+    chord(&mut harness, Modifiers::SHIFT, Key::Tab);
+    harness.step();
+    assert_eq!(
+        focus(&harness).map(|(id, _)| id),
+        stops.last().map(|(id, _)| *id)
+    );
+    // The list, come to with Tab, has the arrows.
+    press(&mut harness, Key::ArrowDown);
+    settle(&mut harness);
+    assert_eq!(selected(&harness), ["a.txt"]);
+}
+
+/// The buttons of a dialogue show which one Enter will press.
+#[test]
+fn a_dialogues_buttons_show_the_focus_ring() {
+    let dir = folder(&["a.txt", "b.txt"]);
+    let mut harness = window(dir.path());
+    press(&mut harness, Key::ArrowDown);
+    chord(&mut harness, Modifiers::SHIFT, Key::Delete);
+    settle(&mut harness);
+    let mut on = Vec::new();
+    for _ in 0..2 {
+        press(&mut harness, Key::Tab);
+        harness.step();
+        let (_, rect) = focus(&harness).unwrap_or_else(|| panic!("no focus"));
+        assert!(ringed(&harness, rect), "no ring on {rect:?}");
+        on.push(rect);
+    }
+    for name in ["OK", "Cancel"] {
+        let button = harness.get_by_label(name).rect();
+        assert!(on.contains(&button), "{name} {button:?} not in {on:?}");
+    }
+}
+
 /// Back and Forward are icons alone: their accessible names are their
 /// tooltips.
 #[test]

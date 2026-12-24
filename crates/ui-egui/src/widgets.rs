@@ -22,8 +22,9 @@ pub const HANDLE_WIDTH: f32 = 28.0;
 /// name and tooltip. The caller starts the pane drag on `drag_started`.
 pub fn pane_handle(ui: &mut egui::Ui) -> egui::Response {
     let size = theme::metrics(ui.ctx()).button_size;
+    // No stop of Tab: only the pointer drags it.
     let (rect, response) =
-        ui.allocate_exact_size(vec2(HANDLE_WIDTH, size), Sense::click_and_drag());
+        ui.allocate_exact_size(vec2(HANDLE_WIDTH, size), Sense::CLICK | Sense::DRAG);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t!("pane-drag-pane"))
     });
@@ -611,6 +612,14 @@ fn button_drawn(
         fill
     };
     ui.painter().rect_filled(rect, radius, fill);
+    // Around the button, clear of it: the primary one is filled with the
+    // ring's own blue.
+    crate::focus::frame(
+        ui,
+        &response,
+        rect.expand(4.0),
+        radius + egui::CornerRadius::same(4),
+    );
     let text_left = rect.left() + pad + glyph_room;
     if let Some(glyph) = glyph {
         glyph(

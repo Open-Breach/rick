@@ -477,6 +477,7 @@ footer-filter = Filter
 footer-subtree = Unterordner einbeziehen
 footer-subtree-on = Sucht auch in den Unterordnern; Klick filtert nur diesen Ordner
 footer-subtree-off = Auch in den Unterordnern suchen
+list-name = Dateiliste
 list-column-name = Name
 list-column-size = Größe
 list-column-type = Typ

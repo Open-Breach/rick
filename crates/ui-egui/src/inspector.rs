@@ -862,6 +862,7 @@ fn transport_controls(
             .show_value(false)
             .trailing_fill(true),
     );
+    crate::focus::keeps(ui.ctx(), slider.id, crate::focus::Keys::SLIDER);
     if slider.changed() {
         acts.push(Act::Seek(Duration::from_secs_f64(at.max(0.0))));
     }
@@ -877,11 +878,11 @@ fn transport_controls(
         .on_hover_text(t!("preview-volume"));
     let mut volume = transport.volume.clamp(0.0, 1.0);
     ui.spacing_mut().slider_width = 56.0;
-    if ui
+    let slider = ui
         .add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false))
-        .on_hover_text(t!("preview-volume"))
-        .changed()
-    {
+        .on_hover_text(t!("preview-volume"));
+    crate::focus::keeps(ui.ctx(), slider.id, crate::focus::Keys::SLIDER);
+    if slider.changed() {
         acts.push(Act::Volume(volume));
     }
     if transport.playing {

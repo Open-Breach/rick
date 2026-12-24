@@ -38,6 +38,7 @@ pub mod dnd;
 pub mod dock;
 pub mod drag;
 pub mod extensions;
+mod focus;
 pub mod fonts;
 pub mod format;
 pub mod frame;

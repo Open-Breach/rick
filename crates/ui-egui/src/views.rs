@@ -12,6 +12,7 @@ use model::{Column, IconSize, SelectionChange, SortDir, Tab, ViewMode};
 use types::{Entry, EntryId, EntryKind};
 
 use crate::dnd::{self, Spring, Target, Zone};
+use crate::focus;
 use crate::inline::{EditKind, EditOutcome, RowEdit, editor};
 use crate::keys::Intent;
 use crate::marquee::{self, Arrangement, Order};
@@ -132,6 +133,24 @@ pub fn row_height(ui: &egui::Ui) -> f32 {
     (crate::theme::metrics(ui.ctx()).row_height - ui.spacing().item_spacing.y).max(1.0)
 }
 
+/// Makes the list in `area` a stop of Tab and notes whether it has the
+/// keyboard. Its row with the cursor shows the focus, and comes into view
+/// for it; returns whether there is none, so that the list has to.
+fn tab_stop(ui: &egui::Ui, cx: &mut PaneCx<'_>, area: egui::Rect) -> bool {
+    let id = focus::list_id(cx.app.model().window_of(cx.pane), cx.tab_id);
+    let stop = focus::list(ui, id, area, &t!("list-name"));
+    cx.tab_ui.keyboard = stop.keyboard;
+    if !stop.focused {
+        return false;
+    }
+    let cursor = cx.tab_ui.cursor;
+    let at = cursor.and_then(|cursor| cx.tab.rows().position(|e| e.id == cursor));
+    if stop.gained && at.is_some() {
+        cx.tab_ui.scroll_to = at;
+    }
+    at.is_none()
+}
+
 /// Draws the active view of `cx`. A click on empty space, below the last
 /// row or anywhere in an empty folder, clears the selection; a right click
 /// there opens the context menu for the folder itself as well, and a drag
@@ -158,6 +177,7 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         ui.id().with(("empty-space", cx.tab_id)),
         egui::Sense::CLICK | egui::Sense::DRAG,
     );
+    let unseen = tab_stop(ui, cx, area);
     cx.tab_ui.arrangement = None;
     if let Some(offset) = restore_scroll(cx) {
         cx.tab_ui.pending_offset = Some(offset);
@@ -200,6 +220,14 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 icons(ui, cx, size);
             }
         }
+    }
+    if unseen {
+        ui.painter().rect_stroke(
+            area,
+            theme::metrics(ui.ctx()).corner_radius(),
+            theme::scheme(ui).focus_ring(),
+            egui::StrokeKind::Inside,
+        );
     }
     marquee::follow(ui, cx, &background);
     if background.clicked() || background.secondary_clicked() {
@@ -609,7 +637,7 @@ fn icon_cell_ui(
     show_extensions: bool,
 ) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(cell_w, cell_h), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(egui::vec2(cell_w, cell_h), Sense::CLICK | Sense::DRAG);
     let name = display_name(entry, show_extensions).to_owned();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
     if !ui.is_rect_visible(rect) {
@@ -630,7 +658,7 @@ fn icon_cell_ui(
     } else if response.hovered() {
         ui.painter().rect_filled(rect, radius, scheme.bg_subtle);
     }
-    if cx.focused && cx.tab_ui.cursor == Some(entry.id) {
+    if cx.focused && cx.tab_ui.keyboard && cx.tab_ui.cursor == Some(entry.id) {
         ui.painter()
             .rect_stroke(rect, radius, scheme.focus_ring(), egui::StrokeKind::Inside);
     }
@@ -872,7 +900,7 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let tab_id = cx.tab_id;
     let is_tree = tab.view == ViewMode::Tree;
     let focused = cx.focused;
-    let cursor = cx.tab_ui.cursor;
+    let cursor = cx.tab_ui.cursor.filter(|_| cx.tab_ui.keyboard);
     let edit = &mut cx.tab_ui.edit;
     let mut clicked: Vec<(usize, egui::Response)> = Vec::new();
     let mut drawn: Vec<(usize, egui::Rect)> = Vec::new();
@@ -1033,7 +1061,7 @@ impl RowLook {
         let clip = egui::Rect::from_x_y_ranges(self.clip.x_range(), ui.clip_rect().y_range());
         let mut wide = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         wide.set_clip_rect(clip);
-        wide.interact(rect, self.id, Sense::click_and_drag())
+        wide.interact(rect, self.id, Sense::CLICK | Sense::DRAG)
     }
 
     /// Paints the row's background behind `cell`, the first cell of the
@@ -1210,7 +1238,9 @@ fn details_row(
                 };
                 let chevron = ui.add_sized(
                     [CHEVRON, ui.available_height()],
-                    egui::Button::new(egui::RichText::new(glyph).weak()).frame(false),
+                    egui::Button::new(egui::RichText::new(glyph).weak())
+                        .frame(false)
+                        .sense(Sense::CLICK),
                 );
                 if chevron.clicked() {
                     output.toggle = true;
@@ -1475,7 +1505,7 @@ fn column_boundaries(
         let response = ui.interact(
             hit,
             egui::Id::new(("column-boundary", cx.tab_id, i)),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         );
         let grabbed = response.hovered() || response.dragged();
         if grabbed {
@@ -1606,7 +1636,8 @@ fn sort_header(ui: &mut egui::Ui, label: &str, column: Column, sort: model::Sort
     let text = egui::RichText::new(format!("{label} {marker}").trim_end().to_owned())
         .size(TEXT_SECONDARY)
         .color(theme::scheme(ui).text_secondary);
-    ui.add(egui::Button::new(text).frame(false)).clicked()
+    ui.add(egui::Button::new(text).frame(false).sense(Sense::CLICK))
+        .clicked()
 }
 
 /// The List view's grid in a frame: how the entries, one sequence in the
@@ -1753,7 +1784,7 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     }
     let scroll_to = cx.tab_ui.scroll_to.take();
     let focused = cx.focused;
-    let cursor = cx.tab_ui.cursor;
+    let cursor = cx.tab_ui.cursor.filter(|_| cx.tab_ui.keyboard);
     let text_colour = ui.visuals().text_color();
     let mut clicked: Vec<(usize, egui::Response)> = Vec::new();
     let mut drawn: Vec<(usize, egui::Rect)> = Vec::new();
@@ -1801,7 +1832,7 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             let response = ui.interact(
                 rect,
                 ui.id().with(("list-row", id)),
-                Sense::click_and_drag(),
+                Sense::CLICK | Sense::DRAG,
             );
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, name.as_str())

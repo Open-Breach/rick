@@ -66,6 +66,8 @@ pub struct TabUi {
     pub focus_filter: bool,
     /// Scroll this row into view on the next frame.
     pub scroll_to: Option<usize>,
+    /// The list has the keyboard, no control beside it.
+    pub(crate) keyboard: bool,
     /// The toolbar's widget rectangles of the last frame by group ("left",
     /// "middle", "right"), for tests that check the layout.
     pub toolbar_rects: Vec<(&'static str, egui::Rect)>,
@@ -1290,6 +1292,7 @@ impl RickUi {
     #[must_use]
     pub fn new(app: App, host: Arc<EguiHost>, ctx: &egui::Context) -> Self {
         crate::fonts::install(ctx, &app.platform().system_fonts());
+        ctx.add_plugin(crate::focus::Ring);
         let viewports: Arc<Mutex<Vec<ViewportId>>> = Arc::new(Mutex::new(vec![ViewportId::ROOT]));
         let wake = ctx.clone();
         let open = Arc::clone(&viewports);
@@ -2394,12 +2397,53 @@ impl RickUi {
         false
     }
 
+    /// Whether the list of `window` gets any key in this frame, `control`
+    /// having the focus beside it. A text field has every key, and so has
+    /// whatever has the focus in a tab without a list: a console, a
+    /// comparison. A control that Tab moved the focus to has the keys it
+    /// uses, and the rest stay the list's; Escape gives the keyboard back
+    /// to the list and is spent with that.
+    fn list_has_keys(
+        &self,
+        ctx: &egui::Context,
+        window: WindowId,
+        control: Option<crate::focus::Control>,
+    ) -> bool {
+        let listed = self
+            .app
+            .model()
+            .active_tab(self.focused_in(window))
+            .is_some_and(|(_, tab)| !tab.kind.is_view());
+        if self.windows.get(&window).is_some_and(|w| w.search.active()) {
+            return false;
+        }
+        if !listed {
+            return control.is_none();
+        }
+        control.is_none_or(|control| !control.all) && !crate::focus::escaped(ctx)
+    }
+
+    /// While no control has the focus the list has the keyboard, or the
+    /// side panel after a click there: Tab goes on from that, not from the
+    /// window's first control.
+    fn tab_from_list(&self, ctx: &egui::Context, list: Option<egui::Id>) {
+        if let Some(from) = self.side.stop().or(list)
+            && ctx.memory(egui::Memory::focused).is_none()
+            && ctx.input(|i| i.key_pressed(egui::Key::Tab) && !i.modifiers.command)
+        {
+            ctx.memory_mut(|m| m.request_focus(from));
+        }
+    }
+
+    // Whoever may claim the keyboard, one after the other.
+    #[allow(clippy::too_many_lines)]
     fn handle_keys(&mut self, ctx: &egui::Context, window: WindowId) {
         // The copy, cut and paste chords are followed in every frame,
         // whoever has the keyboard: a paste is told by its key's release.
         let now = Instant::now();
         let chords = self.chords.entry(window).or_default();
         ctx.input(|input| chords.track(input, now));
+        crate::focus::follow_tab(ctx);
         let pane = self.explorer_pane(self.focused_in(window));
         if self.dialogue_open() {
             return;
@@ -2412,11 +2456,21 @@ impl RickUi {
         if self.escape_calls_off(ctx) {
             return;
         }
+        if let Some(focused) = ctx.memory(egui::Memory::focused) {
+            self.side.follow(focused);
+        }
         if self.side.focused() && self.side.handle_keys(ctx, &self.app, &mut self.requests) {
             return;
         }
-        let search_active = self.windows.get(&window).is_some_and(|w| w.search.active());
-        if search_active || ctx.egui_wants_keyboard_input() {
+        let strip = self.focused_in(window);
+        let list = self
+            .app
+            .model()
+            .active_tab(pane)
+            .filter(|(_, tab)| !tab.kind.is_view())
+            .map(|(tab, _)| crate::focus::list_id(Some(window), tab));
+        let control = crate::focus::control(ctx, list);
+        if !self.list_has_keys(ctx, window, control) {
             return;
         }
         let filter_text = self
@@ -2426,8 +2480,7 @@ impl RickUi {
             .map_or_default(|(_, tab)| tab.filter.clone());
         // The Preview tab has the focus: its own table (Space plays) comes
         // first.
-        let in_preview = crate::dock::shows_preview(self.app.model(), self.focused_in(window));
-        let bar_focused = crate::timeline_bar::focused(ctx, pane);
+        let in_preview = crate::dock::shows_preview(self.app.model(), strip);
         let mut intents = Vec::new();
         let mut typed = String::new();
         let mut backspace = false;
@@ -2444,9 +2497,7 @@ impl RickUi {
                     modifiers,
                     ..
                 } => {
-                    // The focused time slider steps with these itself.
-                    if bar_focused && modifiers.is_none() && crate::timeline_bar::KEYS.contains(key)
-                    {
+                    if control.is_some_and(|control| control.uses(*modifiers, *key)) {
                         return true;
                     }
                     if *key == egui::Key::Backspace
@@ -2471,6 +2522,8 @@ impl RickUi {
                         None => true,
                     }
                 }
+                // The text of a Space that presses the focused control.
+                egui::Event::Text(text) if control.is_some() && text == " " => true,
                 // Type-to-filter.
                 egui::Event::Text(text)
                     if text
@@ -2494,7 +2547,10 @@ impl RickUi {
             self.requests
                 .push(Request::Command(Command::Filter { pane, text }));
         }
-        let strip = self.focused_in(window);
+        if control.is_some() && (backspace || !typed.is_empty() || !intents.is_empty()) {
+            crate::focus::release(ctx);
+        }
+        self.tab_from_list(ctx, list);
         for intent in intents {
             // The tab-strip intents act on the pane they were pressed in.
             let pane = if self.route(intent, strip) == strip {
@@ -3826,7 +3882,7 @@ impl RickUi {
                 let background = ui.interact(
                     rect,
                     egui::Id::new(("title-drag", window.0)),
-                    egui::Sense::click_and_drag(),
+                    egui::Sense::CLICK | egui::Sense::DRAG,
                 );
                 if background.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -4753,9 +4809,12 @@ impl RickUi {
             }
             return;
         }
+        let id = egui::Id::new(("side", window.0));
+        // egui's own id for the edge that is dragged to resize the panel.
+        let resize = id.with("__resize");
         let panel = match side.side {
-            PanelSide::Left => egui::Panel::left(egui::Id::new(("side", window.0))),
-            PanelSide::Right => egui::Panel::right(egui::Id::new(("side", window.0))),
+            PanelSide::Left => egui::Panel::left(id),
+            PanelSide::Right => egui::Panel::right(id),
         };
         let shown = panel
             .frame(egui::Frame::new().fill(crate::theme::scheme(ui).bg_panel))
@@ -4801,6 +4860,7 @@ impl RickUi {
                     w.drawer_collapsed = collapsed;
                 }
             });
+        crate::focus::pointer_only(ctx, resize);
         // The outer width is what egui restores from `default_size`, so it
         // is what persists; only once the pointer is up, so a drag writes
         // the file once.
@@ -5387,6 +5447,15 @@ impl TabViewer for Viewer<'_> {
         let mark = crate::drag::mark(ui);
         let rect = ui.max_rect();
         self.pane(ui, *tab);
+        // The keys follow the focus into another pane.
+        if let Some(control) = crate::focus::gained(ui.ctx())
+            && let Some(pane) = self.app.model().pane_of(*tab)
+            && pane != self.focused
+            && control.layer_id == ui.layer_id()
+            && rect.contains_rect(control.rect)
+        {
+            self.requests.push(Request::FocusPane(pane));
+        }
         if !dragging && self.pane_drag.is_some_and(|drag| drag.tab == *tab) {
             let ctx = ui.ctx();
             let grab = ctx
@@ -5522,6 +5591,18 @@ impl RickUi {
                 .show_leaf_close_all_buttons(false)
                 .show_leaf_collapse_buttons(false)
                 .show_inside(ui, &mut viewer);
+            // A divider between two panes resizes them with the arrows
+            // while Shift or Mod is held.
+            if let Some(control) = crate::focus::holder(ctx)
+                && control.layer_id == ui.layer_id()
+                && ui.max_rect().contains(control.rect.center())
+                && w.dock
+                    .pane_rects(self.app.model())
+                    .iter()
+                    .all(|(_, pane)| !pane.contains(control.rect.center()))
+            {
+                crate::focus::keeps(ctx, control.id, crate::focus::Keys::HeldArrows);
+            }
             // The Preview tab's leaf, for tests.
             let model = self.app.model();
             w.preview_rect = model

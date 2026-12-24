@@ -74,13 +74,21 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             .show_separator_line(true)
             .show(ui, |ui| missing_banner(ui, cx));
     }
-    // The footer paints its own hairline and sits on `bg/pane` like the
-    // toolbar: no panel frame, no second line.
-    egui::Panel::bottom(egui::Id::new(("foot", cx.tab_id)))
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE)
-        .show(ui, |ui| foot(ui, cx));
-    egui::CentralPanel::no_frame().show(ui, |ui| views::show(ui, cx));
+    // The list before the footer, the order in which Tab goes through
+    // them, above the room the footer takes. The footer paints its own
+    // hairline and sits on `bg/pane` like the toolbar: no panel frame, no
+    // second line.
+    let rest = ui.available_rect_before_wrap();
+    let split = (rest.bottom() - theme::metrics(ui.ctx()).footer_height()).max(rest.top());
+    let (list, footer) = rest.split_top_bottom_at_y(split);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+        ui.shrink_clip_rect(list);
+        views::show(ui, cx);
+    });
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+        ui.shrink_clip_rect(footer);
+        foot(ui, cx);
+    });
 }
 
 /// The suggestion bar (specs/plugin-distribution.md §8, *The file list*):
@@ -224,14 +232,10 @@ fn toolbar(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     );
     left_group(&mut left, cx);
     let left_edge = left.min_rect().right();
-    // Right group, fixed.
-    let mut right = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::right_to_left(Align::Center)),
-    );
-    right_group(&mut right, cx);
-    let right_edge = right.min_rect().left();
+    // The right group is as wide as its icons, whatever the window's size:
+    // the breadcrumb is laid out against that and drawn first, so that Tab
+    // goes from left to right.
+    let right_edge = inner.right() - right_group_width(ui);
     // The breadcrumb gets what is left, clipped to it.
     let gap = ui.spacing().item_spacing.x;
     let middle = egui::Rect::from_min_max(
@@ -245,6 +249,13 @@ fn toolbar(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     );
     centre.set_clip_rect(middle.intersect(centre.clip_rect()));
     path_bar(&mut centre, cx, middle);
+    // Right group, fixed.
+    let mut right = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::right_to_left(Align::Center)),
+    );
+    right_group(&mut right, cx);
 }
 
 /// A tool button that is an icon alone; `name` is its accessible name and
@@ -284,6 +295,11 @@ fn left_group(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     if forward.clicked() {
         intent(cx, Intent::Forward);
     }
+}
+
+/// The width of [`right_group`].
+fn right_group_width(ui: &egui::Ui) -> f32 {
+    crate::widgets::HANDLE_WIDTH + 1.0 + VIEW_OPTIONS_WIDTH + 2.0 * ui.spacing().item_spacing.x
 }
 
 /// The grab handle, a hairline and the view options button, right to left
@@ -822,6 +838,7 @@ fn path_edit(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         .font(egui::TextStyle::Body)
         .text_color(scheme.text_primary)
         .show(ui);
+    crate::focus::frame(ui, &output.response, output.response.rect, radius);
     if cx.tab_ui.focus_path {
         output.response.request_focus();
         let end = text.chars().count();
@@ -1075,9 +1092,10 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         copy_path(cx);
     }
     let remaining = ui.available_size_before_wrap();
+    // No stop of Tab: the path is edited with its own shortcut.
     let (_, empty) = ui.allocate_exact_size(
         egui::vec2(remaining.x.max(0.0), bar.height()),
-        egui::Sense::click(),
+        egui::Sense::CLICK,
     );
     if empty.clicked() {
         cx.tab_ui.path_edit = Some(paths::text_of(&cx.tab.location));
@@ -1573,7 +1591,6 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
         egui::pos2(rect.right() - 2.0 - FIELD_TOGGLE / 2.0, rect.center().y),
         egui::vec2(FIELD_TOGGLE, FIELD_TOGGLE),
     );
-    subtree_toggle(ui, cx, toggle);
     let right = toggle.left() - 4.0;
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(glass.right() + 6.0, rect.top()),
@@ -1600,6 +1617,7 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
         .desired_width(text_rect.width())
         .vertical_align(Align::Center)
         .show(&mut field);
+    crate::focus::frame(ui, &output.response, rect, radius);
     if cx.tab_ui.focus_filter {
         output.response.request_focus();
         cx.tab_ui.focus_filter = false;
@@ -1620,6 +1638,7 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
             }));
         }
     }
+    subtree_toggle(ui, cx, toggle);
 }
 
 /// The include-subfolders toggle inside the filter field: `TREE_STRUCTURE`,
