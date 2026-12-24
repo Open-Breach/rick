@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use tempfile::TempDir;
-use types::Error;
+use types::{CancelToken, Error};
 
 use crate::clipboard::formats::{self, TEXTS};
 use crate::instance::Endpoint;
@@ -22,9 +22,10 @@ use crate::traits::{
     DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput, ImageFormat,
     IncomingFiles, Monitor, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Point,
     Properties, PropertiesOutcome, RecentItem, RecentlyUsed, Secrets, SingleInstance,
-    StandardFolder, StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes,
-    WindowChrome, WindowRef,
+    StandardFolder, StandardFolders, Terminal, Trash, TrashedItem, UnmountedVolume, Volume,
+    VolumeKind, Volumes, WindowChrome, WindowRef,
 };
+use crate::{AskShare, ShareAddress, ShareAnswer, ShareQuestion};
 
 /// The applications the fake offers for every file, the default first.
 pub const FAKE_APPLICATIONS: [(&str, &str); 2] = [
@@ -39,6 +40,20 @@ pub const FAKE_STANDARD_FOLDERS: [StandardFolder; 3] = [
     StandardFolder::Downloads,
     StandardFolder::Pictures,
 ];
+
+/// How the host behind [`Volumes::connect_share`] of a [`Fake`] behaves.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FakeShareHost {
+    /// It lets everybody in.
+    #[default]
+    Open,
+    /// It asks for this password until it gets it.
+    Password(String),
+    /// It answers nothing, until the attempt is cancelled.
+    Silent,
+    /// The connection fails with these words.
+    Refuses(String),
+}
 
 /// A platform that touches nothing outside its own temporary directory.
 ///
@@ -111,6 +126,14 @@ pub struct Fake {
     answers: Mutex<Answers>,
     volumes: Mutex<Vec<Volume>>,
     ejected: Mutex<Vec<PathBuf>>,
+    /// The drives [`Volumes::unmounted_volumes`] lists.
+    unmounted: Mutex<Vec<UnmountedVolume>>,
+    /// What [`Volumes::mount_volume`] answers instead of mounting.
+    mount_refusal: Mutex<Option<String>>,
+    /// The addresses handed to [`Volumes::connect_share`], oldest first.
+    shares: Mutex<Vec<String>>,
+    /// How [`Volumes::connect_share`] behaves.
+    share_host: Mutex<FakeShareHost>,
     /// Whether a disk utility is installed, for *Format…*.
     format_tool: Mutex<bool>,
     /// The formats the desktop takes as its background; none for a
@@ -221,6 +244,10 @@ impl Fake {
             answers: Mutex::new(Answers::default()),
             volumes: Mutex::new(Vec::new()),
             ejected: Mutex::new(Vec::new()),
+            unmounted: Mutex::new(Vec::new()),
+            mount_refusal: Mutex::new(None),
+            shares: Mutex::new(Vec::new()),
+            share_host: Mutex::new(FakeShareHost::Open),
             format_tool: Mutex::new(true),
             background_formats: Mutex::new(&["jpg", "jpeg", "png"]),
             background_refusal: Mutex::new(None),
@@ -439,7 +466,33 @@ impl Fake {
         lock(&self.volumes).retain(|v| v.mount_point != mount_point);
     }
 
-    /// The mount points handed to [`Volumes::eject`], oldest first.
+    /// The plugged-in drives that are not mounted from now on;
+    /// [`Volumes::mount_volume`] turns one into a volume under the fake's
+    /// own directory.
+    pub fn set_unmounted(&self, volumes: Vec<UnmountedVolume>) {
+        *lock(&self.unmounted) = volumes;
+    }
+
+    /// What the system answers from now on when it is to mount a drive:
+    /// `Some` words of refusal, or `None` to mount it.
+    pub fn set_mount_refusal(&self, refusal: Option<&str>) {
+        *lock(&self.mount_refusal) = refusal.map(str::to_owned);
+    }
+
+    /// How the hosts of network shares behave from now on.
+    pub fn set_share_host(&self, host: FakeShareHost) {
+        *lock(&self.share_host) = host;
+    }
+
+    /// The addresses handed to [`Volumes::connect_share`], as URIs, oldest
+    /// first.
+    #[must_use]
+    pub fn shares_connected(&self) -> Vec<String> {
+        lock(&self.shares).clone()
+    }
+
+    /// The mount points handed to [`Volumes::eject`], and those of the
+    /// shares that were disconnected, oldest first.
     #[must_use]
     pub fn ejected(&self) -> Vec<PathBuf> {
         lock(&self.ejected).clone()
@@ -548,6 +601,119 @@ impl Volumes for Fake {
             return Err(Error::NotFound);
         }
         volumes.retain(|v| v.mount_point != volume.mount_point);
+        lock(&self.ejected).push(volume.mount_point.clone());
+        Ok(())
+    }
+
+    fn unmounted_volumes(&self) -> Result<Vec<UnmountedVolume>, Error> {
+        Ok(lock(&self.unmounted).clone())
+    }
+
+    /// Mounts nothing: the drive becomes a volume at a directory of the
+    /// fake's own, named after it.
+    fn mount_volume(&self, device: &str, cancel: &CancelToken) -> Result<PathBuf, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if let Some(refusal) = lock(&self.mount_refusal).clone() {
+            return Err(Error::Io(std::io::Error::other(refusal)));
+        }
+        let mut unmounted = lock(&self.unmounted);
+        let at = unmounted
+            .iter()
+            .position(|volume| volume.device == device)
+            .ok_or(Error::NotFound)?;
+        let mount_point = self.dir.path().join("mounts").join(&unmounted[at].name);
+        fs::create_dir_all(&mount_point).map_err(Error::from_io)?;
+        let volume = unmounted.remove(at);
+        lock(&self.volumes).push(Volume {
+            name: volume.name,
+            mount_point: mount_point.clone(),
+            kind: volume.kind,
+            fs_type: volume.fs_type,
+            device: Some(volume.device),
+            total: volume.size,
+            free: volume.size,
+            read_only: false,
+            system: false,
+        });
+        Ok(mount_point)
+    }
+
+    /// Connects to nothing: records the address, asks what the host set
+    /// with [`Fake::set_share_host`] asks, and adds the share as a volume
+    /// of the Network section, at a directory of the fake's own where the
+    /// folders the address names are created.
+    fn connect_share(
+        &self,
+        address: &ShareAddress,
+        ask: &AskShare<'_>,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, Error> {
+        lock(&self.shares).push(address.uri());
+        let host = lock(&self.share_host).clone();
+        match host {
+            FakeShareHost::Open => {}
+            FakeShareHost::Password(right) => {
+                let mut again = false;
+                loop {
+                    let answer = ask(ShareQuestion::Password {
+                        user: address.user.clone(),
+                        guest: address.user.is_none(),
+                        again,
+                    });
+                    match answer {
+                        Some(ShareAnswer::Password(typed)) if typed == right => break,
+                        Some(_) => again = true,
+                        None => return Err(Error::Cancelled),
+                    }
+                }
+            }
+            FakeShareHost::Silent => {
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                return Err(Error::Cancelled);
+            }
+            FakeShareHost::Refuses(words) => {
+                return Err(Error::Io(std::io::Error::other(words)));
+            }
+        }
+        let share = address.path.first().cloned().unwrap_or_default();
+        let mount_point = self
+            .dir
+            .path()
+            .join("gvfs")
+            .join(format!("{}-{share}", address.host));
+        let folder = address
+            .path
+            .iter()
+            .skip(1)
+            .fold(mount_point.clone(), |path, name| path.join(name));
+        fs::create_dir_all(&folder).map_err(Error::from_io)?;
+        let mut volumes = lock(&self.volumes);
+        if !volumes.iter().any(|v| v.mount_point == mount_point) {
+            volumes.push(Volume {
+                name: address.label(),
+                mount_point,
+                kind: VolumeKind::Network,
+                fs_type: address.scheme.name().to_owned(),
+                device: None,
+                total: None,
+                free: None,
+                read_only: false,
+                system: false,
+            });
+        }
+        Ok(folder)
+    }
+
+    /// Records the share with the ejected volumes and forgets it.
+    fn disconnect_share(&self, volume: &Volume) -> Result<(), Error> {
+        if !volume.can_disconnect() {
+            return Err(Error::Unsupported("this share cannot be disconnected here"));
+        }
+        self.remove_volume(&volume.mount_point);
         lock(&self.ejected).push(volume.mount_point.clone());
         Ok(())
     }

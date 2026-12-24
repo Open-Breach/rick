@@ -27,7 +27,12 @@ receives no drops at all, the files themselves through Rick's own
 the system's own flagged as system volumes,
 from `/proc/mounts` and sysfs, `NSFileManager.mountedVolumeURLs`, or
 `GetLogicalDrives`, and ejecting removable media through `udisksctl`,
-`diskutil` or `DeviceIoControl`), `Mount` (which disk-image formats this
+`diskutil` or `DeviceIoControl`; the plugged-in drives nothing has mounted
+and mounting one, through udisks2, since macOS and Windows mount them by
+themselves; and connecting to a network share by its checked
+`ShareAddress`, which the system does: `gio mount` and the shares `GVfs`
+shows on Linux, *mount volume* on macOS, `WNetAddConnection3W` on Windows,
+with the system's own question for the password or the caller's), `Mount` (which disk-image formats this
 OS mounts natively and mounting one through the OS and nothing else:
 `udisksctl loop-setup` for ISO and raw images on Linux, `hdiutil attach`
 for DMG, ISO and raw images on macOS, `Mount-DiskImage` for ISO, VHD and

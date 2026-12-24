@@ -3,7 +3,8 @@
 //! Other crates program against the traits here and never against an
 //! operating system: [`Trash`], [`OpenWith`], [`Terminal`], [`Elevate`],
 //! [`Properties`], [`ConfigDir`], [`NativeDialogs`], [`Clipboard`],
-//! [`Chrome`], [`DragSource`], [`DropTarget`], [`Volumes`], [`Mount`] (a
+//! [`Chrome`], [`DragSource`], [`DropTarget`], [`Volumes`] (with the network
+//! shares the system connects to for Rick, by their [`ShareAddress`]), [`Mount`] (a
 //! disk image mounted through the OS: `udisksctl loop-setup`, `hdiutil
 //! attach`, `Mount-DiskImage`), [`StandardFolders`], [`RecentlyUsed`],
 //! [`Secrets`], [`SingleInstance`] and [`Activation`] (raising the window a
@@ -79,6 +80,7 @@ pub mod perms;
 pub mod process;
 pub mod secrets;
 pub mod sevenzip;
+mod shares;
 // The Linux trash formats dates and macOS parses them (Spotlight's
 // last-used dates); the Properties rows format them everywhere.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -99,7 +101,7 @@ mod windows;
 compile_error!("Rick supports Linux, macOS and Windows");
 
 pub use async_trait::async_trait;
-pub use fake::{FAKE_APPLICATIONS, FAKE_STANDARD_FOLDERS, Fake};
+pub use fake::{FAKE_APPLICATIONS, FAKE_STANDARD_FOLDERS, Fake, FakeShareHost};
 pub use integration::{FakeIntegration, Integration};
 /// The Linux integration items on an environment of the caller's choosing:
 /// what [`Native`] runs on the process's own, and what a test runs on a
@@ -113,6 +115,7 @@ pub use perms::{
 /// Re-exported so the UI can build a [`WindowRef`] from the handles its
 /// windowing backend gives out without depending on the crate itself.
 pub use raw_window_handle;
+pub use shares::{AddressProblem, AskShare, ShareAddress, ShareAnswer, ShareQuestion, ShareScheme};
 pub use time::iso8601;
 pub use traits::{
     AccentChanged, Activation, Appearance, Application, Chrome, Clipboard, ClipboardEntry,
@@ -121,7 +124,8 @@ pub use traits::{
     Monitor, Motion, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Platform, Point,
     Properties, PropertiesOutcome, RecentItem, RecentlyUsed, SchemeChanged, Secrets,
     SingleInstance, StandardFolder, StandardFolders, SystemFonts, Terminal, ThemeChanged,
-    ThemeColours, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
+    ThemeColours, Trash, TrashedItem, UnmountedVolume, Volume, VolumeKind, Volumes, WindowChrome,
+    WindowRef,
 };
 pub use trash_record::TRASH_FILE;
 use types::Error;

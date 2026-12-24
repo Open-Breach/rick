@@ -7,11 +7,12 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use types::{Error, VPath};
+use types::{CancelToken, Error, VPath};
 
 use crate::instance::Endpoint;
 use crate::integration::Integration;
 use crate::perms::Permissions;
+use crate::shares::{AskShare, ShareAddress};
 
 /// An entry in the trash, with enough to put it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +143,17 @@ impl Volume {
         Some((self.used()? as f64 / total as f64) as f32)
     }
 
+    /// Whether this is a network share the user can disconnect here
+    /// ([`Volumes::disconnect_share`]): on Linux one the desktop connected
+    /// to, which `GVfs` keeps in its `gvfs` folder, and not a mount of the
+    /// administrator's; on macOS and Windows any.
+    #[must_use]
+    pub fn can_disconnect(&self) -> bool {
+        self.kind == VolumeKind::Network
+            && !self.system
+            && (!cfg!(target_os = "linux") || self.mount_point.parent().is_some_and(is_gvfs_folder))
+    }
+
     /// Whether the volume is media the user can take out.
     #[must_use]
     pub fn is_removable(&self) -> bool {
@@ -167,6 +179,32 @@ impl Volume {
             })
             .collect()
     }
+}
+
+/// A drive that is plugged in and holds a file system nothing has mounted
+/// yet: what the side panel offers to mount
+/// ([`Volumes::unmounted_volumes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmountedVolume {
+    /// The file system's label, or the drive's model where it has none.
+    pub name: String,
+    /// The device the system names it by, `/dev/sdb1`, by which it is
+    /// mounted.
+    pub device: String,
+    /// Removable or optical.
+    pub kind: VolumeKind,
+    /// The file system, as the OS names it (`vfat`, `exfat`, `ext4`).
+    pub fs_type: String,
+    /// The size of the partition or the medium in bytes, when known.
+    pub size: Option<u64>,
+}
+
+/// Whether `folder` is the one `GVfs` shows its connections in:
+/// `$XDG_RUNTIME_DIR/gvfs`, or `~/.gvfs` without one.
+fn is_gvfs_folder(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .is_some_and(|name| name == "gvfs" || name == ".gvfs")
 }
 
 /// Whether a mount of the file system type `fs_type` at `mount_point` is
@@ -206,8 +244,9 @@ impl std::fmt::Debug for MountWatch {
 }
 
 /// The volumes the OS has mounted, for the side panel's This Machine and
-/// Network sections. Mounting is not part of 0.2's milestone 2; ejecting
-/// removable media is.
+/// Network sections; the plugged-in drives it has not, and mounting one;
+/// ejecting removable media; and connecting to a network share through the
+/// system.
 pub trait Volumes: Send + Sync {
     /// Every mounted volume the user can browse: the system disk, other
     /// internal disks, removable media and network mounts, each with its
@@ -229,6 +268,72 @@ pub trait Volumes: Send + Sync {
     /// `Error::Unsupported` for a volume that is not removable; otherwise
     /// the I/O or platform error, with what the OS said.
     fn eject(&self, volume: &Volume) -> Result<(), Error>;
+
+    /// The file systems on plugged-in removable drives that nothing has
+    /// mounted, for a desktop that does not mount them by itself. Only
+    /// what the system says the user plugged in: never an internal
+    /// partition, one the system hides or keeps for itself, swap, a member
+    /// of an array or an encrypted container. Empty where the system
+    /// mounts what is plugged in, which macOS and Windows do.
+    ///
+    /// # Errors
+    ///
+    /// The I/O or platform error from asking the system.
+    fn unmounted_volumes(&self) -> Result<Vec<UnmountedVolume>, Error> {
+        Ok(Vec::new())
+    }
+
+    /// Mounts the file system on `device`, one of
+    /// [`unmounted_volumes`](Self::unmounted_volumes), and returns where.
+    /// Blocks until it is mounted, `cancel` is cancelled, or the system
+    /// has not answered in good time; the system may ask the user for
+    /// permission.
+    ///
+    /// # Errors
+    ///
+    /// `Error::NotFound` when the device is not offered any more,
+    /// `Error::Cancelled`, or the platform error with what the OS said.
+    fn mount_volume(&self, device: &str, cancel: &CancelToken) -> Result<PathBuf, Error> {
+        let _ = (device, cancel);
+        Err(Error::Unsupported("this system mounts drives by itself"))
+    }
+
+    /// Hands the address of a network share to the system, which connects
+    /// to it, and returns the folder it is at: the one the address names,
+    /// below the share's own. Blocks until then; `cancel` ends it, and so
+    /// does a system that has nothing to say for too long. A password is
+    /// asked for by the system's own dialogue where it has one, and by
+    /// `ask` otherwise; it reaches the system through neither a command
+    /// line nor the environment, and Rick keeps none.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` where the system lacks what it takes, saying
+    /// what; `Error::Cancelled` when `cancel` or the user ended it;
+    /// otherwise the platform error with what the OS said.
+    fn connect_share(
+        &self,
+        address: &ShareAddress,
+        ask: &AskShare<'_>,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, Error> {
+        let _ = (address, ask, cancel);
+        Err(Error::Unsupported(
+            "this system does not connect to network shares",
+        ))
+    }
+
+    /// Disconnects a network share, one of those
+    /// [`Volume::can_disconnect`] says so of.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` for any other volume; otherwise the platform
+    /// error with what the OS said, such as files still in use.
+    fn disconnect_share(&self, volume: &Volume) -> Result<(), Error> {
+        let _ = volume;
+        Err(Error::Unsupported("this share cannot be disconnected here"))
+    }
 
     /// Whether the system has a tool of its own for formatting a drive,
     /// which [`open_format_tool`](Self::open_format_tool) opens: GNOME
