@@ -76,6 +76,7 @@ pub struct Fake {
     edited: Mutex<Vec<Vec<PathBuf>>>,
     /// Whether an execute bit makes a program here; it does at first.
     execute_bit: Mutex<bool>,
+    runs_fail: Mutex<bool>,
     /// The tokens handed to [`Activation::activate_window`], oldest first;
     /// nothing is raised.
     activations: Mutex<Vec<Option<String>>>,
@@ -194,6 +195,7 @@ impl Fake {
             ran: Mutex::new(Vec::new()),
             edited: Mutex::new(Vec::new()),
             execute_bit: Mutex::new(true),
+            runs_fail: Mutex::new(false),
             activations: Mutex::new(Vec::new()),
             terminals: Mutex::new(Vec::new()),
             elevated: Mutex::new(Vec::new()),
@@ -270,6 +272,12 @@ impl Fake {
     /// Linux and macOS and does not on Windows.
     pub fn set_execute_bit(&self, on: bool) {
         *lock(&self.execute_bit) = on;
+    }
+
+    /// Makes [`OpenWith::run_detached`] refuse every program from here on,
+    /// as the system does one it has no loader for.
+    pub fn fail_runs(&self, fail: bool) {
+        *lock(&self.runs_fail) = fail;
     }
 
     /// The folders and commands handed to [`Terminal::open_terminal`],
@@ -743,6 +751,9 @@ impl OpenWith for Fake {
 
     /// Records the call; nothing is started.
     fn run_detached(&self, program: &Path, args: &[OsString], dir: &Path) -> Result<(), Error> {
+        if *lock(&self.runs_fail) {
+            return Err(Error::Io(std::io::Error::other("Exec format error")));
+        }
         lock(&self.ran).push((program.to_path_buf(), args.to_vec(), dir.to_path_buf()));
         Ok(())
     }

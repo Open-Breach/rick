@@ -717,3 +717,13 @@ config-unread-kept = Rick arbeitet mit dem weiter, was es hatte, und lässt die 
 config-kept = { $name } wurde ersetzt. Was nicht lesbar war, liegt in { $copy }.
 config-not-saved = { $path } wurde nicht gespeichert: { $error }
 config-open-file = Datei öffnen
+
+# Ein Skript, das gestartet werden soll.
+run-script-title = Skript ausführen?
+run-script-edit = Bearbeiten
+run-script-run = Ausführen
+
+# Ein Programm, das wie ein Dokument heißt, und eines, das nicht startet.
+run-disguised-title = Dieses Programm ausführen?
+run-disguised-text = { $name } ist ein Programm, obwohl der Name der eines Dokuments, eines Bildes, einer Aufnahme oder eines Archivs ist. Führe es nur aus, wenn du weißt, woher es kommt.
+run-failed = { $name } ließ sich nicht starten: { $error }

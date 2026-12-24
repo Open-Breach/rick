@@ -82,6 +82,7 @@ mod external;
 mod integration;
 mod places;
 pub mod plugins;
+mod program;
 mod registry;
 mod session;
 pub mod settings;
@@ -127,6 +128,7 @@ use model::{
 };
 use ops::{Applied, Conflicts, PermissionsCommand, PinStore, Scheduler};
 use platform::{Platform, TrashedItem};
+use program::Program;
 use runtime::{JobEvent, JobRunner, mpsc};
 use tracing::{debug, warn};
 use types::{
@@ -425,6 +427,14 @@ enum Msg {
         /// Run; Edit otherwise.
         run: bool,
     },
+    /// A file with the execute bit turned out to be no program, or the
+    /// user let an AppImage run that is named like a document.
+    Launched {
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        what: Launched,
+    },
     /// Open's job answered: the archive provider browses the file as a
     /// location (navigate there), or does not (the system default).
     Opened {
@@ -506,6 +516,16 @@ enum Msg {
     },
 }
 
+/// What a job that looks at a program before it starts leaves to do.
+enum Launched {
+    /// It is no program: open it by its type.
+    ByType,
+    /// The AppImage may run.
+    AppImage,
+    /// It could not be started.
+    Failed(Error),
+}
+
 /// How long changes are collected before the decorators run again.
 const REDECORATE_AFTER: Duration = Duration::from_millis(150);
 /// How often the mounted volumes are enumerated again, whatever the
@@ -541,21 +561,22 @@ const EMBEDDED_CONSOLE: ext::ActionId = ext::ActionId("terminal.console");
 /// double-click on an AppImage do where the plugin is loaded
 /// (specs/ext-installer.md "AppImages").
 const APPIMAGE_RUN: ext::ActionId = ext::ActionId("installer.run");
-/// How much of a file with the execute bit is read to tell a binary from
-/// a script.
-const PROGRAM_PROBE: u64 = 4096;
-
-/// Whether the file is a binary and no script: its first 4 KiB hold a NUL
-/// byte (SPEC.md *Executables and scripts*).
-fn is_binary(path: &Path) -> Result<bool, Error> {
-    use std::io::Read as _;
-    let mut head = Vec::new();
-    std::fs::File::open(path)
-        .map_err(Error::from_io)?
-        .take(PROGRAM_PROBE)
-        .read_to_end(&mut head)
-        .map_err(Error::from_io)?;
-    Ok(head.contains(&0))
+/// Asks before a program starts that goes by the name of a document, a
+/// picture, audio, video or an archive: whether to run it. Cancel is what
+/// Enter picks.
+async fn ask_disguised(prompts: &Prompts, name: &str) -> bool {
+    let answer = prompts
+        .ask(
+            ext::t!("run-disguised-title"),
+            ext::t!("run-disguised-text", name = name),
+            QuestionKind::Choice {
+                options: vec![ext::t!("cancel"), ext::t!("run-script-run")],
+                default: 0,
+            },
+            true,
+        )
+        .await;
+    answer == Answer::Choice(1)
 }
 
 /// The line that runs the script `name` of the console's folder, as it is
@@ -3239,7 +3260,8 @@ impl App {
     /// goes to the system default application. Nothing opens a viewer:
     /// the preview pane is the only one. Inside the mount of a running
     /// AppImage nothing is started: a program there opens as a file
-    /// without the execute bit does.
+    /// without the execute bit does. So does a file with the bit whose
+    /// first bytes are no program's.
     fn open_file(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
@@ -3263,18 +3285,31 @@ impl App {
             let runs = self.registry.actions().iter().any(|action| {
                 action.id() == APPIMAGE_RUN && action.availability(&ctx) == Availability::Enabled
             });
+            if runs && program::looks_harmless(&entry.name) {
+                self.ask_app_image(pane, tab_id, entry);
+                return;
+            }
             if runs {
                 self.run(APPIMAGE_RUN, ctx, events);
                 return;
             }
         }
-        // A local file with the execute bit is a program, where that bit
-        // means one: it is started, not handed to the system (SPEC.md
-        // *Executables and scripts*).
+        // A local file with the execute bit may be a program, where that
+        // bit means one: its first bytes say so, and then it is started,
+        // not handed to the system (SPEC.md *Executables and scripts*).
         if runs && entry.attrs.contains(Attrs::EXECUTABLE) && self.platform.has_execute_bit() {
-            self.launch(pane, entry);
+            self.launch(pane, tab_id, entry);
             return;
         }
+        self.open_by_type(pane, entry, events);
+    }
+
+    /// Opens a file that is not started: a local archive as a location,
+    /// every other file with the system's default application.
+    fn open_by_type(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
+        let Some((tab_id, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
         let archive = (tab.location.provider == ProviderId::LOCAL
             && self.model.settings.archives.on_open == model::OnOpen::Enter)
             .then(|| self.mounts.provider(ProviderId::ARCHIVE))
@@ -3324,12 +3359,16 @@ impl App {
     }
 
     /// Starts a program the user opened (SPEC.md *Executables and
-    /// scripts*). A binary — its first 4 KiB hold a NUL byte — runs
-    /// detached from Rick, with its folder as the working directory and
-    /// without a question. An executable script is a readable file as
-    /// well, so Rick asks first: *Run script?* with **Cancel**, **Edit**
-    /// and **Run**; the answer comes back as [`Msg::Script`].
-    fn launch(&mut self, pane: PaneId, entry: Entry) {
+    /// scripts*). The execute bit alone makes no program: a drive without
+    /// such a bit shows it on every file, so the first bytes decide
+    /// ([`program::sniff`]). A binary runs detached from Rick, with its
+    /// folder as the working directory and without a question, unless its
+    /// name is a document's or the like: then Rick says what it is and
+    /// asks. An executable script is a readable file as well, so Rick
+    /// asks first: *Run script?* with **Cancel**, **Edit** and **Run**;
+    /// the answer comes back as [`Msg::Script`]. Everything else opens by
+    /// its type, and what could not be started is said.
+    fn launch(&mut self, pane: PaneId, tab: TabId, entry: Entry) {
         let Ok(path) = platform::paths::to_path(&entry.path) else {
             return;
         };
@@ -3340,14 +3379,39 @@ impl App {
         let handle = self
             .jobs
             .spawn_named(format!("Open {name}"), move |_job| async move {
+                let launched = |entry, what| {
+                    tx.send(Msg::Launched {
+                        pane,
+                        tab,
+                        entry,
+                        what,
+                    });
+                };
                 let probe = path.clone();
-                let binary = runtime::handle()
-                    .spawn_blocking(move || is_binary(&probe))
+                let sniffed = runtime::handle()
+                    .spawn_blocking(move || program::sniff(&probe))
                     .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?;
-                if binary {
-                    let dir = path.parent().unwrap_or(&path).to_path_buf();
-                    return platform.run_detached(&path, &[], &dir);
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                match sniffed {
+                    Ok(Some(Program::Script)) => {}
+                    Ok(Some(Program::Binary)) => {
+                        if program::looks_harmless(&name) && !ask_disguised(&prompts, &name).await {
+                            return Ok(());
+                        }
+                        let dir = path.parent().unwrap_or(&path).to_path_buf();
+                        if let Err(error) = platform.run_detached(&path, &[], &dir) {
+                            launched(entry, Launched::Failed(error));
+                        }
+                        return Ok(());
+                    }
+                    Ok(None) => {
+                        launched(entry, Launched::ByType);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        launched(entry, Launched::Failed(error));
+                        return Ok(());
+                    }
                 }
                 let answer = prompts
                     .ask(
@@ -3373,6 +3437,69 @@ impl App {
                 Ok(())
             });
         self.internal.insert(handle.id);
+    }
+
+    /// Asks before an AppImage runs that is named like a document.
+    fn ask_app_image(&mut self, pane: PaneId, tab: TabId, entry: Entry) {
+        let prompts = Arc::clone(&self.prompts);
+        let tx = self.mailbox.clone();
+        let handle =
+            self.jobs
+                .spawn_named(format!("Open {}", entry.name), move |_job| async move {
+                    if ask_disguised(&prompts, &entry.name).await {
+                        tx.send(Msg::Launched {
+                            pane,
+                            tab,
+                            entry,
+                            what: Launched::AppImage,
+                        });
+                    }
+                    Ok(())
+                });
+        self.internal.insert(handle.id);
+    }
+
+    /// What is left to do for a file with the execute bit once it was
+    /// looked at.
+    fn launched(
+        &mut self,
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        what: &Launched,
+        events: &mut Vec<Event>,
+    ) {
+        if let Launched::Failed(error) = what {
+            events.push(Event::Notify {
+                level: Level::Error,
+                text: ext::t!(
+                    "run-failed",
+                    name = entry.name.clone(),
+                    error = error.to_string()
+                ),
+            });
+            return;
+        }
+        // The pane may have moved on since; then the answer is moot.
+        let Some((_, shown)) = self
+            .model
+            .active_tab(pane)
+            .filter(|(id, shown)| *id == tab && shown.entry(entry.id).is_some())
+        else {
+            return;
+        };
+        if matches!(what, Launched::AppImage) {
+            let ctx = ActionCtx {
+                pane,
+                location: shown.location.clone(),
+                selection: vec![entry],
+                invoked_from: Invocation::Shortcut,
+                other: None,
+            };
+            self.run(APPIMAGE_RUN, ctx, events);
+        } else {
+            self.open_by_type(pane, entry, events);
+        }
     }
 
     /// What the user chose for an executable script: **Run** starts it in
@@ -5269,6 +5396,12 @@ impl App {
             Msg::Volumes(Err(error)) => debug!(%error, "volumes not enumerated"),
             Msg::FormatTool(installed) => self.model.format_tool = installed,
             Msg::Script { pane, entry, run } => self.script(pane, entry, run, events),
+            Msg::Launched {
+                pane,
+                tab,
+                entry,
+                what,
+            } => self.launched(pane, tab, entry, &what, events),
             Msg::Opened {
                 pane,
                 tab,

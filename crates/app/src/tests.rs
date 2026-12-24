@@ -3983,6 +3983,111 @@ fn a_binary_with_the_execute_bit_runs_detached_in_its_folder() {
     assert!(h.fake.opened().is_empty(), "not handed to the system");
 }
 
+/// On a drive whose file system has no execute bit (exFAT, NTFS) every
+/// file shows one. A photo, a video, an archive and a plain text file are
+/// no programs for it: each opens by its type, nothing is started and
+/// nothing is asked.
+#[cfg(unix)]
+#[test]
+fn the_execute_bit_alone_makes_no_program() {
+    let mut h = harness();
+    let files = [
+        program(&h, "photo.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF\0", true),
+        program(&h, "clip.mp4", b"\0\0\0\x18ftypmp42", true),
+        program(&h, "notes", b"#1 on the list\n", true),
+        program(&h, "todo.txt", b"echo is a word\n", true),
+    ];
+    h.settle();
+    for (nth, name) in ["photo.jpg", "clip.mp4", "notes", "todo.txt"]
+        .into_iter()
+        .enumerate()
+    {
+        open_named(&mut h, name);
+        assert!(
+            wait_until(&mut h, Duration::from_secs(5), |h| {
+                h.fake.opened().len() > nth || !h.app.model().questions.is_empty()
+            }),
+            "{name}"
+        );
+        assert!(h.app.model().questions.is_empty(), "{name}: nothing asked");
+    }
+    assert_eq!(h.fake.opened(), files);
+    assert!(h.fake.ran().is_empty(), "nothing is started");
+}
+
+/// A program that goes by the name of a document asks first and says what
+/// it is; the answer Enter picks, and Escape, start nothing.
+#[cfg(unix)]
+#[test]
+fn a_program_named_like_a_document_asks_before_it_runs() {
+    let mut h = harness();
+    let tool = program(&h, "invoice.pdf", b"\x7fELF\x02\x01\x01\0\0", true);
+    h.settle();
+    for answer in [types::Answer::Cancelled, types::Answer::Choice(0)] {
+        open_named(&mut h, "invoice.pdf");
+        let asked = question(&mut h);
+        assert_eq!(asked.title, "Run this program?");
+        assert!(
+            asked.text.contains("invoice.pdf") && asked.text.contains("is a program"),
+            "{}",
+            asked.text
+        );
+        assert!(asked.warning);
+        assert_eq!(
+            asked.kind,
+            types::QuestionKind::Choice {
+                options: vec!["Cancel".into(), "Run".into()],
+                default: 0,
+            }
+        );
+        h.send(Command::AnswerQuestion {
+            id: asked.id,
+            answer,
+        });
+        h.settle();
+        assert!(h.fake.ran().is_empty() && h.fake.opened().is_empty());
+    }
+    open_named(&mut h, "invoice.pdf");
+    let asked = question(&mut h);
+    h.send(Command::AnswerQuestion {
+        id: asked.id,
+        answer: types::Answer::Choice(1),
+    });
+    h.settle();
+    assert_eq!(
+        h.fake.ran(),
+        [(tool, Vec::new(), h.root.path().to_path_buf())]
+    );
+}
+
+/// A program the system will not start is an error the user sees.
+#[cfg(unix)]
+#[test]
+fn a_launch_that_fails_is_told() {
+    let mut h = harness();
+    program(&h, "tool", b"\x7fELF\x02\x01\x01\0\0", true);
+    h.settle();
+    h.fake.fail_runs(true);
+    h.take_events();
+    open_named(&mut h, "tool");
+    h.settle();
+    let said: Vec<&str> = h
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Notify {
+                level: Level::Error,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(said.as_slice(), [text] if text.contains("tool") && text.contains("Exec format")),
+        "{said:?}"
+    );
+}
+
 /// Issue 369: the mount of an AppImage is there only while that
 /// application runs, so nothing is started from inside it. Enter on a
 /// binary or on an executable script there starts nothing and asks
@@ -4184,8 +4289,8 @@ fn without_the_execute_bit_a_file_opens_with_the_system_default() {
 }
 
 /// An extension standing in for `ext-installer`: its one action goes by
-/// the id of *Run* on an AppImage, applies to a file named `*.AppImage`
-/// and records the files it was run on.
+/// the id of *Run* on an AppImage, applies to a file named `*.AppImage`,
+/// or `AppImage.pdf` for one told by its magic, and records the files it was run on.
 struct AppImageRunner {
     manifest: Manifest,
     ran: Arc<Mutex<Vec<String>>>,
@@ -4208,7 +4313,9 @@ impl ext::Action for FakeAppImageRun {
     }
     fn availability(&self, ctx: &ext::ActionCtx) -> Availability {
         match ctx.selection.as_slice() {
-            [entry] if entry.name.ends_with(".AppImage") => Availability::Enabled,
+            [entry] if entry.name.ends_with(".AppImage") || entry.name == "AppImage.pdf" => {
+                Availability::Enabled
+            }
             _ => Availability::Hidden,
         }
     }
@@ -4236,15 +4343,9 @@ impl Extension for AppImageRunner {
     }
 }
 
-/// Enter and a double-click on an AppImage do what *Run* in its context
-/// menu does, with the execute bit and without it (issue 223, decided
-/// 2026-11-15): the installer's action is run on the file, which sets the
-/// bit and makes its checks, and Rick neither starts the file itself nor
-/// hands it to the system. What the action does not take opens as before.
-#[test]
-fn enter_on_an_appimage_runs_the_installers_run() {
-    let ran = Arc::new(Mutex::new(Vec::new()));
-    let mut h = harness_with(vec![Arc::new(AppImageRunner {
+/// [`AppImageRunner`], recording into `ran`.
+fn app_image_runner(ran: &Arc<Mutex<Vec<String>>>) -> Arc<dyn Extension> {
+    Arc::new(AppImageRunner {
         manifest: Manifest {
             id: ExtId("fake-installer"),
             name: "Fake installer",
@@ -4259,8 +4360,19 @@ fn enter_on_an_appimage_runs_the_installers_run() {
             connections: &[],
             commands: &[],
         },
-        ran: Arc::clone(&ran),
-    })]);
+        ran: Arc::clone(ran),
+    })
+}
+
+/// Enter and a double-click on an AppImage do what *Run* in its context
+/// menu does, with the execute bit and without it (issue 223, decided
+/// 2026-11-15): the installer's action is run on the file, which sets the
+/// bit and makes its checks, and Rick neither starts the file itself nor
+/// hands it to the system. What the action does not take opens as before.
+#[test]
+fn enter_on_an_appimage_runs_the_installers_run() {
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let mut h = harness_with(vec![app_image_runner(&ran)]);
     let elf = b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0";
     for (name, mode) in [("Downloaded.AppImage", 0o644), ("Marked.AppImage", 0o755)] {
         let path = h.root.path().join(name);
@@ -4299,6 +4411,41 @@ fn enter_on_an_appimage_runs_the_installers_run() {
         h.fake.opened() == [h.root.path().join("a.txt")]
     }));
     assert_eq!(seen(&ran).len(), 2);
+}
+
+/// An AppImage under a document's name is a program under a document's
+/// name: the installer's *Run* waits for the answer.
+#[test]
+fn an_appimage_named_like_a_document_asks_before_it_runs() {
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let mut h = harness_with(vec![app_image_runner(&ran)]);
+    fs::write(h.root.path().join("AppImage.pdf"), b"\x7fELF").unwrap_or_else(|e| panic!("{e}"));
+    assert!(wait_until(&mut h, Duration::from_secs(10), |h| {
+        h.names().iter().any(|name| name == "AppImage.pdf")
+    }));
+    h.settle();
+    let seen = || ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    for (answer, expected) in [(0, 0), (1, 1)] {
+        let pane = h.app.model().focused;
+        let id = id_of(&h, "AppImage.pdf");
+        h.send(Command::Open { pane, id });
+        assert!(
+            wait_until(&mut h, Duration::from_secs(5), |h| {
+                !h.app.model().questions.is_empty()
+            }),
+            "asked"
+        );
+        assert_eq!(seen(), [] as [String; 0], "nothing runs before the answer");
+        let asked = h.app.model().questions[0].clone();
+        assert_eq!(asked.title, "Run this program?");
+        h.send(Command::AnswerQuestion {
+            id: asked.id,
+            answer: types::Answer::Choice(answer),
+        });
+        h.settle();
+        assert_eq!(seen().len(), expected);
+    }
+    assert!(h.fake.ran().is_empty(), "the action starts it, not Rick");
 }
 
 /// Issue 221, item 3 (SPEC.md *Icons view for a folder of media* and
