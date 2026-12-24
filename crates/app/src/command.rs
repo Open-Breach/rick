@@ -334,6 +334,19 @@ pub enum Command {
     ActivateWorkspace(WorkspaceId),
     /// Close a workspace with every pane in it; the neighbour shows.
     CloseWorkspace(WorkspaceId),
+    /// Open the workspace that was closed last again, in this window, and
+    /// show it; nothing when none is left.
+    ReopenWorkspace(WindowId),
+    /// Open a copy of a workspace and show it: right after the workspace,
+    /// or in a new window. Of one that shows only a console or a
+    /// comparison, which cannot be copied, a tab at its folder opens
+    /// instead.
+    DuplicateWorkspace {
+        /// The workspace.
+        id: WorkspaceId,
+        /// Into a new window.
+        new_window: bool,
+    },
     /// Move a workspace tab to a position in its window's title row.
     MoveWorkspace {
         /// The workspace.

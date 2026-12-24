@@ -121,7 +121,7 @@ use ext::{
 use futures::StreamExt;
 use model::{
     Column, ConnectionEntry, JobState, Model, PaneId, Place, SelectionChange, Session, Settings,
-    SettingsChange, SortDir, TabId, Volume,
+    SettingsChange, SortDir, TabId, TabSession, Volume, WindowId, WorkspaceId,
 };
 use ops::{Applied, Conflicts, PermissionsCommand, PinStore, Scheduler};
 use platform::{Platform, TrashedItem};
@@ -1551,6 +1551,45 @@ impl App {
         }
     }
 
+    /// Opens the workspace that was closed last again. What is gone since
+    /// opens where a restored session would.
+    fn reopen_workspace(&mut self, window: WindowId) {
+        let Some(mut closed) = self.model.closed.pop() else {
+            return;
+        };
+        for tab in closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+            repair_tab(&self.mounts, &self.home, tab);
+        }
+        self.model.reopen(&closed, window);
+    }
+
+    /// Opens a copy of a workspace, or for one with nothing to copy — a
+    /// console — a tab at its folder.
+    fn duplicate_workspace(&mut self, id: WorkspaceId, new_window: bool) {
+        if self.model.duplicate_workspace(id, new_window) {
+            return;
+        }
+        let Some((pane, location)) = self
+            .model
+            .window_of_workspace(id)
+            .and_then(|window| {
+                let mut row = self.model.workspaces(window).iter();
+                row.find(|ws| ws.id == id)
+            })
+            .and_then(|ws| {
+                let (_, tab) = self.model.active_tab(ws.focused)?;
+                Some((ws.focused, tab.location.clone()))
+            })
+        else {
+            return;
+        };
+        if new_window {
+            self.model.new_window(location);
+        } else {
+            self.model.new_tab(Some(pane), location);
+        }
+    }
+
     /// Reads a layout file, reporting failure.
     fn load_layout(&self, name: &str, events: &mut Vec<Event>) -> Option<Session> {
         match session::load(&session::layout_path(&self.layouts_dir, name)) {
@@ -1570,8 +1609,10 @@ impl App {
         repair(&self.mounts, &self.home, &mut session);
         let settings = self.model.settings.clone();
         let jobs = std::mem::take(&mut self.model.jobs);
+        let closed = std::mem::take(&mut self.model.closed);
         let mut model = Model::from_session(settings, &session, &self.home);
         model.jobs = jobs;
+        model.closed = closed;
         self.model = model;
         // The new model numbers its panes and tabs from one again: a
         // listing of the old model under the same numbers would pass for
@@ -2031,6 +2072,10 @@ impl App {
             }
             Command::CloseWorkspace(id) => {
                 self.model.close_workspace(id);
+            }
+            Command::ReopenWorkspace(window) => self.reopen_workspace(window),
+            Command::DuplicateWorkspace { id, new_window } => {
+                self.duplicate_workspace(id, new_window);
             }
             Command::MoveWorkspace { id, to } => {
                 self.model.move_workspace(id, to);
@@ -6297,7 +6342,7 @@ pub fn top_of(path: &VPath) -> VPath {
 /// local folder; each with a note for the status line. Locations on other
 /// providers are taken as they are.
 fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
-    for tab in session
+    let tabs = session
         .windows
         .iter_mut()
         .flat_map(|w| {
@@ -6305,52 +6350,56 @@ fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
                 .iter_mut()
                 .chain(w.workspaces.iter_mut().flat_map(|ws| ws.panes.iter_mut()))
         })
-        .flat_map(|p| p.tabs.iter_mut())
-    {
-        if mounts.provider(tab.location.provider).is_none() {
+        .flat_map(|p| p.tabs.iter_mut());
+    for tab in tabs {
+        repair_tab(mounts, home, tab);
+    }
+}
+
+/// [`repair`] for one tab.
+fn repair_tab(mounts: &Mounts, home: &Location, tab: &mut TabSession) {
+    if mounts.provider(tab.location.provider).is_none() {
+        tab.note = Some(format!(
+            "{} is not available; opened Home instead of {}",
+            tab.location.provider, tab.location.path
+        ));
+        tab.location = home.clone();
+        return;
+    }
+    let archive = tab.location.provider == ProviderId::ARCHIVE;
+    if tab.location.provider != ProviderId::LOCAL && !archive {
+        return;
+    }
+    let Ok(path) = platform::paths::to_path(&tab.location.path) else {
+        return;
+    };
+    if path.is_dir() && !archive {
+        return;
+    }
+    if archive && path.ancestors().any(std::path::Path::is_file) {
+        // The archive is still there; what is inside it is its own
+        // listing's business.
+        return;
+    }
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        if dir.is_dir() {
             tab.note = Some(format!(
-                "{} is not available; opened Home instead of {}",
-                tab.location.provider, tab.location.path
+                "{} no longer exists; opened {}",
+                tab.location.path,
+                dir.display()
             ));
-            tab.location = home.clone();
-            continue;
+            tab.location = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(dir));
+            break;
         }
-        let archive = tab.location.provider == ProviderId::ARCHIVE;
-        if tab.location.provider != ProviderId::LOCAL && !archive {
-            continue;
-        }
-        let Ok(path) = platform::paths::to_path(&tab.location.path) else {
-            continue;
-        };
-        if path.is_dir() && !archive {
-            continue;
-        }
-        if archive && path.ancestors().any(std::path::Path::is_file) {
-            // The archive is still there; what is inside it is its own
-            // listing's business.
-            continue;
-        }
-        let mut ancestor = path.parent();
-        while let Some(dir) = ancestor {
-            if dir.is_dir() {
-                tab.note = Some(format!(
-                    "{} no longer exists; opened {}",
-                    tab.location.path,
-                    dir.display()
-                ));
-                tab.location =
-                    Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(dir));
-                break;
-            }
-            ancestor = dir.parent();
-        }
-        if ancestor.is_none() {
-            tab.note = Some(format!(
-                "{} no longer exists; opened Home",
-                tab.location.path
-            ));
-            tab.location = home.clone();
-        }
+        ancestor = dir.parent();
+    }
+    if ancestor.is_none() {
+        tab.note = Some(format!(
+            "{} no longer exists; opened Home",
+            tab.location.path
+        ));
+        tab.location = home.clone();
     }
 }
 

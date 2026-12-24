@@ -17,14 +17,14 @@
 //! their own.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use types::{EntryId, Location, ProviderId};
 
 use crate::listing::{Column, Sort, ViewMode};
 use crate::settings::{SidePanel, parse_location};
-use crate::{Dock, PaneId, SplitDir, TabKind};
+use crate::{Dock, History, MediaView, PaneId, SplitDir, TabKind};
 
 /// Where a window is on the screen, in logical points.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -248,6 +248,24 @@ pub struct TabSession {
     /// not open where it was; never written to the file.
     #[serde(skip)]
     pub note: Option<String>,
+    /// What a tab that is closed or duplicated while Rick runs keeps
+    /// beyond the file; never written to it.
+    #[serde(skip)]
+    pub unsaved: Unsaved,
+}
+
+/// The part of a tab that ends with Rick: what the session file leaves
+/// out, and *Reopen closed tab* and *Duplicate tab* bring along.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Unsaved {
+    /// Back and forward.
+    pub history: History,
+    /// The file types the list is narrowed to.
+    pub types: Option<BTreeSet<String>>,
+    /// The filter searches the subfolders too.
+    pub subtree: bool,
+    /// What *Icons view for a folder of media* did for the tab's stay.
+    pub media: MediaView,
 }
 
 impl Default for TabSession {
@@ -268,6 +286,7 @@ impl Default for TabSession {
             scroll: 0.0,
             columns: BTreeMap::new(),
             note: None,
+            unsaved: Unsaved::default(),
         }
     }
 }

@@ -45,8 +45,8 @@ pub use panel::{
 pub use platform::{TrashedItem, Volume, VolumeKind};
 use serde::{Deserialize, Serialize};
 pub use session::{
-    DockSession, Geometry, PaneSession, Session, TabSession, WindowSession, WorkspaceSession,
-    parse_entry_id,
+    DockSession, Geometry, PaneSession, Session, TabSession, Unsaved, WindowSession,
+    WorkspaceSession, parse_entry_id,
 };
 pub use settings::{
     AfterDrag, Archives, ConnectionEntry, DateFormat, Density, Drag, LAST_SESSION, OnOpen,
@@ -603,6 +603,16 @@ impl Tab {
         self.media = MediaView::default();
     }
 
+    /// What the session file leaves out of the tab.
+    fn unsaved(&self) -> Unsaved {
+        Unsaved {
+            history: self.history.clone(),
+            types: self.types.clone(),
+            subtree: self.subtree,
+            media: self.media,
+        }
+    }
+
     /// The view that is the tab's own: the one it had before a folder of
     /// media switched it to Icons, the one it has otherwise. It is what
     /// the session keeps, so a restored tab enters its folder with it.
@@ -865,6 +875,21 @@ pub struct Workspace {
     pub focused: PaneId,
 }
 
+/// A workspace tab that was closed (SPEC.md *Functions*, Reopen closed
+/// tab).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedWorkspace {
+    /// The window it was in, which may be gone too.
+    pub window: WindowId,
+    /// Its place in that window's row.
+    pub at: usize,
+    /// Its panes and their layout, with what the session file leaves out.
+    pub workspace: WorkspaceSession,
+}
+
+/// How many closed workspace tabs are remembered.
+pub const CLOSED_KEPT: usize = 50;
+
 /// The workspace a window without one reads as; never shown.
 static EMPTY_WORKSPACE: Workspace = Workspace {
     id: WorkspaceId(0),
@@ -993,6 +1018,10 @@ pub struct Model {
     pub shown_scheme: Option<platform::ColorScheme>,
     /// The explorer tab the preview follows: the last one focused.
     preview_follows: Option<TabId>,
+    /// The workspace tabs that were closed and can be opened again, the
+    /// last one at the end ([`Model::reopen`]); the oldest go when they are
+    /// more than [`CLOSED_KEPT`].
+    pub closed: Vec<ClosedWorkspace>,
     next_pane: u64,
     next_tab: u64,
     next_window: u64,
@@ -1085,6 +1114,7 @@ impl Model {
             system_colours: None,
             shown_scheme: None,
             preview_follows: None,
+            closed: Vec::new(),
             next_pane: 1,
             next_tab: 1,
             next_window: 1,
@@ -1361,7 +1391,9 @@ impl Model {
     /// Closes a workspace with every pane and tab in it; the neighbour
     /// after it, else before it, is shown. A window left without a
     /// workspace closes unless it is the last one, whose last workspace
-    /// stays. Returns whether it closed.
+    /// stays. It is remembered in [`closed`](Self::closed) unless all it
+    /// shows is a console, a comparison or the preview, which cannot come
+    /// back. Returns whether it closed.
     pub fn close_workspace(&mut self, id: WorkspaceId) -> bool {
         if !self.can_close_workspace(id) {
             return false;
@@ -1369,6 +1401,7 @@ impl Model {
         let Some(window) = self.window_of_workspace(id) else {
             return false;
         };
+        self.remember(window, id);
         let Some(w) = self.windows.get(&window) else {
             return false;
         };
@@ -1400,6 +1433,108 @@ impl Model {
         }
         self.refollow();
         true
+    }
+
+    /// Puts a workspace that is about to close on the stack of closed ones.
+    fn remember(&mut self, window: WindowId, id: WorkspaceId) {
+        let Some((at, ws)) = self
+            .workspaces(window)
+            .iter()
+            .enumerate()
+            .find(|(_, ws)| ws.id == id)
+        else {
+            return;
+        };
+        let lists = ws.dock.panes().into_iter().any(|pane| {
+            self.active_tab(pane)
+                .is_some_and(|(_, tab)| tab.kind.lists())
+        });
+        if !lists {
+            return;
+        }
+        let workspace = self.workspace_session(ws, true);
+        if self.closed.len() >= CLOSED_KEPT {
+            self.closed.remove(0);
+        }
+        self.closed.push(ClosedWorkspace {
+            window,
+            at,
+            workspace,
+        });
+    }
+
+    /// Opens a closed workspace again in `window` and shows it: at the
+    /// place it had when this is the window it was closed in, else right
+    /// after the shown one. The window's preview stays where it is, there
+    /// being one a window: the workspace then comes back without its own.
+    /// Returns whether it opened.
+    pub fn reopen(&mut self, closed: &ClosedWorkspace, window: WindowId) -> bool {
+        let Some(w) = self.windows.get(&window) else {
+            return false;
+        };
+        let at = if closed.window == window {
+            closed.at.min(w.workspaces.len())
+        } else {
+            w.position(w.active).map_or(w.workspaces.len(), |i| i + 1)
+        };
+        self.insert_saved(&closed.workspace, window, at).is_some()
+    }
+
+    /// Opens a copy of a workspace and shows it: its panes in their
+    /// layout, each at the same location with the same view, sort, filter,
+    /// selection and history. It goes right after the workspace, where it
+    /// leaves out the preview its window has already, or into a new window.
+    /// Returns whether it opened; a workspace that shows nothing but a
+    /// console or a comparison has no copy.
+    pub fn duplicate_workspace(&mut self, id: WorkspaceId, new_window: bool) -> bool {
+        let Some(from) = self.window_of_workspace(id) else {
+            return false;
+        };
+        let Some((at, ws)) = self
+            .workspaces(from)
+            .iter()
+            .enumerate()
+            .find(|(_, ws)| ws.id == id)
+        else {
+            return false;
+        };
+        let saved = self.workspace_session(ws, true);
+        if !new_window {
+            return self.insert_saved(&saved, from, at + 1).is_some();
+        }
+        let Some((workspace, _)) = self.add_workspace(&saved) else {
+            return false;
+        };
+        let copy = workspace.id;
+        let window = WindowId(self.next_window);
+        self.next_window += 1;
+        let opener = self.opener_geometry(from);
+        self.windows
+            .insert(window, Window::beside(workspace, opener));
+        self.activate_workspace(copy);
+        true
+    }
+
+    /// Opens a saved workspace at a place of a window's row and shows it,
+    /// without its preview where the window has one.
+    fn insert_saved(
+        &mut self,
+        saved: &WorkspaceSession,
+        window: WindowId,
+        at: usize,
+    ) -> Option<WorkspaceId> {
+        let mut saved = saved.clone();
+        if self.preview_tab(window).is_some() {
+            for pane in &mut saved.panes {
+                pane.tabs.retain(|tab| tab.kind != TabKind::Preview);
+            }
+        }
+        let (workspace, _) = self.add_workspace(&saved)?;
+        let id = workspace.id;
+        let w = self.windows.get_mut(&window)?;
+        w.workspaces.insert(at.min(w.workspaces.len()), workspace);
+        self.activate_workspace(id);
+        Some(id)
     }
 
     /// Moves a workspace to position `to` in its window's tab row. Returns
@@ -1607,6 +1742,15 @@ impl Model {
                         .map(|(id, w)| (id.clone(), *w))
                         .collect();
                     state.note.clone_from(&saved_tab.note);
+                    state.history = saved_tab.unsaved.history.clone();
+                    state.types.clone_from(&saved_tab.unsaved.types);
+                    state.subtree = saved_tab.unsaved.subtree;
+                    state.media = saved_tab.unsaved.media;
+                    if saved_tab.note.is_some() {
+                        // Not the folder it was in: that stay is over.
+                        state.view = state.own_view();
+                        state.media = MediaView::default();
+                    }
                 }
                 if i == kept {
                     pane_id = Some(pane);
@@ -1694,7 +1838,7 @@ impl Model {
                 workspaces: window
                     .workspaces
                     .iter()
-                    .map(|ws| self.workspace_session(ws))
+                    .map(|ws| self.workspace_session(ws, false))
                     .collect(),
                 ..WindowSession::default()
             });
@@ -1705,8 +1849,9 @@ impl Model {
         }
     }
 
-    /// One workspace as the session holds it.
-    fn workspace_session(&self, ws: &Workspace) -> WorkspaceSession {
+    /// One workspace as the session holds it; `whole` with what a session
+    /// leaves out as well, for a workspace that comes back while Rick runs.
+    fn workspace_session(&self, ws: &Workspace, whole: bool) -> WorkspaceSession {
         let panes = ws.dock.panes();
         let index_of = |pane: PaneId| panes.iter().position(|p| *p == pane).unwrap_or(0);
         WorkspaceSession {
@@ -1735,7 +1880,7 @@ impl Model {
                             .map(|tab| TabSession {
                                 kind: tab.kind,
                                 location: tab.location.clone(),
-                                view: tab.own_view(),
+                                view: if whole { tab.view } else { tab.own_view() },
                                 sort: tab.sort,
                                 group: tab.group,
                                 filter: tab.filter.clone(),
@@ -1745,6 +1890,11 @@ impl Model {
                                 scroll: tab.scroll,
                                 columns: tab.columns.clone(),
                                 note: None,
+                                unsaved: if whole {
+                                    tab.unsaved()
+                                } else {
+                                    Unsaved::default()
+                                },
                             })
                             .collect(),
                     }
@@ -3672,6 +3822,53 @@ mod tests {
         let w = bare.window(third).unwrap_or_else(|| panic!("window"));
         assert!(!w.beside);
         assert_eq!(w.geometry, None);
+    }
+
+    #[test]
+    fn closed_workspaces_are_remembered_whole_and_the_oldest_forgotten() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let window = model.focused_window;
+        let (pane, _) = model.new_tab(None, loc("/b"));
+        assert!(model.set_types(pane, Some(BTreeSet::from(["text/plain".to_owned()]))));
+        let (_, id) = model
+            .workspace_of(pane)
+            .unwrap_or_else(|| panic!("workspace"));
+        // The session file has none of it, a closed tab all.
+        let session = model.session();
+        assert!(session.windows.iter().all(|w| {
+            let tabs = w.workspaces.iter().flat_map(|ws| &ws.panes);
+            tabs.flat_map(|p| &p.tabs)
+                .all(|tab| tab.unsaved == Unsaved::default())
+        }));
+        assert!(model.close_workspace(id));
+        let closed = model.closed.pop().unwrap_or_else(|| panic!("closed"));
+        assert_eq!((closed.window, closed.at), (window, 1));
+        assert!(model.reopen(&closed, window));
+        let types = model
+            .active_tab(model.focused)
+            .and_then(|(_, tab)| tab.types.clone());
+        assert_eq!(types, Some(BTreeSet::from(["text/plain".to_owned()])));
+
+        // The last tab of the last window stays, and is not remembered; a
+        // console cannot come back.
+        let console = model.new_tab(None, loc("/c")).1;
+        if let Some(tab) = model.tabs.get_mut(&console) {
+            tab.kind = TabKind::Console;
+        }
+        let shown = model.workspaces(window)[2].id;
+        assert!(model.close_workspace(shown));
+        assert_eq!(model.closed, [] as [ClosedWorkspace; 0]);
+
+        for n in 0..=CLOSED_KEPT {
+            let (pane, _) = model.new_tab(None, loc(&format!("/{n}")));
+            let (_, id) = model
+                .workspace_of(pane)
+                .unwrap_or_else(|| panic!("workspace"));
+            assert!(model.close_workspace(id));
+        }
+        assert_eq!(model.closed.len(), CLOSED_KEPT);
+        let oldest = &model.closed[0].workspace.panes[0].tabs[0];
+        assert_eq!(oldest.location, loc("/1"));
     }
 
     #[test]
