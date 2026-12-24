@@ -1,4 +1,8 @@
 //! Copy, Cut, Paste and Duplicate.
+//!
+//! A paste into the folder the items are in already asks nothing: a copy
+//! lands under the name Duplicate gives, a cut does nothing and stays on
+//! the clipboard.
 
 use ext::t;
 use std::sync::Arc;
@@ -14,7 +18,7 @@ use vfs::Mounts;
 use crate::clipboard::{ClipMode, Clipboard};
 use crate::conflict::{Conflicts, Landing, Policy};
 use crate::moving::MoveCommand;
-use crate::place::{overlapping, taken};
+use crate::place::{Destination, overlapping, refusal, taken};
 use crate::schedule::{self, Scheduler};
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
 
@@ -134,12 +138,27 @@ impl Action for Paste {
         let Some(clipboard) = self.0.clipboard().clone() else {
             return Ok(ActionOutcome::Done);
         };
-        let pairs: Vec<(Location, Location)> = clipboard
-            .items
-            .iter()
-            .map(|item| (location_of(item), inside(&ctx.location, &file_name(item))))
-            .collect();
-        let what = describe(&clipboard.items);
+        let mut destination = Destination::new(&self.0.mounts, &ctx.location);
+        if let Some(folder) = clipboard.items.iter().find(|e| destination.is_in_entry(e)) {
+            return Err(refusal(t!("ops-into-itself", name = folder.name.as_str())));
+        }
+        let mut items = clipboard.items;
+        let mut pairs = Vec::with_capacity(items.len());
+        items.retain(|item| {
+            let from = location_of(item);
+            let to = match (destination.holds(&from), clipboard.mode) {
+                (false, _) => inside(&ctx.location, &file_name(item)),
+                // Its own target: spawn_copies finds it a name.
+                (true, ClipMode::Copy) => from.clone(),
+                (true, ClipMode::Cut) => return false,
+            };
+            pairs.push((from, to));
+            true
+        });
+        if pairs.is_empty() {
+            return Ok(ActionOutcome::Done);
+        }
+        let what = describe(&items);
         match clipboard.mode {
             ClipMode::Copy => {
                 let handle = spawn_copies(
@@ -166,6 +185,20 @@ impl Action for Paste {
             }
         }
     }
+}
+
+/// The first free name of [`derived_name`]'s beside `from`.
+async fn free_copy_name(mounts: &Mounts, from: &Location) -> Result<Location, Error> {
+    let provider = mounts.resolve(from)?;
+    let dir = Location::new(from.provider, parent(&from.path));
+    let name = from.path.file_name().unwrap_or_default();
+    for attempt in 1..=99 {
+        let to = inside(&dir, &derived_name(name, attempt));
+        if provider.stat(&to).await.is_err() {
+            return Ok(to);
+        }
+    }
+    Err(Error::Unsupported("too many copies with that name"))
 }
 
 /// Copies `from` to `to`; with `overwrite`, a target of another kind (a
@@ -216,8 +249,10 @@ async fn clear_mismatched_target(
 }
 
 /// Spawns a job that copies every pair in order, after waiting its turn on
-/// the volumes it touches, and returns its handle. Each lands
-/// through the conflict policy, which asks about existing names. Pairs whose source and target share one
+/// the volumes it touches, and returns its handle. A pair whose target is
+/// the source itself is a duplicate: it lands beside the source under a
+/// derived name. Every other one lands through the conflict policy, which
+/// asks about existing names. Pairs whose source and target share one
 /// provider instance with `NATIVE_TRANSFER`, and that land under their own
 /// name without overwriting, are handed to the provider's `transfer` in one
 /// batch per target folder, so a copy inside an object-storage account
@@ -248,6 +283,12 @@ pub(crate) fn spawn_copies(
                 done: done as u64,
                 total: Some(total),
             });
+            if from == to {
+                batch.flush(&mounts, &job, mode).await?;
+                let to = free_copy_name(&mounts, from).await?;
+                copy_one(&mounts, &job, from, &to, false).await?;
+                continue;
+            }
             let Landing::At { to, overwrite } =
                 policy.land(&conflicts, &job, &mounts, from, to).await?
             else {
@@ -434,51 +475,15 @@ impl Action for Duplicate {
         jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let mounts = Arc::clone(&self.0.mounts);
-        let scheduler = Arc::clone(&self.0.scheduler);
-        let what = describe(&ctx.selection);
-        let name = format!("Duplicate {what}");
-        let sources: Vec<Location> = ctx.selection.iter().map(location_of).collect();
-        let handle = jobs.spawn_named(name.clone(), move |job| async move {
-            let pairs: Vec<(Location, Location)> =
-                sources.iter().map(|s| (s.clone(), s.clone())).collect();
-            let keys = schedule::volume_keys(&mounts, &pairs).await;
-            let _lease = scheduler.acquire(&job, &name, keys).await;
-            let total = sources.len() as u64;
-            for (done, from) in sources.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                let provider = mounts.resolve(from)?;
-                let dir = Location::new(from.provider, parent(&from.path));
-                let name = from.path.file_name().unwrap_or_default().to_vec();
-                let mut to = inside(&dir, &derived_name(&name, 1));
-                let mut attempt = 1;
-                while provider.stat(&to).await.is_ok() {
-                    attempt += 1;
-                    if attempt > 99 {
-                        return Err(Error::Unsupported("too many copies with that name"));
-                    }
-                    to = inside(&dir, &derived_name(&name, attempt));
-                }
-                vfs::copy(
-                    &mounts,
-                    from,
-                    &to,
-                    CopyOptions::default(),
-                    job.progress.clone(),
-                    job.cancel.clone(),
-                    &job.pause,
-                )
-                .await?;
-            }
-            job.progress.report(Progress::Items {
-                done: total,
-                total: Some(total),
-            });
-            Ok(())
-        });
+        let sources = ctx.selection.iter().map(location_of);
+        let handle = spawn_copies(
+            jobs,
+            Arc::clone(&self.0.mounts),
+            Arc::clone(&self.0.conflicts),
+            Arc::clone(&self.0.scheduler),
+            format!("Duplicate {}", describe(&ctx.selection)),
+            sources.map(|from| (from.clone(), from)).collect(),
+        );
         Ok(ActionOutcome::Started(handle.id))
     }
 }

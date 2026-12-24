@@ -1,11 +1,16 @@
-//! What an operation may not take or remove, and the sentences for it.
+//! Where things are put: whether an item is in the target folder already,
+//! whether the folder lies in the item, and the sentences for what is
+//! refused.
+
+use std::collections::HashMap;
 
 use ext::t;
 use futures::StreamExt as _;
-use types::{Entry, EntryKind, Error, ExtId, Location};
+use types::{Entry, EntryKind, Error, ExtId, Location, VPath};
 use vfs::{Mounts, Overlap};
 
 use crate::conflict::name_of;
+use crate::edit::parent;
 
 /// The extension id of the core operations, which [`refusal`]s carry.
 pub(crate) const CORE: ExtId = ExtId("core");
@@ -51,6 +56,85 @@ pub(crate) fn overlapping(error: Error, from: &Location) -> Error {
         Some(Overlap::SourceInTarget) => refusal(t!("ops-replaces-its-folder", name = name)),
         None => error,
     }
+}
+
+/// The folder a paste or a drop puts items into, examined once. Folders of
+/// the local file system are compared by what they are, so one reached
+/// through a link is known; elsewhere by their paths.
+pub(crate) struct Destination<'a> {
+    mounts: &'a Mounts,
+    dir: &'a Location,
+    /// The folder's id and those of the folders above it; empty where only
+    /// paths can be compared.
+    above: Vec<u128>,
+    /// The folders asked about, and whether each is this one.
+    homes: HashMap<VPath, bool>,
+}
+
+impl<'a> Destination<'a> {
+    pub(crate) fn new(mounts: &'a Mounts, dir: &'a Location) -> Self {
+        let above = local(mounts, dir)
+            .and_then(|path| platform::fs::folders_above(&path).ok())
+            .unwrap_or_default();
+        Self {
+            mounts,
+            dir,
+            above,
+            homes: HashMap::new(),
+        }
+    }
+
+    /// Whether `item` is in the folder already.
+    pub(crate) fn holds(&mut self, item: &Location) -> bool {
+        if item.provider != self.dir.provider {
+            return false;
+        }
+        let home = parent(&item.path);
+        if home == self.dir.path {
+            return true;
+        }
+        let Some(here) = self.above.first() else {
+            return false;
+        };
+        if let Some(known) = self.homes.get(&home) {
+            return *known;
+        }
+        let same = local(self.mounts, &Location::new(item.provider, home.clone()))
+            .and_then(|path| platform::fs::folders_above(&path).ok())
+            .is_some_and(|above| above.first() == Some(here));
+        self.homes.insert(home, same);
+        same
+    }
+
+    /// Whether the folder is `item` or lies in it, for an entry as listed.
+    pub(crate) fn is_in_entry(&self, item: &Entry) -> bool {
+        item.kind == EntryKind::Dir
+            && item.id.provider == self.dir.provider
+            && if self.above.is_empty() {
+                self.dir.path.is_inside(&item.path)
+            } else {
+                self.above.contains(&item.id.key)
+            }
+    }
+
+    /// Whether the folder is `item` or lies in it.
+    pub(crate) fn is_in(&self, item: &Location) -> bool {
+        if item.provider != self.dir.provider {
+            return false;
+        }
+        if self.above.is_empty() {
+            return self.dir.path.is_inside(&item.path);
+        }
+        local(self.mounts, item)
+            .and_then(|path| platform::fs::stat(&path).ok())
+            .is_some_and(|entry| {
+                entry.kind == platform::fs::RawKind::Dir && self.above.contains(&entry.id)
+            })
+    }
+}
+
+fn local(mounts: &Mounts, loc: &Location) -> Option<std::path::PathBuf> {
+    mounts.resolve(loc).ok()?.local_path(loc)
 }
 
 /// Removes the folder, or the file, at `loc` if there is nothing in it.

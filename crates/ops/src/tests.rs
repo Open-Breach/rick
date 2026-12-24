@@ -1967,6 +1967,11 @@ fn mkdir(path: &Path) {
     fs::create_dir_all(path).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// Pastes into `location` and waits for the job.
+fn paste(h: &Harness, location: &Path) -> ActionOutcome {
+    h.run("core.paste", h.ctx(location, &[]))
+}
+
 /// Cuts `items` of `src`, pastes them into `dst`, answers one conflict per
 /// answer, and returns the undo step.
 fn cut_and_paste(
@@ -2020,6 +2025,98 @@ fn once(resolution: types::Resolution) -> types::ConflictAnswer {
     types::ConflictAnswer::once(resolution)
 }
 
+/// Copy and Paste in the folder the items are in: each arrives as
+/// Duplicate would name it, and nothing is asked.
+#[test]
+fn a_copy_pasted_where_it_came_from_is_a_duplicate() {
+    let h = harness();
+    let dir = h.dir.path().join("d");
+    mkdir(&dir.join("sub"));
+    write(&dir.join("a.txt"), "precious");
+    write(&dir.join("sub/b.txt"), "inner");
+    h.run(
+        "core.copy",
+        h.ctx(&dir, &[&dir.join("a.txt"), &dir.join("sub")]),
+    );
+    paste(&h, &dir);
+    paste(&h, &dir);
+    assert!(h.conflicts.take_new().is_empty(), "nothing is asked");
+    for (path, text) in [
+        ("a.txt", "precious"),
+        ("a (copy).txt", "precious"),
+        ("a (copy 2).txt", "precious"),
+        ("sub/b.txt", "inner"),
+        ("sub (copy)/b.txt", "inner"),
+        ("sub (copy 2)/b.txt", "inner"),
+    ] {
+        assert_eq!(read(&dir.join(path)).as_deref(), Some(text), "{path}");
+    }
+}
+
+/// Cut and Paste in the folder the items are in does nothing, and the
+/// clipboard still holds the cut for the folder the user meant.
+#[test]
+fn a_cut_pasted_where_it_came_from_does_nothing_and_stays_cut() {
+    let h = harness();
+    let (dir, other) = (h.dir.path().join("d"), h.dir.path().join("other"));
+    mkdir(&dir.join("sub"));
+    mkdir(&other);
+    write(&dir.join("a.txt"), "precious");
+    write(&dir.join("sub/b.txt"), "inner");
+    h.run(
+        "core.cut",
+        h.ctx(&dir, &[&dir.join("a.txt"), &dir.join("sub")]),
+    );
+    let outcome = paste(&h, &dir);
+    assert!(matches!(outcome, ActionOutcome::Done), "{outcome:?}");
+    assert_eq!(read(&dir.join("a.txt")).as_deref(), Some("precious"));
+    assert_eq!(read(&dir.join("sub/b.txt")).as_deref(), Some("inner"));
+    assert_eq!(
+        (h.core_clipboard)().map(|c| (c.mode, c.items.len())),
+        Some((ClipMode::Cut, 2))
+    );
+    paste(&h, &other);
+    assert_eq!(read(&other.join("a.txt")).as_deref(), Some("precious"));
+    assert_eq!(read(&other.join("sub/b.txt")).as_deref(), Some("inner"));
+    assert!((h.core_clipboard)().is_none());
+}
+
+/// The folder is told by what it is, not by its path: reached through a
+/// link to it, it is the same folder, for a paste and for a drop.
+#[test]
+fn a_folder_reached_through_a_link_is_the_same_folder() {
+    let h = harness();
+    let (dir, link) = (h.dir.path().join("d"), h.dir.path().join("link"));
+    mkdir(&dir);
+    write(&dir.join("a.txt"), "precious");
+    if platform::fs::symlink(&dir, &link).is_err() {
+        return; // Windows without developer mode has no links.
+    }
+    h.run("core.cut", h.ctx(&dir, &[&dir.join("a.txt")]));
+    let outcome = paste(&h, &link);
+    assert!(matches!(outcome, ActionOutcome::Done), "{outcome:?}");
+    h.run("core.copy", h.ctx(&dir, &[&dir.join("a.txt")]));
+    paste(&h, &link);
+    for kind in [TransferKind::Move, TransferKind::Copy] {
+        let outcome = super::transfer(
+            &h.jobs,
+            Arc::clone(&h.mounts),
+            Arc::clone(&h.conflicts),
+            Arc::clone(&h.scheduler),
+            &[tests_local(&dir.join("a.txt"))],
+            &tests_local(&link),
+            kind,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(outcome, ActionOutcome::Done), "{outcome:?}");
+    }
+    h.settle();
+    assert!(h.conflicts.take_new().is_empty(), "nothing is asked");
+    assert_eq!(read(&dir.join("a.txt")).as_deref(), Some("precious"));
+    assert_eq!(read(&dir.join("a (copy).txt")).as_deref(), Some("precious"));
+    assert_eq!(fs::read_dir(&dir).map(Iterator::count).ok(), Some(2));
+}
+
 /// Two names of one file, in two folders: *Replace* cannot replace the
 /// file with itself, so it is refused and both names keep the content.
 #[test]
@@ -2069,6 +2166,37 @@ fn a_file_does_not_replace_the_folder_that_holds_it() {
             read(&dir.join("foo/foo")).as_deref(),
             Some("precious"),
             "{id}"
+        );
+    }
+}
+
+/// A folder pasted into itself, or below itself, is refused with a
+/// sentence, and the clipboard keeps it.
+#[test]
+fn a_folder_is_not_pasted_into_itself() {
+    for id in ["core.copy", "core.cut"] {
+        let h = harness();
+        let dir = h.dir.path().join("d");
+        mkdir(&dir.join("sub"));
+        write(&dir.join("a.txt"), "precious");
+        h.run(id, h.ctx(h.dir.path(), &[&dir]));
+        for location in [dir.clone(), dir.join("sub")] {
+            let refused = h
+                .action("core.paste")
+                .run(h.ctx(&location, &[]), &h.jobs, &h.ui);
+            h.settle();
+            assert!(refused.is_err(), "{id}: {refused:?}");
+            assert!((h.core_clipboard)().is_some(), "{id}");
+        }
+        assert_eq!(read(&dir.join("a.txt")).as_deref(), Some("precious"));
+        assert_eq!(
+            fs::read_dir(&dir).map(Iterator::count).ok(),
+            Some(2),
+            "{id}"
+        );
+        assert_eq!(
+            fs::read_dir(dir.join("sub")).map(Iterator::count).ok(),
+            Some(0)
         );
     }
 }

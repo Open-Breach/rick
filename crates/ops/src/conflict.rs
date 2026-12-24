@@ -25,13 +25,14 @@ pub(crate) struct Policy {
     met: u64,
 }
 
-/// How many of `pairs` would land on an existing name: what the job
+/// How many of `pairs` would land on an existing name, those that are their
+/// own target aside: what the job
 /// compares with the destination before it brings anything, so the first
 /// question already says how many there are. A target that cannot be
 /// examined is not counted; the job meets its error when it gets there.
 pub(crate) async fn count(mounts: &vfs::Mounts, pairs: &[(Location, Location)]) -> u64 {
     let mut conflicts = 0;
-    for (_, to) in pairs {
+    for (_, to) in pairs.iter().filter(|(from, to)| from != to) {
         let Ok(provider) = mounts.resolve(to) else {
             continue;
         };

@@ -43,7 +43,8 @@
 //! job did nothing says so ([`did_nothing`]), and the application passes on
 //! to the one before it.
 //!
-//! No operation puts an entry onto itself.
+//! No operation puts an entry onto itself. A paste into the folder the
+//! items are in already is a duplicate or, after Cut, nothing at all.
 //!
 //! A copy or move that would land on an existing name asks through
 //! [`Conflicts`] — skip, overwrite, rename, apply to all, cancel — and waits
