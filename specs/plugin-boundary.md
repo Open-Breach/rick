@@ -187,10 +187,10 @@ If they do not hold, the work stops there, phase 1 is kept, and the boundary sta
 
 One issue each, in this order.
 
-1. **The contract cleaned up** (§7, the services and late registration of §9). Useful by itself; the boundary stays the one of today.
-2. **The boundary proven** (§4 to §6, §10) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
-3. **The plugins moved**, a few at a time, both loaders side by side.
-4. **Releases and the registry** (§8): plugins with versions of their own, and old packages tested against every new Rick.
-5. **The old loader removed**, with the shared kernel libraries and the global `prefer-dynamic`.
+1. **The contract cleaned up** (issue 391) (§7, the services and late registration of §9). Useful by itself; the boundary stays the one of today.
+2. **The boundary proven** (issue 392) (§4 to §6, §10) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
+3. **The plugins moved** (issue 393), a few at a time, both loaders side by side.
+4. **Releases and the registry** (issue 394) (§8): plugins with versions of their own, and old packages tested against every new Rick.
+5. **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
 
 When this draft is accepted, `SPEC.md` gets its row, and `specs/plugins.md`, `specs/plugin-distribution.md`, `specs/core-types.md`, `specs/architecture.md` and `specs/open.md` are brought in line with it in the same pull request.
