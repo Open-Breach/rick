@@ -9,10 +9,10 @@
 //! index, the same safety rules and the same extraction. Every path is
 //! normalised to `/`-separated components without `.`; an entry that is
 //! absolute or carries `..` is marked and never written; links are kept
-//! only when their target stays inside the folder; special entries are
-//! skipped; set-uid and set-gid bits are stripped.
+//! only when they lead to a place inside the folder, by way of the other
+//! links too, and nothing is written through one that does not; special
+//! entries are skipped; set-uid and set-gid bits are stripped.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ext::platform::fs::{Below, resolve_below};
 use types::{CancelToken, Error};
 
 use crate::error::{InstallError, err, io_read, io_write};
@@ -714,11 +715,97 @@ pub type OnProgress<'a> = dyn FnMut(u64) + 'a;
 /// The permission bits an entry keeps: no set-uid, set-gid or sticky bit.
 const MODE_MASK: u32 = 0o777;
 
+/// What the summary says of an entry behind a link that leads out.
+const BEHIND: &str = "it lies behind a link that leads outside the app's folder";
+/// What it says of a second entry in one place.
+const TWICE: &str = "written twice by the archive";
+
+/// The folder an extraction writes to, empty when it began: what is in it
+/// is the archive's, and a link of the archive is never followed out of it.
+struct Dest<'a> {
+    root: &'a Path,
+    /// The folder looked at last, by its path below the root, and where it
+    /// really is; forgotten when a link is made.
+    last: Option<(String, PathBuf)>,
+    /// The symbolic links made, by the archive's path and by the place.
+    links: Vec<(String, PathBuf)>,
+}
+
+impl Dest<'_> {
+    /// Where `rel` leads, a link at its end followed too; `None` when it
+    /// leads outside.
+    fn followed(&self, rel: impl AsRef<Path>) -> Result<Option<PathBuf>, Error> {
+        let below = resolve_below(self.root, rel.as_ref(), &mut |_| false).map_err(io_write)?;
+        Ok(match below {
+            Below::Inside(place) => Some(place),
+            Below::Outside(_) => None,
+        })
+    }
+
+    /// Where the entry `rel` is on disk, written without the links on the
+    /// way to it; `None` when one of them leads outside.
+    fn place(&mut self, rel: &str) -> Result<Option<PathBuf>, Error> {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let folder = parent(rel);
+        if let Some((last, at)) = &self.last
+            && last == folder
+        {
+            return Ok(Some(at.join(name)));
+        }
+        let Some(at) = self.followed(folder)? else {
+            return Ok(None);
+        };
+        let place = at.join(name);
+        self.last = Some((folder.to_owned(), at));
+        Ok(Some(place))
+    }
+
+    /// The place of a new entry: with its folder made, or why the entry is
+    /// left out.
+    fn fresh(&mut self, rel: &str) -> Result<Result<PathBuf, &'static str>, Error> {
+        let Some(place) = self.place(rel)? else {
+            return Ok(Err(BEHIND));
+        };
+        if std::fs::symlink_metadata(&place).is_ok() {
+            return Ok(Err(TWICE));
+        }
+        if let Some(folder) = place.parent() {
+            std::fs::create_dir_all(folder).map_err(io_write)?;
+        }
+        Ok(Ok(place))
+    }
+
+    /// Notes the symbolic link made at `place` for the entry `path`.
+    fn made_link(&mut self, path: &str, place: PathBuf) {
+        self.last = None;
+        self.links.push((path.to_owned(), place));
+    }
+
+    /// Takes away the links that lead outside now that everything is there,
+    /// and answers their paths: read as text a link may stay inside that
+    /// leaves the folder by way of another.
+    fn drop_outside(self) -> Result<Vec<String>, Error> {
+        let mut gone = Vec::new();
+        for (path, place) in &self.links {
+            let rel = place.strip_prefix(self.root).unwrap_or(place);
+            if self.followed(rel)?.is_none() {
+                gone.push((path.clone(), place));
+            }
+        }
+        gone.into_iter()
+            .map(|(path, place)| {
+                std::fs::remove_file(place).map_err(io_write)?;
+                Ok(path)
+            })
+            .collect()
+    }
+}
+
 /// Unpacks the archive into `dest`, which must exist and be empty, under
-/// the archive-safety rules: hostile paths, outside-pointing links, special
-/// entries and duplicate names are left out and listed; set-uid and
-/// set-gid bits are stripped; the bytes written are checked against what
-/// the index declares.
+/// the archive-safety rules: hostile paths, outside-pointing links and what
+/// lies behind them, special entries and duplicate names are left out and
+/// listed; set-uid and set-gid bits are stripped; the bytes written are
+/// checked against what the index declares.
 ///
 /// # Errors
 ///
@@ -735,7 +822,11 @@ pub fn extract(
     progress: &mut OnProgress<'_>,
 ) -> Result<Skipped, Error> {
     let mut skipped = Skipped::default();
-    let mut written_paths: HashSet<String> = HashSet::new();
+    let mut dest = Dest {
+        root: dest,
+        last: None,
+        links: Vec::new(),
+    };
     let mut written_bytes: u64 = 0;
     let budget = index.total_size.saturating_mul(2).saturating_add(64 << 20);
     let mut buf = vec![0u8; 1 << 16];
@@ -743,34 +834,31 @@ pub fn extract(
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        let mut skip = |why: String| {
+            skipped.entries.push((item.path.clone(), why));
+            Ok(Visit::Next)
+        };
         if item.hostile {
-            skipped.entries.push((
-                item.path.clone(),
-                "its path is absolute or leaves the folder".to_owned(),
-            ));
-            return Ok(Visit::Next);
+            return skip("its path is absolute or leaves the folder".to_owned());
         }
         let Some(rel) = index.relative(&item.path) else {
             // The top-level folder itself.
             return Ok(Visit::Next);
         };
-        let target = dest.join(rel);
         match item.kind {
             ItemKind::Dir => {
-                std::fs::create_dir_all(&target).map_err(io_write)?;
-                let _ = ext::platform::fs::set_unix_mode(&target, item.mode & MODE_MASK | 0o700);
+                let Some(place) = dest.followed(rel)? else {
+                    return skip(BEHIND.to_owned());
+                };
+                std::fs::create_dir_all(&place).map_err(io_write)?;
+                let _ = ext::platform::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o700);
             }
             ItemKind::File => {
-                if !written_paths.insert(rel.to_owned()) {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "written twice by the archive".to_owned()));
-                    return Ok(Visit::Next);
-                }
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(io_write)?;
-                }
-                let mut file = File::create(&target).map_err(io_write)?;
+                let place = match dest.fresh(rel)? {
+                    Ok(place) => place,
+                    Err(why) => return skip(why.to_owned()),
+                };
+                let mut file = File::create_new(&place).map_err(io_write)?;
                 loop {
                     let got = reader.read(&mut buf).map_err(io_read)?;
                     if got == 0 {
@@ -797,33 +885,21 @@ pub fn extract(
                 }
                 drop(file);
                 progress(written_bytes);
-                let _ = ext::platform::fs::set_unix_mode(&target, item.mode & MODE_MASK | 0o600);
+                let _ = ext::platform::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o600);
             }
             ItemKind::Symlink => {
                 let Some(link) = item.link.as_deref() else {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "a link without a target".to_owned()));
-                    return Ok(Visit::Next);
+                    return skip("a link without a target".to_owned());
                 };
-                let inside = resolve_link(rel, link).is_some();
-                if !inside {
-                    skipped.entries.push((
-                        item.path.clone(),
-                        format!("a link to {link}, outside the app's folder"),
-                    ));
-                    return Ok(Visit::Next);
+                if resolve_link(rel, link).is_none() {
+                    return skip(format!("a link to {link}, outside the app's folder"));
                 }
-                if !written_paths.insert(rel.to_owned()) {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "written twice by the archive".to_owned()));
-                    return Ok(Visit::Next);
-                }
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(io_write)?;
-                }
-                ext::platform::fs::symlink(Path::new(link), &target).map_err(io_write)?;
+                let place = match dest.fresh(rel)? {
+                    Ok(place) => place,
+                    Err(why) => return skip(why.to_owned()),
+                };
+                ext::platform::fs::symlink(Path::new(link), &place).map_err(io_write)?;
+                dest.made_link(&item.path, place);
             }
             ItemKind::HardLink => {
                 let source = item
@@ -831,35 +907,39 @@ pub fn extract(
                     .as_deref()
                     .map(|l| normalise(l.as_bytes()))
                     .and_then(|(p, hostile)| (!hostile).then_some(p))
-                    .and_then(|p| index.relative(&p).map(str::to_owned))
-                    .filter(|p| written_paths.contains(p));
-                let Some(source) = source else {
-                    skipped.entries.push((
-                        item.path.clone(),
-                        "a hard link to something outside the app's folder".to_owned(),
-                    ));
-                    return Ok(Visit::Next);
+                    .and_then(|p| index.relative(&p).map(str::to_owned));
+                let source = match source {
+                    Some(source) => dest.place(&source)?,
+                    None => None,
                 };
-                if !written_paths.insert(rel.to_owned()) {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "written twice by the archive".to_owned()));
-                    return Ok(Visit::Next);
+                let meta = source
+                    .as_ref()
+                    .and_then(|source| std::fs::symlink_metadata(source).ok())
+                    .filter(|meta| !meta.is_dir());
+                let (Some(source), Some(meta)) = (source, meta) else {
+                    return skip("a hard link to something outside the app's folder".to_owned());
+                };
+                let place = match dest.fresh(rel)? {
+                    Ok(place) => place,
+                    Err(why) => return skip(why.to_owned()),
+                };
+                std::fs::hard_link(&source, &place).map_err(io_write)?;
+                if meta.is_symlink() {
+                    dest.made_link(&item.path, place);
                 }
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(io_write)?;
-                }
-                std::fs::hard_link(dest.join(&source), &target).map_err(io_write)?;
             }
             ItemKind::Other => {
-                skipped.entries.push((
-                    item.path.clone(),
-                    "a device node, FIFO or other special entry".to_owned(),
-                ));
+                return skip("a device node, FIFO or other special entry".to_owned());
             }
         }
         Ok(Visit::Next)
     })?;
+    for link in dest.drop_outside()? {
+        skipped.entries.push((
+            link,
+            "a link that leads outside the app's folder by way of another".to_owned(),
+        ));
+    }
     progress(written_bytes);
     Ok(skipped)
 }
