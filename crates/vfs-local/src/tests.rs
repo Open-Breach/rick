@@ -341,3 +341,24 @@ fn watching_reports_create_modify_rename_and_remove_with_stable_ids() {
         .await;
     });
 }
+
+/// A rename lands on a free name; a taken one is refused and both files
+/// keep what they hold (`renameat2` with `RENAME_NOREPLACE` here).
+#[test]
+fn rename_replaces_nothing() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::write(&a, b"a").unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&b, b"b").unwrap_or_else(|e| panic!("{e}"));
+    let (provider, _fake) = provider();
+    let refused = runtime::block_on(provider.rename(&loc(&a), &loc(&b)));
+    assert!(
+        matches!(&refused, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&a).ok().as_deref(), Some(&b"a"[..]));
+    assert_eq!(std::fs::read(&b).ok().as_deref(), Some(&b"b"[..]));
+    std::fs::remove_file(&b).unwrap_or_else(|e| panic!("{e}"));
+    let entry = runtime::block_on(provider.rename(&loc(&a), &loc(&b)));
+    assert_eq!(entry.map(|e| e.name).ok().as_deref(), Some("b"));
+}

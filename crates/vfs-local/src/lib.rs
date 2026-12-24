@@ -164,6 +164,11 @@ impl Provider for LocalProvider {
         caps
     }
 
+    /// Its own path.
+    fn local_path(&self, loc: &Location) -> Option<PathBuf> {
+        path_of(loc).ok()
+    }
+
     fn list(&self, loc: &Location, opts: ListOptions, cancel: CancelToken) -> EntryStream {
         list::stream(loc, opts, cancel)
     }
@@ -201,9 +206,7 @@ impl Provider for LocalProvider {
 
     async fn rename(&self, from: &Location, to: &Location) -> Result<Entry, Error> {
         let (from_path, to_path) = (path_of(from)?, path_of(to)?);
-        tokio::fs::rename(&from_path, &to_path)
-            .await
-            .map_err(Error::from_io)?;
+        blocking(move || platform::fs::rename_no_replace(&from_path, &to_path)).await?;
         self.stat(to).await
     }
 
