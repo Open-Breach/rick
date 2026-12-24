@@ -203,3 +203,80 @@ pub(crate) fn clear_files() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use types::VPath;
+
+    use super::*;
+    use crate::traits::ClipboardEntry;
+
+    /// Against the system's clipboard, where the session has one: both
+    /// lists go out in one go and come back, the native one alone too, and
+    /// only Rick's own contents are cleared.
+    #[test]
+    fn files_go_through_the_clipboard_and_only_rick_s_are_cleared() {
+        if let Err(error) = Open::new() {
+            eprintln!("skipped, no clipboard: {error}");
+            return;
+        }
+        let paths = vec![PathBuf::from("C:\\a b\\\u{e4}.txt"), PathBuf::from("D:\\x")];
+        let mut files = ClipboardFiles {
+            cut: true,
+            entries: paths
+                .iter()
+                .map(|path| ClipboardEntry {
+                    provider: "local".to_owned(),
+                    path: VPath::from_os_str(path.as_os_str()),
+                })
+                .collect(),
+            paths: paths.clone(),
+            text: "one\ntwo".to_owned(),
+        };
+        set_files(&files).unwrap_or_else(|e| panic!("{e}"));
+        assert!(holds_files());
+        let read = files_now();
+        assert!(read.cut);
+        assert_eq!(read.entries, files.entries);
+        clear_files().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!holds_files());
+
+        // What Explorer leaves: the list and the effect, no type of Rick's.
+        for (effect, cut) in [(2u32, true), (5, false)] {
+            let open = Open::new().unwrap_or_else(|e| panic!("{e}"));
+            // SAFETY: the clipboard is open (`open`).
+            unsafe { EmptyClipboard() }.unwrap_or_else(|e| panic!("{e}"));
+            open.put(u32::from(CF_HDROP.0), &drag::hdrop(&paths))
+                .and_then(|()| open.put(effect_format(), &effect.to_le_bytes()))
+                .unwrap_or_else(|e| panic!("{e}"));
+            drop(open);
+            assert!(holds_files());
+            let read = files_now();
+            assert_eq!((read.cut, &read.paths), (cut, &paths));
+            clear_files().unwrap_or_else(|e| panic!("{e}"));
+            assert!(holds_files(), "not Rick's to clear");
+        }
+
+        // An item without a path here is there as text, and as itself.
+        files.paths.clear();
+        set_files(&files).unwrap_or_else(|e| panic!("{e}"));
+        let open = Open::new().unwrap_or_else(|e| panic!("{e}"));
+        let text = open.get(u32::from(CF_UNICODETEXT.0)).ok().flatten();
+        let list = open.get(u32::from(CF_HDROP.0)).ok().flatten();
+        drop(open);
+        let wide: Vec<u8> = "one\r\ntwo\0"
+            .encode_utf16()
+            .flat_map(u16::to_ne_bytes)
+            .collect();
+        assert!(text.is_some_and(|text| text.starts_with(&wide)));
+        assert_eq!(list, None);
+        assert_eq!(files_now().entries, files.entries);
+        clear_files().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    fn files_now() -> ClipboardFiles {
+        files()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_default()
+    }
+}

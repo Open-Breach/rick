@@ -8727,7 +8727,10 @@ fn a_paste_that_finds_nothing_or_nonsense_says_so() {
         notices.collect::<Vec<_>>()
     };
     let nothing = (Level::Warning, "Paste: nothing to paste".to_owned());
-    assert_eq!(said(&[("text/plain", b"/etc/hosts")]), [nothing.clone()]);
+    assert_eq!(
+        said(&[("text/plain", b"/etc/hosts")]),
+        std::slice::from_ref(&nothing)
+    );
     // The type is there, the files are not.
     assert_eq!(said(&[("text/uri-list", b"# none\r\n")]), [nothing]);
     let far = said(&[("text/uri-list", b"sftp://host/x\r\n")]);

@@ -2063,7 +2063,7 @@ fn entries_from_the_clipboard_name_mounted_providers_and_plain_names_only() {
             matches!(result, Err(types::Error::Unsupported(_))),
             "{provider} {path}: {result:?}"
         );
-        assert!(h.jobs.running().is_empty());
+        assert_eq!(h.jobs.running(), []);
         assert!(!h.fake.clipboard_formats().is_empty(), "left alone");
     }
 }

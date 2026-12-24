@@ -244,30 +244,34 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     assert_eq!(names(&top), ["deep"]);
     assert!(deep.join("one.txt").exists());
 
-    // A file another program cut: nothing but its list is on the
-    // clipboard, no text, so the paste has no event of its own, only the
-    // release of its key.
     if runs("xclip", "-version") {
         std::thread::sleep(LIST_FOLLOWS);
-        let foreign = dir.path().join("from elsewhere.txt");
-        std::fs::write(&foreign, "x").unwrap_or_else(|e| panic!("{e}"));
-        let uri = foreign.display().to_string().replace(' ', "%20");
-        offer(
-            "x-special/gnome-copied-files",
-            &format!("cut\nfile://{uri}"),
-        );
-        send(&["key", "ctrl+v"]);
-        assert!(
-            wait_for(
-                &root.join("from elsewhere.txt"),
-                true,
-                Duration::from_secs(20)
-            ),
-            "a file cut elsewhere was not pasted: root {:?}",
-            names(&root)
-        );
-        assert!(wait_for(&foreign, false, Duration::from_secs(10)));
+        paste_a_file_cut_elsewhere(dir.path(), &root);
     }
+}
+
+/// A file another program cut: nothing but its list is on the clipboard,
+/// no text, so the paste has no event of its own, only the release of its
+/// key.
+fn paste_a_file_cut_elsewhere(dir: &Path, root: &Path) {
+    let foreign = dir.join("from elsewhere.txt");
+    std::fs::write(&foreign, "x").unwrap_or_else(|e| panic!("{e}"));
+    let uri = foreign.display().to_string().replace(' ', "%20");
+    offer(
+        "x-special/gnome-copied-files",
+        &format!("cut\nfile://{uri}"),
+    );
+    send(&["key", "ctrl+v"]);
+    assert!(
+        wait_for(
+            &root.join("from elsewhere.txt"),
+            true,
+            Duration::from_secs(20)
+        ),
+        "a file cut elsewhere was not pasted: root {:?}",
+        names(root)
+    );
+    assert!(wait_for(&foreign, false, Duration::from_secs(10)));
 }
 
 /// What the clipboard gives another program that asks for `kind`.

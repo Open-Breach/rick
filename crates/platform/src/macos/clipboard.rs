@@ -149,3 +149,60 @@ pub(crate) fn clear_files() -> Result<(), Error> {
     });
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use types::VPath;
+
+    use super::*;
+    use crate::traits::ClipboardEntry;
+
+    /// Against the general pasteboard: the files go out as URLs and as
+    /// Rick's own type and come back, the URLs alone as a copy, and only
+    /// Rick's own contents are cleared.
+    #[test]
+    fn files_go_through_the_pasteboard_and_only_rick_s_are_cleared() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let paths = vec![dir.path().join("a b.txt"), dir.path().join("c.txt")];
+        for path in &paths {
+            std::fs::write(path, "x").unwrap_or_else(|e| panic!("{e}"));
+        }
+        let written = ClipboardFiles {
+            cut: true,
+            entries: paths
+                .iter()
+                .map(|path| ClipboardEntry {
+                    provider: "local".to_owned(),
+                    path: VPath::from_os_str(path.as_os_str()),
+                })
+                .collect(),
+            paths: paths.clone(),
+            text: String::new(),
+        };
+        set_files(&written).unwrap_or_else(|e| panic!("{e}"));
+        assert!(holds_files());
+        let read = files().ok().flatten().unwrap_or_default();
+        assert!(read.cut);
+        assert_eq!(read.entries, written.entries);
+        clear_files().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!holds_files());
+
+        // What Finder leaves: the URLs alone.
+        let urls: Vec<Retained<NSURL>> = paths
+            .iter()
+            .map(|path| NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy())))
+            .collect();
+        let urls: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = urls
+            .into_iter()
+            .map(ProtocolObject::from_retained)
+            .collect();
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        assert!(pasteboard.writeObjects(&NSArray::from_retained_slice(&urls)));
+        assert!(holds_files());
+        let read = files().ok().flatten().unwrap_or_default();
+        assert_eq!((read.cut, read.paths), (false, paths));
+        clear_files().unwrap_or_else(|e| panic!("{e}"));
+        assert!(holds_files(), "not Rick's to clear");
+    }
+}
