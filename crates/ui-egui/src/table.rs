@@ -252,7 +252,7 @@ fn header(
         let x = left.round() + 0.5;
         drawn.dividers.push(x);
         let hit = Rect::from_center_size(pos2(x, band.center().y), vec2(HIT, band.height()));
-        let response = head.interact(hit, id.with(("divider", col)), Sense::click_and_drag());
+        let response = head.interact(hit, id.with(("divider", col)), Sense::CLICK | Sense::DRAG);
         let active = response.hovered() || response.dragged();
         if active {
             head.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);

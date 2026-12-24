@@ -8944,6 +8944,7 @@ dependencies = [
  "types",
  "vfs-local",
  "vfs-rick",
+ "winit",
 ]
 
 [[package]]

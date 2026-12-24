@@ -127,6 +127,8 @@ pub struct Fake {
     /// What [`Motion::reduce_motion`](crate::traits::Motion) answers; off
     /// unless a test turns it on.
     reduce_motion: Mutex<bool>,
+    /// The characters `fallback_fonts` was asked for, one text a call.
+    fallbacks_asked: Mutex<Vec<String>>,
     /// What the fake desktop answers for light or dark; `None`, no answer,
     /// at first.
     color_scheme: Mutex<Option<crate::traits::ColorScheme>>,
@@ -220,6 +222,7 @@ impl Fake {
             recent: Mutex::new(Vec::new()),
             unlistable: Mutex::new(false),
             reduce_motion: Mutex::new(false),
+            fallbacks_asked: Mutex::new(Vec::new()),
             color_scheme: Mutex::new(None),
             scheme_watchers: Mutex::new(SchemeWatchers::default()),
             accent: Mutex::new(None),
@@ -928,9 +931,27 @@ impl crate::traits::SystemFonts for Fake {
     fn system_fonts(&self) -> crate::traits::Fonts {
         crate::fonts::system()
     }
+
+    /// The fallbacks of that machine as well.
+    fn fallback_fonts(&self, missing: &str, language: &str) -> Vec<crate::traits::FontSource> {
+        self.fallbacks_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(missing.to_owned());
+        crate::fonts::fallbacks(missing, language)
+    }
 }
 
 impl Fake {
+    /// The characters a font was looked for, one text a call.
+    #[must_use]
+    pub fn fallbacks_asked(&self) -> Vec<String> {
+        self.fallbacks_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Makes the fake report the system's reduce-motion setting as `on`.
     pub fn set_reduce_motion(&self, on: bool) {
         *self

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use platform::{ConfigDir, Fake};
 use tests::local;
 use ui_egui::{EguiHost, RickUi};
@@ -412,4 +412,173 @@ fn column_boundaries_always_show_resize_fit_and_survive_a_restart() {
         again.iter().zip(&fitted).all(|(a, b)| (a - b).abs() < 2.0),
         "{again:?} against {fitted:?} in {band:?}"
     );
+}
+
+/// The focused pane's tab, its header band and the columns it shows.
+fn header(harness: &Harness<'_, RickUi>) -> (model::TabId, egui::Rect, Vec<&'static str>) {
+    let model = harness.state().app().model();
+    let (tab, _) = model
+        .active_tab(model.focused)
+        .unwrap_or_else(|| panic!("tab"));
+    let band = harness
+        .state()
+        .header_band(tab)
+        .unwrap_or_else(|| panic!("no header band"));
+    (tab, band, harness.state().shown_columns(tab))
+}
+
+/// Where the title containing `text` is, in the header band.
+fn title_at(harness: &Harness<'_, RickUi>, text: &str) -> egui::Pos2 {
+    let (_, band, _) = header(harness);
+    harness
+        .query_all_by_label_contains(text)
+        .map(|n| n.rect().center())
+        .find(|at| band.contains(*at))
+        .unwrap_or_else(|| panic!("no column title {text} in {band:?}"))
+}
+
+fn right_click(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.step();
+    }
+    settle(harness);
+}
+
+/// The columns (specs/gui-main-area.md *File list*, specs/functions.md
+/// *Sort by*): a right-click on the header lists every column with a tick,
+/// Created and Accessed among them, Name not to be taken away; a title is
+/// dragged to another place, Escape leaves it where it was; and what the
+/// user chose is there again after a restart.
+#[test]
+// One scenario, the menu, the drag and the restart.
+#[allow(clippy::too_many_lines)]
+fn columns_are_shown_hidden_and_moved_and_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for name in ["a.txt", "b.svg"] {
+        fs::write(dir.path().join(name), name).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let (_, _, columns) = header(&harness);
+    assert_eq!(columns, ["name", "size", "type", "modified"]);
+
+    // The menu, on a title, stays open from one tick to the next.
+    let at = title_at(&harness, "Type");
+    right_click(&mut harness, at);
+    for (label, on) in [
+        ("Size", true),
+        ("Type", true),
+        ("Modified", true),
+        ("Created", false),
+        ("Accessed", false),
+    ] {
+        let row = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, label);
+        let toggled = row.accesskit_node().toggled();
+        assert_eq!(
+            toggled,
+            Some(if on {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            }),
+            "{label}"
+        );
+    }
+    for label in ["Type", "Created"] {
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+            .click();
+        settle(&mut harness);
+    }
+    assert_eq!(
+        header(&harness).2,
+        ["name", "size", "modified", "created"],
+        "Type gone, Created there"
+    );
+    harness.key_press(egui::Key::Escape);
+    settle(&mut harness);
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::CheckBox, "Created")
+            .is_none()
+    );
+
+    // A click on the new title sorts by it, and it fits the pane.
+    let at = title_at(&harness, "Created");
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    settle(&mut harness);
+    let model = harness.state().app().model();
+    let sort = model.active_tab(model.focused).map(|(_, t)| t.sort.by);
+    assert_eq!(sort, Some(model::Column::Created));
+    let (tab, band, _) = header(&harness);
+    let edges = harness.state().column_boundaries(tab);
+    assert!(
+        edges
+            .last()
+            .is_some_and(|x| *x < band.right() - ui_egui::views::COLUMN_MIN),
+        "{edges:?} in {band:?}"
+    );
+
+    // Modified is dragged before Size; with Escape nothing moves.
+    settle_clicks(&mut harness);
+    let from = title_at(&harness, "Modified");
+    let to = egui::pos2(title_at(&harness, "Size").x - 30.0, from.y);
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from - egui::vec2(20.0, 0.0));
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.drop_at(to);
+    settle(&mut harness);
+    assert_eq!(header(&harness).2, ["name", "size", "modified", "created"]);
+    settle_clicks(&mut harness);
+    drag(&mut harness, from, to);
+    settle(&mut harness);
+    assert_eq!(header(&harness).2, ["name", "modified", "size", "created"]);
+    // And Name behind it: the row is a row all the same.
+    settle_clicks(&mut harness);
+    let from = title_at(&harness, "Name");
+    let to = egui::pos2(title_at(&harness, "Modified").x + 60.0, from.y);
+    drag(&mut harness, from, to);
+    settle(&mut harness);
+    let order = ["modified", "name", "size", "created"];
+    assert_eq!(header(&harness).2, order);
+    settle_clicks(&mut harness);
+    harness.get_by_label("b.svg").click();
+    settle(&mut harness);
+    harness.get_by_label_contains("1 selected");
+
+    harness
+        .state_mut()
+        .app_mut()
+        .save_session()
+        .unwrap_or_else(|e| panic!("{e}"));
+    drop(harness);
+    let host = Arc::new(EguiHost::new());
+    let app = app::App::new(app::Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions: Vec::new(),
+        config_dir: Some(fake.config_dir()),
+        start: None,
+    });
+    let mut restarted = Harness::builder()
+        .with_size(egui::vec2(1200.0, 700.0))
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle(&mut restarted);
+    assert_eq!(header(&restarted).2, order, "after the restart");
 }

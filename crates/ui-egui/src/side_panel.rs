@@ -212,6 +212,8 @@ fn row_widget(ui: &mut egui::Ui, content: &RowContent<'_>, sense: egui::Sense) -
 #[derive(Debug, Clone)]
 struct Row {
     id: egui::Id,
+    /// The row's widget, which Tab stops at.
+    widget: egui::Id,
     location: Option<Location>,
 }
 
@@ -546,6 +548,8 @@ pub struct SidePanelState {
     focused: bool,
     /// The rows drawn last frame, top to bottom.
     rows: Vec<Row>,
+    /// The keyboard asked for the context menu of the row it is on.
+    menu: bool,
     /// A Places row being dragged to reorder: its index.
     reorder: Option<usize>,
     /// The Edit… dialogue, when open.
@@ -605,6 +609,11 @@ impl SidePanelState {
                 (Some(i), false) => (i + 1).min(self.rows.len() - 1),
             };
             self.focus = Some(self.rows[next].id);
+            // Reached with Tab, the panel has egui's focus too, and it goes
+            // along; Tab goes on from the row it is on.
+            if ctx.memory(egui::Memory::focused).is_some() {
+                crate::focus::take(ctx, self.rows[next].widget);
+            }
             return true;
         }
         if enter || mod_enter {
@@ -616,9 +625,42 @@ impl SidePanelState {
         false
     }
 
-    /// Records a row for the keyboard, in display order.
-    fn row(&mut self, id: egui::Id, location: Option<Location>) {
-        self.rows.push(Row { id, location });
+    /// Records a row for the keyboard, in display order. Tab stops at a row
+    /// too, and the panel has the keyboard from then on.
+    fn row(&mut self, response: &egui::Response, id: egui::Id, location: Option<Location>) {
+        self.rows.push(Row {
+            id,
+            widget: response.id,
+            location,
+        });
+        if response.gained_focus() {
+            self.take_focus(id);
+        }
+        if response.has_focus() {
+            crate::focus::shown(response);
+        }
+        if self.menu && self.focused && self.focus == Some(id) {
+            self.menu = false;
+            menus::open_for_keyboard(response, false);
+        }
+    }
+
+    /// Opens the context menu of the row the keyboard is on.
+    pub(crate) fn open_menu(&mut self) {
+        self.menu = true;
+    }
+
+    /// The widget Tab goes on from while the panel has the keyboard: the
+    /// row the keyboard is on.
+    pub(crate) fn stop(&self) -> Option<egui::Id> {
+        let id = self.focus.filter(|_| self.focused)?;
+        self.rows.iter().find(|r| r.id == id).map(|r| r.widget)
+    }
+
+    /// The focus is on `widget`: one that is no row of the panel has taken
+    /// the keyboard from it.
+    pub(crate) fn follow(&mut self, widget: egui::Id) {
+        self.focused &= self.rows.iter().any(|r| r.widget == widget);
     }
 
     /// Takes the keyboard for the row that was clicked.
@@ -689,6 +731,7 @@ pub fn show(
             }
             // Room for the operations drawer floating over the lists' end.
             ui.add_space(drawer_room + 8.0);
+            crate::focus::reveal(ui);
         });
     edit_dialog(ui.ctx(), app, state, requests);
     connection_dialog(ui.ctx(), app, state, requests);
@@ -1552,7 +1595,7 @@ fn location_row(
     extra: &mut dyn FnMut(&mut egui::Ui, &mut Vec<Request>),
 ) -> egui::Response {
     let response = row_widget(ui, content, sense);
-    state.row(id, Some(location.clone()));
+    state.row(&response, id, Some(location.clone()));
     focus_ring(ui, state, id, inset(response.rect));
     if response.clicked() {
         state.take_focus(id);
@@ -2020,7 +2063,7 @@ fn section_header(
         caps,
         scheme.text_secondary,
     );
-    state.row(id, Some(overview.clone()));
+    state.row(&title, id, Some(overview.clone()));
     focus_ring(ui, state, id, title_rect);
     title
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, section.title()));
@@ -2202,7 +2245,7 @@ fn drive_card(
         platform::paths::from_path(&volume.mount_point),
     );
     let id = egui::Id::new(("side-volume", &volume.mount_point));
-    state.row(id, Some(location.clone()));
+    state.row(&response, id, Some(location.clone()));
     // The ring follows the card's corners.
     if state.focused && state.focus == Some(id) {
         ui.painter().rect_stroke(
@@ -2385,7 +2428,7 @@ fn add_row(
         right: Right::Nothing,
     };
     let response = row_widget(ui, &content, egui::Sense::click());
-    state.row(id, None);
+    state.row(&response, id, None);
     focus_ring(ui, state, id, inset(response.rect));
     // One loaded kind and nothing suggested opens its dialogue at once;
     // anything else is a list to choose from. A suggested kind is never

@@ -731,6 +731,7 @@ fn body_sized(ui: &mut egui::Ui, height: Option<f32>, content: impl FnOnce(&mut 
                 ui.set_width(ui.available_width());
                 content(ui);
             });
+        crate::focus::reveal(ui);
     })
     .inner_rect
     .height()
@@ -1413,6 +1414,7 @@ fn field(
         .desired_width(f32::INFINITY)
         .vertical_align(Align::Center)
         .show(&mut inner);
+    crate::focus::frame(ui, &output.response, rect, radius);
     if focus {
         output.response.request_focus();
         let end = output.galley.text().len();

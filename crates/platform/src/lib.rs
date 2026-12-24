@@ -115,11 +115,11 @@ pub use time::iso8601;
 pub use traits::{
     AccentChanged, Activation, Appearance, Application, Chrome, Clipboard, ColorScheme, ConfigDir,
     ControlsSide, DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput,
-    FontFile, Fonts, ImageFormat, IncomingFiles, Monitor, Motion, Mount, MountWatch, MountsChanged,
-    NativeDialogs, OpenWith, Platform, Point, Properties, PropertiesOutcome, RecentItem,
-    RecentlyUsed, SchemeChanged, Secrets, SingleInstance, StandardFolder, StandardFolders,
-    SystemFonts, Terminal, ThemeChanged, ThemeColours, Trash, TrashedItem, Volume, VolumeKind,
-    Volumes, WindowChrome, WindowRef,
+    FontFile, FontSource, Fonts, ImageFormat, IncomingFiles, Monitor, Motion, Mount, MountWatch,
+    MountsChanged, NativeDialogs, OpenWith, Platform, Point, Properties, PropertiesOutcome,
+    RecentItem, RecentlyUsed, SchemeChanged, Secrets, SingleInstance, StandardFolder,
+    StandardFolders, SystemFonts, Terminal, ThemeChanged, ThemeColours, Trash, TrashedItem, Volume,
+    VolumeKind, Volumes, WindowChrome, WindowRef,
 };
 pub use trash_record::TRASH_FILE;
 use types::Error;
@@ -242,6 +242,10 @@ impl Native {
 impl SystemFonts for Native {
     fn system_fonts(&self) -> Fonts {
         fonts::system()
+    }
+
+    fn fallback_fonts(&self, missing: &str, language: &str) -> Vec<FontSource> {
+        fonts::fallbacks(missing, language)
     }
 }
 

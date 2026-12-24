@@ -7376,3 +7376,95 @@ fn screenshots_of_the_drive_table_and_the_empty_overviews() {
         }
     }
 }
+
+/// The details list grouped by type with one group collapsed, the menu of
+/// the column header with Created ticked, and the size of a folder as
+/// *Calculate size* found it, in Light and Dark.
+#[test]
+#[ignore = "needs a wgpu adapter; CI runs it and uploads the images"]
+fn screenshots_of_groups_columns_and_a_folder_size() {
+    use egui_kittest::kittest::Queryable as _;
+    let (_dir, deep) = sample_tree();
+    fs::write(deep.join("raw/scan.raw"), vec![0u8; 5_400_000]).unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = shell(&deep, egui::vec2(1400.0, 900.0));
+    let pane = harness.state().app().model().focused;
+    let handle = |harness: &mut Harness<'_, RickUi>, command: app::Command| {
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(command, &mut Vec::new());
+        settle(harness);
+    };
+    let tab = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .map_or_else(|| panic!("no tab"), |(id, _)| id);
+    handle(
+        &mut harness,
+        app::Command::ShowColumns {
+            tab,
+            columns: [("created".to_owned(), true)].into(),
+        },
+    );
+    harness.get_by_label("raw").click();
+    settle(&mut harness);
+    handle(&mut harness, app::Command::CalculateSizes(pane));
+    for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        handle(
+            &mut harness,
+            app::Command::Settings(SettingsChange::Theme(theme)),
+        );
+        shoot(&mut harness, &format!("folder-size-{name}"));
+
+        let band = harness
+            .state()
+            .header_band(tab)
+            .unwrap_or_else(|| panic!("no header"));
+        let at = egui::pos2(band.center().x, band.center().y);
+        harness.hover_at(at);
+        harness.step();
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+            harness.step();
+        }
+        settle(&mut harness);
+        shoot(&mut harness, &format!("column-menu-{name}"));
+        harness.key_press(egui::Key::Escape);
+        settle(&mut harness);
+
+        for by in [model::Column::Type, model::Column::Modified] {
+            handle(&mut harness, app::Command::GroupBy { pane, by: Some(by) });
+            if by == model::Column::Type {
+                handle(
+                    &mut harness,
+                    app::Command::CollapseGroup {
+                        pane,
+                        group: model::GroupKey::Type("PNG".to_owned()),
+                        collapsed: true,
+                    },
+                );
+            }
+            let by = format!("{by:?}").to_lowercase();
+            shoot(&mut harness, &format!("grouped-by-{by}-{name}"));
+        }
+        harness.get_by_label("View options").click();
+        settle(&mut harness);
+        harness.get_by_label_contains("Group by").hover();
+        settle(&mut harness);
+        shoot(&mut harness, &format!("group-by-menu-{name}"));
+        harness.key_press(egui::Key::Escape);
+        settle(&mut harness);
+        harness.key_press(egui::Key::Escape);
+        settle(&mut harness);
+        handle(&mut harness, app::Command::GroupBy { pane, by: None });
+        harness.get_by_label("raw").click();
+        settle(&mut harness);
+    }
+}

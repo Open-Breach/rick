@@ -122,6 +122,31 @@ pub fn brief(time: Option<SystemTime>, now: SystemTime) -> String {
     }
 }
 
+/// When the days begin that a list is grouped by, as the smart dates tell
+/// them, and when today ends: the user's days, which a change of the clocks
+/// makes shorter or longer. `None` for a time the calendar does not have.
+#[must_use]
+pub fn days(now: SystemTime) -> Option<(model::Days, SystemTime)> {
+    days_of(&local(now)?)
+}
+
+fn days_of(now: &Zoned) -> Option<(model::Days, SystemTime)> {
+    let start = |date: jiff::civil::Date| {
+        date.to_zoned(now.time_zone().clone())
+            .ok()
+            .map(SystemTime::from)
+    };
+    let today = now.date();
+    let before = |days: i32| today.checked_sub(jiff::Span::new().days(days)).ok();
+    let days = model::Days {
+        today: start(today)?,
+        yesterday: start(before(1)?)?,
+        week: start(before(6)?)?,
+        month: start(today.first_of_month())?,
+    };
+    Some((days, start(today.tomorrow().ok()?)?))
+}
+
 /// The calendar days from the day of `time` to the day of `now`, each in
 /// its own zone; negative for a day after today.
 fn days_ago(time: &Zoned, now: &Zoned) -> i32 {
@@ -444,6 +469,30 @@ mod tests {
     }
 
     /// A moment in UTC, for dates that read the same on every machine.
+    /// The groups by date begin where the user's days do: at midnight of
+    /// the user's time zone, also over a change of the clocks.
+    #[test]
+    fn days_begin_at_the_users_midnight() {
+        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap_or(jiff::tz::TimeZone::UTC);
+        let time = |month: i8, day: i8, hour: i8| -> SystemTime {
+            jiff::civil::date(2026, month, day)
+                .at(hour, 0, 0, 0)
+                .to_zoned(berlin.clone())
+                .map_or(SystemTime::UNIX_EPOCH, SystemTime::from)
+        };
+        let now = jiff::civil::date(2026, 4, 2)
+            .at(1, 0, 0, 0)
+            .to_zoned(berlin.clone())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let expected = model::Days {
+            today: time(4, 2, 0),
+            yesterday: time(4, 1, 0),
+            week: time(3, 27, 0),
+            month: time(4, 1, 0),
+        };
+        assert_eq!(days_of(&now), Some((expected, time(4, 3, 0))));
+    }
+
     fn at(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Zoned {
         jiff::civil::date(year, month, day)
             .at(hour, minute, 7, 0)

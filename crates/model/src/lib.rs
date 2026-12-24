@@ -17,8 +17,10 @@
 
 #![forbid(unsafe_code)]
 
+mod grouping;
 mod integration;
 mod listing;
+mod memo;
 mod panel;
 pub mod placement;
 mod session;
@@ -28,25 +30,29 @@ mod tree;
 
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 pub use ext::PaneId;
 use ext::{CellValue, Decoration, FsChange};
+pub use grouping::{DateBand, Days, Group, GroupKey, Grouping, Line, SizeBand};
 pub use integration::{
     Applying, Integration, IntegrationItem, IntegrationSettings, ItemRecord, ItemState, ItemStatus,
     day_of, decline, fold_check, reset_choices, set_up,
 };
 pub use listing::{
-    Column, FOLDER_TYPE, Group, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec, is_media,
+    Column, Counts, FOLDER_TYPE, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec, is_media,
     type_of,
 };
+pub use memo::{Collapsed, Selection};
+use memo::{Memo, Revision};
 pub use panel::{
     ConnectionTestRun, ConnectionTestState, DEFAULT_PLACE_ICON, Place, Places, TrashView,
 };
 pub use platform::{TrashedItem, Volume, VolumeKind};
 use serde::{Deserialize, Serialize};
 pub use session::{
-    DockSession, Geometry, PaneSession, Session, TabSession, WindowSession, WorkspaceSession,
-    parse_entry_id,
+    DockSession, Geometry, PaneSession, Session, TabSession, Unsaved, WindowSession,
+    WorkspaceSession, parse_entry_id,
 };
 pub use settings::{
     AfterDrag, Archives, ConnectionEntry, DateFormat, Density, Drag, LAST_SESSION, OnOpen,
@@ -406,6 +412,13 @@ pub struct Tab {
     pub sort: Sort,
     /// Group headers, if any.
     pub group: Option<Column>,
+    /// The groups whose rows are hidden under their header. Not saved, and
+    /// forgotten when the tab leaves the folder.
+    pub collapsed: Collapsed,
+    /// The days the groups by date are told by.
+    days: Days,
+    /// The rows in their groups, until the rows or the groups change.
+    grouping: Memo<GroupingKey, Grouping>,
     /// The type-to-filter text.
     pub filter: String,
     /// The file types the list is narrowed to from the view options menu
@@ -422,7 +435,12 @@ pub struct Tab {
     /// The entries and the view over them.
     pub listing: Listing,
     /// Selected entry ids.
-    pub selection: BTreeSet<EntryId>,
+    pub selection: Selection,
+    /// The selected rows, as [`Tab::selected_rows`] found them last.
+    selected_rows: Memo<SelectedKey, SelectedRows>,
+    /// The folders whose contents are being counted for the Size column;
+    /// what the count finds becomes the entry's size. Not saved.
+    pub counting: BTreeSet<EntryId>,
     /// What decorators said about the entries: badges, tints, cells.
     pub decorations: HashMap<EntryId, Decoration>,
     /// The expanded folders and their children, in [`ViewMode::Tree`].
@@ -435,6 +453,12 @@ pub struct Tab {
     /// column's id); a column not in the map takes its default width.
     /// Restored with the session (SPEC.md *File list*).
     pub columns: BTreeMap<String, f32>,
+    /// The order the user gave the details list's columns, by column id,
+    /// the hidden ones included; empty for the default order.
+    pub column_order: Vec<String>,
+    /// The columns the user showed or hid, by column id; every other one is
+    /// as the list has it by default.
+    pub columns_shown: BTreeMap<String, bool>,
     /// A note for the status line: why the tab is not where the session
     /// left it. Cleared by the next navigation.
     pub note: Option<String>,
@@ -472,17 +496,24 @@ impl Tab {
                 dir: settings.sort_dir,
             },
             group: None,
+            collapsed: Collapsed::default(),
+            days: Days::default(),
+            grouping: Memo::default(),
             filter: String::new(),
             types: None,
             show_hidden: settings.show_hidden,
             flatten: false,
             subtree: false,
             listing: Listing::new(),
-            selection: BTreeSet::new(),
+            selection: Selection::default(),
+            selected_rows: Memo::default(),
+            counting: BTreeSet::new(),
             decorations: HashMap::new(),
             tree: Tree::default(),
             scroll: 0.0,
             columns: BTreeMap::new(),
+            column_order: Vec::new(),
+            columns_shown: BTreeMap::new(),
             note: None,
             missing: None,
             media: MediaView::default(),
@@ -511,6 +542,8 @@ impl Tab {
     pub fn row_count(&self) -> usize {
         if self.is_tree() {
             self.tree.rows().len()
+        } else if let Some(grouping) = self.grouping() {
+            grouping.rows().len()
         } else {
             self.listing.row_count()
         }
@@ -522,6 +555,8 @@ impl Tab {
         if self.is_tree() {
             let row = self.tree.rows().get(index)?;
             self.entry(row.id)
+        } else if let Some(grouping) = self.grouping() {
+            self.listing.row(*grouping.rows().get(index)?)
         } else {
             self.listing.row(index)
         }
@@ -538,6 +573,11 @@ impl Tab {
                     .iter()
                     .filter_map(move |row| self.entry(row.id)),
             )
+        } else if let Some(grouping) = self.grouping() {
+            Box::new(
+                (0..grouping.rows().len())
+                    .filter_map(move |index| self.listing.row(grouping.rows()[index])),
+            )
         } else {
             Box::new(self.listing.rows())
         }
@@ -549,8 +589,38 @@ impl Tab {
         if self.is_tree() {
             self.tree.rows().iter().map(|row| row.id).collect()
         } else {
-            self.listing.row_ids()
+            self.rows().map(|entry| entry.id).collect()
         }
+    }
+
+    /// What the grouping depends on, while the list shows groups: in the
+    /// Details view, when it is grouped.
+    fn grouping_key(&self) -> Option<GroupingKey> {
+        let by = self.group.filter(|_| self.view == ViewMode::Details)?;
+        Some(GroupingKey {
+            by,
+            sort: self.sort,
+            days: self.days,
+            rows: self.listing.revision(),
+            collapsed: self.collapsed.revision(),
+        })
+    }
+
+    /// The rows under their headers, while the list shows groups: worked
+    /// out once per change, so that every frame can ask. A row's index is
+    /// its place among the rows; headers are no rows.
+    #[must_use]
+    pub fn grouping(&self) -> Option<Arc<Grouping>> {
+        let key = self.grouping_key()?;
+        Some(self.grouping.get(key, || {
+            Grouping::of(
+                &self.listing,
+                key.by,
+                self.sort,
+                &self.days,
+                &self.collapsed,
+            )
+        }))
     }
 
     /// The depth of the visible row at `index`: 0 outside Tree view.
@@ -591,6 +661,8 @@ impl Tab {
         self.types = None;
         self.listing.clear();
         self.selection.clear();
+        self.counting.clear();
+        self.collapsed.clear();
         self.decorations.clear();
         self.tree.clear();
         self.scroll = 0.0;
@@ -601,6 +673,16 @@ impl Tab {
         // so does a view picked by hand under it.
         self.view = self.own_view();
         self.media = MediaView::default();
+    }
+
+    /// What the session file leaves out of the tab.
+    fn unsaved(&self) -> Unsaved {
+        Unsaved {
+            history: self.history.clone(),
+            types: self.types.clone(),
+            subtree: self.subtree,
+            media: self.media,
+        }
     }
 
     /// The view that is the tab's own: the one it had before a folder of
@@ -678,9 +760,41 @@ impl Tab {
             .hidden_left_out(&self.spec_with(settings, &filter, self.types.as_ref()))
     }
 
-    /// The selected entries, in view order.
+    /// The selected entries, in view order. Which rows they are is worked
+    /// out once per change of the rows or the selection.
     pub fn selected(&self) -> impl Iterator<Item = &Entry> + '_ {
-        self.rows().filter(|e| self.selection.contains(&e.id))
+        let found = self.selected_rows();
+        (0..found.rows.len()).filter_map(move |i| self.row(found.rows[i]))
+    }
+
+    /// The selected rows and their sum, worked out once per change of the
+    /// rows or the selection, so that every frame can ask.
+    #[must_use]
+    pub fn selected_rows(&self) -> Arc<SelectedRows> {
+        let key = SelectedKey {
+            rows: if self.is_tree() {
+                self.tree.revision()
+            } else {
+                self.listing.revision()
+            },
+            grouping: self.grouping_key(),
+            selection: self.selection.revision(),
+        };
+        self.selected_rows.get(key, || {
+            let mut found = SelectedRows::default();
+            if self.selection.is_empty() {
+                return found;
+            }
+            for (index, entry) in self.rows().enumerate() {
+                if self.selection.contains(&entry.id) {
+                    found.rows.push(index);
+                    if let Some(size) = entry.size {
+                        *found.bytes.get_or_insert(0) += size;
+                    }
+                }
+            }
+            found
+        })
     }
 
     /// The text the view filters on: nothing while searching, since the
@@ -719,6 +833,34 @@ impl Tab {
         self.tree.refresh_views(&spec);
         self.rebuild_tree();
     }
+}
+
+/// What [`Tab::grouping`] was worked out for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GroupingKey {
+    by: Column,
+    sort: Sort,
+    days: Days,
+    rows: Revision,
+    collapsed: Revision,
+}
+
+/// What [`Tab::selected_rows`] was worked out for: the rows, how they are
+/// grouped and the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectedKey {
+    rows: Revision,
+    grouping: Option<GroupingKey>,
+    selection: Revision,
+}
+
+/// The selected rows of a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelectedRows {
+    /// Their indices, ascending.
+    pub rows: Vec<usize>,
+    /// The sum of the sizes that are known; `None` when none is.
+    pub bytes: Option<u64>,
 }
 
 /// What the job table knows about one job.
@@ -865,6 +1007,21 @@ pub struct Workspace {
     pub focused: PaneId,
 }
 
+/// A workspace tab that was closed (SPEC.md *Functions*, Reopen closed
+/// tab).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedWorkspace {
+    /// The window it was in, which may be gone too.
+    pub window: WindowId,
+    /// Its place in that window's row.
+    pub at: usize,
+    /// Its panes and their layout, with what the session file leaves out.
+    pub workspace: WorkspaceSession,
+}
+
+/// How many closed workspace tabs are remembered.
+pub const CLOSED_KEPT: usize = 50;
+
 /// The workspace a window without one reads as; never shown.
 static EMPTY_WORKSPACE: Workspace = Workspace {
     id: WorkspaceId(0),
@@ -930,6 +1087,8 @@ pub struct Model {
     windows: BTreeMap<WindowId, Window>,
     panes: BTreeMap<PaneId, Pane>,
     tabs: BTreeMap<TabId, Tab>,
+    /// The days the groups by date are told by.
+    days: Days,
     /// The pane keyboard input goes to: the focused window's focused pane.
     pub focused: PaneId,
     /// The window that has the focus.
@@ -993,6 +1152,10 @@ pub struct Model {
     pub shown_scheme: Option<platform::ColorScheme>,
     /// The explorer tab the preview follows: the last one focused.
     preview_follows: Option<TabId>,
+    /// The workspace tabs that were closed and can be opened again, the
+    /// last one at the end ([`Model::reopen`]); the oldest go when they are
+    /// more than [`CLOSED_KEPT`].
+    pub closed: Vec<ClosedWorkspace>,
     next_pane: u64,
     next_tab: u64,
     next_window: u64,
@@ -1062,6 +1225,7 @@ impl Model {
             windows: BTreeMap::new(),
             panes: BTreeMap::new(),
             tabs: BTreeMap::new(),
+            days: Days::default(),
             focused: PaneId(0),
             focused_window: WindowId(0),
             jobs: BTreeMap::new(),
@@ -1085,6 +1249,7 @@ impl Model {
             system_colours: None,
             shown_scheme: None,
             preview_follows: None,
+            closed: Vec::new(),
             next_pane: 1,
             next_tab: 1,
             next_window: 1,
@@ -1361,7 +1526,9 @@ impl Model {
     /// Closes a workspace with every pane and tab in it; the neighbour
     /// after it, else before it, is shown. A window left without a
     /// workspace closes unless it is the last one, whose last workspace
-    /// stays. Returns whether it closed.
+    /// stays. It is remembered in [`closed`](Self::closed) unless all it
+    /// shows is a console, a comparison or the preview, which cannot come
+    /// back. Returns whether it closed.
     pub fn close_workspace(&mut self, id: WorkspaceId) -> bool {
         if !self.can_close_workspace(id) {
             return false;
@@ -1369,6 +1536,7 @@ impl Model {
         let Some(window) = self.window_of_workspace(id) else {
             return false;
         };
+        self.remember(window, id);
         let Some(w) = self.windows.get(&window) else {
             return false;
         };
@@ -1400,6 +1568,108 @@ impl Model {
         }
         self.refollow();
         true
+    }
+
+    /// Puts a workspace that is about to close on the stack of closed ones.
+    fn remember(&mut self, window: WindowId, id: WorkspaceId) {
+        let Some((at, ws)) = self
+            .workspaces(window)
+            .iter()
+            .enumerate()
+            .find(|(_, ws)| ws.id == id)
+        else {
+            return;
+        };
+        let lists = ws.dock.panes().into_iter().any(|pane| {
+            self.active_tab(pane)
+                .is_some_and(|(_, tab)| tab.kind.lists())
+        });
+        if !lists {
+            return;
+        }
+        let workspace = self.workspace_session(ws, true);
+        if self.closed.len() >= CLOSED_KEPT {
+            self.closed.remove(0);
+        }
+        self.closed.push(ClosedWorkspace {
+            window,
+            at,
+            workspace,
+        });
+    }
+
+    /// Opens a closed workspace again in `window` and shows it: at the
+    /// place it had when this is the window it was closed in, else right
+    /// after the shown one. The window's preview stays where it is, there
+    /// being one a window: the workspace then comes back without its own.
+    /// Returns whether it opened.
+    pub fn reopen(&mut self, closed: &ClosedWorkspace, window: WindowId) -> bool {
+        let Some(w) = self.windows.get(&window) else {
+            return false;
+        };
+        let at = if closed.window == window {
+            closed.at.min(w.workspaces.len())
+        } else {
+            w.position(w.active).map_or(w.workspaces.len(), |i| i + 1)
+        };
+        self.insert_saved(&closed.workspace, window, at).is_some()
+    }
+
+    /// Opens a copy of a workspace and shows it: its panes in their
+    /// layout, each at the same location with the same view, sort, filter,
+    /// selection and history. It goes right after the workspace, where it
+    /// leaves out the preview its window has already, or into a new window.
+    /// Returns whether it opened; a workspace that shows nothing but a
+    /// console or a comparison has no copy.
+    pub fn duplicate_workspace(&mut self, id: WorkspaceId, new_window: bool) -> bool {
+        let Some(from) = self.window_of_workspace(id) else {
+            return false;
+        };
+        let Some((at, ws)) = self
+            .workspaces(from)
+            .iter()
+            .enumerate()
+            .find(|(_, ws)| ws.id == id)
+        else {
+            return false;
+        };
+        let saved = self.workspace_session(ws, true);
+        if !new_window {
+            return self.insert_saved(&saved, from, at + 1).is_some();
+        }
+        let Some((workspace, _)) = self.add_workspace(&saved) else {
+            return false;
+        };
+        let copy = workspace.id;
+        let window = WindowId(self.next_window);
+        self.next_window += 1;
+        let opener = self.opener_geometry(from);
+        self.windows
+            .insert(window, Window::beside(workspace, opener));
+        self.activate_workspace(copy);
+        true
+    }
+
+    /// Opens a saved workspace at a place of a window's row and shows it,
+    /// without its preview where the window has one.
+    fn insert_saved(
+        &mut self,
+        saved: &WorkspaceSession,
+        window: WindowId,
+        at: usize,
+    ) -> Option<WorkspaceId> {
+        let mut saved = saved.clone();
+        if self.preview_tab(window).is_some() {
+            for pane in &mut saved.panes {
+                pane.tabs.retain(|tab| tab.kind != TabKind::Preview);
+            }
+        }
+        let (workspace, _) = self.add_workspace(&saved)?;
+        let id = workspace.id;
+        let w = self.windows.get_mut(&window)?;
+        w.workspaces.insert(at.min(w.workspaces.len()), workspace);
+        self.activate_workspace(id);
+        Some(id)
     }
 
     /// Moves a workspace to position `to` in its window's tab row. Returns
@@ -1595,6 +1865,7 @@ impl Model {
                     state.view = saved_tab.view;
                     state.sort = saved_tab.sort;
                     state.group = saved_tab.group;
+                    state.days = self.days;
                     state.filter.clone_from(&saved_tab.filter);
                     state.show_hidden = saved_tab.show_hidden;
                     state.flatten = saved_tab.flatten;
@@ -1606,7 +1877,18 @@ impl Model {
                         .filter(|(_, w)| w.is_finite() && **w > 0.0)
                         .map(|(id, w)| (id.clone(), *w))
                         .collect();
+                    state.column_order.clone_from(&saved_tab.column_order);
+                    state.columns_shown.clone_from(&saved_tab.columns_shown);
                     state.note.clone_from(&saved_tab.note);
+                    state.history = saved_tab.unsaved.history.clone();
+                    state.types.clone_from(&saved_tab.unsaved.types);
+                    state.subtree = saved_tab.unsaved.subtree;
+                    state.media = saved_tab.unsaved.media;
+                    if saved_tab.note.is_some() {
+                        // Not the folder it was in: that stay is over.
+                        state.view = state.own_view();
+                        state.media = MediaView::default();
+                    }
                 }
                 if i == kept {
                     pane_id = Some(pane);
@@ -1694,7 +1976,7 @@ impl Model {
                 workspaces: window
                     .workspaces
                     .iter()
-                    .map(|ws| self.workspace_session(ws))
+                    .map(|ws| self.workspace_session(ws, false))
                     .collect(),
                 ..WindowSession::default()
             });
@@ -1705,8 +1987,9 @@ impl Model {
         }
     }
 
-    /// One workspace as the session holds it.
-    fn workspace_session(&self, ws: &Workspace) -> WorkspaceSession {
+    /// One workspace as the session holds it; `whole` with what a session
+    /// leaves out as well, for a workspace that comes back while Rick runs.
+    fn workspace_session(&self, ws: &Workspace, whole: bool) -> WorkspaceSession {
         let panes = ws.dock.panes();
         let index_of = |pane: PaneId| panes.iter().position(|p| *p == pane).unwrap_or(0);
         WorkspaceSession {
@@ -1735,7 +2018,7 @@ impl Model {
                             .map(|tab| TabSession {
                                 kind: tab.kind,
                                 location: tab.location.clone(),
-                                view: tab.own_view(),
+                                view: if whole { tab.view } else { tab.own_view() },
                                 sort: tab.sort,
                                 group: tab.group,
                                 filter: tab.filter.clone(),
@@ -1744,7 +2027,14 @@ impl Model {
                                 selection: tab.selection.iter().copied().collect(),
                                 scroll: tab.scroll,
                                 columns: tab.columns.clone(),
+                                column_order: tab.column_order.clone(),
+                                columns_shown: tab.columns_shown.clone(),
                                 note: None,
+                                unsaved: if whole {
+                                    tab.unsaved()
+                                } else {
+                                    Unsaved::default()
+                                },
                             })
                             .collect(),
                     }
@@ -1899,6 +2189,34 @@ impl Model {
                     .into_iter()
                     .filter(|(_, w)| w.is_finite() && *w > 0.0)
                     .collect();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Puts a tab's columns in the order of `order`, a list of column ids.
+    /// `false` when the tab is unknown.
+    pub fn set_column_order(&mut self, tab: TabId, order: Vec<String>) -> bool {
+        match self.tabs.get_mut(&tab) {
+            Some(t) => {
+                t.column_order = order;
+                t.columns.remove("name");
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Shows or hides columns of a tab, by column id; the ones `columns`
+    /// does not name stay as they are. `false` when the tab is unknown.
+    pub fn show_columns(&mut self, tab: TabId, columns: BTreeMap<String, bool>) -> bool {
+        match self.tabs.get_mut(&tab) {
+            Some(t) => {
+                t.columns_shown.extend(columns);
+                // The widths are of the columns there were: Name takes what
+                // the new ones leave.
+                t.columns.remove("name");
                 true
             }
             None => false,
@@ -2068,12 +2386,61 @@ impl Model {
 
     /// Groups the pane's active tab by `by`, or ungroups it.
     pub fn set_group(&mut self, pane: PaneId, by: Option<Column>) -> bool {
+        let days = self.days;
         match self.active_tab_mut(pane) {
             Some((_, tab)) => {
+                if tab.group != by {
+                    tab.collapsed.clear();
+                }
                 tab.group = by;
+                tab.days = days;
                 true
             }
             None => false,
+        }
+    }
+
+    /// Hides or shows the rows of a group of the pane's active tab.
+    pub fn collapse_group(&mut self, pane: PaneId, key: GroupKey, collapsed: bool) -> bool {
+        match self.active_tab_mut(pane) {
+            Some((_, tab)) => {
+                if collapsed {
+                    tab.collapsed.insert(key);
+                } else {
+                    tab.collapsed.remove(&key);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Shows the rows of the groups the entries `ids` are in, for what is
+    /// about to be selected and scrolled to.
+    pub fn uncover(&mut self, pane: PaneId, ids: &[EntryId]) {
+        let Some((_, tab)) = self.active_tab_mut(pane) else {
+            return;
+        };
+        if tab.collapsed.is_empty() {
+            return;
+        }
+        let Some(by) = tab.group else { return };
+        let keys: Vec<GroupKey> = ids
+            .iter()
+            .filter_map(|id| tab.listing.get(*id))
+            .map(|entry| grouping::key_of(entry, by, &tab.days))
+            .collect();
+        for key in keys {
+            tab.collapsed.remove(&key);
+        }
+    }
+
+    /// The days the groups by date are told by, once at the start and at
+    /// every midnight.
+    pub fn set_days(&mut self, days: Days) {
+        self.days = days;
+        for tab in self.tabs.values_mut() {
+            tab.days = days;
         }
     }
 
@@ -2283,12 +2650,7 @@ impl Model {
         if tab.selection == before {
             return None;
         }
-        Some(
-            tab.row_ids()
-                .into_iter()
-                .filter(|id| tab.selection.contains(id))
-                .collect(),
-        )
+        Some(tab.selected().map(|e| e.id).collect())
     }
 
     /// Opens a tab of `kind` (a console or a comparison) titled `title` at
@@ -2651,6 +3013,47 @@ impl Model {
             }
             None => false,
         }
+    }
+
+    /// Records that the folders `ids` of the pane's active tab are being
+    /// counted.
+    pub fn counting(&mut self, pane: PaneId, ids: &[EntryId]) {
+        if let Some((_, tab)) = self.active_tab_mut(pane) {
+            tab.counting.extend(ids);
+        }
+    }
+
+    /// Records that the folders `ids` are no longer being counted.
+    pub fn counted(&mut self, pane: PaneId, ids: &[EntryId]) {
+        if let Some((_, tab)) = self.active_tab_mut(pane) {
+            tab.counting.retain(|id| !ids.contains(id));
+        }
+    }
+
+    /// Records that no folder of the pane's active tab is being counted.
+    pub fn stop_counting(&mut self, pane: PaneId) {
+        if let Some((_, tab)) = self.active_tab_mut(pane) {
+            tab.counting.clear();
+        }
+    }
+
+    /// Gives a folder of the pane's active tab the size that was counted
+    /// for it: the list shows it, sums it and sorts by it, until the folder
+    /// changes or is listed again. Returns whether the tab has the folder.
+    pub fn folder_sized(&mut self, pane: PaneId, id: EntryId, bytes: u64) -> bool {
+        let settings = self.settings.clone();
+        let Some((_, tab)) = self.active_tab_mut(pane) else {
+            return false;
+        };
+        tab.counting.remove(&id);
+        let filter = tab.filter_text();
+        let types = tab.types.clone();
+        let spec = tab.spec_with(&settings, &filter, types.as_ref());
+        let known = tab.listing.set_size(id, bytes, &spec) || tab.tree.set_size(id, bytes, &spec);
+        if known {
+            tab.rebuild_tree();
+        }
+        known
     }
 
     /// Marks the pane's active tab's listing complete.
@@ -3675,6 +4078,53 @@ mod tests {
     }
 
     #[test]
+    fn closed_workspaces_are_remembered_whole_and_the_oldest_forgotten() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let window = model.focused_window;
+        let (pane, _) = model.new_tab(None, loc("/b"));
+        assert!(model.set_types(pane, Some(BTreeSet::from(["text/plain".to_owned()]))));
+        let (_, id) = model
+            .workspace_of(pane)
+            .unwrap_or_else(|| panic!("workspace"));
+        // The session file has none of it, a closed tab all.
+        let session = model.session();
+        assert!(session.windows.iter().all(|w| {
+            let tabs = w.workspaces.iter().flat_map(|ws| &ws.panes);
+            tabs.flat_map(|p| &p.tabs)
+                .all(|tab| tab.unsaved == Unsaved::default())
+        }));
+        assert!(model.close_workspace(id));
+        let closed = model.closed.pop().unwrap_or_else(|| panic!("closed"));
+        assert_eq!((closed.window, closed.at), (window, 1));
+        assert!(model.reopen(&closed, window));
+        let types = model
+            .active_tab(model.focused)
+            .and_then(|(_, tab)| tab.types.clone());
+        assert_eq!(types, Some(BTreeSet::from(["text/plain".to_owned()])));
+
+        // The last tab of the last window stays, and is not remembered; a
+        // console cannot come back.
+        let console = model.new_tab(None, loc("/c")).1;
+        if let Some(tab) = model.tabs.get_mut(&console) {
+            tab.kind = TabKind::Console;
+        }
+        let shown = model.workspaces(window)[2].id;
+        assert!(model.close_workspace(shown));
+        assert_eq!(model.closed, [] as [ClosedWorkspace; 0]);
+
+        for n in 0..=CLOSED_KEPT {
+            let (pane, _) = model.new_tab(None, loc(&format!("/{n}")));
+            let (_, id) = model
+                .workspace_of(pane)
+                .unwrap_or_else(|| panic!("workspace"));
+            assert!(model.close_workspace(id));
+        }
+        assert_eq!(model.closed.len(), CLOSED_KEPT);
+        let oldest = &model.closed[0].workspace.panes[0].tabs[0];
+        assert_eq!(oldest.location, loc("/1"));
+    }
+
+    #[test]
     fn sessions_round_trip_every_detail() {
         let mut model = Model::new(Settings::default(), loc("/a"));
         let pane = model.focused;
@@ -3986,6 +4436,137 @@ mod tests {
         model.listing_batch(pane, vec![dir(5, "/b/x")]);
         assert_eq!(active(&model, pane).row_count(), 1);
         assert_eq!(active(&model, pane).depth(0), 0);
+    }
+
+    /// The footer asks in every frame: the rows and the sums are worked
+    /// out once per change, and every change is seen.
+    #[test]
+    fn counts_and_sums_are_kept_until_something_changes() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let pane = model.focused;
+        let sized = |n, name: &str, size| Entry {
+            size: Some(size),
+            ..entry(n, name)
+        };
+        model.listing_batch(
+            pane,
+            vec![sized(1, "a", 5), sized(2, "b", 6), dir(3, "/a/c")],
+        );
+        let counts = |model: &Model| {
+            let counts = active(model, pane).listing.counts();
+            (counts.folders, counts.files, counts.bytes)
+        };
+        assert_eq!(counts(&model), (1, 2, 11));
+        assert_eq!(active(&model, pane).selected_rows().bytes, None);
+        model.select(pane, SelectionChange::All);
+        let found = active(&model, pane).selected_rows();
+        assert_eq!((found.rows.len(), found.bytes), (3, Some(11)));
+        assert!(
+            Arc::ptr_eq(&found, &active(&model, pane).selected_rows()),
+            "not worked out twice"
+        );
+        // The rows change under the selection, then the selection itself.
+        model.apply_change(pane, FsChange::Modified(sized(2, "b", 60)));
+        assert_eq!(counts(&model), (1, 2, 65));
+        assert_eq!(active(&model, pane).selected_rows().bytes, Some(65));
+        model.select(
+            pane,
+            SelectionChange::Toggle(EntryId::new(ProviderId("t"), 1)),
+        );
+        assert_eq!(active(&model, pane).selected_rows().bytes, Some(60));
+        model.set_filter(pane, "a");
+        assert_eq!(counts(&model), (0, 1, 5));
+        assert_eq!(active(&model, pane).selected_rows().rows.len(), 0);
+        let all = active(&model, pane).listing.unfiltered_counts(false, false);
+        assert_eq!((all.folders, all.files), (1, 2));
+        // In Tree view the rows are the tree's.
+        model.set_filter(pane, "");
+        model.set_view(pane, ViewMode::Tree);
+        model.select(pane, SelectionChange::All);
+        assert_eq!(active(&model, pane).selected_rows().rows, [0, 1, 2]);
+    }
+
+    /// A folder's own entry has a size on disk that says nothing about
+    /// what is in it: it is unknown until it was counted, and again once
+    /// the folder changed. In Tree view a listed child takes one too.
+    #[test]
+    fn a_folder_has_a_size_only_while_a_count_of_it_holds() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let pane = model.focused;
+        let folder = |n, path: &str| Entry {
+            size: Some(4096),
+            ..dir(n, path)
+        };
+        let id = |n| EntryId::new(ProviderId("t"), n);
+        let size = |model: &Model, n| active(model, pane).entry(id(n)).map(|e| e.size);
+        model.listing_batch(pane, vec![folder(1, "/a/b"), entry(2, "f")]);
+        assert_eq!(size(&model, 1), Some(None));
+        model.counting(pane, &[id(1)]);
+        assert!(model.folder_sized(pane, id(1), 70));
+        assert_eq!(size(&model, 1), Some(Some(70)));
+        assert_eq!(active(&model, pane).counting.len(), 0);
+        assert!(!model.folder_sized(pane, id(2), 70), "a file is no folder");
+        model.apply_change(pane, FsChange::Modified(folder(1, "/a/b")));
+        assert_eq!(size(&model, 1), Some(None));
+
+        model.set_view(pane, ViewMode::Tree);
+        model.tree_expand(pane, id(1));
+        model.tree_batch(pane, id(1), vec![folder(3, "/a/b/c")]);
+        assert_eq!(size(&model, 3), Some(None));
+        assert!(model.folder_sized(pane, id(3), 7));
+        assert_eq!(size(&model, 3), Some(Some(7)));
+    }
+
+    /// The rows of a grouped tab are those of its groups, the collapsed
+    /// ones left out; the groups follow what is listed, and leaving the
+    /// folder opens them all.
+    #[test]
+    fn a_grouped_tab_has_the_rows_of_its_open_groups() {
+        let mut model = Model::new(Settings::default(), loc("/a"));
+        let pane = model.focused;
+        model.listing_batch(
+            pane,
+            vec![entry(1, "a.txt"), entry(2, "b.md"), entry(3, "c.txt")],
+        );
+        let names = |model: &Model| {
+            let tab = active(model, pane);
+            assert_eq!(tab.rows().count(), tab.row_count());
+            assert_eq!(tab.row_ids().len(), tab.row_count());
+            (0..tab.row_count())
+                .filter_map(|i| tab.row(i).map(|e| e.name.clone()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        model.set_group(pane, Some(Column::Type));
+        assert_eq!(names(&model), "b.md a.txt c.txt");
+        let grouping = active(&model, pane).grouping();
+        assert!(
+            grouping
+                .zip(active(&model, pane).grouping())
+                .is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)),
+            "not worked out twice"
+        );
+        let txt = GroupKey::Type("TXT".to_owned());
+        model.collapse_group(pane, txt.clone(), true);
+        assert_eq!(names(&model), "b.md");
+        // An entry that arrives under a collapsed header, until something
+        // needs to be seen there.
+        model.apply_change(pane, FsChange::Created(entry(4, "d.txt")));
+        assert_eq!(names(&model), "b.md");
+        model.select(pane, SelectionChange::All);
+        assert_eq!(active(&model, pane).selected_rows().rows.len(), 1);
+        model.uncover(pane, &[EntryId::new(ProviderId("t"), 4)]);
+        assert_eq!(names(&model), "b.md a.txt c.txt d.txt");
+        assert_eq!(active(&model, pane).selected_rows().rows.len(), 1);
+
+        model.collapse_group(pane, txt, true);
+        model.set_view(pane, ViewMode::List);
+        assert_eq!(names(&model), "a.txt b.md c.txt d.txt", "no groups here");
+        model.set_view(pane, ViewMode::Details);
+        assert_eq!(names(&model), "b.md");
+        model.navigate(pane, loc("/b"));
+        assert!(active(&model, pane).collapsed.is_empty());
+        assert_eq!(active(&model, pane).group, Some(Column::Type));
     }
 
     #[test]

@@ -224,7 +224,10 @@ pub fn show(
         state.focus_next = false;
     }
     let focused = response.has_focus();
+    crate::focus::keeps(ui.ctx(), response.id, crate::focus::Keys::All);
     if focused {
+        // The terminal's own cursor shows it.
+        crate::focus::shown(&response);
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 id,

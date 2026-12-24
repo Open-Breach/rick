@@ -136,30 +136,29 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-#[test]
-fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
+/// The binary to test, or `None` with a note where the test cannot run
+/// and does not have to.
+fn required() -> Option<PathBuf> {
     if let Some(why) = missing() {
         assert!(
             std::env::var_os("RICK_REQUIRE_REAL_CHORDS").is_none(),
             "RICK_REQUIRE_REAL_CHORDS is set and the test cannot run: {why}"
         );
         eprintln!("skipped: {why}");
-        return;
+        return None;
     }
-    let binary = binary().unwrap_or_else(|| panic!("rick is built"));
+    binary()
+}
 
-    // top/deep/one.txt, with Rick started in deep; the configuration and
-    // the single-instance socket are the test's own.
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let root = dir.path().join("root");
-    let top = root.join("top");
-    let deep = top.join("deep");
-    let config = dir.path().join("config");
-    let runtime = dir.path().join("run");
-    for folder in [&deep, &config, &runtime] {
+/// Starts Rick on `start`, its configuration and its single-instance socket
+/// in `own`, and waits until its window has the keyboard and shows the
+/// folder.
+fn start(binary: &Path, own: &Path, start: &Path) -> Rick {
+    let config = own.join("config");
+    let runtime = own.join("run");
+    for folder in [&config, &runtime] {
         std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{e}"));
     }
-    std::fs::write(deep.join("one.txt"), "one").unwrap_or_else(|e| panic!("{e}"));
     // No set-up dialogue at the first start: it would take the keys. And
     // no look for plugins online: this is the binary, with the registry's
     // key compiled in, and a run that takes more than a minute would ask
@@ -171,10 +170,10 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
 
-    let child = Command::new(&binary)
+    let child = Command::new(binary)
         .arg("--config-dir")
         .arg(&config)
-        .arg(&deep)
+        .arg(start)
         .env("XDG_RUNTIME_DIR", &runtime)
         .stdin(Stdio::null())
         .spawn()
@@ -187,6 +186,23 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     xdotool(&["mousemove", "--window", &window, "700", "500"]);
     // The first frames, and the listing of the folder.
     std::thread::sleep(Duration::from_secs(3));
+    rick
+}
+
+#[test]
+fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
+    let Some(binary) = required() else {
+        return;
+    };
+
+    // top/deep/one.txt, with Rick started in deep.
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    let top = root.join("top");
+    let deep = top.join("deep");
+    std::fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(deep.join("one.txt"), "one").unwrap_or_else(|e| panic!("{e}"));
+    let _rick = start(&binary, dir.path(), &deep);
 
     // Copy: select all in deep, Mod+C, up to top, Mod+V. Nothing but the
     // file is on the clipboard — no text — so the paste has no event of
@@ -256,4 +272,29 @@ fn the_real_chords_copy_cut_and_paste_in_a_real_window() {
     assert_eq!(names(&root), ["one.txt", "top"]);
     assert_eq!(names(&top), ["deep"]);
     assert!(deep.join("one.txt").exists());
+}
+
+/// The Menu key opens the context menu, a key egui knows nothing of. With
+/// nothing selected its first entry is *New folder*, which Enter runs.
+#[test]
+fn the_menu_key_opens_the_context_menu_in_a_real_window() {
+    let Some(binary) = required() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(root.join("one.txt"), "one").unwrap_or_else(|e| panic!("{e}"));
+    let _rick = start(&binary, dir.path(), &root);
+
+    send(&["key", "Menu"]);
+    send(&["key", "Return"]);
+    send(&["key", "ctrl+a"]);
+    send(&["type", "--delay", "120", "made"]);
+    send(&["key", "Return"]);
+    assert!(
+        wait_for(&root.join("made"), true, Duration::from_secs(20)),
+        "the Menu key opened no menu: {:?}",
+        names(&root)
+    );
 }

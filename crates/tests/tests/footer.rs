@@ -213,3 +213,75 @@ fn a_filter_narrows_the_counts_and_escape_clears_it() {
     harness.get_by_label("3 files");
     harness.get_by_label("apple.txt");
 }
+
+/// A folder's size is not known until it is asked for: the size the file
+/// system gives the folder's own entry, 4 KiB on Linux, is no part of the
+/// pill's sum, and sorting by size does not order folders by it.
+#[test]
+fn a_folders_own_entry_is_never_its_size() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let pane = harness.state().app().model().focused;
+    let select = |harness: &mut Harness<'_, RickUi>, names: &[&str]| {
+        let ids = names.iter().map(|name| entry_id(harness, name)).collect();
+        command(
+            harness,
+            app::Command::Select {
+                pane,
+                change: SelectionChange::Set(ids),
+            },
+        );
+    };
+    select(&mut harness, &["alpha"]);
+    harness.get_by_label("1 selected");
+    select(&mut harness, &["alpha", "apple.txt"]);
+    harness.get_by_label("2 selected · 5 B");
+    let model = harness.state().app().model();
+    let (_, tab) = model.active_tab(pane).unwrap_or_else(|| panic!("no tab"));
+    assert!(
+        tab.rows()
+            .filter(|e| e.kind == types::EntryKind::Dir)
+            .all(|e| e.size.is_none()),
+        "no folder has a size to sort by"
+    );
+}
+
+/// *Calculate size* in a folder's menu: the Size column shows what is in
+/// the folder, the pill sums it, and a file's menu does not offer it.
+#[test]
+fn calculate_size_in_the_menu_fills_the_size_column() {
+    let dir = tree();
+    fs::write(dir.path().join("alpha/deep.bin"), vec![0u8; 2048]).unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let pane = harness.state().app().model().focused;
+    harness.get_by_label("apple.txt").click_secondary();
+    settle(&mut harness);
+    assert!(harness.query_by_label("Properties").is_some());
+    assert!(harness.query_by_label("Calculate size").is_none());
+    harness.key_press(egui::Key::Escape);
+    settle(&mut harness);
+
+    assert!(harness.query_by_label("2.0 KiB").is_none());
+    harness.get_by_label("alpha").click_secondary();
+    settle(&mut harness);
+    harness.get_by_label("Calculate size").click();
+    settle(&mut harness);
+    harness.get_by_label("2.0 KiB");
+    harness.get_by_label("1 selected · 2.0 KiB");
+    let ids = ["alpha", "beta", "apple.txt"]
+        .map(|name| entry_id(&harness, name))
+        .to_vec();
+    command(
+        &mut harness,
+        app::Command::Select {
+            pane,
+            change: SelectionChange::Set(ids),
+        },
+    );
+    harness.get_by_label("3 selected · 2.0 KiB");
+    // A refresh takes it away again.
+    command(&mut harness, app::Command::Refresh(pane));
+    assert!(harness.query_by_label("2.0 KiB").is_none());
+}

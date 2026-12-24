@@ -477,6 +477,7 @@ fn row_interaction(cx: &mut PaneCx<'_>, entry: &Entry, response: &egui::Response
     // The drive the row stands for, in the This Machine overview.
     let volume = volume_of(cx, entry).cloned();
     let format_tool = cx.app.platform().has_format_tool();
+    crate::views::menu_of_row(&mut cx.tab_ui.menu, Some(entry.id), response);
     if response.double_clicked() {
         cx.requests.push(Request::Command(Command::Navigate {
             pane: cx.pane,

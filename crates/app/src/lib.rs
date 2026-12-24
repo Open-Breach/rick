@@ -121,7 +121,7 @@ use ext::{
 use futures::StreamExt;
 use model::{
     Column, ConnectionEntry, JobState, Model, PaneId, Place, SelectionChange, Session, Settings,
-    SettingsChange, SortDir, TabId, Volume,
+    SettingsChange, SortDir, TabId, TabSession, Volume, WindowId, WorkspaceId,
 };
 use ops::{Applied, Conflicts, PermissionsCommand, PinStore, Scheduler};
 use platform::{Platform, TrashedItem};
@@ -323,6 +323,13 @@ enum Msg {
         pane: PaneId,
         path: PathBuf,
         contents: FolderContents,
+    },
+    /// A folder's contents were counted for the Size column.
+    FolderSized {
+        pane: PaneId,
+        generation: u64,
+        id: EntryId,
+        bytes: u64,
     },
     /// A permission job ended.
     PermissionsApplied {
@@ -892,6 +899,8 @@ pub struct App {
     /// The count of that entry's contents, when it is a folder: running,
     /// or done and kept for as long as the dialogue shows the folder.
     properties_count: Option<PropertiesCount>,
+    /// The running counts of folder sizes for the lists.
+    size_jobs: BTreeMap<JobId, SizeJob>,
     /// The entries whose facts a background thread is still reading for
     /// the Properties dialogue: each ends in one `Msg::Properties`, and
     /// until then the application is busy.
@@ -1269,6 +1278,7 @@ impl App {
             index_search: None,
             properties_shown: None,
             properties_count: None,
+            size_jobs: BTreeMap::new(),
             properties_reading: 0,
             properties_asked: 0,
             properties_waiting: None,
@@ -1551,6 +1561,45 @@ impl App {
         }
     }
 
+    /// Opens the workspace that was closed last again. What is gone since
+    /// opens where a restored session would.
+    fn reopen_workspace(&mut self, window: WindowId) {
+        let Some(mut closed) = self.model.closed.pop() else {
+            return;
+        };
+        for tab in closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+            repair_tab(&self.mounts, &self.home, tab);
+        }
+        self.model.reopen(&closed, window);
+    }
+
+    /// Opens a copy of a workspace, or for one with nothing to copy — a
+    /// console — a tab at its folder.
+    fn duplicate_workspace(&mut self, id: WorkspaceId, new_window: bool) {
+        if self.model.duplicate_workspace(id, new_window) {
+            return;
+        }
+        let Some((pane, location)) = self
+            .model
+            .window_of_workspace(id)
+            .and_then(|window| {
+                let mut row = self.model.workspaces(window).iter();
+                row.find(|ws| ws.id == id)
+            })
+            .and_then(|ws| {
+                let (_, tab) = self.model.active_tab(ws.focused)?;
+                Some((ws.focused, tab.location.clone()))
+            })
+        else {
+            return;
+        };
+        if new_window {
+            self.model.new_window(location);
+        } else {
+            self.model.new_tab(Some(pane), location);
+        }
+    }
+
     /// Reads a layout file, reporting failure.
     fn load_layout(&self, name: &str, events: &mut Vec<Event>) -> Option<Session> {
         match session::load(&session::layout_path(&self.layouts_dir, name)) {
@@ -1570,8 +1619,10 @@ impl App {
         repair(&self.mounts, &self.home, &mut session);
         let settings = self.model.settings.clone();
         let jobs = std::mem::take(&mut self.model.jobs);
+        let closed = std::mem::take(&mut self.model.closed);
         let mut model = Model::from_session(settings, &session, &self.home);
         model.jobs = jobs;
+        model.closed = closed;
         self.model = model;
         // The new model numbers its panes and tabs from one again: a
         // listing of the old model under the same numbers would pass for
@@ -1767,7 +1818,8 @@ impl App {
 
     /// The location of the first other pane of the pane's window whose
     /// active tab is an explorer: the other side of a two-pane layout.
-    fn other_location(&self, pane: PaneId) -> Option<Location> {
+    #[must_use]
+    pub fn other_location(&self, pane: PaneId) -> Option<Location> {
         let (window, workspace) = self.model.workspace_of(pane)?;
         self.model
             .workspaces(window)
@@ -1872,6 +1924,7 @@ impl App {
                 self.apply_undoable(command, events);
             }
             Command::Refresh(pane) => self.refresh(pane),
+            Command::CalculateSizes(pane) => self.calculate_sizes(pane),
             Command::Select { pane, change } => {
                 // Select all selects what the list shows and nothing else;
                 // the hidden entries it leaves out are named by their
@@ -1909,6 +1962,15 @@ impl App {
             Command::GroupBy { pane, by } => {
                 self.model.set_group(pane, by);
             }
+            Command::CollapseGroup {
+                pane,
+                group,
+                collapsed,
+            } => {
+                self.model.collapse_group(pane, group, collapsed);
+            }
+            Command::Uncover { pane, entries } => self.model.uncover(pane, &entries),
+            Command::Days(days) => self.model.set_days(days),
             Command::Filter { pane, text } => {
                 self.model.set_filter(pane, &text);
             }
@@ -2031,6 +2093,10 @@ impl App {
             }
             Command::CloseWorkspace(id) => {
                 self.model.close_workspace(id);
+            }
+            Command::ReopenWorkspace(window) => self.reopen_workspace(window),
+            Command::DuplicateWorkspace { id, new_window } => {
+                self.duplicate_workspace(id, new_window);
             }
             Command::MoveWorkspace { id, to } => {
                 self.model.move_workspace(id, to);
@@ -2174,6 +2240,12 @@ impl App {
             }
             Command::ColumnWidths { tab, columns } => {
                 self.model.set_column_widths(tab, columns);
+            }
+            Command::ColumnOrder { tab, order } => {
+                self.model.set_column_order(tab, order);
+            }
+            Command::ShowColumns { tab, columns } => {
+                self.model.show_columns(tab, columns);
             }
             Command::WindowGeometry {
                 window,
@@ -3648,6 +3720,73 @@ impl App {
         Contents::Counting
     }
 
+    /// Counts the selected folders of the pane one after the other, as one
+    /// job the operations drawer lists, for the Size column. A folder being
+    /// counted already is left to that count; a new listing of the pane
+    /// ends them all ([`stop_sizes`](Self::stop_sizes)).
+    fn calculate_sizes(&mut self, pane: PaneId) {
+        let Some((_, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
+        let Some(generation) = self.live.get(&pane).map(|l| l.generation) else {
+            return;
+        };
+        let folders: Vec<(EntryId, String, PathBuf)> = tab
+            .selected()
+            .filter(|entry| has_contents(entry) && !tab.counting.contains(&entry.id))
+            .filter_map(|entry| {
+                let path = platform::paths::to_path(&entry.path).ok()?;
+                Some((entry.id, entry.name.clone(), path))
+            })
+            .collect();
+        let label = match folders.as_slice() {
+            [] => return,
+            [(_, name, _)] => format!("Calculate size of {name}"),
+            many => format!("Calculate size of {} folders", many.len()),
+        };
+        let ids: Vec<EntryId> = folders.iter().map(|(id, ..)| *id).collect();
+        let tx = self.mailbox.clone();
+        let handle = self.jobs.spawn_named(label, move |job| async move {
+            let total = Some(folders.len() as u64);
+            for (done, (id, _, path)) in (0..).zip(folders) {
+                job.progress.report(Progress::Items { done, total });
+                let cancel = job.cancel.clone();
+                let contents = runtime::handle()
+                    .spawn_blocking(move || count_tree(&path, &cancel))
+                    .await
+                    .map_err(|join| Error::Io(std::io::Error::other(join)))?
+                    .ok_or(Error::Cancelled)?;
+                tx.send(Msg::FolderSized {
+                    pane,
+                    generation,
+                    id,
+                    bytes: contents.bytes,
+                });
+            }
+            Ok(())
+        });
+        self.model.counting(pane, &ids);
+        self.size_jobs.insert(
+            handle.id,
+            SizeJob {
+                pane,
+                ids,
+                cancel: handle.cancel,
+            },
+        );
+    }
+
+    /// Ends the counts of folder sizes of a pane whose rows go.
+    fn stop_sizes(&mut self, pane: PaneId) {
+        self.size_jobs.retain(|_, job| {
+            if job.pane == pane {
+                job.cancel.cancel();
+            }
+            job.pane != pane
+        });
+        self.model.stop_counting(pane);
+    }
+
     /// The Properties dialogue for the pane's folder itself: the location
     /// is read as an entry through its provider, then as any entry.
     fn show_folder_properties(
@@ -4052,6 +4191,7 @@ impl App {
             .copied()
             .collect();
         for pane in gone {
+            self.stop_sizes(pane);
             if let Some(live) = self.live.remove(&pane) {
                 live.cancel.cancel();
             }
@@ -4081,6 +4221,7 @@ impl App {
                 }
                 Some(_) => {}
                 None => {
+                    self.stop_sizes(pane);
                     if let Some(live) = self.live.remove(&pane) {
                         live.cancel.cancel();
                     }
@@ -4114,6 +4255,7 @@ impl App {
     #[allow(clippy::too_many_lines)]
     fn relist(&mut self, pane: PaneId, key: ListKey, reconcile: bool) {
         let generation = self.live.get(&pane).map_or(0, |l| l.generation) + 1;
+        self.stop_sizes(pane);
         if let Some(old) = self.live.remove(&pane) {
             old.cancel.cancel();
             for child in old.children.values() {
@@ -5159,6 +5301,21 @@ impl App {
                     });
                 }
             }
+            Msg::FolderSized {
+                pane,
+                generation,
+                id,
+                bytes,
+            } => {
+                // A count of rows that have been listed again is dropped.
+                if self
+                    .live
+                    .get(&pane)
+                    .is_some_and(|l| l.generation == generation)
+                {
+                    self.model.folder_sized(pane, id, bytes);
+                }
+            }
             Msg::Properties(asked, result) => {
                 // The read is answered: nothing more comes of it.
                 self.properties_reading = self.properties_reading.saturating_sub(1);
@@ -5855,6 +6012,7 @@ impl App {
         if ids.is_empty() {
             return;
         }
+        self.model.uncover(pane, &ids);
         if let Some(ids) = self.model.select(pane, SelectionChange::Set(ids)) {
             events.push(Event::SelectionChanged {
                 pane,
@@ -6039,6 +6197,9 @@ impl App {
                         level: Level::Error,
                         text: format!("{name}: {}", said(error)),
                     });
+                }
+                if let Some(job) = self.size_jobs.remove(&id) {
+                    self.model.counted(job.pane, &job.ids);
                 }
                 self.waiting.remove(&id);
                 self.model.job_finished(id, state);
@@ -6309,7 +6470,7 @@ pub fn top_of(path: &VPath) -> VPath {
 /// local folder; each with a note for the status line. Locations on other
 /// providers are taken as they are.
 fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
-    for tab in session
+    let tabs = session
         .windows
         .iter_mut()
         .flat_map(|w| {
@@ -6317,52 +6478,56 @@ fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
                 .iter_mut()
                 .chain(w.workspaces.iter_mut().flat_map(|ws| ws.panes.iter_mut()))
         })
-        .flat_map(|p| p.tabs.iter_mut())
-    {
-        if mounts.provider(tab.location.provider).is_none() {
+        .flat_map(|p| p.tabs.iter_mut());
+    for tab in tabs {
+        repair_tab(mounts, home, tab);
+    }
+}
+
+/// [`repair`] for one tab.
+fn repair_tab(mounts: &Mounts, home: &Location, tab: &mut TabSession) {
+    if mounts.provider(tab.location.provider).is_none() {
+        tab.note = Some(format!(
+            "{} is not available; opened Home instead of {}",
+            tab.location.provider, tab.location.path
+        ));
+        tab.location = home.clone();
+        return;
+    }
+    let archive = tab.location.provider == ProviderId::ARCHIVE;
+    if tab.location.provider != ProviderId::LOCAL && !archive {
+        return;
+    }
+    let Ok(path) = platform::paths::to_path(&tab.location.path) else {
+        return;
+    };
+    if path.is_dir() && !archive {
+        return;
+    }
+    if archive && path.ancestors().any(std::path::Path::is_file) {
+        // The archive is still there; what is inside it is its own
+        // listing's business.
+        return;
+    }
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        if dir.is_dir() {
             tab.note = Some(format!(
-                "{} is not available; opened Home instead of {}",
-                tab.location.provider, tab.location.path
+                "{} no longer exists; opened {}",
+                tab.location.path,
+                dir.display()
             ));
-            tab.location = home.clone();
-            continue;
+            tab.location = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(dir));
+            break;
         }
-        let archive = tab.location.provider == ProviderId::ARCHIVE;
-        if tab.location.provider != ProviderId::LOCAL && !archive {
-            continue;
-        }
-        let Ok(path) = platform::paths::to_path(&tab.location.path) else {
-            continue;
-        };
-        if path.is_dir() && !archive {
-            continue;
-        }
-        if archive && path.ancestors().any(std::path::Path::is_file) {
-            // The archive is still there; what is inside it is its own
-            // listing's business.
-            continue;
-        }
-        let mut ancestor = path.parent();
-        while let Some(dir) = ancestor {
-            if dir.is_dir() {
-                tab.note = Some(format!(
-                    "{} no longer exists; opened {}",
-                    tab.location.path,
-                    dir.display()
-                ));
-                tab.location =
-                    Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(dir));
-                break;
-            }
-            ancestor = dir.parent();
-        }
-        if ancestor.is_none() {
-            tab.note = Some(format!(
-                "{} no longer exists; opened Home",
-                tab.location.path
-            ));
-            tab.location = home.clone();
-        }
+        ancestor = dir.parent();
+    }
+    if ancestor.is_none() {
+        tab.note = Some(format!(
+            "{} no longer exists; opened Home",
+            tab.location.path
+        ));
+        tab.location = home.clone();
     }
 }
 
@@ -6924,6 +7089,24 @@ struct PropertiesCount {
     cancel: CancelToken,
     /// What it found, once it ended.
     result: Option<FolderContents>,
+}
+
+/// A running count of folder sizes for a list.
+struct SizeJob {
+    /// The pane whose folders are counted.
+    pane: PaneId,
+    /// The folders.
+    ids: Vec<EntryId>,
+    /// Stops the count.
+    cancel: CancelToken,
+}
+
+/// Whether the size of `entry` can be counted for the Size column: a
+/// folder of the local file system. What is in a folder elsewhere would
+/// have to be listed over the network, folder by folder.
+#[must_use]
+pub fn has_contents(entry: &Entry) -> bool {
+    entry.kind == EntryKind::Dir && entry.id.provider == vfs_local::PROVIDER_ID
 }
 
 /// A provider whose reads stop after `limit` bytes: what a prefix

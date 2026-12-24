@@ -3324,6 +3324,91 @@ fn reveal_opens_the_folder_in_a_tab_and_selects_the_files_once_listed() {
     );
 }
 
+/// The size of a folder is asked for (specs/gui-main-area.md *File list*):
+/// the selected folders are counted by a job the operations drawer shows,
+/// and what it finds is the folder's size in the list and in the order by
+/// size, until the folder is listed again. A file is left alone.
+#[test]
+fn a_folders_size_is_counted_when_asked_for_and_gone_after_a_refresh() {
+    let mut h = harness();
+    let sub = h.root.path().join("sub");
+    fs::create_dir(sub.join("deeper")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(sub.join("one.bin"), vec![0u8; 1000]).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(sub.join("deeper/two.bin"), vec![0u8; 500]).unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir(h.root.path().join("empty")).unwrap_or_else(|e| panic!("{e}"));
+    h.settle();
+    let pane = h.app.model().focused;
+    h.send(Command::Sort {
+        pane,
+        by: model::Column::Size,
+        dir: model::SortDir::Descending,
+    });
+    let size = |h: &Harness, name: &str| {
+        h.tab(pane)
+            .listing
+            .rows()
+            .find(|e| e.name == name)
+            .map_or_else(|| panic!("{name} is listed"), |e| e.size)
+    };
+    h.settle();
+    assert_eq!(size(&h, "sub"), None);
+    assert_eq!(h.names()[..2], ["empty", "sub"], "by name, both unknown");
+
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::All,
+    });
+    h.send(Command::CalculateSizes(pane));
+    assert_eq!(h.tab(pane).counting.len(), 2, "both are being counted");
+    h.settle();
+    assert_eq!(size(&h, "sub"), Some(1500));
+    assert_eq!(size(&h, "empty"), Some(0));
+    assert_eq!(size(&h, "a.txt"), Some(5));
+    assert!(h.tab(pane).counting.is_empty());
+    assert_eq!(h.names()[..2], ["sub", "empty"], "the larger first");
+    h.send(Command::Sort {
+        pane,
+        by: model::Column::Size,
+        dir: model::SortDir::Ascending,
+    });
+    assert_eq!(h.names()[..2], ["empty", "sub"], "by what was counted");
+    let job = h
+        .app
+        .model()
+        .jobs
+        .values()
+        .find(|job| job.name == "Calculate size of 2 folders")
+        .unwrap_or_else(|| panic!("{:?}", h.app.model().jobs));
+    assert_eq!(job.state, model::JobState::Done);
+
+    h.send(Command::Refresh(pane));
+    h.settle();
+    assert_eq!(size(&h, "sub"), None, "listed again, unknown again");
+    assert_eq!(h.names()[..2], ["empty", "sub"]);
+}
+
+/// A count of folder sizes ends with the rows it is for: refreshing or
+/// leaving the folder stops the job, and what it still says is dropped.
+#[test]
+fn a_new_listing_stops_the_count_of_folder_sizes() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::All,
+    });
+    h.send(Command::CalculateSizes(pane));
+    assert_eq!(h.tab(pane).counting.len(), 1);
+    // The job's word is read after the rows were listed again.
+    h.send(Command::Refresh(pane));
+    assert!(h.tab(pane).counting.is_empty());
+    h.settle();
+    let sub = h.tab(pane).listing.rows().find(|e| e.name == "sub");
+    assert_eq!(sub.map(|e| e.size), Some(None));
+    assert!(!h.app.is_busy());
+}
+
 /// The Properties dialogue on a folder (SPEC.md *Dialogues*): the entry
 /// arrives with its contents still being counted, the count follows as an
 /// event of its own and is no job of the operations drawer; asked again

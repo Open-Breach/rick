@@ -125,6 +125,9 @@ pub enum Command {
     Forward(PaneId),
     /// List the pane's location again.
     Refresh(PaneId),
+    /// Count what is in the pane's selected folders of the local file
+    /// system, as a job, for the Size column.
+    CalculateSizes(PaneId),
     /// Change the pane's selection.
     Select {
         /// The pane.
@@ -155,6 +158,25 @@ pub enum Command {
         /// The column, or `None` for a flat list.
         by: Option<Column>,
     },
+    /// Hide or show the rows of one group of a grouped list.
+    CollapseGroup {
+        /// The pane.
+        pane: PaneId,
+        /// The group.
+        group: model::GroupKey,
+        /// Whether its rows are hidden under the header.
+        collapsed: bool,
+    },
+    /// Show the rows of the groups these entries are in.
+    Uncover {
+        /// The pane.
+        pane: PaneId,
+        /// The entries.
+        entries: Vec<EntryId>,
+    },
+    /// When today and the days before it begin where the user is, for the
+    /// groups by date: at the start and after every midnight.
+    Days(model::Days),
     /// Narrow a pane to the entries of these file types, as the Type
     /// column names them, from the view options menu; `None` shows every
     /// type again. The filter is per pane and clears on navigation.
@@ -334,6 +356,19 @@ pub enum Command {
     ActivateWorkspace(WorkspaceId),
     /// Close a workspace with every pane in it; the neighbour shows.
     CloseWorkspace(WorkspaceId),
+    /// Open the workspace that was closed last again, in this window, and
+    /// show it; nothing when none is left.
+    ReopenWorkspace(WindowId),
+    /// Open a copy of a workspace and show it: right after the workspace,
+    /// or in a new window. Of one that shows only a console or a
+    /// comparison, which cannot be copied, a tab at its folder opens
+    /// instead.
+    DuplicateWorkspace {
+        /// The workspace.
+        id: WorkspaceId,
+        /// Into a new window.
+        new_window: bool,
+    },
     /// Move a workspace tab to a position in its window's title row.
     MoveWorkspace {
         /// The workspace.
@@ -637,6 +672,22 @@ pub enum Command {
         tab: TabId,
         /// The widths in logical points.
         columns: std::collections::BTreeMap<String, f32>,
+    },
+    /// The order the user gave a tab's details columns (SPEC.md *File
+    /// list*).
+    ColumnOrder {
+        /// The tab.
+        tab: TabId,
+        /// The ids of all columns, the hidden ones included.
+        order: Vec<String>,
+    },
+    /// Show or hide columns of a tab's details list (SPEC.md *File list*);
+    /// Name always shows.
+    ShowColumns {
+        /// The tab.
+        tab: TabId,
+        /// Whether each of these columns shows, by column id.
+        columns: std::collections::BTreeMap<String, bool>,
     },
     /// Where a window is on the screen.
     WindowGeometry {
