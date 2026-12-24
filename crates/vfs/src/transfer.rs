@@ -73,7 +73,8 @@ pub trait Failures: Send + Sync {
 }
 
 /// Ends the transfer at the first item that cannot be brought.
-pub(crate) struct Stop;
+#[derive(Debug, Clone, Copy)]
+pub struct Stop;
 
 #[async_trait]
 impl Failures for Stop {

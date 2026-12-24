@@ -69,6 +69,7 @@ mod create;
 mod desktop;
 mod download;
 mod edit;
+mod failed;
 pub mod hash;
 mod link;
 mod mount;

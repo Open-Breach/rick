@@ -7,7 +7,8 @@
 //! *Execution*, *Undo / redo*):
 //!
 //! - An item that was skipped, or that a cancelled job did not reach, was
-//!   not moved and is not touched.
+//!   not moved and is not touched. Of a folder that lost some of its
+//!   entries to a failure, what was moved is written down part by part.
 //! - A merged folder is moved item by item, so what the merge brought goes
 //!   back and what was in the target folder before, or came since, stays; a
 //!   folder the target did not have is one item, with whatever is in it by
@@ -20,14 +21,15 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ext::{RemoveMode, TransferMode, UndoCommand, t};
+use ext::{Capabilities, RemoveMode, TransferMode, UndoCommand, t};
 use runtime::{JobCtx, JobRunner};
 use tokio::sync::OwnedMutexGuard;
-use types::{Entry, EntryId, EntryKind, Error, Location, Progress};
-use vfs::Mounts;
+use types::{Entry, EntryId, EntryKind, Error, FailedStep, Location, Progress};
+use vfs::{Failures, LeftOut, Mounts, Stop};
 
 use crate::conflict::{self, Conflicts, Landing, Policy, name_of};
-use crate::edit::{Batch, move_one, native_target};
+use crate::edit::{Batch, Moved, move_alone, move_one, native_target};
+use crate::failed::{Failed, attempt};
 use crate::place::{children, overlapping, refusal, remove_empty};
 use crate::schedule::{self, Scheduler};
 use crate::track::{Track, nothing, whole};
@@ -168,6 +170,7 @@ impl MoveCommand {
                 },
                 batch: Batch::default(),
                 notes: Vec::new(),
+                failures: Arc::new(Stop),
             })
             .await
         });
@@ -206,10 +209,10 @@ impl UndoCommand for MoveCommand {
 }
 
 /// What the record gets when an item has moved.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum Note {
     /// Moved forward.
-    Did { from: Location, to: Location },
+    Did,
     /// The thing done in this slot was taken back.
     Undid(usize),
 }
@@ -225,22 +228,27 @@ struct At {
 }
 
 impl At {
-    /// Writes down that `note` happened.
-    async fn note(&self, note: Note) {
+    /// Writes down that `note` happened to what was `moved`.
+    async fn note(&self, note: Note, moved: Moved) {
         match note {
-            Note::Did { from, to } => {
-                let seen = match self.env.mounts.resolve(&to) {
-                    Ok(provider) => provider.stat(&to).await.ok().map(|e| Seen::of(&e)),
-                    Err(_) => None,
-                };
-                self.did(Step::Move { from, to }, seen);
-            }
-            Note::Undid(slot) => {
-                let mut log = self.env.track.state();
-                if let Some(done) = log.done.get_mut(slot).and_then(Option::take) {
-                    log.todo.push_front(done.step);
+            Note::Did => {
+                for (from, to) in moved {
+                    let seen = match self.env.mounts.resolve(&to) {
+                        Ok(provider) => provider.stat(&to).await.ok().map(|e| Seen::of(&e)),
+                        Err(_) => None,
+                    };
+                    self.did(Step::Move { from, to }, seen);
                 }
             }
+            Note::Undid(_) if moved.is_empty() => {}
+            Note::Undid(slot) => self.undid(slot),
+        }
+    }
+
+    fn undid(&self, slot: usize) {
+        let mut log = self.env.track.state();
+        if let Some(done) = log.done.get_mut(slot).and_then(Option::take) {
+            log.todo.push_front(done.step);
         }
     }
 
@@ -274,6 +282,8 @@ struct Mover {
     batch: Batch,
     /// What to write down for each item of `batch`.
     notes: Vec<Note>,
+    /// What is to become of an item that fails. An undo asks nothing.
+    failures: Arc<dyn Failures>,
 }
 
 impl Mover {
@@ -295,32 +305,42 @@ impl Mover {
             self.notes.push(note);
             return Ok(());
         }
-        let at = self.at.clone();
+        self.alone(from, to, note, false).await
+    }
+
+    /// Moves `from` to `to` by itself, over what is there with `overwrite`.
+    async fn alone(
+        &self,
+        from: Location,
+        to: Location,
+        note: Note,
+        overwrite: bool,
+    ) -> Result<(), Error> {
+        let (at, failures) = (self.at.clone(), Arc::clone(&self.failures));
         whole(async move {
-            move_one(&at.env.mounts, &at.job, &from, &to).await?;
-            at.note(note).await;
+            let (mounts, job) = (&at.env.mounts, &at.job);
+            let moved = move_one(mounts, job, &from, &to, overwrite, &*failures).await?;
+            at.note(note, moved).await;
             Ok(())
         })
         .await
     }
 
-    /// Moves the items that wait. When the provider gives up half way, the
-    /// ones that have left their old place are the ones it moved.
+    /// Moves the items that wait.
     async fn flush(&mut self) -> Result<(), Error> {
         let mut batch = std::mem::take(&mut self.batch);
         let notes = std::mem::take(&mut self.notes);
         if notes.is_empty() {
             return Ok(());
         }
-        let at = self.at.clone();
+        let (at, failures) = (self.at.clone(), Arc::clone(&self.failures));
         whole(async move {
-            let items = batch.items().to_vec();
-            let result = batch
-                .flush(&at.env.mounts, &at.job, TransferMode::Move)
-                .await;
-            for (from, note) in items.iter().zip(notes) {
-                if result.is_ok() || at.is_free(from).await.unwrap_or(false) {
-                    at.note(note).await;
+            let mut moved = Vec::new();
+            let (mounts, job, mode) = (&at.env.mounts, &at.job, TransferMode::Move);
+            let result = batch.flush(mounts, job, mode, &*failures, &mut moved).await;
+            for (n, moved) in moved {
+                if let Some(note) = notes.get(n) {
+                    at.note(*note, moved).await;
                 }
             }
             result
@@ -328,72 +348,68 @@ impl Mover {
         .await
     }
 
-    /// Moves `from` over what is at `to`, which goes for good first.
+    /// Moves `from` over what is at `to`, which goes for good once the new
+    /// entry is in its place.
     async fn replace(&mut self, from: Location, to: Location) -> Result<(), Error> {
         self.flush().await?;
-        let at = self.at.clone();
+        let native = native_target(&self.at.env.mounts, &from, &to)
+            .filter(|(provider, _)| !provider.capabilities(&to).contains(Capabilities::RENAME));
+        let Some((provider, _)) = native else {
+            return self.alone(from, to, Note::Did, true).await;
+        };
+        // An object store has no names to exchange: its own transfer
+        // replaces an object, and only what is of another kind goes first.
+        let (at, failures) = (self.at.clone(), Arc::clone(&self.failures));
         whole(async move {
-            let mounts = &at.env.mounts;
-            let source = mounts.resolve(&from)?.stat(&from).await?;
-            if let Some(overlap) = vfs::overlap(mounts, &from, &source, &to, true).await? {
-                return Err(overlapping(overlap.into(), &from));
-            }
-            match mounts
-                .resolve(&to)?
-                .remove(&to, RemoveMode::Permanent)
-                .await
-            {
-                Ok(()) | Err(Error::NotFound) => {}
-                Err(e) => return Err(e),
-            }
-            let mut mover = Self {
-                at: at.clone(),
-                batch: Batch::default(),
-                notes: Vec::new(),
+            let (mounts, job) = (&at.env.mounts, &at.job);
+            let is_dir = |entry: Entry| entry.kind == EntryKind::Dir;
+            let clear = || async {
+                if is_dir(provider.stat(&from).await?) != is_dir(provider.stat(&to).await?) {
+                    provider.remove(&to, RemoveMode::Permanent).await?;
+                }
+                Ok(())
             };
-            let note = Note::Did {
-                from: from.clone(),
-                to: to.clone(),
-            };
-            Box::pin(mover.queue(from, to, note)).await?;
-            Box::pin(mover.flush()).await
+            if attempt(&*failures, &from, clear).await?.is_none() {
+                return Ok(());
+            }
+            let moved = move_alone(&*provider, mounts, job, &from, &to, &*failures).await?;
+            at.note(Note::Did, moved).await;
+            Ok(())
         })
         .await
     }
 
     /// Moves what is in the folder `from` into the folder `to`: an entry
     /// `to` does not have goes over as a whole, two folders merge in turn, a
-    /// file replaces a file. `from` goes once it is empty.
+    /// file replaces a file, and of a file and a folder the one that is
+    /// there stays. `from` goes once it is empty.
     async fn merge(&mut self, from: Location, to: Location) -> Result<(), Error> {
         let mounts = Arc::clone(&self.at.env.mounts);
         let (src, dst) = (mounts.resolve(&from)?, mounts.resolve(&to)?);
-        for child in children(&*src, &from).await? {
+        let failures = Arc::clone(&self.failures);
+        let Some(entries) = attempt(&*failures, &from, || children(&*src, &from)).await? else {
+            return Ok(());
+        };
+        for child in entries {
             self.at.check().await?;
             let source = Location::new(from.provider, child.path.clone());
             let name = source.path.file_name().unwrap_or_default();
             let target = crate::inside(&to, name);
-            let existing = match dst.stat(&target).await {
-                Ok(existing) => existing,
-                Err(Error::NotFound) => {
-                    let note = Note::Did {
-                        from: source.clone(),
-                        to: target.clone(),
-                    };
-                    self.queue(source, target, note).await?;
-                    continue;
+            let there = || async {
+                match dst.stat(&target).await {
+                    Ok(there) => Ok(Some(there.kind == EntryKind::Dir)),
+                    Err(Error::NotFound) => Ok(None),
+                    Err(e) => Err(e),
                 }
-                Err(e) => return Err(e),
             };
-            match (
-                child.kind == EntryKind::Dir,
-                existing.kind == EntryKind::Dir,
-            ) {
-                (true, true) => Box::pin(self.merge(source, target)).await?,
-                (false, false) => self.replace(source, target).await?,
-                _ => {
-                    self.flush().await?;
-                    return Err(refusal(t!("ops-merge-mismatch", name = name_of(&target))));
-                }
+            let Some(existing) = attempt(&*failures, &source, there).await? else {
+                continue;
+            };
+            match (child.kind == EntryKind::Dir, existing) {
+                (_, None) => self.queue(source, target, Note::Did).await?,
+                (true, Some(true)) => Box::pin(self.merge(source, target)).await?,
+                (false, Some(false)) => self.replace(source, target).await?,
+                _ => failures.left_out(&source, LeftOut::Mismatch)?,
             }
         }
         self.flush().await?;
@@ -418,6 +434,8 @@ impl Mover {
     /// The job of the move, and of its redo: everything the log has to do,
     /// each item landed through the conflict policy.
     async fn forward(mut self) -> Result<(), Error> {
+        let failed = Failed::new(&self.at.env.conflicts, &self.at.job, FailedStep::Move);
+        self.failures = Arc::new(failed.clone());
         let todo = std::mem::take(&mut self.at.env.track.state().todo);
         let pairs: Vec<(Location, Location)> = todo
             .iter()
@@ -448,7 +466,14 @@ impl Mover {
             });
             done += 1;
             let landing = match policy
-                .land(&at.env.conflicts, &at.job, &at.env.mounts, &from, &to)
+                .land_or_ask(
+                    &at.env.conflicts,
+                    &at.job,
+                    &at.env.mounts,
+                    &from,
+                    &to,
+                    &failed,
+                )
                 .await
             {
                 Ok(landing) => landing,
@@ -462,27 +487,11 @@ impl Mover {
             let Landing::At { to, overwrite } = landing else {
                 continue;
             };
-            if !overwrite {
-                let note = Note::Did {
-                    from: from.clone(),
-                    to: to.clone(),
-                };
-                self.queue(from, to, note).await?;
-                continue;
-            }
-            let mounts = &at.env.mounts;
-            let source = mounts.resolve(&from)?.stat(&from).await?;
-            if let Some(overlap) = vfs::overlap(mounts, &from, &source, &to, true).await? {
+            if overwrite {
                 self.flush().await?;
-                return Err(overlapping(overlap.into(), &from));
-            }
-            let both_dirs = source.kind == EntryKind::Dir
-                && matches!(mounts.resolve(&to)?.stat(&to).await, Ok(e) if e.kind == EntryKind::Dir);
-            if both_dirs {
-                self.flush().await?;
-                self.merge(from, to).await?;
+                self.over(from, to).await?;
             } else {
-                self.replace(from, to).await?;
+                self.queue(from, to, Note::Did).await?;
             }
         }
         self.flush().await?;
@@ -490,7 +499,22 @@ impl Mover {
             done: total,
             total: Some(total),
         });
-        Ok(())
+        failed.finish()
+    }
+
+    /// Moves `from` over what is at `to`: two folders merge, and anything
+    /// else is replaced.
+    async fn over(&mut self, from: Location, to: Location) -> Result<(), Error> {
+        let failures = Arc::clone(&self.failures);
+        let both = attempt(&*failures, &from, || self.at.meets_folder(&from, &to)).await?;
+        let Some(both_dirs) = both else {
+            return Ok(());
+        };
+        if both_dirs {
+            self.merge(from, to).await
+        } else {
+            self.replace(from, to).await
+        }
     }
 
     /// The job of the undo: what the log says was done, last first.
@@ -517,7 +541,7 @@ impl Mover {
                     let at = at.clone();
                     let restored = whole(async move {
                         restore_folder(&at.env.mounts, &dir).await?;
-                        at.note(Note::Undid(slot)).await;
+                        at.undid(slot);
                         Ok(())
                     });
                     left.keep(restored.await)?;
@@ -544,6 +568,18 @@ impl Mover {
 }
 
 impl At {
+    /// Whether `from` and `to` are both folders; an error when one is the
+    /// other or lies in it.
+    async fn meets_folder(&self, from: &Location, to: &Location) -> Result<bool, Error> {
+        let mounts = &self.env.mounts;
+        let source = mounts.resolve(from)?.stat(from).await?;
+        if let Some(overlap) = vfs::overlap(mounts, from, &source, to, true).await? {
+            return Err(overlapping(overlap.into(), from));
+        }
+        Ok(source.kind == EntryKind::Dir
+            && matches!(mounts.resolve(to)?.stat(to).await, Ok(e) if e.kind == EntryKind::Dir))
+    }
+
     /// Whether what was moved to `to` can go back to `from`: it is there
     /// still, it is what was moved, and nothing has its old place.
     async fn can_go_back(

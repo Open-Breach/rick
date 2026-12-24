@@ -172,6 +172,35 @@ impl Policy {
     }
 }
 
+impl Policy {
+    /// [`land`](Self::land), asking about an item whose target cannot be
+    /// examined.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Cancelled` when an answer is Cancel.
+    pub(crate) async fn land_or_ask(
+        &mut self,
+        conflicts: &Conflicts,
+        job: &JobCtx,
+        mounts: &vfs::Mounts,
+        from: &Location,
+        to: &Location,
+        failures: &dyn vfs::Failures,
+    ) -> Result<Landing, Error> {
+        loop {
+            let error = match self.land(conflicts, job, mounts, from, to).await {
+                Err(error) if !matches!(error, Error::Cancelled) => error,
+                landed => return landed,
+            };
+            match failures.failed(from, error).await? {
+                vfs::Verdict::Retry => {}
+                vfs::Verdict::Skip => return Ok(Landing::Skip),
+            }
+        }
+    }
+}
+
 /// `name (2)`, `name (3)`, … the first that does not exist in `dir`.
 async fn free_name(provider: &dyn ext::Provider, dir: &Location, name: &str) -> String {
     for n in 2..10_000u32 {

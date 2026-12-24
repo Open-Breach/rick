@@ -1178,7 +1178,7 @@ fn virtual_locations_hide_the_actions_that_do_not_apply() {
 /// prove a transfer streamed nothing. Copies answer `Unsupported` when
 /// `copies` is off, as an SFTP server would.
 mod native {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -1189,6 +1189,7 @@ mod native {
     use futures::StreamExt as _;
     use futures::stream;
     use runtime::ProgressSink;
+    use tokio::io::AsyncReadExt as _;
     use types::{
         Attrs, CancelToken, Entry, EntryId, EntryKind, Error, Location, Progress, ProviderId, VPath,
     };
@@ -1207,6 +1208,9 @@ mod native {
         pub(super) read_bytes: Arc<AtomicU64>,
         /// Every `transfer` call: the mode, the items, the target folder.
         pub(super) transfers: Mutex<Vec<(TransferMode, Vec<String>, String)>>,
+        /// Files that are refused: reading one breaks off half way, and it
+        /// is neither transferred nor removed.
+        pub(super) refused: Mutex<BTreeSet<String>>,
     }
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1230,7 +1234,20 @@ mod native {
                 copies,
                 read_bytes: Arc::new(AtomicU64::new(0)),
                 transfers: Mutex::new(Vec::new()),
+                refused: Mutex::default(),
             })
+        }
+
+        /// Refuses these files, and no others.
+        pub(super) fn refuse(&self, paths: &[&str]) {
+            *lock(&self.refused) = paths.iter().map(|p| (*p).to_owned()).collect();
+        }
+
+        fn check(&self, path: &str) -> Result<(), Error> {
+            if lock(&self.refused).contains(path) {
+                return Err(Error::PermissionDenied);
+            }
+            Ok(())
         }
 
         pub(super) fn paths(&self) -> Vec<String> {
@@ -1254,6 +1271,19 @@ mod native {
                 attrs: Attrs::empty(),
                 mime: None,
             }
+        }
+    }
+
+    /// A reader that has nothing but an error.
+    struct Refused;
+
+    impl tokio::io::AsyncRead for Refused {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::PermissionDenied.into()))
         }
     }
 
@@ -1340,6 +1370,10 @@ mod native {
                 .get(&key(loc))
                 .cloned()
                 .ok_or(Error::NotFound)?;
+            if self.check(&key(loc)).is_err() {
+                let half = std::io::Cursor::new(bytes[..bytes.len() / 2].to_vec());
+                return Ok(Box::new(half.chain(Refused)));
+            }
             Ok(Box::new(Counted {
                 inner: std::io::Cursor::new(bytes),
                 count: Arc::clone(&self.read_bytes),
@@ -1362,6 +1396,7 @@ mod native {
         }
         async fn remove(&self, loc: &Location, _mode: RemoveMode) -> Result<(), Error> {
             let path = key(loc);
+            self.check(&path)?;
             let prefix = format!("{path}/");
             lock(&self.files).retain(|k, _| *k != path && !k.starts_with(&prefix));
             Ok(())
@@ -1377,6 +1412,7 @@ mod native {
             progress: ProgressSink,
             _cancel: CancelToken,
         ) -> Result<(), Error> {
+            self.check(&key(from))?;
             let bytes = lock(&self.files)
                 .get(&key(from))
                 .cloned()
@@ -1405,6 +1441,7 @@ mod native {
             let mut files = lock(&self.files);
             for item in items {
                 let from = key(item);
+                self.check(&from)?;
                 let name = from.rsplit('/').next().unwrap_or(&from).to_owned();
                 let moved: Vec<(String, Vec<u8>)> = files
                     .iter()
@@ -2494,4 +2531,367 @@ fn a_merge_that_stops_half_way_is_undone_as_far_as_it_came() {
     assert_eq!(read(&src.join("p/mine.txt")).as_deref(), Some("mine"));
     assert_eq!(read(&dst.join("p/x")).as_deref(), Some("their file"));
     assert!(!dst.join("p/mine.txt").exists());
+}
+
+/// Runs a transfer of the store's files `names` into `to`, answering each
+/// question in turn; the questions, how the job ended, and the undo.
+fn bring_from_store(
+    h: &Harness,
+    names: &[&str],
+    to: &Location,
+    kind: TransferKind,
+    answers: Vec<types::ConflictAnswer>,
+) -> (
+    Vec<types::Conflict>,
+    Result<(), types::Error>,
+    ActionOutcome,
+) {
+    let sources: Vec<Location> = names
+        .iter()
+        .map(|name| Location::new(native::ID, format!("/bucket/{name}").as_str()))
+        .collect();
+    let (jobs, mut events) = JobRunner::with_events();
+    let outcome = super::transfer(
+        &jobs,
+        Arc::clone(&h.mounts),
+        Arc::clone(&h.conflicts),
+        Arc::clone(&h.scheduler),
+        &sources,
+        to,
+        kind,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let asked = answers.into_iter().map(|a| answer_conflict(h, a)).collect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let result = loop {
+        assert!(Instant::now() < deadline, "the job still runs");
+        assert!(h.conflicts.take_new().is_empty(), "the job asks again");
+        match events.try_recv() {
+            Ok(runtime::JobEvent::Finished { result, .. }) => break result,
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    (asked, result, outcome)
+}
+
+fn store_with(h: &Harness, files: &[(&str, &[u8])]) -> Arc<native::Native> {
+    let store = native::Native::new(true, files);
+    h.mounts.mount(store.clone());
+    store
+}
+
+/// What the job says at its end; the key of the sentence, since the tests
+/// of this crate load no language.
+fn sentence(result: &Result<(), types::Error>) -> String {
+    result.as_ref().err().map(super::said).unwrap_or_default()
+}
+
+/// One file of several cannot be read: the job names it with its path and
+/// the reason, the others arrive whatever comes before or after it, and the
+/// end of the job says what was left out. A move leaves it where it was.
+#[test]
+fn an_item_that_fails_is_asked_about_and_the_others_arrive() {
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let h = harness();
+        let files: &[(&str, &[u8])] = &[
+            ("/bucket/a", b"aa"),
+            ("/bucket/b", b"bb"),
+            ("/bucket/c", b"cc"),
+        ];
+        let store = store_with(&h, files);
+        store.refuse(&["/bucket/b"]);
+        let to = tests_local(h.dir.path());
+        let (asked, result, _) = bring_from_store(
+            &h,
+            &["a", "b", "c"],
+            &to,
+            kind,
+            vec![types::FailedAnswer::Skip.into()],
+        );
+        assert_eq!(asked[0].source.path.to_string(), "/bucket/b");
+        let failure = asked[0].failure.clone().unwrap_or_else(|| panic!("none"));
+        let step = match kind {
+            TransferKind::Copy => types::FailedStep::Copy,
+            TransferKind::Move => types::FailedStep::Move,
+        };
+        assert_eq!(failure.step, step);
+        assert_eq!(failure.reason, "ops-reason-permission");
+        assert_eq!(sentence(&result), "ops-left-out");
+        let left = match kind {
+            TransferKind::Copy => vec!["/bucket/a", "/bucket/b", "/bucket/c"],
+            TransferKind::Move => vec!["/bucket/b"],
+        };
+        assert_eq!(store.paths(), left);
+        assert_eq!(read(&h.dir.path().join("a")).as_deref(), Some("aa"));
+        assert_eq!(read(&h.dir.path().join("c")).as_deref(), Some("cc"));
+        assert_eq!(
+            fs::read_dir(h.dir.path()).map(Iterator::count).ok(),
+            Some(2)
+        );
+    }
+}
+
+/// Skip all asks once; Cancel ends the job, and what has arrived stays.
+#[test]
+fn skip_all_asks_once_and_cancel_ends_the_job() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/a", b"aa"),
+        ("/bucket/dir/b", b"bb"),
+        ("/bucket/dir/c", b"cc"),
+        ("/bucket/dir/d", b"dd"),
+        ("/bucket/e", b"ee"),
+        ("/bucket/f", b"ff"),
+    ];
+    let store = store_with(&h, files);
+    store.refuse(&[
+        "/bucket/dir/b",
+        "/bucket/dir/c",
+        "/bucket/dir/d",
+        "/bucket/e",
+    ]);
+    let run = |into: &str, answer: types::FailedAnswer| {
+        let dir = h.dir.path().join(into);
+        mkdir(&dir);
+        let (asked, result, _) = bring_from_store(
+            &h,
+            &["a", "dir", "e", "f"],
+            &tests_local(&dir),
+            TransferKind::Copy,
+            vec![answer.into()],
+        );
+        assert_eq!(asked[0].source.path.to_string(), "/bucket/dir/b");
+        (dir, result)
+    };
+    let (dir, result) = run("all", types::FailedAnswer::SkipAll);
+    assert_eq!(sentence(&result), "ops-left-out");
+    assert_eq!(read(&dir.join("f")).as_deref(), Some("ff"));
+
+    let (dir, result) = run("cancel", types::FailedAnswer::Cancel);
+    assert!(matches!(result, Err(types::Error::Cancelled)), "{result:?}");
+    assert_eq!(read(&dir.join("a")).as_deref(), Some("aa"));
+    assert!(!dir.join("f").exists());
+}
+
+/// Retry brings the item when the reason is gone, and nothing was left out.
+#[test]
+fn an_item_that_failed_can_be_tried_again() {
+    let h = harness();
+    let store = store_with(&h, &[("/bucket/a", b"aa")]);
+    store.refuse(&["/bucket/a"]);
+    let freed = Arc::clone(&store);
+    let conflicts = Arc::clone(&h.conflicts);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let answers = std::thread::spawn(move || {
+        for refused in [true, false] {
+            let conflict = loop {
+                if let Some(conflict) = conflicts.take_new().pop() {
+                    break conflict;
+                }
+                assert!(Instant::now() < deadline, "nothing was asked");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            if !refused {
+                freed.refuse(&[]);
+            }
+            conflicts.answer(conflict.id, types::FailedAnswer::Retry.into());
+        }
+    });
+    let action = h.action("core.paste");
+    h.run(
+        "core.copy",
+        store_ctx("/bucket", vec![native::Native::entry("/bucket/a", Some(2))]),
+    );
+    action
+        .run(h.ctx(h.dir.path(), &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    answers.join().unwrap_or_else(|_| panic!("no questions"));
+    h.settle();
+    assert_eq!(read(&h.dir.path().join("a")).as_deref(), Some("aa"));
+}
+
+/// What a copy or a move was to replace is there when it fails: a file, and
+/// the file whose place a folder was to take, which used to go first.
+#[test]
+fn a_replacement_that_fails_leaves_what_was_there() {
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        for name in ["file", "folder"] {
+            let h = harness();
+            let files: &[(&str, &[u8])] =
+                &[("/bucket/file", b"new file"), ("/bucket/folder/x", b"xx")];
+            let store = store_with(&h, files);
+            store.refuse(&["/bucket/file", "/bucket/folder/x"]);
+            let old = h.dir.path().join(name);
+            write(&old, "the old one");
+            let (_, result, _) = bring_from_store(
+                &h,
+                &[name],
+                &tests_local(h.dir.path()),
+                kind,
+                vec![
+                    once(types::Resolution::Overwrite),
+                    types::FailedAnswer::Cancel.into(),
+                ],
+            );
+            assert!(matches!(result, Err(types::Error::Cancelled)), "{result:?}");
+            // The job ends at once, and clears up behind itself.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while fs::read_dir(h.dir.path()).map(Iterator::count).ok() != Some(1) {
+                assert!(Instant::now() < deadline, "something was left beside it");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                read(&old).as_deref(),
+                Some("the old one"),
+                "{kind:?} {name}"
+            );
+            assert_eq!(store.paths(), ["/bucket/file", "/bucket/folder/x"]);
+        }
+    }
+}
+
+/// A provider that stops in the middle of a transfer of its own: what it
+/// had brought stays brought, the item it stopped at is asked about, and
+/// the ones after it follow. The undo takes back what was moved.
+#[test]
+fn a_native_transfer_goes_on_after_the_item_it_stopped_at() {
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let h = harness();
+        let files: &[(&str, &[u8])] = &[
+            ("/bucket/a", b"aa"),
+            ("/bucket/b", b"bb"),
+            ("/bucket/c", b"cc"),
+            ("/bucket/to/old", b"old"),
+        ];
+        let store = store_with(&h, files);
+        store.refuse(&["/bucket/b"]);
+        let (asked, result, outcome) = bring_from_store(
+            &h,
+            &["a", "b", "c"],
+            &Location::new(native::ID, "/bucket/to"),
+            kind,
+            vec![types::FailedAnswer::Skip.into()],
+        );
+        assert_eq!(asked[0].source.path.to_string(), "/bucket/b");
+        assert_eq!(sentence(&result), "ops-left-out");
+        let there = |path: &str| store.paths().iter().any(|p| p == path);
+        assert!(there("/bucket/to/a") && there("/bucket/to/c") && !there("/bucket/to/b"));
+        assert!(there("/bucket/b"));
+        let ActionOutcome::Undoable(command) = outcome else {
+            continue;
+        };
+        assert!(!there("/bucket/a") && !there("/bucket/c"));
+        store.refuse(&[]);
+        let result = last_result(&h, |jobs| command.undo(jobs));
+        assert!(matches!(result, Some(Ok(()))), "{result:?}");
+        assert_eq!(
+            store.paths(),
+            ["/bucket/a", "/bucket/b", "/bucket/c", "/bucket/to/old"]
+        );
+    }
+}
+
+/// A folder of which something stays behind is undone part by part.
+#[test]
+fn undo_of_a_folder_that_moved_in_part_takes_the_part_back() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[("/bucket/f/a", b"aa"), ("/bucket/f/b", b"bb")];
+    let store = store_with(&h, files);
+    store.refuse(&["/bucket/f/b"]);
+    let (_, result, outcome) = bring_from_store(
+        &h,
+        &["f"],
+        &tests_local(h.dir.path()),
+        TransferKind::Move,
+        vec![types::FailedAnswer::Skip.into()],
+    );
+    assert_eq!(sentence(&result), "ops-left-out");
+    assert_eq!(store.paths(), ["/bucket/f/b"]);
+    assert_eq!(read(&h.dir.path().join("f/a")).as_deref(), Some("aa"));
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(store.paths(), ["/bucket/f/a", "/bucket/f/b"]);
+    assert!(!h.dir.path().join("f/a").exists());
+}
+
+/// A merge that meets a file where the other folder has a folder leaves
+/// that one out and moves the rest.
+#[test]
+fn a_merge_goes_on_after_what_it_cannot_merge() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    for (path, content) in [
+        ("src/p/b/inner", "inner"),
+        ("src/p/a", "a"),
+        ("src/p/c", "c"),
+        ("dst/p/b", "their file"),
+    ] {
+        let path = h.dir.path().join(path);
+        path.parent().into_iter().for_each(mkdir);
+        write(&path, content);
+    }
+    cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("p")],
+        &dst,
+        vec![once(types::Resolution::Overwrite)],
+    );
+    assert_eq!(read(&dst.join("p/a")).as_deref(), Some("a"));
+    assert_eq!(read(&dst.join("p/c")).as_deref(), Some("c"));
+    assert_eq!(read(&dst.join("p/b")).as_deref(), Some("their file"));
+    assert_eq!(read(&src.join("p/b/inner")).as_deref(), Some("inner"));
+    assert!(!src.join("p/a").exists() && !src.join("p/c").exists());
+}
+
+/// Deleting for good goes on after an item that cannot be deleted.
+#[test]
+fn a_delete_asks_about_what_it_cannot_delete() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/a", b"aa"),
+        ("/bucket/b", b"bb"),
+        ("/bucket/c", b"cc"),
+    ];
+    let store = store_with(&h, files);
+    store.refuse(&["/bucket/a"]);
+    *h.ui.confirm.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    let entries = ["/bucket/a", "/bucket/b"].map(|p| native::Native::entry(p, Some(2)));
+    let outcome =
+        h.action("core.delete")
+            .run(store_ctx("/bucket", entries.to_vec()), &h.jobs, &h.ui);
+    assert!(outcome.is_ok(), "{outcome:?}");
+    let asked = answer_conflict(&h, types::FailedAnswer::Skip.into());
+    assert_eq!(asked.source.path.to_string(), "/bucket/a");
+    assert_eq!(
+        asked.failure.map(|f| f.step),
+        Some(types::FailedStep::Delete)
+    );
+    h.settle();
+    assert_eq!(store.paths(), ["/bucket/a", "/bucket/c"]);
+}
+
+/// A socket has no content to copy: the folder it is in arrives without it.
+#[cfg(unix)]
+#[test]
+fn a_folder_with_a_socket_in_it_arrives_without_the_socket() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("app"));
+    mkdir(&dst);
+    write(&src.join("app/data"), "data");
+    let _socket = std::os::unix::net::UnixListener::bind(src.join("app/run.sock"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.run("core.copy", h.ctx(&src, &[&src.join("app")]));
+    h.action("core.paste")
+        .run(h.ctx(&dst, &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.settle();
+    assert!(h.conflicts.take_new().is_empty(), "nobody is asked");
+    assert_eq!(read(&dst.join("app/data")).as_deref(), Some("data"));
+    assert!(!dst.join("app/run.sock").exists());
 }

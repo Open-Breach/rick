@@ -23,6 +23,11 @@ pub(crate) fn refusal(sentence: String) -> Error {
     }
 }
 
+/// Whether `error` is a [`refusal`].
+pub(crate) fn is_refusal(error: &Error) -> bool {
+    matches!(error, Error::Extension { ext, .. } if *ext == CORE)
+}
+
 /// What `error` says to the user: a sentence of the core operations as it
 /// was written, any other error in its own words.
 #[must_use]
