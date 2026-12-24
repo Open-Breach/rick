@@ -921,12 +921,37 @@ pub struct Fonts {
     pub mono: Option<FontFile>,
 }
 
+/// A font file the system has, by its place on the disk: what
+/// [`SystemFonts::fallback_fonts`] answers with, so that a file of tens of
+/// megabytes is read only when it is its turn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FontSource {
+    /// The family name, `Noto Sans CJK JP`, `Microsoft YaHei`.
+    pub family: String,
+    /// The file.
+    pub path: PathBuf,
+    /// The face in a collection; 0 for a single-face file.
+    pub index: u32,
+}
+
 /// The system's fonts (SPEC.md *Look and feel*, Typography).
 pub trait SystemFonts: Send + Sync {
     /// The system's UI font and its monospace font, each when the platform
     /// can name one; the caller keeps its bundled fonts for the rest and
     /// validates the bytes before it uses them.
     fn system_fonts(&self) -> Fonts;
+
+    /// The fonts to try for the characters of `missing`, which the fonts in
+    /// use have no glyph for, the best one first; none when the system has
+    /// no font to offer. `language` is the user's, `ja-JP`: it decides
+    /// between the Chinese, Japanese and Korean forms of a character they
+    /// share, where the platform does not know it by itself.
+    ///
+    /// A font that is offered need not have every character, or any: the
+    /// caller reads it ([`FontSource::read`](crate::FontSource::read)),
+    /// looks, and asks again with what is still missing. It may start a
+    /// program and read directories, so it is not for the UI thread.
+    fn fallback_fonts(&self, missing: &str, language: &str) -> Vec<FontSource>;
 }
 
 /// The system's reduce-motion setting.
