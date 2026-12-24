@@ -38,6 +38,7 @@ pub mod dnd;
 pub mod dock;
 pub mod drag;
 pub mod extensions;
+mod fallback;
 mod focus;
 pub mod fonts;
 pub mod format;

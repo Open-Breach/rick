@@ -1298,12 +1298,21 @@ impl RickUi {
         let viewports: Arc<Mutex<Vec<ViewportId>>> = Arc::new(Mutex::new(vec![ViewportId::ROOT]));
         let wake = ctx.clone();
         let open = Arc::clone(&viewports);
-        app.set_waker(Arc::new(move || {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let ids = open.lock().unwrap_or_else(PoisonError::into_inner).clone();
             for id in ids {
                 wake.request_repaint_of(id);
             }
-        }));
+        });
+        let platform = Arc::clone(app.platform());
+        ctx.add_plugin(crate::fallback::Fallback::new(
+            Arc::new(move |missing| {
+                let language = sys_locale::get_locale().unwrap_or_default();
+                platform.fallback_fonts(missing, &language)
+            }),
+            Arc::clone(&wake),
+        ));
+        app.set_waker(wake);
         let keys = KeyMap::of(&keys::rows_of(&app), &app.model().settings);
         let keys_from = app.model().settings.shortcuts.clone();
         let root = app.model().focused_window;

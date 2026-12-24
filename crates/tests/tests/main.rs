@@ -57,6 +57,7 @@ mod mount_linux;
 mod narrow_panes;
 mod omarchy_theme;
 mod opening;
+mod other_scripts;
 mod panel_look;
 mod panes;
 mod paste_conflict;
