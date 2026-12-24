@@ -96,7 +96,10 @@ impl Failures for Failed {
         }
         tracing::warn!(%error, %item, step = ?self.step, "an item failed");
         let reason = reason(&error);
-        let answer = if self.state().skip_all {
+        // What a provider cannot do it cannot do the next time either.
+        let answer = if matches!(error, Error::Unsupported(_)) {
+            FailedAnswer::Skip
+        } else if self.state().skip_all {
             FailedAnswer::SkipAll
         } else {
             let failure = Failure {
