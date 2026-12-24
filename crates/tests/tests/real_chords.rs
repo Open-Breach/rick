@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A pause between two chords: a frame or two of a software renderer.
@@ -26,7 +27,13 @@ const BEAT: Duration = Duration::from_millis(400);
 const LIST_FOLLOWS: Duration = Duration::from_secs(2);
 
 /// The running Rick, killed when the test ends either way.
-struct Rick(Child);
+struct Rick(
+    Child,
+    #[expect(dead_code, reason = "held until Rick is gone")] MutexGuard<'static, ()>,
+);
+
+/// The display, its keyboard and its clipboard belong to one test at a time.
+static DISPLAY: Mutex<()> = Mutex::new(());
 
 impl Drop for Rick {
     fn drop(&mut self) {
@@ -154,6 +161,7 @@ fn required() -> Option<PathBuf> {
 /// in `own`, and waits until its window has the keyboard and shows the
 /// folder.
 fn start(binary: &Path, own: &Path, start: &Path) -> Rick {
+    let display = DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
     let config = own.join("config");
     let runtime = own.join("run");
     for folder in [&config, &runtime] {
@@ -179,7 +187,7 @@ fn start(binary: &Path, own: &Path, start: &Path) -> Rick {
         .spawn()
         .unwrap_or_else(|e| panic!("{}: {e}", binary.display()));
     let pid = child.id();
-    let mut rick = Rick(child);
+    let mut rick = Rick(child, display);
     let window = window_of(pid, &mut rick);
     // The keyboard is the window's, whether or not a window manager runs.
     xdotool(&["windowfocus", &window]);
