@@ -36,7 +36,15 @@
 //! folder) return [`ActionOutcome::Undoable`](ext::ActionOutcome::Undoable)
 //! with a command whose `undo` and `redo` spawn the reverse and forward jobs;
 //! copies and permanent deletes are not undoable, as the spec says, and
-//! return [`ActionOutcome::Started`](ext::ActionOutcome::Started).
+//! return [`ActionOutcome::Started`](ext::ActionOutcome::Started). An undo
+//! reverses what its job really did, not what was planned: a move moves
+//! back the items it moved, a new file or folder goes only while it is
+//! empty, and none of them replaces what has a name by now. A step whose
+//! job did nothing says so ([`did_nothing`]), and the application passes on
+//! to the one before it.
+//!
+//! No operation puts an entry onto itself. A paste into the folder the
+//! items are in already is a duplicate or, after Cut, nothing at all.
 //!
 //! A copy or move that would land on an existing name asks through
 //! [`Conflicts`] — skip, overwrite, rename, apply to all, cancel — and waits
@@ -61,16 +69,20 @@ mod create;
 mod desktop;
 mod download;
 mod edit;
+mod failed;
 pub mod hash;
 mod link;
 mod mount;
+mod moving;
 mod open;
 mod open_with;
 pub mod perms;
 mod pin;
+mod place;
 mod remove;
 mod schedule;
 mod select;
+mod track;
 mod transfer;
 
 use ext::t;
@@ -91,9 +103,12 @@ pub use open::{OpenSettings, split_command};
 pub use open_with::FILE as OPEN_WITH_FILE;
 pub use perms::{Applied, PermissionRequest, PermissionsCommand, Recursion};
 pub use pin::{PinStore, pin_command, unpin_command};
+pub use place::said;
 pub use schedule::{Lease, ScheduleWaker, Scheduler, VolumeKey, volume_key, volume_keys};
 pub use select::{Matcher, matcher};
+pub use track::did_nothing;
 pub use transfer::{TransferKind, transfer};
+
 /// Whether the context's location is a virtual one: a view or an overview
 /// of `vfs-rick`, which no file operation can write to.
 #[must_use]

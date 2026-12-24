@@ -25,13 +25,14 @@ pub(crate) struct Policy {
     met: u64,
 }
 
-/// How many of `pairs` would land on an existing name: what the job
+/// How many of `pairs` would land on an existing name, those that are their
+/// own target aside: what the job
 /// compares with the destination before it brings anything, so the first
 /// question already says how many there are. A target that cannot be
 /// examined is not counted; the job meets its error when it gets there.
 pub(crate) async fn count(mounts: &vfs::Mounts, pairs: &[(Location, Location)]) -> u64 {
     let mut conflicts = 0;
-    for (_, to) in pairs {
+    for (_, to) in pairs.iter().filter(|(from, to)| from != to) {
         let Ok(provider) = mounts.resolve(to) else {
             continue;
         };
@@ -166,6 +167,35 @@ impl Policy {
                         });
                     }
                 }
+            }
+        }
+    }
+}
+
+impl Policy {
+    /// [`land`](Self::land), asking about an item whose target cannot be
+    /// examined.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Cancelled` when an answer is Cancel.
+    pub(crate) async fn land_or_ask(
+        &mut self,
+        conflicts: &Conflicts,
+        job: &JobCtx,
+        mounts: &vfs::Mounts,
+        from: &Location,
+        to: &Location,
+        failures: &dyn vfs::Failures,
+    ) -> Result<Landing, Error> {
+        loop {
+            let error = match self.land(conflicts, job, mounts, from, to).await {
+                Err(error) if !matches!(error, Error::Cancelled) => error,
+                landed => return landed,
+            };
+            match failures.failed(from, error).await? {
+                vfs::Verdict::Retry => {}
+                vfs::Verdict::Skip => return Ok(Landing::Skip),
             }
         }
     }

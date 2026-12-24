@@ -2291,31 +2291,43 @@ impl App {
         self.poll(events);
     }
 
+    /// Undoes the last step that did something: one whose job was refused,
+    /// skipped everything or was cancelled before it began has nothing to
+    /// undo and leaves the log.
     fn undo(&mut self, events: &mut Vec<Event>) {
-        let Some(command) = self.undo.pop() else {
-            return;
-        };
-        match command.undo(&self.jobs) {
-            Ok(()) => self.redo.push(command),
-            Err(error) => events.push(Event::Notify {
-                level: Level::Error,
-                text: format!("Undo {}: {error}", command.label()),
-            }),
+        loop {
+            let Some(command) = self.undo.pop() else {
+                return;
+            };
+            match command.undo(&self.jobs) {
+                Ok(()) => self.redo.push(command),
+                Err(error) if ops::did_nothing(&error) => continue,
+                Err(error) => events.push(Event::Notify {
+                    level: Level::Error,
+                    text: format!("Undo {}: {}", command.label(), ops::said(&error)),
+                }),
+            }
+            break;
         }
         self.drain_pins();
         self.attribute(self.model.focused, events);
     }
 
+    /// Does the last undone step again, past those with nothing to do.
     fn redo(&mut self, events: &mut Vec<Event>) {
-        let Some(command) = self.redo.pop() else {
-            return;
-        };
-        match command.redo(&self.jobs) {
-            Ok(()) => self.undo.push(command),
-            Err(error) => events.push(Event::Notify {
-                level: Level::Error,
-                text: format!("Redo {}: {error}", command.label()),
-            }),
+        loop {
+            let Some(command) = self.redo.pop() else {
+                return;
+            };
+            match command.redo(&self.jobs) {
+                Ok(()) => self.undo.push(command),
+                Err(error) if ops::did_nothing(&error) => continue,
+                Err(error) => events.push(Event::Notify {
+                    level: Level::Error,
+                    text: format!("Redo {}: {}", command.label(), ops::said(&error)),
+                }),
+            }
+            break;
         }
         self.drain_pins();
         self.attribute(self.model.focused, events);
@@ -3426,7 +3438,7 @@ impl App {
             }
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{}: {error}", command.label()),
+                text: format!("{}: {}", command.label(), ops::said(&error)),
             }),
         }
         self.drain_pins();
@@ -3504,7 +3516,7 @@ impl App {
             ) => {}
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Transfer: {error}"),
+                text: format!("Transfer: {}", ops::said(&error)),
             }),
         }
         self.attribute(pane, events);
@@ -3988,7 +4000,7 @@ impl App {
             }
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{label}: {error}"),
+                text: format!("{label}: {}", ops::said(&error)),
             }),
         }
         self.drain_pins();
@@ -5994,14 +6006,14 @@ impl App {
                 if self.internal.remove(&id) {
                     return;
                 }
-                // An install says what went wrong in the user's words;
-                // any other job's error writes itself.
+                // An install says what went wrong in the user's words, and
+                // so do the file operations.
                 let install = self.install_finished(id);
                 let said = |error: &Error| {
                     if install {
                         plugins::said(error)
                     } else {
-                        error.to_string()
+                        ops::said(error)
                     }
                 };
                 let state = match &result {

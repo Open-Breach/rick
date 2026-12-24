@@ -168,6 +168,48 @@ fn stat_create_rename_remove_round_trip() {
     });
 }
 
+/// Writing over a file leaves the old one until the writer is shut down;
+/// a writer that is dropped before leaves no trace.
+#[test]
+fn a_file_is_replaced_when_the_writer_is_shut_down() {
+    let (provider, _) = provider();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let file = dir.path().join("f.txt");
+    fs::write(&file, "old").unwrap_or_else(|e| panic!("{e}"));
+    let read = || fs::read_to_string(&file).unwrap_or_default();
+    runtime::block_on(async {
+        for finish in [false, true] {
+            let mut writer = provider
+                .open_write(&loc(&file), WriteOptions { overwrite: true })
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            writer
+                .write_all(b"new")
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            writer.flush().await.unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(read(), "old");
+            if finish {
+                writer.shutdown().await.unwrap_or_else(|e| panic!("{e}"));
+            }
+            drop(writer);
+            assert_eq!(read(), if finish { "new" } else { "old" });
+            assert_eq!(fs::read_dir(dir.path()).map(Iterator::count).ok(), Some(1));
+        }
+        let other = dir.path().join("half.txt");
+        let mut writer = provider
+            .open_write(&loc(&other), WriteOptions::default())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        writer
+            .write_all(b"half")
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        drop(writer);
+        assert!(!other.exists());
+    });
+}
+
 #[test]
 fn links_and_copies() {
     let (provider, _) = provider();
@@ -340,4 +382,25 @@ fn watching_reports_create_modify_rename_and_remove_with_stable_ids() {
         })
         .await;
     });
+}
+
+/// A rename lands on a free name; a taken one is refused and both files
+/// keep what they hold (`renameat2` with `RENAME_NOREPLACE` here).
+#[test]
+fn rename_replaces_nothing() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::write(&a, b"a").unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&b, b"b").unwrap_or_else(|e| panic!("{e}"));
+    let (provider, _fake) = provider();
+    let refused = runtime::block_on(provider.rename(&loc(&a), &loc(&b)));
+    assert!(
+        matches!(&refused, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&a).ok().as_deref(), Some(&b"a"[..]));
+    assert_eq!(std::fs::read(&b).ok().as_deref(), Some(&b"b"[..]));
+    std::fs::remove_file(&b).unwrap_or_else(|e| panic!("{e}"));
+    let entry = runtime::block_on(provider.rename(&loc(&a), &loc(&b)));
+    assert_eq!(entry.map(|e| e.name).ok().as_deref(), Some("b"));
 }

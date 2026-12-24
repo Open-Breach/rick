@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -4168,4 +4169,119 @@ fn the_appimage_fixtures_are_the_ones_of_the_specs_table() {
         "{error:?}"
     );
     assert!(h.fake.ran().is_empty(), "nothing is started");
+}
+
+/// Unpacks a tar and a zip of these entries, `(path, link target or
+/// content, whether it is a link)`, into an empty folder beside `outside`,
+/// and hands the folder and what was left out to `look`.
+fn unpacked(entries: &[(&str, &str, bool)], look: &dyn Fn(&Path, &[String])) {
+    for zipped in [false, true] {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("made");
+        let file = fs::File::create(&path).unwrap_or_else(|e| panic!("{e}"));
+        if zipped {
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, text, link) in entries {
+                if *link {
+                    zip.add_symlink(*name, *text, options)
+                } else {
+                    zip.start_file(*name, options)
+                        .and_then(|()| zip.write_all(text.as_bytes()).map_err(Into::into))
+                }
+                .unwrap_or_else(|e| panic!("{e}"));
+            }
+            zip.finish().unwrap_or_else(|e| panic!("{e}"));
+        } else {
+            let mut tar = tar::Builder::new(file);
+            for (name, text, link) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_mode(0o755);
+                if *link {
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_size(0);
+                    tar.append_link(&mut header, name, text)
+                } else {
+                    header.set_size(text.len() as u64);
+                    tar.append_data(&mut header, name, text.as_bytes())
+                }
+                .unwrap_or_else(|e| panic!("{e}"));
+            }
+            tar.finish().unwrap_or_else(|e| panic!("{e}"));
+        }
+        let format = if zipped {
+            Format::Zip
+        } else {
+            Format::Tar(archive::Codec::Plain)
+        };
+        let dest = dir.path().join("dest");
+        for folder in [&dest, &dir.path().join("outside")] {
+            fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let index = archive::index(&path, format).unwrap_or_else(|e| panic!("{e}"));
+        let skipped = archive::extract(
+            &path,
+            format,
+            &index,
+            &dest,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        let skipped: Vec<String> = skipped.entries.into_iter().map(|(path, _)| path).collect();
+        look(&dest, &skipped);
+    }
+}
+
+/// Read as text both links stay in the folder; the second leaves it by way
+/// of the first. Nothing is written or changed behind it, and it is not
+/// kept.
+#[test]
+fn a_link_that_leaves_by_way_of_another_is_left_out() {
+    if !supported() {
+        return;
+    }
+    let entries = [
+        ("app/a/b/up", "../..", true),
+        ("app/out", "a/b/up/../outside", true),
+        ("app/out/marker", "x", false),
+        ("app/out/link", "marker", true),
+        ("app/via", "out/deeper", true),
+        ("app/last", "last", false),
+    ];
+    unpacked(&entries, &|dest, skipped| {
+        assert_eq!(
+            skipped,
+            ["app/out/marker", "app/out/link", "app/out", "app/via"]
+        );
+        let outside = dest.with_file_name("outside");
+        assert!(fs::read_dir(outside).is_ok_and(|mut d| d.next().is_none()));
+        assert!(fs::symlink_metadata(dest.join("out")).is_err());
+        assert!(dest.join("a/b/up").is_dir(), "the first one stays inside");
+        assert!(dest.join("last").is_file());
+    });
+}
+
+/// A second name for a folder inside the app, and links between the
+/// versions of a library, are followed; a file that has its place already
+/// under the other name counts as written twice.
+#[test]
+fn links_inside_the_app_are_kept_and_followed() {
+    if !supported() {
+        return;
+    }
+    let entries = [
+        ("app/lib64", "lib", true),
+        ("app/lib64/early.so", "early", false),
+        ("app/lib/liba.so.1", "a", false),
+        ("app/lib/liba.so", "liba.so.1", true),
+        ("app/lib64/liba.so", "other", false),
+    ];
+    unpacked(&entries, &|dest, skipped| {
+        assert_eq!(skipped, ["app/lib64/liba.so"]);
+        let text = |path: &str| fs::read_to_string(dest.join(path)).ok();
+        assert_eq!(text("lib/early.so").as_deref(), Some("early"));
+        assert_eq!(text("lib64/liba.so").as_deref(), Some("a"));
+        assert!(fs::symlink_metadata(dest.join("lib64")).is_ok_and(|m| m.is_symlink()));
+    });
 }

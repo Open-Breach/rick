@@ -48,7 +48,10 @@ prompt); `Conflicts`,
 where a copy or move that would land on an existing name asks — skip,
 replace (merge between two folders), keep both under the first free
 numbered name, the same for the remaining, cancel — and waits, the job
-having counted its conflicts before it brought anything; and the `Scheduler`,
+having counted its conflicts before it brought anything; `Failed`, where a
+copy, a move or a permanent delete asks what is to become of an item that
+fails — retry, skip, skip all, cancel — and goes on with the rest, and
+which names at the end what was left out; and the `Scheduler`,
 which runs two jobs that share a source or destination volume one after the
 other and jobs on disjoint volumes in parallel, the queued one shown as
 *Waiting*. Every operation that touches the filesystem runs as a `Job`;

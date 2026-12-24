@@ -267,3 +267,226 @@ fn the_extension_registers_the_action() {
     assert_eq!(registry.actions()[0].id(), BULK);
     assert!(registry.actions()[0].default_shortcut().is_some());
 }
+
+/// The names are looked at when the form is shown; what another program
+/// saves under one of them since is not replaced. All or nothing: the
+/// entries keep, or get back, the names they had. Undo likewise, and undo
+/// of a rename that never happened moves nothing.
+#[test]
+fn a_name_that_is_taken_meanwhile_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let write = |name: &str, text: &str| {
+        fs::write(dir.path().join(name), text).unwrap_or_else(|e| panic!("{e}"));
+    };
+    let read = |name: &str| fs::read_to_string(dir.path().join(name)).ok();
+    let command = |pairs: &[(&str, &str)]| RenameCommand {
+        folder: dir.path().to_path_buf(),
+        pairs: pairs
+            .iter()
+            .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+            .collect(),
+        label: "Rename 2 entries".to_owned(),
+        renamed: Arc::default(),
+    };
+    let jobs = JobRunner::new();
+    let run = |step: &dyn Fn(&JobRunner) -> Result<(), Error>| {
+        step(&jobs).unwrap_or_else(|e| panic!("{e}"));
+        settle(&jobs);
+    };
+    write("a", "A");
+    write("b", "B");
+    write("taken", "theirs");
+
+    // b's new name is taken: a, which had its own already, goes back.
+    let refused = command(&[("a", "x"), ("b", "taken")]);
+    run(&|jobs| refused.redo(jobs));
+    assert_eq!(names(dir.path()), ["a", "b", "taken"]);
+    assert_eq!(read("taken").as_deref(), Some("theirs"));
+    // Its undo has nothing to put back, though `taken` is there.
+    fs::remove_file(dir.path().join("b")).unwrap_or_else(|e| panic!("{e}"));
+    run(&|jobs| refused.undo(jobs));
+    assert_eq!(names(dir.path()), ["a", "taken"]);
+    assert_eq!(read("taken").as_deref(), Some("theirs"));
+
+    write("b", "B");
+    let done = command(&[("a", "x"), ("b", "y")]);
+    run(&|jobs| done.redo(jobs));
+    write("a", "a newer a");
+    run(&|jobs| done.undo(jobs));
+    assert_eq!(names(dir.path()), ["a", "taken", "x", "y"]);
+    assert_eq!(read("a").as_deref(), Some("a newer a"));
+    assert_eq!(read("x").as_deref(), Some("A"));
+    assert_eq!(read("y").as_deref(), Some("B"));
+    // Out of the way, the undo that was refused can be had after all.
+    fs::remove_file(dir.path().join("a")).unwrap_or_else(|e| panic!("{e}"));
+    run(&|jobs| done.undo(jobs));
+    assert_eq!(names(dir.path()), ["a", "b", "taken"]);
+    assert_eq!(read("a").as_deref(), Some("A"));
+}
+
+/// The pairs renamed in `dir`, the steps taken on the way, as names, and
+/// how it ended.
+fn stepped(
+    dir: &Path,
+    pairs: &[(&str, &str)],
+    cancel: &types::CancelToken,
+) -> (Vec<(String, String)>, Result<(), Error>) {
+    let pairs: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+        .collect();
+    let mut steps = Steps {
+        folder: dir,
+        taken: Vec::new(),
+    };
+    let (sink, _progress) = ext::ProgressSink::channel();
+    let result = steps.rename(&pairs, &sink, cancel);
+    let name = |path: &Path| {
+        path.file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned())
+    };
+    let taken = steps
+        .taken
+        .iter()
+        .map(|(from, to)| (name(from), name(to)))
+        .collect();
+    (taken, result)
+}
+
+fn holding(files: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for file in files {
+        fs::write(dir.path().join(file), file).unwrap_or_else(|e| panic!("{e}"));
+    }
+    dir
+}
+
+/// Every file in `dir` with what it holds, which is the name it began with.
+fn held(dir: &Path) -> Vec<(String, String)> {
+    names(dir)
+        .into_iter()
+        .map(|name| {
+            let text = fs::read_to_string(dir.join(&name)).unwrap_or_default();
+            (name, text)
+        })
+        .collect()
+}
+
+/// A temporary name is for a swap and for a change of case. An entry whose
+/// new name another one still has waits for it.
+#[test]
+fn only_a_swap_and_a_change_of_case_take_a_temporary_name() {
+    let is_temporary = |name: &str| name.starts_with(".rick-rename-");
+    let cases: [(&[(&str, &str)], usize); 6] = [
+        (&[("a", "x"), ("b", "y")], 0),
+        // Every number goes up by one.
+        (&[("1", "2"), ("2", "3"), ("3", "4")], 0),
+        (&[("3", "4"), ("1", "2"), ("2", "3")], 0),
+        (&[("a", "b"), ("b", "a")], 1),
+        (
+            &[
+                ("0", "a"),
+                ("a", "b"),
+                ("b", "c"),
+                ("c", "a2"),
+                ("d", "e"),
+                ("e", "d"),
+            ],
+            1,
+        ),
+        (&[("a", "A"), ("b", "c")], 1),
+    ];
+    for (pairs, parked) in cases {
+        let from: Vec<&str> = pairs.iter().map(|(from, _)| *from).collect();
+        let dir = holding(&from);
+        let (taken, result) = stepped(dir.path(), pairs, &types::CancelToken::new());
+        result.unwrap_or_else(|e| panic!("{pairs:?}: {e}"));
+        let temporary = taken.iter().filter(|(_, to)| is_temporary(to)).count();
+        assert_eq!(temporary, parked, "{pairs:?}: {taken:?}");
+        let mut expected: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(from, to)| ((*to).to_owned(), (*from).to_owned()))
+            .collect();
+        expected.sort();
+        assert_eq!(held(dir.path()), expected, "{pairs:?}");
+    }
+}
+
+/// A name the file system refuses, in the middle of a swap and of a line of
+/// entries that wait for each other: every file has its old name again, and
+/// the next bulk rename finds nothing in its way.
+#[test]
+fn an_error_puts_every_name_back() {
+    let dir = holding(&["a", "b", "c", "d", "e"]);
+    let before = held(dir.path());
+    let long = "x".repeat(400);
+    let pair = |from: &str, to: &str| (from.to_owned(), to.to_owned());
+    let pairs = [
+        pair("a", "b"),
+        pair("b", "a"),
+        pair("c", "d"),
+        pair("d", "f"),
+        pair("e", &long),
+    ];
+    let (sink, _progress) = ext::ProgressSink::channel();
+    let go = types::CancelToken::new();
+    let error = rename_all(dir.path(), &pairs, &sink, &go);
+    assert!(error.is_err());
+    assert_eq!(held(dir.path()), before);
+    // Also what was on a temporary name when the job was cancelled.
+    let (taken, result) = stepped(dir.path(), &[("a", "b"), ("b", "a")], &go);
+    assert!(result.is_ok() && taken.len() == 3, "{taken:?}");
+    let steps = Steps {
+        folder: dir.path(),
+        taken: taken
+            .iter()
+            .map(|(from, to)| (dir.path().join(from), dir.path().join(to)))
+            .collect(),
+    };
+    assert_eq!(steps.take_back(), Vec::<String>::new());
+    assert_eq!(held(dir.path()), before);
+    let cancelled = types::CancelToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        rename_all(dir.path(), &pairs, &sink, &cancelled),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(held(dir.path()), before);
+}
+
+/// An entry whose old name another program has taken meanwhile keeps the
+/// name it got to, and the error says which that is.
+#[test]
+fn a_name_that_cannot_be_put_back_is_told() {
+    let dir = holding(&["b", "a"]);
+    let steps = Steps {
+        folder: dir.path(),
+        taken: vec![(dir.path().join("a"), dir.path().join("b"))],
+    };
+    assert_eq!(steps.take_back(), ["a → b"]);
+    assert_eq!(names(dir.path()), ["a", "b"]);
+}
+
+/// A file an earlier run of Rick left under a temporary name is neither
+/// replaced nor in the way.
+#[test]
+fn a_leftover_temporary_name_is_not_in_the_way() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let left = format!(".rick-rename-{}-0", std::process::id());
+    for name in ["a", "b", &left] {
+        fs::write(dir.path().join(name), name).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let swap = RenameCommand {
+        folder: dir.path().to_path_buf(),
+        pairs: vec![("a".into(), "b".into()), ("b".into(), "a".into())],
+        label: "Rename 2 entries".to_owned(),
+        renamed: Arc::default(),
+    };
+    let jobs = JobRunner::new();
+    swap.redo(&jobs).unwrap_or_else(|e| panic!("{e}"));
+    settle(&jobs);
+    for (name, text) in [("a", "b"), ("b", "a"), (&left, &left)] {
+        let held = fs::read_to_string(dir.path().join(name)).ok();
+        assert_eq!(held.as_deref(), Some(text), "{name}");
+    }
+}

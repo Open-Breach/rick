@@ -1,0 +1,941 @@
+//! Copying and moving one entry with everything in it.
+//!
+//! An item that fails does not end the transfer: [`Failures`] says whether
+//! to try it again or to go on without it. A move removes from its source
+//! only what has arrived.
+//!
+//! What the new entry replaces is given up last. A provider's own copy and
+//! `open_write` put a file in another's place when it is complete; a folder
+//! that takes a file's place, a file that takes a folder's, and a link are
+//! made under a hidden name beside the target and change places with it.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ext::{
+    Capabilities, CopyOptions, Depth, LinkKind, ListOptions, Provider, RemoveMode, WriteOptions,
+    async_trait, platform,
+};
+use futures::StreamExt;
+use runtime::{PauseGate, ProgressSink};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use types::{CancelToken, Entry, EntryKind, Error, Location, Progress, VPath};
+
+use crate::{Mounts, overlap};
+
+/// Bytes moved per read when streaming between providers.
+const BUFFER: usize = 1 << 20;
+
+/// What to do about an item that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Try it again.
+    Retry,
+    /// Go on without it.
+    Skip,
+}
+
+/// Why an item is left out without anybody being asked: trying again would
+/// not change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// It is a socket, a pipe or a device, which has no content to copy.
+    Special,
+    /// Its folder is merged into one that has a folder of its name where it
+    /// is a file, or the reverse.
+    Mismatch,
+    /// Nothing is missing: the entry that was replaced could not be removed
+    /// and still is where the location says, under a hidden name.
+    OldKept,
+}
+
+/// Decides about the items of a [`Transfer`] that cannot be brought.
+#[async_trait]
+pub trait Failures: Send + Sync {
+    /// `item`, an entry of the source, could not be listed, copied or, in a
+    /// move, removed after it was copied. The error is never
+    /// `Error::Cancelled`.
+    ///
+    /// # Errors
+    ///
+    /// The error the transfer ends with, for one that is to end here.
+    async fn failed(&self, item: &Location, error: Error) -> Result<Verdict, Error>;
+
+    /// `item` is left out, and `why`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`failed`](Self::failed).
+    fn left_out(&self, item: &Location, why: LeftOut) -> Result<(), Error>;
+}
+
+/// Ends the transfer at the first item that cannot be brought.
+#[derive(Debug, Clone, Copy)]
+pub struct Stop;
+
+#[async_trait]
+impl Failures for Stop {
+    async fn failed(&self, _item: &Location, error: Error) -> Result<Verdict, Error> {
+        Err(error)
+    }
+
+    fn left_out(&self, _item: &Location, why: LeftOut) -> Result<(), Error> {
+        match why {
+            LeftOut::Special => Err(Error::Unsupported("cannot copy a special file")),
+            LeftOut::Mismatch => Err(Error::Io(std::io::ErrorKind::AlreadyExists.into())),
+            LeftOut::OldKept => Ok(()),
+        }
+    }
+}
+
+/// How entries are copied and moved: between which providers, with which
+/// options, and what the job that does it hears and says meanwhile.
+pub struct Transfer<'a> {
+    /// The providers.
+    pub mounts: &'a Mounts,
+    /// Whether what has the target's name is replaced: a file by a file, a
+    /// folder by a file and the reverse, while two folders merge.
+    pub opts: CopyOptions,
+    /// Bytes over the whole of the entry.
+    pub progress: ProgressSink,
+    /// Ends the transfer within one buffer, leaving what was brought so far
+    /// and what was to be replaced next.
+    pub cancel: CancelToken,
+    /// Holds the transfer before the next folder, file or streamed buffer.
+    pub pause: &'a PauseGate,
+    /// Who decides about an item that fails.
+    pub failures: &'a dyn Failures,
+}
+
+impl std::fmt::Debug for Transfer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transfer")
+            .field("opts", &self.opts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The two ends of a transfer.
+struct Ends {
+    src: Arc<dyn Provider>,
+    dst: Arc<dyn Provider>,
+}
+
+impl Ends {
+    fn of(mounts: &Mounts, from: &Location, to: &Location) -> Result<Self, Error> {
+        Ok(Self {
+            src: mounts.resolve(from)?,
+            dst: mounts.resolve(to)?,
+        })
+    }
+
+    fn are_one(&self) -> bool {
+        Arc::ptr_eq(&self.src, &self.dst) || self.src.id() == self.dst.id()
+    }
+
+    /// The paths of both entries, where both are files of this machine.
+    fn local(&self, source: &Location, target: &Location) -> Option<(PathBuf, PathBuf)> {
+        Some((self.src.local_path(source)?, self.dst.local_path(target)?))
+    }
+}
+
+/// What a move did.
+#[derive(Debug, Default)]
+pub struct Moved {
+    /// Each entry with where it was and where it is: what was to be moved,
+    /// or the parts of a folder of which something had to stay behind.
+    pub parts: Vec<(Location, Location)>,
+    /// The error that ended the move after everything was copied, with only
+    /// `parts` removed from the source.
+    pub ended: Option<Error>,
+}
+
+/// What a copy did: everything it planned, but for what was left out.
+struct Copied {
+    plan: Plan,
+    left: Left,
+}
+
+/// The entries of the source that were left out, each with the folder it is
+/// in.
+#[derive(Default)]
+struct Left(HashMap<VPath, Option<VPath>>);
+
+impl Left {
+    fn add(&mut self, item: &Item) {
+        self.0.insert(item.entry.path.clone(), item.parent.clone());
+    }
+
+    fn has(&self, path: &VPath) -> bool {
+        self.0.contains_key(path)
+    }
+}
+
+impl Transfer<'_> {
+    /// Copies an entry, recursively for directories, into `to`.
+    ///
+    /// Within one provider every file goes through the provider's own
+    /// `copy`, which uses the native fast path. Across providers bytes are
+    /// streamed through `open_read` and `open_write`. A folder made on the
+    /// local file system from another one there gets that one's metadata
+    /// once its contents are in.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Cancelled` when cancelled; an I/O error holding an
+    /// [`Overlap`](crate::Overlap), with nothing changed, when the target is
+    /// the source, lies in it or holds it; the provider's error when the
+    /// entry itself cannot be examined, or when it cannot take the place of
+    /// what is there; what [`Failures`] answers with. A target that exists
+    /// is an `AlreadyExists` I/O error unless `opts.overwrite` is set.
+    pub async fn copy(&self, from: &Location, to: &Location) -> Result<(), Error> {
+        let ends = Ends::of(self.mounts, from, to)?;
+        let root = ends.src.stat(from).await?;
+        self.refuse_overlap(from, &root, to).await?;
+        self.copy_entry(&ends, from, &root, to).await.map(drop)
+    }
+
+    /// Moves an entry into `to` and returns what was moved.
+    ///
+    /// Within one provider this is a rename; when the rename crosses
+    /// devices, or the providers differ, it is a [`copy`](Self::copy) after
+    /// which the source is removed for good, once the copy has reached the
+    /// disk. A part of the source that was left out stays where it is, with
+    /// the folders it is in.
+    ///
+    /// # Errors
+    ///
+    /// As for [`copy`](Self::copy); a failed copy leaves the source.
+    pub async fn move_entry(&self, from: &Location, to: &Location) -> Result<Moved, Error> {
+        let ends = Ends::of(self.mounts, from, to)?;
+        let root = ends.src.stat(from).await?;
+        self.refuse_overlap(from, &root, to).await?;
+        if from.provider == to.provider && self.rename(&*ends.src, from, &root, to).await? {
+            return Ok(Moved {
+                parts: vec![(from.clone(), to.clone())],
+                ended: None,
+            });
+        }
+        let copied = self.copy_entry(&ends, from, &root, to).await?;
+        self.check()?;
+        if copied.left.has(&root.path) || !self.reached_the_disk(&ends, from, to).await? {
+            return Ok(Moved::default());
+        }
+        let mut moved = Moved::default();
+        for part in copied.parts() {
+            let source = Location::new(from.provider, part.clone());
+            loop {
+                match ends.src.remove(&source, RemoveMode::Permanent).await {
+                    Ok(()) | Err(Error::NotFound) => {
+                        let target = relocate(&part, &from.path, &to.path);
+                        moved
+                            .parts
+                            .push((source, Location::new(to.provider, target)));
+                        break;
+                    }
+                    Err(error) => match self.failed(&source, error).await {
+                        Ok(Verdict::Retry) => {}
+                        Ok(Verdict::Skip) => break,
+                        Err(error) => {
+                            moved.ended = Some(error);
+                            return Ok(moved);
+                        }
+                    },
+                }
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Renames `from` to `to`, in place of what is there where that is
+    /// asked for; `false` when it has to be copied instead.
+    async fn rename(
+        &self,
+        provider: &dyn Provider,
+        from: &Location,
+        root: &Entry,
+        to: &Location,
+    ) -> Result<bool, Error> {
+        let existing = if self.opts.overwrite {
+            at(provider, to).await?
+        } else {
+            None
+        };
+        let renamed = match existing {
+            None => provider.rename(from, to).await.map(drop),
+            Some(old) if is_dir(&old) && is_dir(root) => return Ok(false),
+            Some(old) => self.swap(provider, from, is_dir(root), to, &old).await,
+        };
+        match renamed {
+            Ok(()) => Ok(true),
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                tracing::debug!("rename crosses devices; copying instead");
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Waits for the copy at `to` to reach the disk. Returns `false` when it did not and the source
+    /// `from` is to stay.
+    async fn reached_the_disk(
+        &self,
+        ends: &Ends,
+        from: &Location,
+        to: &Location,
+    ) -> Result<bool, Error> {
+        loop {
+            match sync(&*ends.dst, to).await {
+                Ok(()) => return Ok(true),
+                Err(error) => match self.failed(from, error).await? {
+                    Verdict::Retry => {}
+                    Verdict::Skip => return Ok(false),
+                },
+            }
+        }
+    }
+
+    /// Copies the entry `root` at `from` to `to`, the way that leaves what
+    /// is there until the copy is complete.
+    async fn copy_entry(
+        &self,
+        ends: &Ends,
+        from: &Location,
+        root: &Entry,
+        to: &Location,
+    ) -> Result<Copied, Error> {
+        let old = if self.opts.overwrite && is_dir(root) {
+            at(&*ends.dst, to).await?.filter(|old| !is_dir(old))
+        } else {
+            None
+        };
+        // Two folders merge, and what is no folder is looked after as every
+        // file is.
+        let Some(old) = old else {
+            return self.copy_tree(ends, from, root, to).await;
+        };
+        if !ends.dst.capabilities(to).contains(Capabilities::RENAME) {
+            ends.dst.remove(to, RemoveMode::Permanent).await?;
+            return self.copy_tree(ends, from, root, to).await;
+        }
+        let staged = hidden(to, "part");
+        let result = async {
+            let copied = self.copy_tree(ends, from, root, &staged).await?;
+            if !copied.left.has(&root.path) {
+                sync(&*ends.dst, &staged).await?;
+                self.swap(&*ends.dst, &staged, true, to, &old).await?;
+            }
+            Ok(copied)
+        }
+        .await;
+        if result.is_err() {
+            discard(&*ends.dst, &staged).await;
+        }
+        result
+    }
+
+    /// Copies `root` with everything in it to `to`, into the folder that is
+    /// there if one is.
+    async fn copy_tree(
+        &self,
+        ends: &Ends,
+        from: &Location,
+        root: &Entry,
+        to: &Location,
+    ) -> Result<Copied, Error> {
+        let mut left = Left::default();
+        let plan = self.plan(&*ends.src, from, root, &mut left).await?;
+        tracing::debug!(files = plan.files.len(), bytes = plan.total, "copy planned");
+        let mut made = Made::default();
+        let result = self
+            .copy_planned(ends, from, to, &plan, &mut left, &mut made)
+            .await;
+        // Also when it was cancelled: what was brought stays, and should
+        // not stay closed.
+        made.finish(ends).await;
+        result.map(|()| Copied { plan, left })
+    }
+
+    async fn copy_planned(
+        &self,
+        ends: &Ends,
+        from: &Location,
+        to: &Location,
+        plan: &Plan,
+        left: &mut Left,
+        made: &mut Made,
+    ) -> Result<(), Error> {
+        let place = |item: &Item| {
+            let path = &item.entry.path;
+            (
+                Location::new(from.provider, path.clone()),
+                Location::new(to.provider, relocate(path, &from.path, &to.path)),
+            )
+        };
+        let mut done = 0u64;
+        self.report(done, plan.total);
+        for item in &plan.dirs {
+            // What is in a folder that was left out is left out with it.
+            if item.is_in(left) {
+                left.add(item);
+                continue;
+            }
+            let (source, target) = place(item);
+            loop {
+                self.pause.wait().await;
+                self.check()?;
+                match self.make_dir(ends, &source, &target).await {
+                    Ok(Dir::Made) => {
+                        made.fresh.insert(item.entry.path.clone());
+                        made.dirs.push((source, target));
+                    }
+                    Ok(Dir::Merged) => {}
+                    Ok(Dir::Taken) => {
+                        self.failures.left_out(&source, LeftOut::Mismatch)?;
+                        left.add(item);
+                    }
+                    Err(error) => match self.failed(&source, error).await? {
+                        Verdict::Retry => continue,
+                        Verdict::Skip => {
+                            left.add(item);
+                        }
+                    },
+                }
+                break;
+            }
+        }
+        for item in &plan.files {
+            let size = item.entry.size.unwrap_or(0);
+            let (source, target) = place(item);
+            // Nothing is in the way in a folder this copy has made.
+            let in_fresh = item.parent.as_ref().is_some_and(|p| made.fresh.contains(p));
+            let file = File {
+                entry: &item.entry,
+                source: &source,
+                target: &target,
+                overwrite: self.opts.overwrite && !in_fresh,
+                is_root: item.parent.is_none(),
+                base: done,
+                total: plan.total,
+            };
+            while !item.is_in(left) {
+                self.pause.wait().await;
+                self.check()?;
+                match self.copy_file(ends, &file).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.failures.left_out(&source, LeftOut::Mismatch)?;
+                        left.add(item);
+                    }
+                    Err(error) => match self.failed(&source, error).await? {
+                        Verdict::Retry => continue,
+                        Verdict::Skip => {
+                            left.add(item);
+                        }
+                    },
+                }
+                break;
+            }
+            done += size;
+            self.report(done, plan.total);
+        }
+        Ok(())
+    }
+
+    /// Makes the folder `target` for `source`, closed to others while it is
+    /// filled if it gets the source's permissions afterwards.
+    async fn make_dir(
+        &self,
+        ends: &Ends,
+        source: &Location,
+        target: &Location,
+    ) -> Result<Dir, Error> {
+        match ends.dst.create_dir(target).await {
+            Ok(_) => {}
+            Err(Error::Io(e))
+                if e.kind() == std::io::ErrorKind::AlreadyExists && self.opts.overwrite =>
+            {
+                return Ok(match at(&*ends.dst, target).await? {
+                    Some(entry) if !is_dir(&entry) => Dir::Taken,
+                    _ => Dir::Merged,
+                });
+            }
+            Err(e) => return Err(e),
+        }
+        if let Some((_, path)) = ends.local(source, target) {
+            let closed = blocking(move || platform::fs::make_private(&path)).await;
+            if let Err(error) = closed {
+                tracing::debug!(%error, %target, "the folder keeps its permissions");
+            }
+        }
+        Ok(Dir::Made)
+    }
+
+    /// Copies a file or a link. `false` when a folder has its name in the
+    /// folder it is merged into.
+    async fn copy_file(&self, ends: &Ends, file: &File<'_>) -> Result<bool, Error> {
+        let old = if file.overwrite {
+            at(&*ends.dst, file.target).await?
+        } else {
+            None
+        };
+        let Some(old) = old else {
+            self.write(ends, file, file.target, false).await?;
+            return Ok(true);
+        };
+        if is_dir(&old) && !file.is_root {
+            return Ok(false);
+        }
+        let is_link = |entry: &Entry| matches!(entry.kind, EntryKind::Symlink { .. });
+        // Windows replaces no link to a folder by a file.
+        let folder_link = is_link(&old) && platform::fs::HAS_WINDOWS_LINKS;
+        if !is_dir(&old) && !is_link(file.entry) && !folder_link {
+            self.write(ends, file, file.target, true).await?;
+            return Ok(true);
+        }
+        let dst = &*ends.dst;
+        if !dst.capabilities(file.target).contains(Capabilities::RENAME) {
+            dst.remove(file.target, RemoveMode::Permanent).await?;
+            self.write(ends, file, file.target, false).await?;
+            return Ok(true);
+        }
+        let staged = hidden(file.target, "part");
+        let result = async {
+            self.write(ends, file, &staged, false).await?;
+            if !is_link(file.entry) {
+                sync(dst, &staged).await?;
+            }
+            self.swap(dst, &staged, false, file.target, &old).await
+        }
+        .await;
+        if result.is_err() {
+            discard(dst, &staged).await;
+        }
+        result.map(|()| true)
+    }
+
+    /// Puts the content of `file` to `target`.
+    async fn write(
+        &self,
+        ends: &Ends,
+        file: &File<'_>,
+        target: &Location,
+        overwrite: bool,
+    ) -> Result<(), Error> {
+        if let EntryKind::Symlink { target: to, .. } = &file.entry.kind {
+            let to = Location::new(target.provider, to.clone());
+            return ends
+                .dst
+                .link(&to, target, LinkKind::Symbolic)
+                .await
+                .map(drop);
+        }
+        if ends.are_one() {
+            return self.copy_native(&*ends.src, file, target, overwrite).await;
+        }
+        let streamed = self.stream(ends, file, target, overwrite).await?;
+        if Some(streamed) != file.entry.size {
+            tracing::warn!(
+                path = %file.entry.path,
+                planned = file.entry.size,
+                streamed,
+                "the file's size changed between the plan and the copy"
+            );
+        }
+        Ok(())
+    }
+
+    async fn copy_native(
+        &self,
+        provider: &dyn Provider,
+        file: &File<'_>,
+        target: &Location,
+        overwrite: bool,
+    ) -> Result<(), Error> {
+        let (sink, mut sub) = ProgressSink::channel();
+        let forward = self.progress.clone();
+        let (base, total) = (file.base, file.total);
+        let relay = runtime::handle().spawn(async move {
+            while sub.changed().await.is_ok() {
+                if let Progress::Bytes { done, .. } = *sub.borrow_and_update() {
+                    forward.report(Progress::Bytes {
+                        done: base + done,
+                        total: Some(total),
+                    });
+                }
+            }
+        });
+        let opts = CopyOptions { overwrite };
+        let result = provider
+            .copy(file.source, target, opts, sink, self.cancel.clone())
+            .await;
+        relay.abort();
+        result
+    }
+
+    /// Reads the file from one provider and writes it to the other, whose
+    /// writer gives it its name when it is shut down.
+    async fn stream(
+        &self,
+        ends: &Ends,
+        file: &File<'_>,
+        target: &Location,
+        overwrite: bool,
+    ) -> Result<u64, Error> {
+        let mut reader = ends.src.open_read(file.source).await?;
+        let mut writer = ends
+            .dst
+            .open_write(target, WriteOptions { overwrite })
+            .await?;
+        let mut buffer = vec![0u8; BUFFER];
+        let mut done = 0u64;
+        loop {
+            self.pause.wait().await;
+            self.check()?;
+            let read = reader.read(&mut buffer).await.map_err(Error::from_io)?;
+            if read == 0 {
+                break;
+            }
+            writer
+                .write_all(&buffer[..read])
+                .await
+                .map_err(Error::from_io)?;
+            done += read as u64;
+            self.report(file.base + done, file.total);
+        }
+        writer.shutdown().await.map_err(Error::from_io)?;
+        Ok(done)
+    }
+
+    /// Puts `new` in the place of `old`, the entry at `to`: in one step
+    /// where the system has one, and otherwise by giving the old entry a
+    /// hidden name first, which it loses again if the new one cannot have
+    /// its place.
+    async fn swap(
+        &self,
+        provider: &dyn Provider,
+        new: &Location,
+        new_is_dir: bool,
+        to: &Location,
+        old: &Entry,
+    ) -> Result<(), Error> {
+        let in_one_step = !new_is_dir
+            && !is_dir(old)
+            && (old.kind == EntryKind::File || !platform::fs::HAS_WINDOWS_LINKS);
+        if in_one_step
+            && let (Some(new), Some(to)) = (provider.local_path(new), provider.local_path(to))
+        {
+            return blocking(move || platform::fs::rename_over(&new, &to)).await;
+        }
+        let aside = hidden(to, "old");
+        provider.rename(to, &aside).await?;
+        if let Err(error) = provider.rename(new, to).await {
+            if let Err(stuck) = provider.rename(&aside, to).await {
+                tracing::warn!(%stuck, %aside, "the replaced entry keeps its hidden name");
+                self.failures.left_out(&aside, LeftOut::OldKept)?;
+            }
+            return Err(error);
+        }
+        match provider.remove(&aside, RemoveMode::Permanent).await {
+            Ok(()) | Err(Error::NotFound) => Ok(()),
+            Err(error) => {
+                tracing::warn!(%error, %aside, "the replaced entry was not removed");
+                self.failures.left_out(&aside, LeftOut::OldKept)
+            }
+        }
+    }
+
+    /// Everything under the source, decided before anything is written.
+    /// What cannot be listed, and what has no content to copy, goes into
+    /// `left`.
+    async fn plan(
+        &self,
+        src: &dyn Provider,
+        from: &Location,
+        root: &Entry,
+        left: &mut Left,
+    ) -> Result<Plan, Error> {
+        let mut plan = Plan::default();
+        let mut pending = vec![Item {
+            entry: root.clone(),
+            parent: None,
+        }];
+        while let Some(item) = pending.pop() {
+            self.check()?;
+            let entry = &item.entry;
+            let loc = Location::new(from.provider, entry.path.clone());
+            match entry.kind {
+                EntryKind::Dir => {
+                    let children = loop {
+                        match self.list(src, &loc).await {
+                            Ok(children) => break Some(children),
+                            Err(error) => match self.failed(&loc, error).await? {
+                                Verdict::Retry => {}
+                                Verdict::Skip => break None,
+                            },
+                        }
+                    };
+                    let Some(children) = children else {
+                        left.add(&item);
+                        continue;
+                    };
+                    let parent = entry.path.clone();
+                    plan.dirs.push(item);
+                    // Reverse so siblings come off the stack in listing order.
+                    pending.extend(children.into_iter().rev().map(|entry| Item {
+                        entry,
+                        parent: Some(parent.clone()),
+                    }));
+                }
+                EntryKind::File | EntryKind::Symlink { .. } => {
+                    plan.total += entry.size.unwrap_or(0);
+                    plan.files.push(item);
+                }
+                EntryKind::Other => {
+                    self.failures.left_out(&loc, LeftOut::Special)?;
+                    left.add(&item);
+                }
+            }
+        }
+        Ok(plan)
+    }
+
+    async fn list(&self, src: &dyn Provider, dir: &Location) -> Result<Vec<Entry>, Error> {
+        let mut batches = src.list(
+            dir,
+            ListOptions {
+                hidden: true,
+                system: true,
+                depth: Depth::One,
+            },
+            self.cancel.clone(),
+        );
+        let mut children = Vec::new();
+        while let Some(batch) = batches.next().await {
+            children.extend(batch?);
+        }
+        Ok(children)
+    }
+
+    /// Asks about `item`, unless the job is over.
+    async fn failed(&self, item: &Location, error: Error) -> Result<Verdict, Error> {
+        if matches!(error, Error::Cancelled) {
+            return Err(error);
+        }
+        self.failures.failed(item, error).await
+    }
+
+    fn report(&self, done: u64, total: u64) {
+        self.progress.report(Progress::Bytes {
+            done,
+            total: Some(total),
+        });
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.cancel.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The error of [`overlap`], if there is one.
+    async fn refuse_overlap(
+        &self,
+        from: &Location,
+        source: &Entry,
+        to: &Location,
+    ) -> Result<(), Error> {
+        match overlap(self.mounts, from, source, to, self.opts.overwrite).await? {
+            Some(overlap) => Err(overlap.into()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// One file or link on its way.
+struct File<'a> {
+    entry: &'a Entry,
+    source: &'a Location,
+    target: &'a Location,
+    /// Whether something may have the target's name, and is replaced.
+    overwrite: bool,
+    /// Whether it is what the transfer was asked to bring, and not an entry
+    /// of a folder.
+    is_root: bool,
+    /// The bytes that were brought before it.
+    base: u64,
+    total: u64,
+}
+
+/// What became of a folder's target.
+enum Dir {
+    Made,
+    /// A folder was there.
+    Merged,
+    /// Something else was there.
+    Taken,
+}
+
+/// The folders a copy made.
+#[derive(Default)]
+struct Made {
+    /// Their paths in the source.
+    fresh: HashSet<VPath>,
+    /// Source and target, parents first.
+    dirs: Vec<(Location, Location)>,
+}
+
+impl Made {
+    /// Gives them their metadata, inner ones first: what is put into a
+    /// folder changes its time, and its permissions may close it.
+    async fn finish(self, ends: &Ends) {
+        let pairs: Vec<(PathBuf, PathBuf)> = self
+            .dirs
+            .iter()
+            .rev()
+            .filter_map(|(source, target)| ends.local(source, target))
+            .collect();
+        if pairs.is_empty() {
+            return;
+        }
+        let done = blocking(move || {
+            for (from, to) in pairs {
+                if let Err(error) = platform::fs::copy_folder_metadata(&from, &to) {
+                    tracing::warn!(%error, to = %to.display(), "a folder's metadata was not kept");
+                }
+            }
+            Ok(())
+        });
+        if let Err(error) = done.await {
+            tracing::warn!(%error, "the folders' metadata was not kept");
+        }
+    }
+}
+
+/// Everything under the source, decided before anything is written.
+#[derive(Default)]
+struct Plan {
+    /// Directories in creation order, parents first.
+    dirs: Vec<Item>,
+    /// Files and links, in listing order.
+    files: Vec<Item>,
+    total: u64,
+}
+
+/// An entry of the plan.
+struct Item {
+    entry: Entry,
+    /// The path of the folder it is in; `None` for what is transferred.
+    parent: Option<VPath>,
+}
+
+impl Item {
+    /// Whether its folder is one of `left`.
+    fn is_in(&self, left: &Left) -> bool {
+        self.parent.as_ref().is_some_and(|p| left.has(p))
+    }
+}
+
+impl Copied {
+    /// The largest parts of the source with nothing in them that was left
+    /// out: the whole of it, as a rule.
+    fn parts(&self) -> Vec<VPath> {
+        // The folders something was left out of, up to the topmost.
+        let mut stay: HashSet<&VPath> = self.left.0.keys().collect();
+        stay.extend(self.left.0.values().flatten());
+        for item in self.plan.dirs.iter().rev() {
+            if stay.contains(&item.entry.path) {
+                stay.extend(&item.parent);
+            }
+        }
+        self.plan
+            .dirs
+            .iter()
+            .chain(&self.plan.files)
+            .filter(|item| {
+                !stay.contains(&item.entry.path)
+                    && !item.is_in(&self.left)
+                    && item.parent.as_ref().is_none_or(|p| stay.contains(p))
+            })
+            .map(|item| item.entry.path.clone())
+            .collect()
+    }
+}
+
+fn is_dir(entry: &Entry) -> bool {
+    entry.kind == EntryKind::Dir
+}
+
+/// What is at `loc`; `None` when nothing is.
+async fn at(provider: &dyn Provider, loc: &Location) -> Result<Option<Entry>, Error> {
+    match provider.stat(loc).await {
+        Ok(entry) => Ok(Some(entry)),
+        Err(Error::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Waits for what is at `loc` to reach the disk, where that is one of this
+/// machine's; another provider has it when it says so.
+async fn sync(provider: &dyn Provider, loc: &Location) -> Result<(), Error> {
+    match provider.local_path(loc) {
+        Some(path) => blocking(move || platform::fs::sync_tree(&path)).await,
+        None => Ok(()),
+    }
+}
+
+/// Removes what was half made; what cannot be removed stays hidden.
+async fn discard(provider: &dyn Provider, loc: &Location) {
+    match provider.remove(loc, RemoveMode::Permanent).await {
+        Ok(()) | Err(Error::NotFound) => {}
+        Err(error) => tracing::warn!(%error, %loc, "an incomplete copy was not removed"),
+    }
+}
+
+/// A hidden name beside `to` that nothing else has.
+fn hidden(to: &Location, suffix: &str) -> Location {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!(".rick-{:x}-{now:x}-{count:x}.{suffix}", std::process::id());
+    let dir = to.path.parent().unwrap_or_default();
+    Location::new(to.provider, dir.join(name))
+}
+
+/// Runs a blocking call on the runtime's blocking pool.
+async fn blocking<T, F>(work: F) -> Result<T, Error>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::io::Result<T> + Send + 'static,
+{
+    runtime::handle()
+        .spawn_blocking(work)
+        .await
+        .map_err(|join| Error::Io(std::io::Error::other(join)))?
+        .map_err(Error::from_io)
+}
+
+/// `path` with the `from` prefix swapped for `to`.
+pub(crate) fn relocate(path: &VPath, from: &VPath, to: &VPath) -> VPath {
+    match path.as_bytes().strip_prefix(from.as_bytes()) {
+        Some(rest) => {
+            let rest = rest
+                .strip_prefix(b"/")
+                .or_else(|| rest.strip_prefix(b"\\"))
+                .unwrap_or(rest);
+            if rest.is_empty() {
+                to.clone()
+            } else {
+                to.join(rest)
+            }
+        }
+        None => to.join(path.file_name().unwrap_or_default()),
+    }
+}

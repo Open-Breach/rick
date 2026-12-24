@@ -105,7 +105,8 @@ the one copy button every copy control is
 *Copied* for 1.5 s, then the button as it was), the paste-conflict dialogue (`conflict.rs`: *Replace file?* with its
 place among the job's conflicts, the existing and the arriving entry as two
 cards, Skip, Replace or Merge, and Keep both as the default, 520 px wide
-whatever the name), the question dialogue an extension asks through, the
+whatever the name; the same frame names an item that failed, with its
+path and the reason, and has Retry, Skip and Skip all), the question dialogue an extension asks through, the
 Properties dialogue (`properties.rs`, on the shared shell at 560 px: the
 entry's icon, name, type and size in the header and two tabs — *General*,
 groups of rows for where it is, what a link resolves to, its size, a

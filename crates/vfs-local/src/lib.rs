@@ -17,6 +17,7 @@
 
 mod list;
 mod watch;
+mod write;
 
 use std::fmt;
 use std::io;
@@ -164,6 +165,11 @@ impl Provider for LocalProvider {
         caps
     }
 
+    /// Its own path.
+    fn local_path(&self, loc: &Location) -> Option<PathBuf> {
+        path_of(loc).ok()
+    }
+
     fn list(&self, loc: &Location, opts: ListOptions, cancel: CancelToken) -> EntryStream {
         list::stream(loc, opts, cancel)
     }
@@ -180,17 +186,13 @@ impl Provider for LocalProvider {
         Ok(Box::new(file))
     }
 
+    /// The file is under its name once the writer is shut down: until then
+    /// one it replaces is as it was, and a writer dropped before leaves
+    /// nothing.
     async fn open_write(&self, loc: &Location, opts: WriteOptions) -> Result<WriteHandle, Error> {
         let path = path_of(loc)?;
-        let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).truncate(true);
-        if opts.overwrite {
-            options.create(true);
-        } else {
-            options.create_new(true);
-        }
-        let file = options.open(path).await.map_err(Error::from_io)?;
-        Ok(Box::new(file))
+        let writer = blocking(move || write::Writer::create(&path, opts.overwrite)).await?;
+        Ok(Box::new(writer))
     }
 
     async fn create_dir(&self, loc: &Location) -> Result<Entry, Error> {
@@ -201,9 +203,7 @@ impl Provider for LocalProvider {
 
     async fn rename(&self, from: &Location, to: &Location) -> Result<Entry, Error> {
         let (from_path, to_path) = (path_of(from)?, path_of(to)?);
-        tokio::fs::rename(&from_path, &to_path)
-            .await
-            .map_err(Error::from_io)?;
+        blocking(move || platform::fs::rename_no_replace(&from_path, &to_path)).await?;
         self.stat(to).await
     }
 
@@ -274,7 +274,9 @@ impl Provider for LocalProvider {
                 Ok(())
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(Error::Cancelled),
-            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+            // The same kind from the system is about something else, a name
+            // the target's file system does not take for one.
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput && e.raw_os_error().is_none() => {
                 Err(Error::Unsupported("copy directories through vfs::copy"))
             }
             Err(e) => Err(Error::from_io(e)),

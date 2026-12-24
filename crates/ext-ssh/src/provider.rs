@@ -303,25 +303,12 @@ impl AsyncWrite for ChannelWriter {
                     stderr,
                 };
                 if output.status != 0 {
-                    let _ = pool
-                        .run(
-                            &alias,
-                            Command::new("rm").raw(" -f --").arg(&temporary).as_bytes(),
-                        )
-                        .await;
+                    discard(&pool, &alias, &temporary).await;
                     return Err(std::io::Error::other(output.error().to_string()));
                 }
-                pool.run_ok(
-                    &alias,
-                    Command::new("mv")
-                        .raw(" -f --")
-                        .arg(&temporary)
-                        .arg(&target)
-                        .as_bytes(),
-                )
-                .await
-                .map(drop)
-                .map_err(|e| std::io::Error::other(e.to_string()))
+                place(&pool, &alias, &temporary, &target)
+                    .await
+                    .map_err(|e| std::io::Error::other(e.to_string()))
             }));
         }
         let Some(future) = self.finishing.as_mut() else {
@@ -332,6 +319,30 @@ impl AsyncWrite for ChannelWriter {
         self.finished = true;
         Poll::Ready(result)
     }
+}
+
+/// A hidden name beside `path` for a file that is not complete yet.
+fn temporary_beside(path: &[u8]) -> Vec<u8> {
+    let number = UPLOADS.fetch_add(1, Ordering::Relaxed);
+    let name = format!(".rick-upload-{}-{number}.part", std::process::id());
+    shell::join(shell::parent(path), name.as_bytes())
+}
+
+/// Gives the complete file `temporary` its name, in place of what has it;
+/// one that cannot have it goes.
+async fn place(pool: &Pool, alias: &str, temporary: &[u8], target: &[u8]) -> Result<(), Error> {
+    let mv = Command::new("mv").raw(" -f --").arg(temporary).arg(target);
+    let placed = pool.run_ok(alias, mv.as_bytes()).await.map(drop);
+    if placed.is_err() {
+        discard(pool, alias, temporary).await;
+    }
+    placed
+}
+
+/// Removes a file that will not be completed.
+async fn discard(pool: &Pool, alias: &str, temporary: &[u8]) {
+    let rm = Command::new("rm").raw(" -f --").arg(temporary);
+    let _ = pool.run(alias, rm.as_bytes()).await;
 }
 
 impl Drop for ChannelWriter {
@@ -819,12 +830,7 @@ impl Provider for SshProvider {
         if !opts.overwrite && self.exists(&alias, &path).await? {
             return Err(already_exists());
         }
-        let dir = shell::parent(&path);
-        let number = UPLOADS.fetch_add(1, Ordering::Relaxed);
-        let temporary = shell::join(
-            dir,
-            format!(".rick-upload-{}-{number}.part", std::process::id()).as_bytes(),
-        );
+        let temporary = temporary_beside(&path);
         let Lease { channel, token } = self.pool.lease(&alias).await?;
         channel
             .exec(
@@ -946,8 +952,9 @@ impl Provider for SshProvider {
         Ok(entry_at(&alias, &link_path, &raw))
     }
 
-    /// One file copied on the host with `cp -p`; across two hosts the bytes
-    /// stream through the machine.
+    /// One file copied on the host with `cp -p`, under a hidden name first,
+    /// so what it replaces is there until it is complete; across two hosts
+    /// the bytes stream through the machine.
     async fn copy(
         &self,
         from: &Location,
@@ -968,16 +975,16 @@ impl Provider for SshProvider {
             return Err(already_exists());
         }
         let raw = self.stat_remote(&alias, &source).await?;
-        self.pool
-            .run_ok(
-                &alias,
-                Command::new("cp")
-                    .raw(" -p --")
-                    .arg(&source)
-                    .arg(&target)
-                    .as_bytes(),
-            )
-            .await?;
+        let temporary = temporary_beside(&target);
+        let cp = Command::new("cp")
+            .raw(" -p --")
+            .arg(&source)
+            .arg(&temporary);
+        if let Err(error) = self.pool.run_ok(&alias, cp.as_bytes()).await {
+            discard(&self.pool, &alias, &temporary).await;
+            return Err(error);
+        }
+        place(&self.pool, &alias, &temporary, &target).await?;
         progress.report(Progress::Bytes {
             done: raw.size,
             total: Some(raw.size),

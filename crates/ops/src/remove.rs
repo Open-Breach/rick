@@ -9,8 +9,9 @@ use ext::{
 };
 use platform::TrashedItem;
 use runtime::JobRunner;
-use types::{Error, Location, Progress};
+use types::{Error, FailedStep, Location, Progress};
 
+use crate::failed::{Failed, attempt};
 use crate::{State, describe, is_virtual, local_path, location_of, needs_entries};
 
 /// Sends the selection to the platform trash; hidden where the provider
@@ -190,27 +191,31 @@ impl Action for Delete {
             return Ok(ActionOutcome::Done);
         }
         let mounts = Arc::clone(&self.0.mounts);
+        let conflicts = Arc::clone(&self.0.conflicts);
         let sources: Vec<Location> = ctx.selection.iter().map(location_of).collect();
         let handle = jobs.spawn_named(format!("Delete {what}"), move |job| async move {
             let total = sources.len() as u64;
+            let failed = Failed::new(&conflicts, &job, FailedStep::Delete);
             for (done, source) in sources.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                if job.cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                mounts
-                    .resolve(source)?
-                    .remove(source, RemoveMode::Permanent)
-                    .await?;
+                let remove = || async {
+                    // Again after a question, whose text was in its place.
+                    job.progress.report(Progress::Items {
+                        done: done as u64,
+                        total: Some(total),
+                    });
+                    if job.cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let provider = mounts.resolve(source)?;
+                    provider.remove(source, RemoveMode::Permanent).await
+                };
+                attempt(&failed, source, remove).await?;
             }
             job.progress.report(Progress::Items {
                 done: total,
                 total: Some(total),
             });
-            Ok(())
+            failed.finish()
         });
         Ok(ActionOutcome::Started(handle.id))
     }

@@ -97,8 +97,10 @@ implemented for Linux (XDG trash, `xdg-open`), macOS
 a `Fake` for tests. It also owns the
 filesystem fast paths other crates program against: the bulk directory reader
 (`statx`, `getattrlistbulk`, `GetFileInformationByHandleEx`), the native copy
-(`FICLONE`/`copy_file_range`, `clonefile`, `CopyFileExW`), allocated sizes and
-extent sharing, the `VPath` ↔ `Path` conversion and `file://` URIs both
+(`FICLONE`/`copy_file_range`, `clonefile`, `CopyFileExW`), which keeps the
+file's metadata and replaces another file only once it is complete, allocated sizes and
+extent sharing, where a path below a folder leads through the links on its
+way, the names the file system of a folder refuses, the `VPath` ↔ `Path` conversion and `file://` URIs both
 ways (`paths::from_uri` decodes a `file:///…` or `rick:///…` URI to a
 path of this machine), and `cache_dir`, where Rick keeps what it fetched
 and can fetch again (`$XDG_CACHE_HOME/rick`, `~/Library/Caches/Rick`,

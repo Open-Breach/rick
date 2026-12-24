@@ -76,6 +76,14 @@ pub fn normalize(path: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether a normalized path has a `..` component. Windows drops the spaces
+/// at the end of a name, so they do not make it another one.
+#[must_use]
+pub fn climbs(path: &[u8]) -> bool {
+    path.split(|b| *b == b'/')
+        .any(|name| name.trim_ascii_end() == b"..")
+}
+
 /// The folder a normalized path is in: empty for a top-level entry.
 #[must_use]
 pub fn parent(path: &[u8]) -> &[u8] {
@@ -145,13 +153,19 @@ pub struct Index {
 impl Index {
     /// Builds the index from the entries a format reader found, adding the
     /// folders they imply (a zip may hold `a/b.txt` and no `a/`) and
-    /// keeping the first of two entries with one path.
+    /// keeping the first of two entries with one path. An entry whose path
+    /// has a `..` in it is not listed: copied out of the archive it would
+    /// climb out of the folder it is copied to.
     #[must_use]
     pub fn new(format: Format, items: Vec<Item>) -> Self {
         let mut by_path: HashMap<Vec<u8>, usize> = HashMap::with_capacity(items.len());
         let mut kept: Vec<Item> = Vec::with_capacity(items.len());
         for item in items {
             if item.path.is_empty() || by_path.contains_key(&item.path) {
+                continue;
+            }
+            if climbs(&item.path) {
+                tracing::warn!(path = %String::from_utf8_lossy(&item.path), "entry not listed");
                 continue;
             }
             by_path.insert(item.path.clone(), kept.len());
@@ -247,6 +261,8 @@ mod tests {
         assert!(is_inside(b"a/b", b"a"));
         assert!(is_inside(b"a", b"a"));
         assert!(!is_inside(b"ab", b"a"));
+        assert!(climbs(b"a/../b") && climbs(b"..") && climbs(b".. /a"));
+        assert!(!climbs(b"a/..b/c.."));
         assert!(is_inside(b"x", b""));
         assert_eq!(
             civil_time(1970, 1, 1, 0, 0, 0),

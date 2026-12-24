@@ -74,6 +74,7 @@ mod release_verify;
 mod remote_cap;
 mod remote_providers;
 mod removed_media;
+mod replace;
 mod screenshots;
 mod search;
 mod session;

@@ -665,6 +665,38 @@ fn a_same_host_move_streams_nothing_and_a_copy_to_the_local_disk_streams_and_can
     );
     assert!(home.path().join("photos").join("a.jpg").is_file());
 
+    // A file that replaces a link on the host takes the link's place; what
+    // the link points to is not written to, and nothing half made is left.
+    let (elsewhere, taken) = (home.path().join("elsewhere"), home.path().join("taken"));
+    fs::write(&elsewhere, b"precious").unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir(&taken).unwrap_or_else(|e| panic!("{e}"));
+    let provider = vfs_local::LocalProvider::native();
+    let (to, name) = (local(&elsewhere), local(&taken.join("notes.txt")));
+    let link = ext::Provider::link(&provider, &to, &name, ext::LinkKind::Symbolic);
+    runtime::block_on(link).unwrap_or_else(|e| panic!("{e}"));
+    d.send(Command::Receive {
+        items: vec![at("box", &format!("{home_text}/notes.txt"))],
+        to: at("box", &format!("{home_text}/taken")),
+        mode: TransferMode::Copy,
+    });
+    let asked = d.run_until(Duration::from_secs(20), |app, _| {
+        !app.model().conflicts.is_empty()
+    });
+    assert!(asked, "the name is taken");
+    let id = d.app.model().conflicts[0].id;
+    d.send(Command::ResolveConflict {
+        id,
+        answer: types::ConflictAnswer::once(types::Resolution::Overwrite),
+    });
+    d.settle();
+    assert_eq!(read.load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read(&elsewhere).ok(), Some(b"precious".to_vec()));
+    assert_eq!(
+        fs::read(taken.join("notes.txt")).ok(),
+        fs::read(home.path().join("notes.txt")).ok()
+    );
+    assert_eq!(fs::read_dir(&taken).map(Iterator::count).ok(), Some(1));
+
     // A copy to the local disk streams every byte with progress.
     let down = dir.path().join("down");
     fs::create_dir_all(&down).unwrap_or_else(|e| panic!("{e}"));
