@@ -112,16 +112,32 @@ pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
     Ok(std::fs::symlink_metadata(path)?.blocks() * 512)
 }
 
-/// Opens the copy target according to `overwrite`.
-pub(super) fn open_target(to: &Path, overwrite: bool) -> io::Result<File> {
+/// Opens the copy target according to `overwrite`. An existing target is
+/// emptied only once it is known to be another file than `src`: compared
+/// by device and inode on the open files, so neither a link nor a second
+/// name of the source gets the source emptied.
+pub(super) fn open_target(src: &File, to: &Path, overwrite: bool) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).truncate(true);
-    if overwrite {
-        options.create(true);
-    } else {
-        options.create_new(true);
+    options.write(true).truncate(false);
+    if !overwrite {
+        return options.create_new(true).open(to);
     }
-    options.open(to)
+    let dst = options.create(true).open(to)?;
+    if same_metadata(&src.metadata()?, &dst.metadata()?) {
+        return Err(super::same_file_error());
+    }
+    dst.set_len(0)?;
+    Ok(dst)
+}
+
+fn same_metadata(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Device and inode of what `path` leads to, following links.
+pub(super) fn identity(path: &Path) -> io::Result<u128> {
+    let meta = std::fs::metadata(path)?;
+    Ok((u128::from(meta.dev()) << 64) | u128::from(meta.ino()))
 }
 
 /// Copies `[offset, length)` of the source into the target, calling

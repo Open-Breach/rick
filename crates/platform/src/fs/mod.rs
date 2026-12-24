@@ -112,6 +112,58 @@ pub fn stat(path: &Path) -> io::Result<RawEntry> {
     imp::stat(path)
 }
 
+/// Whether two paths lead to one and the same file or folder, links
+/// followed: the same device and inode on Unix, the same volume and file
+/// id on Windows. Two names of one file (hard links) are the same file. A
+/// path that leads nowhere is the same as nothing.
+///
+/// # Errors
+///
+/// The I/O error from examining either path, except that it is missing.
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    let id = |path: &Path| match imp::identity(path) {
+        Ok(id) => Ok(Some(id)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    Ok(match id(a)? {
+        Some(a) => id(b)? == Some(a),
+        None => false,
+    })
+}
+
+/// Whether `path` is the folder `dir` or lies anywhere below it, told by
+/// what the folders are and not by how the paths are written. `path` need
+/// not exist: the nearest folder above it that does decides.
+///
+/// # Errors
+///
+/// The I/O error from examining `dir`, or from following `path`.
+pub fn is_within(path: &Path, dir: &Path) -> io::Result<bool> {
+    let dir = imp::identity(dir)?;
+    let mut nearest = path;
+    let real = loop {
+        match std::fs::canonicalize(nearest) {
+            Ok(real) => break real,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                nearest = nearest.parent().ok_or(e)?;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    Ok(real
+        .ancestors()
+        .any(|above| imp::identity(above).is_ok_and(|id| id == dir)))
+}
+
+/// What [`copy_file`] answers when the target is the source itself.
+fn same_file_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "the source and the target are the same file",
+    )
+}
+
 /// Creates a symbolic link at `at` pointing to `target`. On Windows the link
 /// is a directory link when `target` is a directory.
 ///
@@ -213,7 +265,8 @@ pub enum CopyMethod {
 ///
 /// # Errors
 ///
-/// `AlreadyExists` when `to` exists and `overwrite` is `false`;
+/// `AlreadyExists` when `to` exists and `overwrite` is `false`, and when
+/// `to` is `from` itself, under whatever name, which is left as it is;
 /// `InvalidInput` when `from` is not a regular file; `Interrupted` when
 /// cancelled; otherwise the I/O error.
 pub fn copy_file(
@@ -366,6 +419,61 @@ mod tests {
             fs::metadata(&to).and_then(|m| m.modified()).ok(),
             fs::metadata(&from).and_then(|m| m.modified()).ok()
         );
+    }
+
+    /// A copy onto the file itself, whichever way it is reached, would
+    /// empty the file before the first byte is read.
+    #[test]
+    fn a_file_is_not_copied_onto_itself() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let file = dir.path().join("a.txt");
+        fs::write(&file, b"precious").unwrap_or_else(|e| panic!("{e}"));
+        let hard = dir.path().join("hard.txt");
+        fs::hard_link(&file, &hard).unwrap_or_else(|e| panic!("{e}"));
+        let mut names = vec![file.clone(), hard];
+        // Windows without developer mode has no symbolic links.
+        let (soft, folder) = (dir.path().join("soft.txt"), dir.path().join("folder"));
+        if symlink(&file, &soft).is_ok() && symlink(dir.path(), &folder).is_ok() {
+            names.push(soft);
+            names.push(folder.join("a.txt"));
+        }
+        for to in &names {
+            let refused = copy_file(&file, to, true, &mut |_, _| true);
+            assert!(refused.is_err(), "{}: {refused:?}", to.display());
+            assert_eq!(
+                fs::read(&file).ok().as_deref(),
+                Some(&b"precious"[..]),
+                "{}",
+                to.display()
+            );
+            assert!(to.exists(), "{}", to.display());
+        }
+    }
+
+    #[test]
+    fn a_folder_is_told_by_what_it_is_not_by_its_path() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir_all(a.join("sub")).unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir(&b).unwrap_or_else(|e| panic!("{e}"));
+        let within = |path: &Path, dir: &Path| {
+            is_within(path, dir).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        assert!(within(&a, &a));
+        assert!(within(&a.join("sub"), &a));
+        assert!(within(&a.join("sub/not/there"), &a));
+        assert!(!within(&b, &a));
+        assert!(!within(&a, &a.join("sub")));
+        assert!(!within(&dir.path().join("ab"), &a));
+        assert!(same_file(&a, &a.join("sub/..")).unwrap_or(false));
+        assert!(!same_file(&a, &b).unwrap_or(true));
+        assert!(!same_file(&a.join("no"), &a.join("no")).unwrap_or(true));
+        let link = b.join("link");
+        if symlink(&a.join("sub"), &link).is_ok() {
+            assert!(same_file(&link, &a.join("sub")).unwrap_or(false));
+            assert!(within(&link.join("new"), &a));
+            assert!(!within(&link, &b), "the link leads out of it");
+        }
     }
 
     #[test]

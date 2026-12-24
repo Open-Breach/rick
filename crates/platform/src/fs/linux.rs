@@ -141,7 +141,7 @@ pub(super) fn copy_file(
         ));
     }
     let total = meta.len();
-    let dst = unix::open_target(to, overwrite)?;
+    let dst = unix::open_target(&src, to, overwrite)?;
 
     let result = (|| {
         match rustix::fs::ioctl_ficlone(&dst, &src) {
@@ -214,6 +214,10 @@ fn copy_range(
 
 pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     unix::stat(path)
+}
+
+pub(super) fn identity(path: &Path) -> io::Result<u128> {
+    unix::identity(path)
 }
 
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {

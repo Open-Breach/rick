@@ -289,6 +289,9 @@ pub(super) fn copy_file(
         if !overwrite {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
+        if super::same_file(from, to)? {
+            return Err(super::same_file_error());
+        }
         std::fs::remove_file(to)?;
     }
 
@@ -312,7 +315,7 @@ pub(super) fn copy_file(
             Some(libc::ENOTSUP | libc::EXDEV | libc::EINVAL | libc::EPERM | libc::EACCES) => {}
             _ => return Err(error),
         }
-        let dst = unix::open_target(to, true)?;
+        let dst = unix::open_target(&src, to, true)?;
         unix::copy_sparse(&src, &dst, total, progress, &mut |offset, len, report| {
             unix::copy_range_buffered(&src, &dst, offset, len, report)
         })?;
@@ -323,6 +326,10 @@ pub(super) fn copy_file(
 
 pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     unix::stat(path)
+}
+
+pub(super) fn identity(path: &Path) -> io::Result<u128> {
+    unix::identity(path)
 }
 
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {

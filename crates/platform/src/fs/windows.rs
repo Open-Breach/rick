@@ -17,11 +17,12 @@ use windows::Win32::Storage::FileSystem::{
     COPY_FILE_FAIL_IF_EXISTS, COPYFILE_FLAGS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW,
     CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, GetCompressedFileSizeW,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, INVALID_FILE_SIZE,
-    LPPROGRESS_ROUTINE_CALLBACK_REASON, OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
+    GetCompressedFileSizeW, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    INVALID_FILE_SIZE, LPPROGRESS_ROUTINE_CALLBACK_REASON, OPEN_EXISTING, PROGRESS_CANCEL,
+    PROGRESS_CONTINUE,
 };
 use windows::core::PCWSTR;
 
@@ -266,6 +267,9 @@ pub(super) fn copy_file(
             "not a regular file",
         ));
     }
+    if overwrite && super::same_file(from, to)? {
+        return Err(super::same_file_error());
+    }
     let total = meta.len();
     let (from_wide, to_wide) = (wide(from), wide(to));
     let mut state = ProgressState { callback: progress };
@@ -305,9 +309,16 @@ pub(super) fn copy_file(
     }
 }
 
+/// Volume serial and file id of what `path` leads to, following links.
+pub(super) fn identity(path: &Path) -> io::Result<u128> {
+    let (serial, file_id) = file_id(path, FILE_FLAG_BACKUP_SEMANTICS)?;
+    Ok((u128::from(serial) << 64) | u128::from(file_id))
+}
+
 /// Volume serial and the low 64 bits of the file id, as the directory
-/// reader reports them, through a handle that does not follow links.
-fn identity(path: &Path) -> io::Result<(u32, u64)> {
+/// reader reports them, through a handle opened with `flags`, which say
+/// whether a link is followed.
+fn file_id(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<(u32, u64)> {
     let wide = wide(path);
     // SAFETY: `wide` is NUL-terminated and outlives the call; flags are plain.
     let raw = unsafe {
@@ -317,7 +328,7 @@ fn identity(path: &Path) -> io::Result<(u32, u64)> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            flags,
             None,
         )
     }
@@ -357,7 +368,10 @@ pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     } else {
         RawKind::File
     };
-    let (serial, file_id) = identity(path)?;
+    let (serial, file_id) = file_id(
+        path,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+    )?;
     let attrs = attrs(&name, attributes, kind);
     let time = |value: u64| filetime(i64::try_from(value).unwrap_or(0));
     Ok(RawEntry {
