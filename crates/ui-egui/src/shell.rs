@@ -66,6 +66,8 @@ pub struct TabUi {
     pub focus_filter: bool,
     /// Scroll this row into view on the next frame.
     pub scroll_to: Option<usize>,
+    /// The context menu the keyboard asked for, until it is open.
+    pub(crate) menu: Option<crate::menus::MenuAt>,
     /// The list has the keyboard, no control beside it.
     pub(crate) keyboard: bool,
     /// The toolbar's widget rectangles of the last frame by group ("left",
@@ -2445,12 +2447,14 @@ impl RickUi {
         ctx.input(|input| chords.track(input, now));
         crate::focus::follow_tab(ctx);
         let pane = self.explorer_pane(self.focused_in(window));
-        if self.dialogue_open() {
+        // An open menu owns the keyboard: Escape closes it, and its own
+        // keys go through it. Nothing else gets one, not even the side
+        // panel, whose row the menu may belong to, or a dialogue's.
+        if egui::Popup::is_any_open(ctx) {
+            crate::menus::keys(ctx);
             return;
         }
-        // An open menu owns the keyboard: Escape closes it, nothing else —
-        // not even the side panel, whose row the menu may belong to.
-        if egui::Popup::is_any_open(ctx) {
+        if self.dialogue_open() {
             return;
         }
         if self.escape_calls_off(ctx) {
@@ -2552,6 +2556,10 @@ impl RickUi {
         }
         self.tab_from_list(ctx, list);
         for intent in intents {
+            if intent == Intent::ContextMenu && self.side.focused() {
+                self.side.open_menu();
+                continue;
+            }
             // The tab-strip intents act on the pane they were pressed in.
             let pane = if self.route(intent, strip) == strip {
                 strip
@@ -3251,6 +3259,24 @@ impl RickUi {
         self.handle(Command::Open { pane, id });
     }
 
+    /// Opens the context menu of the selection in `pane` for the keyboard,
+    /// on the cursor's row or else on the first selected one, or the
+    /// folder's where nothing is selected.
+    fn context_menu(&mut self, pane: PaneId) {
+        let Some((tab_id, tab)) = self.app.model().active_tab(pane) else {
+            return;
+        };
+        let cursor = self.tabs.get(&tab_id).and_then(|ui| ui.cursor);
+        let row = cursor.filter(|id| tab.selection.contains(id)).or_else(|| {
+            let mut rows = tab.rows().map(|entry| entry.id);
+            rows.find(|id| tab.selection.contains(id))
+        });
+        self.tab_ui(tab_id).menu = Some(match row {
+            Some(id) => crate::menus::MenuAt::Row { id, tries: 5 },
+            None => crate::menus::MenuAt::Folder,
+        });
+    }
+
     #[allow(clippy::too_many_lines)]
     fn dispatch(&mut self, intent: Intent, pane: PaneId, ctx: &egui::Context) {
         let pane = self.route(intent, pane);
@@ -3325,6 +3351,7 @@ impl RickUi {
                     });
                 }
             }
+            Intent::ContextMenu => self.context_menu(pane),
             Intent::Escape => {
                 if let Some((tab_id, tab)) = self.app.model().active_tab(pane) {
                     if self.tabs.get(&tab_id).is_some_and(|t| t.edit.is_some()) {

@@ -206,6 +206,11 @@ pub(crate) fn take(ctx: &egui::Context, id: Id) {
     });
 }
 
+/// Keeps the focus where it is, whatever arrow was pressed.
+pub(crate) fn hold(ctx: &egui::Context) {
+    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+}
+
 /// Says that the control `id` is the pointer's alone, although egui gives
 /// it the focus: Tab goes past it.
 pub(crate) fn pointer_only(ctx: &egui::Context, id: Id) {

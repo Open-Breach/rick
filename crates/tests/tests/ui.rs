@@ -124,6 +124,7 @@ fn spec_rows() -> Vec<(&'static str, Intent)> {
         ("Mod+Shift+A", Intent::InvertSelection),
         ("Mod+Shift+S", action("core.select_pattern")),
         ("Space", Intent::ToggleFocused),
+        ("Shift+F10", Intent::ContextMenu),
         ("Escape", Intent::Escape),
         // File operations
         ("Mod+C", action("core.copy")),

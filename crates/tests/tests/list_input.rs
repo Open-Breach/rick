@@ -678,3 +678,158 @@ fn back_and_forward_have_accessible_names() {
     let forward = harness.get_by_label("Forward").rect();
     assert!(back.right() <= forward.left(), "{back:?} {forward:?}");
 }
+
+/// Whether the focus is on the menu entry `entry`.
+fn on(harness: &Harness<'_, RickUi>, entry: &str) -> bool {
+    let Some((_, focus)) = focus(harness) else {
+        return false;
+    };
+    harness
+        .query_all_by_label(entry)
+        .any(|node| node.rect().center().distance(focus.center()) < 2.0)
+}
+
+fn menu_open(harness: &Harness<'_, RickUi>) -> bool {
+    egui::Popup::is_any_open(&harness.ctx)
+}
+
+/// Shift+F10 opens the context menu of the selection under its row, the
+/// folder's where nothing is selected, and that of the side panel's row
+/// while the panel has the keyboard.
+#[test]
+fn shift_f10_opens_the_context_menu_of_the_selection() {
+    let names: Vec<String> = (0..60).map(|n| format!("f{n:02}.txt")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let dir = folder(&names);
+    let mut harness = window(dir.path());
+
+    // Nothing selected: the folder's menu.
+    chord(&mut harness, Modifiers::SHIFT, Key::F10);
+    assert!(menu_open(&harness));
+    assert!(harness.query_by_label("Refresh").is_some());
+    press(&mut harness, Key::Escape);
+    assert!(!menu_open(&harness));
+
+    for mode in [
+        ViewMode::Details,
+        ViewMode::Tree,
+        ViewMode::List,
+        ViewMode::Icons(model::IconSize::Medium),
+    ] {
+        view(&mut harness, mode);
+        press(&mut harness, Key::Escape);
+        press(&mut harness, Key::Home);
+        chord(&mut harness, Modifiers::SHIFT, Key::ArrowDown);
+        let chosen = selected(&harness);
+        assert!(chosen.len() > 1, "{mode:?}: {chosen:?}");
+        chord(&mut harness, Modifiers::SHIFT, Key::F10);
+        assert!(menu_open(&harness), "{mode:?}");
+        assert_eq!(selected(&harness), chosen, "{mode:?}");
+        // The entries are a file's, the first has the focus and shows it,
+        // and the card is near the row.
+        assert!(harness.query_by_label("Refresh").is_none(), "{mode:?}");
+        let (_, first) = focus(&harness).unwrap_or_else(|| panic!("{mode:?}: no focus"));
+        assert!(ringed(&harness, first), "{mode:?}");
+        let last = chosen.last().map_or("", String::as_str);
+        let at = row(&harness, last);
+        assert!(
+            (at.left() - 40.0..at.left() + 60.0).contains(&first.left()),
+            "{mode:?}: {first:?} {at:?}"
+        );
+        press(&mut harness, Key::Escape);
+        assert!(!menu_open(&harness), "{mode:?}");
+        assert_eq!(selected(&harness), chosen, "{mode:?}");
+    }
+
+    // The selection scrolled out of view: its row comes back for the menu.
+    view(&mut harness, ViewMode::Details);
+    press(&mut harness, Key::Home);
+    assert_eq!(selected(&harness), ["f00.txt"]);
+    harness.hover_at(Pos2::new(700.0, 300.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    settle(&mut harness);
+    assert!(harness.query_by_label("f00.txt").is_none());
+    chord(&mut harness, Modifiers::SHIFT, Key::F10);
+    settle(&mut harness);
+    assert!(menu_open(&harness));
+    assert!(harness.query_by_label("f00.txt").is_some());
+    press(&mut harness, Key::Escape);
+
+    // The side panel's row, reached with Tab.
+    harness.get_by_label("Home").focus();
+    settle(&mut harness);
+    chord(&mut harness, Modifiers::SHIFT, Key::F10);
+    assert!(menu_open(&harness));
+    assert!(on(&harness, "Open in new tab"));
+}
+
+/// Arrows go through the context menu, Right and Left into a submenu and
+/// back, Enter runs the entry and Escape closes the menu; none of them
+/// reaches the list.
+#[test]
+fn arrows_enter_and_escape_work_in_the_context_menu() {
+    let dir = folder(&["b.txt", "c.txt"]);
+    fs::create_dir(dir.path().join("a")).unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = window(dir.path());
+
+    // Opened with the mouse, whose pointer stays in the menu.
+    let at = row(&harness, "a").center();
+    click(&mut harness, at, PointerButton::Secondary, Modifiers::NONE);
+    assert!(menu_open(&harness));
+    press(&mut harness, Key::Home);
+    assert!(on(&harness, "Open"));
+    press(&mut harness, Key::ArrowDown);
+    assert!(on(&harness, "Open in new tab"));
+    press(&mut harness, Key::ArrowUp);
+    press(&mut harness, Key::ArrowUp);
+    assert!(on(&harness, "Properties"), "around the end");
+    press(&mut harness, Key::ArrowDown);
+    assert!(on(&harness, "Open"));
+    assert_eq!(selected(&harness), ["a"], "the list got no key");
+
+    // Into a submenu and back.
+    for _ in 0..20 {
+        if on(&harness, "Copy as ⏵") {
+            break;
+        }
+        press(&mut harness, Key::ArrowDown);
+    }
+    let (row_of, _) = focus(&harness).unwrap_or_else(|| panic!("no focus"));
+    for key in [Key::ArrowRight, Key::Enter] {
+        press(&mut harness, key);
+        settle(&mut harness);
+        assert!(on(&harness, "Name"), "{key:?}");
+        press(&mut harness, Key::ArrowDown);
+        assert!(!on(&harness, "Name"), "{key:?}");
+        assert!(harness.query_by_label("Path and name").is_some());
+        press(&mut harness, Key::ArrowLeft);
+        settle(&mut harness);
+        assert_eq!(focus(&harness).map(|(id, _)| id), Some(row_of), "{key:?}");
+        assert!(harness.query_by_label("Path and name").is_none());
+    }
+
+    press(&mut harness, Key::Escape);
+    assert!(!menu_open(&harness));
+    assert_eq!(selected(&harness), ["a"], "Escape closed the menu alone");
+
+    // Enter runs the entry.
+    let tabs = |h: &Harness<'_, RickUi>| {
+        let model = h.state().app().model();
+        model
+            .panes()
+            .map(|(_, pane)| pane.tabs().len())
+            .sum::<usize>()
+    };
+    let before = tabs(&harness);
+    chord(&mut harness, Modifiers::SHIFT, Key::F10);
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::Enter);
+    settle(&mut harness);
+    assert!(!menu_open(&harness));
+    assert_eq!(tabs(&harness), before + 1);
+}

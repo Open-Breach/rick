@@ -16,6 +16,7 @@ use crate::focus;
 use crate::inline::{EditKind, EditOutcome, RowEdit, editor};
 use crate::keys::Intent;
 use crate::marquee::{self, Arrangement, Order};
+use crate::menus::MenuAt;
 use crate::shell::{PaneCx, Request};
 use crate::theme::{self, COLUMN_HEADER, Scheme, TEXT_BODY, TEXT_SECONDARY};
 use crate::{format, menus, portal};
@@ -230,6 +231,7 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         );
     }
     marquee::follow(ui, cx, &background);
+    menu_left(cx, &background);
     if background.clicked() || background.secondary_clicked() {
         cx.tab_ui.last_click = None;
         if !cx.focused {
@@ -525,6 +527,38 @@ fn drag_start(cx: &mut PaneCx<'_>, index: usize, response: &egui::Response) {
     });
 }
 
+/// Opens the context menu on the `row` of entry `id` if the keyboard asked
+/// for it there.
+pub(crate) fn menu_of_row(menu: &mut Option<MenuAt>, id: Option<EntryId>, row: &egui::Response) {
+    let Some(MenuAt::Row { id: wanted, .. }) = *menu else {
+        return;
+    };
+    // A row of which only an edge shows is scrolled into view first.
+    let visible = row.interact_rect.height() > row.rect.height() / 2.0;
+    if visible && id == Some(wanted) {
+        *menu = None;
+        menus::open_for_keyboard(row, false);
+    }
+}
+
+/// A context menu the keyboard asked for and no row has opened: that of
+/// the folder on `background`, or one whose row has to be scrolled into
+/// view.
+fn menu_left(cx: &mut PaneCx<'_>, background: &egui::Response) {
+    match cx.tab_ui.menu.take() {
+        None => {}
+        Some(MenuAt::Folder) => menus::open_for_keyboard(background, true),
+        Some(MenuAt::Row { id, tries }) => {
+            let at = cx.tab.rows().position(|entry| entry.id == id);
+            if let Some(tries) = tries.checked_sub(1).filter(|_| at.is_some()) {
+                cx.tab_ui.scroll_to = at;
+                cx.tab_ui.menu = Some(MenuAt::Row { id, tries });
+                background.ctx.request_repaint();
+            }
+        }
+    }
+}
+
 /// Whether a response is worth a second look after the layout: a click of
 /// any kind, a menu, or the start of a drag.
 fn interacted(response: &egui::Response) -> bool {
@@ -586,6 +620,11 @@ pub fn icons(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, size: IconSize) {
                     let response =
                         icon_cell_ui(ui, cx, entry, cell_w, cell_h, thumb, show_extensions);
                     drawn.push((index, response.rect));
+                    menu_of_row(
+                        &mut cx.tab_ui.menu,
+                        cx.tab.row(index).map(|e| e.id),
+                        &response,
+                    );
                     if interacted(&response) {
                         clicked.push((index, response));
                     }
@@ -953,6 +992,11 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             }
             if let Some(response) = output.response {
                 drawn.push((index, response.rect));
+                menu_of_row(
+                    &mut cx.tab_ui.menu,
+                    cx.tab.row(index).map(|e| e.id),
+                    &response,
+                );
                 if interacted(&response) {
                     clicked.push((index, response));
                 }
@@ -1918,6 +1962,11 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 }
             }
             drawn.push((index, rect));
+            menu_of_row(
+                &mut cx.tab_ui.menu,
+                cx.tab.row(index).map(|e| e.id),
+                &response,
+            );
             if interacted(&response) {
                 clicked.push((index, response));
             }

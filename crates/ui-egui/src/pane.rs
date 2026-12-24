@@ -625,7 +625,8 @@ fn menu_row_with(
         Some(on) => egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label),
         None => egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label),
     });
-    if active || response.hovered() {
+    crate::menus::line(ui, &response);
+    if active || response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             rect,
             theme::metrics(ui.ctx()).corner_radius(),

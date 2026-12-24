@@ -548,6 +548,8 @@ pub struct SidePanelState {
     focused: bool,
     /// The rows drawn last frame, top to bottom.
     rows: Vec<Row>,
+    /// The keyboard asked for the context menu of the row it is on.
+    menu: bool,
     /// A Places row being dragged to reorder: its index.
     reorder: Option<usize>,
     /// The Edit… dialogue, when open.
@@ -637,6 +639,15 @@ impl SidePanelState {
         if response.has_focus() {
             crate::focus::shown(response);
         }
+        if self.menu && self.focused && self.focus == Some(id) {
+            self.menu = false;
+            menus::open_for_keyboard(response, false);
+        }
+    }
+
+    /// Opens the context menu of the row the keyboard is on.
+    pub(crate) fn open_menu(&mut self) {
+        self.menu = true;
     }
 
     /// The widget Tab goes on from while the panel has the keyboard: the

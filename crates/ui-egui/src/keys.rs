@@ -61,6 +61,8 @@ pub enum Intent {
     ToggleFocused,
     /// Preview pane: play or pause the media it shows.
     PreviewPlay,
+    /// The context menu of the selection, or of the folder.
+    ContextMenu,
     /// Clear the selection, or the filter when one is set.
     Escape,
     /// System properties of the selection.
@@ -307,6 +309,15 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         "Toggle selection of the focused entry",
         SEL,
         &["Space"],
+    ),
+    // The key a keyboard has for it, Menu, opens it as well; it is not one
+    // of the keys a shortcut can be bound to.
+    spec(
+        Intent::ContextMenu,
+        "sel.menu",
+        "Open the context menu",
+        SEL,
+        &["Shift+F10"],
     ),
     spec(
         Intent::PreviewPlay,
