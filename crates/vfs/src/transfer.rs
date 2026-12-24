@@ -142,6 +142,17 @@ impl Ends {
     }
 }
 
+/// What a move did.
+#[derive(Debug, Default)]
+pub struct Moved {
+    /// Each entry with where it was and where it is: what was to be moved,
+    /// or the parts of a folder of which something had to stay behind.
+    pub parts: Vec<(Location, Location)>,
+    /// The error that ended the move after everything was copied, with only
+    /// `parts` removed from the source.
+    pub ended: Option<Error>,
+}
+
 /// What a copy did: everything it planned, but for what was left out.
 struct Copied {
     plan: Plan,
@@ -187,9 +198,7 @@ impl Transfer<'_> {
         self.copy_entry(&ends, from, &root, to).await.map(drop)
     }
 
-    /// Moves an entry into `to` and returns what was moved, each with where
-    /// it was and where it is: the entry, or the parts of a folder of which
-    /// something had to be left behind.
+    /// Moves an entry into `to` and returns what was moved.
     ///
     /// Within one provider this is a rename; when the rename crosses
     /// devices, or the providers differ, it is a [`copy`](Self::copy) after
@@ -200,35 +209,40 @@ impl Transfer<'_> {
     /// # Errors
     ///
     /// As for [`copy`](Self::copy); a failed copy leaves the source.
-    pub async fn move_entry(
-        &self,
-        from: &Location,
-        to: &Location,
-    ) -> Result<Vec<(Location, Location)>, Error> {
+    pub async fn move_entry(&self, from: &Location, to: &Location) -> Result<Moved, Error> {
         let ends = Ends::of(self.mounts, from, to)?;
         let root = ends.src.stat(from).await?;
         self.refuse_overlap(from, &root, to).await?;
         if from.provider == to.provider && self.rename(&*ends.src, from, &root, to).await? {
-            return Ok(vec![(from.clone(), to.clone())]);
+            return Ok(Moved {
+                parts: vec![(from.clone(), to.clone())],
+                ended: None,
+            });
         }
         let copied = self.copy_entry(&ends, from, &root, to).await?;
         self.check()?;
         if copied.left.has(&root.path) || !self.reached_the_disk(&ends, from, to).await? {
-            return Ok(Vec::new());
+            return Ok(Moved::default());
         }
-        let mut moved = Vec::new();
+        let mut moved = Moved::default();
         for part in copied.parts() {
             let source = Location::new(from.provider, part.clone());
             loop {
                 match ends.src.remove(&source, RemoveMode::Permanent).await {
                     Ok(()) | Err(Error::NotFound) => {
                         let target = relocate(&part, &from.path, &to.path);
-                        moved.push((source, Location::new(to.provider, target)));
+                        moved
+                            .parts
+                            .push((source, Location::new(to.provider, target)));
                         break;
                     }
-                    Err(error) => match self.failed(&source, error).await? {
-                        Verdict::Retry => {}
-                        Verdict::Skip => break,
+                    Err(error) => match self.failed(&source, error).await {
+                        Ok(Verdict::Retry) => {}
+                        Ok(Verdict::Skip) => break,
+                        Err(error) => {
+                            moved.ended = Some(error);
+                            return Ok(moved);
+                        }
                     },
                 }
             }

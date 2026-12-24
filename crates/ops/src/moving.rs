@@ -25,10 +25,10 @@ use ext::{Capabilities, RemoveMode, TransferMode, UndoCommand, t};
 use runtime::{JobCtx, JobRunner};
 use tokio::sync::OwnedMutexGuard;
 use types::{Entry, EntryId, EntryKind, Error, FailedStep, Location, Progress};
-use vfs::{Failures, LeftOut, Mounts, Stop};
+use vfs::{Failures, LeftOut, Mounts, Moved, Stop};
 
 use crate::conflict::{self, Conflicts, Landing, Policy, name_of};
-use crate::edit::{Batch, Moved, move_alone, move_one, native_target};
+use crate::edit::{Batch, move_alone, move_one, native_target};
 use crate::failed::{Failed, attempt};
 use crate::place::{children, overlapping, refusal, remove_empty};
 use crate::schedule::{self, Scheduler};
@@ -229,10 +229,14 @@ struct At {
 
 impl At {
     /// Writes down that `note` happened to what was `moved`.
-    async fn note(&self, note: Note, moved: Moved) {
+    ///
+    /// # Errors
+    ///
+    /// What ended the move of the item.
+    async fn note(&self, note: Note, moved: Moved) -> Result<(), Error> {
         match note {
             Note::Did => {
-                for (from, to) in moved {
+                for (from, to) in moved.parts {
                     let seen = match self.env.mounts.resolve(&to) {
                         Ok(provider) => provider.stat(&to).await.ok().map(|e| Seen::of(&e)),
                         Err(_) => None,
@@ -240,9 +244,10 @@ impl At {
                     self.did(Step::Move { from, to }, seen);
                 }
             }
-            Note::Undid(_) if moved.is_empty() => {}
+            Note::Undid(_) if moved.parts.is_empty() => {}
             Note::Undid(slot) => self.undid(slot),
         }
+        moved.ended.map_or(Ok(()), Err)
     }
 
     fn undid(&self, slot: usize) {
@@ -320,8 +325,7 @@ impl Mover {
         whole(async move {
             let (mounts, job) = (&at.env.mounts, &at.job);
             let moved = move_one(mounts, job, &from, &to, overwrite, &*failures).await?;
-            at.note(note, moved).await;
-            Ok(())
+            at.note(note, moved).await
         })
         .await
     }
@@ -337,10 +341,11 @@ impl Mover {
         whole(async move {
             let mut moved = Vec::new();
             let (mounts, job, mode) = (&at.env.mounts, &at.job, TransferMode::Move);
-            let result = batch.flush(mounts, job, mode, &*failures, &mut moved).await;
+            let mut result = batch.flush(mounts, job, mode, &*failures, &mut moved).await;
             for (n, moved) in moved {
                 if let Some(note) = notes.get(n) {
-                    at.note(*note, moved).await;
+                    let written = at.note(*note, moved).await;
+                    result = result.and(written);
                 }
             }
             result
@@ -373,8 +378,7 @@ impl Mover {
                 return Ok(());
             }
             let moved = move_alone(&*provider, mounts, job, &from, &to, &*failures).await?;
-            at.note(Note::Did, moved).await;
-            Ok(())
+            at.note(Note::Did, moved).await
         })
         .await
     }

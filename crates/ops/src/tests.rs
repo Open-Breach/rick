@@ -1211,6 +1211,8 @@ mod native {
         /// Files that are refused: reading one breaks off half way, and it
         /// is neither transferred nor removed.
         pub(super) refused: Mutex<BTreeSet<String>>,
+        /// Files that are not removed.
+        kept: Mutex<BTreeSet<String>>,
     }
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1235,12 +1237,18 @@ mod native {
                 read_bytes: Arc::new(AtomicU64::new(0)),
                 transfers: Mutex::new(Vec::new()),
                 refused: Mutex::default(),
+                kept: Mutex::default(),
             })
         }
 
         /// Refuses these files, and no others.
         pub(super) fn refuse(&self, paths: &[&str]) {
             *lock(&self.refused) = paths.iter().map(|p| (*p).to_owned()).collect();
+        }
+
+        /// Refuses to remove this file, which can be read.
+        pub(super) fn refuse_removal(&self, path: &str) {
+            lock(&self.kept).insert(path.to_owned());
         }
 
         fn check(&self, path: &str) -> Result<(), Error> {
@@ -1397,6 +1405,9 @@ mod native {
         async fn remove(&self, loc: &Location, _mode: RemoveMode) -> Result<(), Error> {
             let path = key(loc);
             self.check(&path)?;
+            if lock(&self.kept).contains(&path) {
+                return Err(Error::PermissionDenied);
+            }
             let prefix = format!("{path}/");
             lock(&self.files).retain(|k, _| *k != path && !k.starts_with(&prefix));
             Ok(())
@@ -2894,4 +2905,40 @@ fn a_folder_with_a_socket_in_it_arrives_without_the_socket() {
     assert!(h.conflicts.take_new().is_empty(), "nobody is asked");
     assert_eq!(read(&dst.join("app/data")).as_deref(), Some("data"));
     assert!(!dst.join("app/run.sock").exists());
+}
+
+/// A move across providers that is cancelled when a part of the source
+/// cannot be removed: the parts that were moved before are on record, and
+/// the undo takes them back.
+#[test]
+fn undo_after_a_cancel_while_the_source_is_removed_takes_back_what_was_moved() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/f/a", b"aa"),
+        ("/bucket/f/b", b"bb"),
+        ("/bucket/f/c", b"cc"),
+    ];
+    let store = store_with(&h, files);
+    store.refuse(&["/bucket/f/a"]);
+    // `a` cannot be read, so the folder goes part by part.
+    store.refuse_removal("/bucket/f/c");
+    let (asked, result, outcome) = bring_from_store(
+        &h,
+        &["f"],
+        &tests_local(h.dir.path()),
+        TransferKind::Move,
+        vec![
+            types::FailedAnswer::Skip.into(),
+            types::FailedAnswer::Cancel.into(),
+        ],
+    );
+    assert_eq!(asked[1].source.path.to_string(), "/bucket/f/c");
+    assert!(matches!(result, Err(types::Error::Cancelled)), "{result:?}");
+    assert_eq!(store.paths(), ["/bucket/f/a", "/bucket/f/c"]);
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(store.paths(), ["/bucket/f/a", "/bucket/f/b", "/bucket/f/c"]);
 }

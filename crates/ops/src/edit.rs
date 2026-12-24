@@ -13,7 +13,7 @@ use ext::{
 };
 use runtime::{JobCtx, JobRunner};
 use types::{EntryKind, Error, FailedStep, Location, Progress};
-use vfs::{Failures, Mounts, Transfer, Verdict};
+use vfs::{Failures, Mounts, Moved, Transfer, Verdict};
 
 use crate::clipboard::{ClipMode, Clipboard};
 use crate::conflict::{Conflicts, Landing, Policy};
@@ -240,8 +240,13 @@ async fn copy_one(
     attempt(failures, from, copy).await.map(drop)
 }
 
-/// What a move moved: each entry with where it was and where it is.
-pub(crate) type Moved = Vec<(Location, Location)>;
+/// All of one item that has moved.
+fn moved_whole(from: &Location, to: Location) -> Moved {
+    Moved {
+        parts: vec![(from.clone(), to)],
+        ended: None,
+    }
+}
 
 /// Moves `from` to `to`, a free place or, with `overwrite`, one whose entry
 /// is replaced, and returns what was moved.
@@ -410,7 +415,8 @@ impl Batch {
     /// has no native path for go through the kernel's path, and when the
     /// provider gives up half way the ones it did not bring are tried one by
     /// one, so that each can be asked about. `moved` gets what was moved of
-    /// each item, by its place in the batch, also when the job is cancelled.
+    /// each item, by its place in the batch, also when the job is cancelled;
+    /// one that ended the move does not end the batch, but is the last.
     pub(crate) async fn flush(
         &mut self,
         mounts: &Mounts,
@@ -432,7 +438,7 @@ impl Batch {
             .await;
         let mut error = match result {
             Ok(()) => {
-                let whole = |from: &Location| vec![(from.clone(), place(from))];
+                let whole = |from: &Location| moved_whole(from, place(from));
                 moved.extend(items.iter().map(whole).enumerate());
                 return Ok(());
             }
@@ -449,7 +455,7 @@ impl Batch {
         for (n, from) in items.iter().enumerate() {
             let to = place(from);
             if native && arrived(&*provider, from, &to, mode).await {
-                moved.push((n, vec![(from.clone(), to)]));
+                moved.push((n, moved_whole(from, to)));
                 continue;
             }
             if cancelled {
@@ -474,7 +480,11 @@ impl Batch {
                     } else {
                         move_one(mounts, job, from, &to, false, failures).await?
                     };
+                    let ended = parts.ended.is_some();
                     moved.push((n, parts));
+                    if ended {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -520,18 +530,18 @@ pub(crate) async fn move_alone(
     loop {
         let (progress, cancel) = (job.progress.clone(), job.cancel.clone());
         let error = match provider.transfer(items, &dir, mode, progress, cancel).await {
-            Ok(()) => return Ok(vec![(from.clone(), to.clone())]),
+            Ok(()) => return Ok(moved_whole(from, to.clone())),
             Err(Error::Unsupported(_)) => {
                 return move_one(mounts, job, from, to, true, failures).await;
             }
             Err(_) if arrived(provider, from, to, mode).await => {
-                return Ok(vec![(from.clone(), to.clone())]);
+                return Ok(moved_whole(from, to.clone()));
             }
             Err(error) => error,
         };
         match failures.failed(from, error).await? {
             Verdict::Retry => {}
-            Verdict::Skip => return Ok(Moved::new()),
+            Verdict::Skip => return Ok(Moved::default()),
         }
     }
 }

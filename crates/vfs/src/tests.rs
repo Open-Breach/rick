@@ -591,7 +591,9 @@ fn bring(
     runtime::block_on(async {
         if moving {
             let moved = transfer.move_entry(&from, &to).await?;
+            assert!(moved.ended.is_none());
             Ok(moved
+                .parts
                 .iter()
                 .map(|(from, _)| from.path.to_string())
                 .collect())

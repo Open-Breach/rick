@@ -29,7 +29,7 @@ use runtime::{PauseGate, ProgressSink};
 use types::{CancelToken, Error, Location, ProviderId};
 
 pub use overlap::{Overlap, overlap};
-pub use transfer::{Failures, LeftOut, Stop, Transfer, Verdict};
+pub use transfer::{Failures, LeftOut, Moved, Stop, Transfer, Verdict};
 
 /// The provider table.
 #[derive(Default)]
@@ -145,17 +145,18 @@ pub async fn move_entry(
     cancel: CancelToken,
     pause: &PauseGate,
 ) -> Result<(), Error> {
-    Transfer {
+    let transfer = Transfer {
         mounts,
         opts,
         progress,
         cancel,
         pause,
         failures: &Stop,
+    };
+    match transfer.move_entry(from, to).await?.ended {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
-    .move_entry(from, to)
-    .await
-    .map(drop)
 }
 
 #[cfg(test)]
