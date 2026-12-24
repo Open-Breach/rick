@@ -9,3 +9,4 @@ rename-replace-with = Ersetzen durch
 rename-find-is-a-regular-expression = Suchen ist ein regulärer Ausdruck
 rename-case = Schreibweise
 rename-numbering-starts-at = Nummerierung beginnt bei
+rename-name-taken = „{ $name }“ gibt es schon; nichts wurde umbenannt

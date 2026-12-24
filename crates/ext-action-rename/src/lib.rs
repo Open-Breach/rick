@@ -6,7 +6,8 @@
 //! any row keeps the form from being confirmed. The renames then run as
 //! one job through temporary names, so swapping two names or changing
 //! only the case on a case-insensitive file system works, and come back
-//! the same way on undo.
+//! the same way on undo. Neither replaces an entry that has taken one of
+//! the names meanwhile: the job then puts every name back and says which.
 //!
 //! The crate builds as a `cdylib` the plugin host loads from
 //! `plugins/action-rename/` and as an `rlib` for the binary's opt-in
@@ -20,8 +21,9 @@ pub mod plan;
 
 use ext::t;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use ext::platform::fs::rename_no_replace;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
     Capabilities, Extension, Field, Form, JobRunner, Key, Manifest, Modifiers, Platforms, Points,
@@ -251,6 +253,7 @@ impl Action for BulkRename {
             label: format!("Rename {} entries", pairs.len()),
             folder,
             pairs,
+            renamed: Arc::default(),
         };
         command.redo(jobs)?;
         Ok(ActionOutcome::Undoable(Box::new(command)))
@@ -263,10 +266,45 @@ struct RenameCommand {
     folder: PathBuf,
     pairs: Vec<(String, String)>,
     label: String,
+    /// Whether the entries have their new names; locked by the job that is
+    /// at it.
+    renamed: Arc<Mutex<bool>>,
+}
+
+impl RenameCommand {
+    /// Spawns the job that gives the entries their new names, or, with
+    /// `back`, their old ones.
+    fn spawn(&self, jobs: &JobRunner, name: String, back: bool) {
+        let folder = self.folder.clone();
+        let renamed = Arc::clone(&self.renamed);
+        let mut pairs = self.pairs.clone();
+        if back {
+            for (from, to) in &mut pairs {
+                std::mem::swap(from, to);
+            }
+        }
+        jobs.spawn_named(name, move |job| async move {
+            ext::blocking(move || {
+                // A flag; a panic elsewhere leaves it usable.
+                let mut renamed = renamed.lock().unwrap_or_else(PoisonError::into_inner);
+                if *renamed != back {
+                    // The step before was refused: the names are these.
+                    return Ok(());
+                }
+                rename_all(&folder, &pairs, &job.progress, &job.cancel)?;
+                *renamed = !back;
+                Ok(())
+            })
+            .await
+        });
+    }
 }
 
 /// Renames every pair in `folder` through temporary names, so two entries
-/// may swap and a name may change only its case. Blocking.
+/// may swap and a name may change only its case. All of them or none: when
+/// one cannot be renamed, its new name being taken included, or the job is
+/// cancelled on the way to the temporary names, the others get their old
+/// names back. Blocking.
 fn rename_all(
     folder: &Path,
     pairs: &[(String, String)],
@@ -276,20 +314,41 @@ fn rename_all(
     let total = pairs.len() as u64;
     let stamp = std::process::id();
     let temp = |i: usize| folder.join(format!(".rick-rename-{stamp}-{i}"));
-    let mut moved = 0usize;
+    // The first `moved` entries go back from their temporary names.
+    let put_back = |moved: usize| {
+        for (i, (from, _)) in pairs.iter().enumerate().take(moved) {
+            if let Err(error) = rename_no_replace(&temp(i), &folder.join(from)) {
+                tracing::warn!(%error, name = %from, at = %temp(i).display(), "name not put back");
+            }
+        }
+    };
     for (i, (from, _)) in pairs.iter().enumerate() {
         if cancel.is_cancelled() {
-            // Put back what was moved to a temporary name so far.
-            for (j, (from, _)) in pairs.iter().enumerate().take(moved) {
-                let _ = std::fs::rename(temp(j), folder.join(from));
-            }
+            put_back(i);
             return Err(Error::Cancelled);
         }
-        std::fs::rename(folder.join(from), temp(i)).map_err(Error::from_io)?;
-        moved = i + 1;
+        if let Err(error) = rename_no_replace(&folder.join(from), &temp(i)) {
+            put_back(i);
+            return Err(Error::from_io(error));
+        }
     }
     for (i, (_, to)) in pairs.iter().enumerate() {
-        std::fs::rename(temp(i), folder.join(to)).map_err(Error::from_io)?;
+        if let Err(error) = rename_no_replace(&temp(i), &folder.join(to)) {
+            for (placed, (_, to)) in pairs.iter().enumerate().take(i) {
+                if let Err(error) = rename_no_replace(&folder.join(to), &temp(placed)) {
+                    tracing::warn!(%error, name = %to, "name not taken back");
+                }
+            }
+            put_back(pairs.len());
+            return Err(if error.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::Extension {
+                    ext: ID,
+                    source: t!("rename-name-taken", name = to.as_str()).into(),
+                }
+            } else {
+                Error::from_io(error)
+            });
+        }
         progress.report(Progress::Items {
             done: i as u64 + 1,
             total: Some(total),
@@ -300,24 +359,12 @@ fn rename_all(
 
 impl UndoCommand for RenameCommand {
     fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        let folder = self.folder.clone();
-        let pairs: Vec<(String, String)> = self
-            .pairs
-            .iter()
-            .map(|(from, to)| (to.clone(), from.clone()))
-            .collect();
-        jobs.spawn_named(format!("Undo {}", self.label), move |job| async move {
-            ext::blocking(move || rename_all(&folder, &pairs, &job.progress, &job.cancel)).await
-        });
+        self.spawn(jobs, format!("Undo {}", self.label), true);
         Ok(())
     }
 
     fn redo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        let folder = self.folder.clone();
-        let pairs = self.pairs.clone();
-        jobs.spawn_named(self.label.clone(), move |job| async move {
-            ext::blocking(move || rename_all(&folder, &pairs, &job.progress, &job.cancel)).await
-        });
+        self.spawn(jobs, self.label.clone(), false);
         Ok(())
     }
 

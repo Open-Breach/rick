@@ -267,3 +267,59 @@ fn the_extension_registers_the_action() {
     assert_eq!(registry.actions()[0].id(), BULK);
     assert!(registry.actions()[0].default_shortcut().is_some());
 }
+
+/// The names are looked at when the form is shown; what another program
+/// saves under one of them since is not replaced. All or nothing: the
+/// entries keep, or get back, the names they had. Undo likewise, and undo
+/// of a rename that never happened moves nothing.
+#[test]
+fn a_name_that_is_taken_meanwhile_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let write = |name: &str, text: &str| {
+        fs::write(dir.path().join(name), text).unwrap_or_else(|e| panic!("{e}"));
+    };
+    let read = |name: &str| fs::read_to_string(dir.path().join(name)).ok();
+    let command = |pairs: &[(&str, &str)]| RenameCommand {
+        folder: dir.path().to_path_buf(),
+        pairs: pairs
+            .iter()
+            .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+            .collect(),
+        label: "Rename 2 entries".to_owned(),
+        renamed: Arc::default(),
+    };
+    let jobs = JobRunner::new();
+    let run = |step: &dyn Fn(&JobRunner) -> Result<(), Error>| {
+        step(&jobs).unwrap_or_else(|e| panic!("{e}"));
+        settle(&jobs);
+    };
+    write("a", "A");
+    write("b", "B");
+    write("taken", "theirs");
+
+    // b's new name is taken: a, which had its own already, goes back.
+    let refused = command(&[("a", "x"), ("b", "taken")]);
+    run(&|jobs| refused.redo(jobs));
+    assert_eq!(names(dir.path()), ["a", "b", "taken"]);
+    assert_eq!(read("taken").as_deref(), Some("theirs"));
+    // Its undo has nothing to put back, though `taken` is there.
+    fs::remove_file(dir.path().join("b")).unwrap_or_else(|e| panic!("{e}"));
+    run(&|jobs| refused.undo(jobs));
+    assert_eq!(names(dir.path()), ["a", "taken"]);
+    assert_eq!(read("taken").as_deref(), Some("theirs"));
+
+    write("b", "B");
+    let done = command(&[("a", "x"), ("b", "y")]);
+    run(&|jobs| done.redo(jobs));
+    write("a", "a newer a");
+    run(&|jobs| done.undo(jobs));
+    assert_eq!(names(dir.path()), ["a", "taken", "x", "y"]);
+    assert_eq!(read("a").as_deref(), Some("a newer a"));
+    assert_eq!(read("x").as_deref(), Some("A"));
+    assert_eq!(read("y").as_deref(), Some("B"));
+    // Out of the way, the undo that was refused can be had after all.
+    fs::remove_file(dir.path().join("a")).unwrap_or_else(|e| panic!("{e}"));
+    run(&|jobs| done.undo(jobs));
+    assert_eq!(names(dir.path()), ["a", "b", "taken"]);
+    assert_eq!(read("a").as_deref(), Some("A"));
+}
