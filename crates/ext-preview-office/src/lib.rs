@@ -35,6 +35,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ext::Text;
 use ext::platform::DialogFilter;
+use ext::platform::process::no_window;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
@@ -668,7 +669,7 @@ pub fn convert(
     } else {
         profile_uri.replacen("file://", "file:///", 1)
     };
-    let mut child = Command::new(soffice)
+    let mut child = no_window(&mut Command::new(soffice))
         .arg("--headless")
         .arg("--norestore")
         .arg("--nologo")

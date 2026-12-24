@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ext::BoxStream;
+use ext::platform::process::no_window;
 use futures::StreamExt;
 use futures::stream;
 use types::{CancelToken, Error};
@@ -90,7 +91,7 @@ pub struct Process;
 
 impl Service for Process {
     fn output(&self, command: &Command) -> Result<String, String> {
-        let mut child = std::process::Command::new(&command.program)
+        let mut child = no_window(&mut std::process::Command::new(&command.program))
             .args(&command.args)
             .stdin(if command.stdin.is_some() {
                 Stdio::piped()
@@ -122,7 +123,7 @@ impl Service for Process {
         command: Command,
         cancel: CancelToken,
     ) -> BoxStream<'static, Result<Vec<String>, Error>> {
-        let mut child = match std::process::Command::new(&command.program)
+        let mut child = match no_window(&mut std::process::Command::new(&command.program))
             .args(&command.args)
             .stdin(if command.stdin.is_some() {
                 Stdio::piped()

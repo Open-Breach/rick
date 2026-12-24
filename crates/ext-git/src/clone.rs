@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use ext::platform::process::no_window;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, Header,
     HeaderIcon, JobRunner, Level, PreviewRow, ProgressSink, Shortcut, UiHost, Values, t,
@@ -345,7 +346,7 @@ pub(crate) fn run(
     let created = repo_name(url)
         .map(|name| target.join(name))
         .filter(|folder| folder.symlink_metadata().is_err());
-    let mut child = Command::new("git")
+    let mut child = no_window(&mut Command::new("git"))
         .args(clone_args(url, options))
         .current_dir(target)
         .env("GIT_TERMINAL_PROMPT", "0")
