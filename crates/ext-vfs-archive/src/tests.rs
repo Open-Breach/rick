@@ -1308,6 +1308,55 @@ fn a_link_that_was_there_before_is_followed() {
     }
 }
 
+/// What one archive leaves behind is not the user's own: the next one,
+/// whatever its format, does not write through its link.
+#[test]
+fn the_next_archive_does_not_follow_a_link_of_the_one_before() {
+    use hadris_fs::{Content, Node, Tree};
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    if !links_work(dir.path()) {
+        return;
+    }
+    let (outside, into) = (dir.path().join("outside"), dir.path().join("into"));
+    fs::create_dir(&outside).unwrap_or_else(|e| panic!("{e}"));
+    let (first, format) = hand_made_tar(dir.path(), &[Put::Link("docs", "../outside")]);
+    assert_eq!(unpack(&first, format, &into).ok(), Some(Vec::new()));
+
+    let marker = dir.path().join("marker");
+    fs::write(&marker, "x").unwrap_or_else(|e| panic!("{e}"));
+    let mut sources = create::collect(&[marker]).unwrap_or_else(|e| panic!("{e}"));
+    sources[0].path = b"docs/marker".to_vec();
+    let sevenz = dir.path().join("next.7z");
+    create::create(Format::SevenZ, &sevenz, &sources, &mut |_, _| Ok(()))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut tree = Tree::new();
+    tree.insert("docs", Node::dir())
+        .and_then(|()| tree.insert("docs/marker", Node::file(Content::bytes("x"))))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut image: Vec<u8> = Vec::new();
+    hadris_iso::sync::write(
+        &mut image,
+        &tree,
+        &hadris_iso::IsoOptions::new().with_rock_ridge(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let iso = dir.path().join("next.iso");
+    fs::write(&iso, image).unwrap_or_else(|e| panic!("{e}"));
+    for (archive, format) in [(sevenz, Format::SevenZ), (iso, Format::Image)] {
+        // The folder itself is not asked for: it would replace the link.
+        let skipped = extract::extract(&archive, format, &into, &mut |entry| {
+            Ok(if entry.path == b"docs" {
+                extract::Target::Skip
+            } else {
+                extract::Target::Write(into.join("docs/marker"))
+            })
+        })
+        .unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert_eq!(skipped.len(), 1, "{format:?}");
+        assert_eq!(names_in(&outside), Vec::<String>::new(), "{format:?}");
+    }
+}
+
 /// Hard links are made to the entries of the same archive, wherever the
 /// process stands, and to nothing else.
 #[test]

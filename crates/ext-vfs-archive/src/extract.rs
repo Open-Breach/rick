@@ -29,7 +29,7 @@ use ext::platform::fs::{Below, RawKind, resolve_below};
 use types::{EntryKind, Error};
 
 use crate::format::{Codec, Format};
-use crate::index::{Item, normalize};
+use crate::index::{Item, climbs, normalize};
 use crate::{ext_error, io_error};
 
 /// One entry about to be unpacked.
@@ -342,13 +342,12 @@ fn leaves() -> Error {
 /// The path of an entry below the target folder: nothing but plain names,
 /// so no `..` and on Windows no drive.
 fn checked(path: &[u8]) -> Result<PathBuf, Error> {
+    let climbs = climbs(path);
     let path = PathBuf::from(String::from_utf8_lossy(path).into_owned());
-    // Windows drops the spaces at the end of a name.
-    let climbs = |name: &str| name.trim_end_matches(' ') == "..";
-    let plain = path.components().all(|component| {
-        matches!(component, Component::Normal(name) if !name.to_str().is_some_and(climbs))
-    });
-    if plain && !path.as_os_str().is_empty() {
+    let plain = path
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)));
+    if plain && !climbs && !path.as_os_str().is_empty() {
         Ok(path)
     } else {
         Err(leaves())
