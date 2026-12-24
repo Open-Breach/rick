@@ -42,8 +42,9 @@ fn draw_until(harness: &mut Harness<'_, RickUi>, done: impl Fn(&App) -> bool) {
 
 #[test]
 fn a_font_is_looked_for_once_a_name_needs_it_and_once_only() {
-    // An unassigned code point: no machine's font has it.
-    const NOBODYS: char = '\u{0378}';
+    // An Anatolian hieroglyph: hardly a machine has a font for it. Not an
+    // unassigned character, which APFS takes in no name.
+    const NOBODYS: char = '\u{14400}';
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let inner = dir.path().join("inner");
     fs::create_dir(&inner).unwrap_or_else(|e| panic!("{e}"));
