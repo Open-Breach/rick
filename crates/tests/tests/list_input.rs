@@ -466,3 +466,14 @@ fn a_drag_from_a_row_still_drags_the_file() {
     release(&mut harness, to, Modifiers::NONE);
     assert_eq!(selected(&harness), ["a.txt"]);
 }
+
+/// Back and Forward are icons alone: their accessible names are their
+/// tooltips.
+#[test]
+fn back_and_forward_have_accessible_names() {
+    let dir = folder(&["a.txt"]);
+    let harness = window(dir.path());
+    let back = harness.get_by_label("Back").rect();
+    let forward = harness.get_by_label("Forward").rect();
+    assert!(back.right() <= forward.left(), "{back:?} {forward:?}");
+}

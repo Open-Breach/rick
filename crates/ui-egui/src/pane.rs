@@ -247,12 +247,16 @@ fn toolbar(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     path_bar(&mut centre, cx, middle);
 }
 
-fn icon_button(ui: &mut egui::Ui, glyph: &str, enabled: bool) -> egui::Response {
+/// A tool button that is an icon alone; `name` is its accessible name and
+/// its tooltip.
+fn icon_button(ui: &mut egui::Ui, glyph: &str, enabled: bool, name: &str) -> egui::Response {
     let size = button_size(ui);
-    ui.add_enabled(
+    let response = ui.add_enabled(
         enabled,
         egui::Button::new(glyph).min_size(egui::vec2(size, size)),
-    )
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    response.on_hover_text(name)
 }
 
 fn remember(cx: &mut PaneCx<'_>, group: &'static str, rect: egui::Rect) {
@@ -260,14 +264,22 @@ fn remember(cx: &mut PaneCx<'_>, group: &'static str, rect: egui::Rect) {
 }
 
 fn left_group(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
-    let back = icon_button(ui, icons::BACK, !cx.tab.history.back.is_empty())
-        .on_hover_text(t!("pane-back"));
+    let back = icon_button(
+        ui,
+        icons::BACK,
+        !cx.tab.history.back.is_empty(),
+        &t!("pane-back"),
+    );
     remember(cx, "left", back.rect);
     if back.clicked() {
         intent(cx, Intent::Back);
     }
-    let forward = icon_button(ui, icons::FORWARD, !cx.tab.history.forward.is_empty())
-        .on_hover_text(t!("pane-forward"));
+    let forward = icon_button(
+        ui,
+        icons::FORWARD,
+        !cx.tab.history.forward.is_empty(),
+        &t!("pane-forward"),
+    );
     remember(cx, "left", forward.rect);
     if forward.clicked() {
         intent(cx, Intent::Forward);
