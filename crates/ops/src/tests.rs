@@ -188,6 +188,18 @@ impl Harness {
         let outcome = action
             .run(ctx, &self.jobs, &self.ui)
             .unwrap_or_else(|e| panic!("{id}: {e}"));
+        // The rest of an action that asks first, as the application runs it.
+        let outcome = match outcome {
+            ActionOutcome::Later(mut later) => match later.try_take() {
+                ext::FormLaterState::Ready(form, then) => self
+                    .ui
+                    .form_later(PaneId(1), form, then)
+                    .unwrap_or_else(|| panic!("{id}: the host blocks"))
+                    .unwrap_or_else(|e| panic!("{id}: {e}")),
+                _ => ActionOutcome::Later(later),
+            },
+            outcome => outcome,
+        };
         self.settle();
         outcome
     }
@@ -1291,7 +1303,10 @@ mod native {
                 | Capabilities::REMOTE
                 | Capabilities::CREATE_DIR
                 | Capabilities::DOWNLOAD;
-            if key(loc).is_empty() {
+            if key(loc) == "/links" {
+                // As a Windows drive: a choice of links.
+                caps | Capabilities::SYMLINK | Capabilities::SHORTCUT
+            } else if key(loc).is_empty() {
                 caps
             } else {
                 caps | Capabilities::CREATE_FILE
@@ -2066,4 +2081,44 @@ fn entries_from_the_clipboard_name_mounted_providers_and_plain_names_only() {
         assert_eq!(h.jobs.running(), []);
         assert!(!h.fake.clipboard_formats().is_empty(), "left alone");
     }
+}
+
+/// Where there is a choice of links the question is a form of its own: a
+/// shell that asks by running the action again would find the clipboard's
+/// files gone.
+#[test]
+fn paste_as_link_asks_for_the_kind_and_goes_on_with_the_files_it_read() {
+    let h = harness();
+    h.mounts
+        .mount(native::Native::new(true, &[("/links/x", b"x")]));
+    let file = h.dir.path().join("a.txt");
+    write(&file, "A");
+    h.run("core.copy", h.ctx(h.dir.path(), &[&file]));
+    let ctx = ActionCtx {
+        pane: PaneId(1),
+        location: Location::new(native::ID, "/links"),
+        selection: Vec::new(),
+        invoked_from: Invocation::Palette,
+        other: None,
+    };
+    let outcome = h
+        .action("core.paste_link")
+        .run(ctx, &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ActionOutcome::Later(mut later) = outcome else {
+        panic!("not asked: {outcome:?}");
+    };
+    let ext::FormLaterState::Ready(form, then) = later.try_take() else {
+        panic!("no form");
+    };
+    // Something else is copied while the form is open.
+    h.fake.copy_elsewhere(&[]);
+    let mut values = form.defaults();
+    values.set("kind", ext::Value::Choice(1));
+    let outcome = then.run(Some(values));
+    let Ok(ActionOutcome::Undoable(command)) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(command.label(), "Link a.txt into links");
+    h.settle();
 }
