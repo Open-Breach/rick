@@ -4018,6 +4018,7 @@ mod tests {
             proposed: "t (2)".into(),
             position: None,
             remaining: 0,
+            failure: None,
         };
         model.conflict_opened(conflict.clone());
         model.conflict_opened(conflict);
