@@ -2756,11 +2756,7 @@ impl RickUi {
         let Some(state) = self.app.model().tab(tab) else {
             return;
         };
-        let entries: Vec<types::Entry> = state
-            .rows()
-            .filter(|e| items.contains(&e.id))
-            .cloned()
-            .collect();
+        let entries = crate::dnd::dragged(state, items);
         if let Some(window) = self.window_ui_of_mut(pane) {
             window.dnd.start(
                 Source::Internal {
