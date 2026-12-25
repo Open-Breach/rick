@@ -246,17 +246,17 @@ jobs:
           "debian": [
             "libgstreamer1.0-dev", "libgstreamer-plugins-base1.0-dev",
             "gstreamer1.0-tools", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
-            "gstreamer1.0-plugins-ugly"
+            "gstreamer1.0-plugins-ugly", "nasm"
           ],
           "ubuntu": [
             "libgstreamer1.0-dev", "libgstreamer-plugins-base1.0-dev",
             "gstreamer1.0-tools", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
-            "gstreamer1.0-plugins-ugly"
+            "gstreamer1.0-plugins-ugly", "nasm"
           ],
           "fedora": [
             "gstreamer1-devel", "gstreamer1-plugins-base-devel",
             "gstreamer1", "gstreamer1-plugins-base", "gstreamer1-plugins-good",
-            "gstreamer1-plugin-openh264", "gstreamer1-plugins-bad-free"
+            "gstreamer1-plugin-openh264", "gstreamer1-plugins-bad-free", "nasm"
           ]
         }
       runtime-deps: |
@@ -313,6 +313,15 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
+      # `rav1d`, which decodes AVIF pictures, builds its x86-64 assembly
+      # with nasm (issue 399). macOS is arm64 and needs none; on Linux it is
+      # among the build-deps above.
+      - name: nasm (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install -y --no-progress nasm
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
       # GStreamer for the media previewer (issue 18). Linux: the system
       # packages, development files for the build, the codec plug-ins and
       # the tools for the sample the smoke test plays; the archive relies

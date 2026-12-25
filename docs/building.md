@@ -7,7 +7,7 @@ cargo xtask bundle
 ./target/debug/bundle/rick
 ```
 
-You need the stable Rust toolchain (`rust-toolchain.toml` pins it) and, on Linux, the usual Wayland/X11 development packages for an egui app.
+You need the stable Rust toolchain (`rust-toolchain.toml` pins it) and, on Linux, the usual Wayland/X11 development packages for an egui app. On x86-64 (Linux and Windows) you also need `nasm` 2.14 or newer, which the AVIF decoder builds its assembly with: `apt install nasm`, `dnf install nasm`, or on Windows `choco install nasm`, with `C:\Program Files\NASM` on the PATH.
 
 `cargo xtask bundle` builds the workspace and lays out the binary, the shared libraries it links and every plugin in `target/debug/bundle/` (`--release` for `target/release/bundle/`). A release archive is that tree without the separate plugins (see below). Build and test the workspace as a whole (`cargo test --workspace`), since the kernel crates are shared libraries built once per feature set (QUESTIONS.md 81).
 
