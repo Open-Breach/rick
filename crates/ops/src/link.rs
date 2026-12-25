@@ -5,6 +5,7 @@
 //! the links.
 
 use ext::t;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ext::{
@@ -64,6 +65,7 @@ fn plan(
     kind: LinkKind,
 ) -> Result<Vec<(Location, Location)>, Error> {
     let provider = mounts.resolve(folder)?;
+    let mut places = HashSet::new();
     let mut links = Vec::with_capacity(items.len());
     let naming = async {
         for item in items {
@@ -73,13 +75,15 @@ fn plan(
             let name = String::from_utf8_lossy(&link_name(item, kind)).into_owned();
             let mut at = inside(folder, name.as_bytes());
             let mut n = 1;
-            while provider.stat(&at).await.is_ok() {
+            // Two items of one name come from two folders.
+            while places.contains(&at) || provider.stat(&at).await.is_ok() {
                 n += 1;
                 if n > 9_999 {
                     return Err(Error::Unsupported("too many links with that name"));
                 }
                 at = inside(folder, types::numbered_name(&name, n).as_bytes());
             }
+            places.insert(at.clone());
             links.push((location_of(item), at));
         }
         Ok(())

@@ -1797,6 +1797,23 @@ fn paste_as_link_makes_symlinks_and_undo_removes_them() {
     );
 }
 
+/// Two items of one name, from two folders, each get a link.
+#[test]
+fn paste_as_link_gives_items_of_one_name_a_number() {
+    let h = harness();
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst);
+    let items = ["1", "2"].map(|dir| h.dir.path().join(dir).join("x.txt"));
+    for item in &items {
+        mkdir(item.parent().unwrap_or(item));
+        write(item, "x");
+    }
+    h.run("core.copy", h.ctx(h.dir.path(), &[&items[0], &items[1]]));
+    h.run("core.paste_link", h.ctx(&dst, &[]));
+    let links = ["x.txt", "x (2).txt"].map(|name| fs::read_link(dst.join(name)).ok());
+    assert_eq!(links, items.map(Some));
+}
+
 /// The undo of links removes the links it made and nothing else: what has
 /// the place of one by then stays, with what is in it, and so does what was
 /// there all along where no link could be made.
