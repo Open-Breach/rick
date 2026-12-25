@@ -2974,6 +2974,72 @@ fn a_merge_goes_on_after_what_it_cannot_merge() {
     assert!(!src.join("p/a").exists() && !src.join("p/c").exists());
 }
 
+/// A backslash is an ordinary character of a name here, as an archive made
+/// on Windows leaves them: names that are alike after it are two names, for
+/// a merge that moves, its undo, and a merge that copies a link over a file.
+#[cfg(unix)]
+#[test]
+fn a_merge_keeps_names_with_a_backslash_whole() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("p"));
+    mkdir(&dst.join("p"));
+    write(&src.join("p/one\\readme"), "one");
+    write(&src.join("p/two\\readme"), "two");
+    write(&dst.join("p/two\\readme"), "old two");
+    write(&dst.join("p/readme"), "theirs");
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("p")],
+        &dst,
+        vec![once(types::Resolution::Overwrite)],
+    );
+    assert_eq!(read(&dst.join("p/readme")).as_deref(), Some("theirs"));
+    assert_eq!(read(&dst.join("p/one\\readme")).as_deref(), Some("one"));
+    assert_eq!(read(&dst.join("p/two\\readme")).as_deref(), Some("two"));
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(read(&src.join("p/one\\readme")).as_deref(), Some("one"));
+    assert_eq!(read(&src.join("p/two\\readme")).as_deref(), Some("two"));
+
+    write(&dst.join("p/a\\link"), "a file");
+    platform::fs::symlink(Path::new("readme"), &src.join("p/a\\link"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.run("core.copy", h.ctx(&src, &[&src.join("p")]));
+    h.action("core.paste")
+        .run(h.ctx(&dst, &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    answer_conflict(&h, once(types::Resolution::Overwrite));
+    h.settle();
+    assert!(h.conflicts.take_new().is_empty(), "nothing fails");
+    assert_eq!(
+        fs::read_link(dst.join("p/a\\link")).ok().as_deref(),
+        Some(Path::new("readme"))
+    );
+}
+
+/// The same in a store that transfers by itself.
+#[test]
+fn a_native_merge_keeps_names_with_a_backslash_whole() {
+    let h = harness();
+    let store = store_with(
+        &h,
+        &[
+            ("/bucket/p/one\\readme", b"one"),
+            ("/bucket/q/p/readme", b"theirs"),
+        ],
+    );
+    let to = Location::new(native::ID, "/bucket/q");
+    let answers = vec![once(types::Resolution::Overwrite)];
+    let (_, result, _) = bring_from_store(&h, &["p"], &to, TransferKind::Move, answers);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        store.paths(),
+        ["/bucket/q/p/one\\readme", "/bucket/q/p/readme"]
+    );
+}
+
 /// Deleting for good goes on after an item that cannot be deleted.
 #[test]
 fn a_delete_asks_about_what_it_cannot_delete() {

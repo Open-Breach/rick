@@ -454,7 +454,7 @@ impl Transfer<'_> {
             ends.dst.remove(to, RemoveMode::Permanent).await?;
             return self.copy_tree(ends, from, root, to).await;
         }
-        let staged = hidden(to, "part");
+        let staged = hidden(&*ends.dst, to, "part");
         let result = async {
             let copied = self.copy_tree(ends, from, root, &staged).await?;
             if !copied.left.has(&root.path) {
@@ -635,7 +635,7 @@ impl Transfer<'_> {
             self.write(ends, file, file.target, false).await?;
             return Ok(true);
         }
-        let staged = hidden(file.target, "part");
+        let staged = hidden(dst, file.target, "part");
         let result = async {
             self.write(ends, file, &staged, false).await?;
             if !is_link(file.entry) {
@@ -763,7 +763,7 @@ impl Transfer<'_> {
         {
             return blocking(move || platform::fs::rename_over(&new, &to)).await;
         }
-        let aside = hidden(to, "old");
+        let aside = hidden(provider, to, "old");
         provider.rename(to, &aside).await?;
         if let Err(error) = provider.rename(new, to).await {
             if let Err(stuck) = provider.rename(&aside, to).await {
@@ -1089,15 +1089,30 @@ async fn discard(provider: &dyn Provider, loc: &Location) {
 }
 
 /// A hidden name beside `to` that nothing else has.
-fn hidden(to: &Location, suffix: &str) -> Location {
+fn hidden(provider: &dyn Provider, to: &Location, suffix: &str) -> Location {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let name = format!(".rick-{:x}-{now:x}-{count:x}.{suffix}", std::process::id());
-    let dir = to.path.parent().unwrap_or_default();
-    Location::new(to.provider, dir.join(name))
+    Location::new(to.provider, folder_of(provider, to).join(name))
+}
+
+/// The path of the folder `loc` is in. `VPath::parent` does not know in
+/// whose name a `\` is just a character: this machine tells for its own
+/// files, and to every other provider only `/` separates.
+fn folder_of(provider: &dyn Provider, loc: &Location) -> VPath {
+    let local = provider.local_path(loc);
+    if let Some(dir) = local.as_deref().and_then(std::path::Path::parent) {
+        return platform::paths::from_path(dir);
+    }
+    let path = loc.path.as_bytes();
+    match path.iter().rposition(|b| *b == b'/') {
+        Some(0) => VPath::from("/"),
+        Some(end) => VPath::from_bytes(path[..end].to_vec()),
+        None => VPath::default(),
+    }
 }
 
 /// Runs a blocking call on the runtime's blocking pool.
@@ -1113,8 +1128,10 @@ where
         .map_err(Error::from_io)
 }
 
-/// `path` with the `from` prefix swapped for `to`.
-pub(crate) fn relocate(path: &VPath, from: &VPath, to: &VPath) -> VPath {
+/// `path`, which is `from` or lies in it, with that prefix swapped for `to`.
+/// What is below it stays as it is, a `\` in a name included.
+#[must_use]
+pub fn relocate(path: &VPath, from: &VPath, to: &VPath) -> VPath {
     match path.as_bytes().strip_prefix(from.as_bytes()) {
         Some(rest) => {
             let rest = rest

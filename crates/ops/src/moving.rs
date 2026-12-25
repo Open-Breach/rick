@@ -397,8 +397,8 @@ impl Mover {
         for child in entries {
             self.at.check().await?;
             let source = Location::new(from.provider, child.path.clone());
-            let name = source.path.file_name().unwrap_or_default();
-            let target = crate::inside(&to, name);
+            let target = vfs::relocate(&child.path, &from.path, &to.path);
+            let target = Location::new(to.provider, target);
             let there = || async {
                 match dst.stat(&target).await {
                     Ok(there) => Ok(Some(there.kind == EntryKind::Dir)),
