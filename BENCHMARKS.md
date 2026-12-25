@@ -52,8 +52,12 @@ raw logs, the hardware line and the summary of each runner.
 the repository's `RUNNER_*` variables name today, which are not the ones
 under *Runners*: Linux on an AMD EPYC 9R45, 8 vCPU, 31 GB; macOS on an
 Apple M4 (Virtual), 9 vCPU, 17 GB; Windows on an AMD EPYC 9R45, 16 vCPU,
-63 GB. Every other table still holds the run of 2026-11-08, but for
-`startup-plugins` (issue 391), which no bench run has measured yet.
+63 GB. `startup-plugins` is from bench run
+[51838143372](https://github.com/Open-Breach/rick/actions/runs/51838143372),
+2026-12-25, commit `e4d8c44`, five runs (issue 391), on the same kinds of
+runner: Linux on an AMD EPYC 9R45, 8 vCPU, 31 GB; macOS on an Apple M4
+(Virtual), 8 vCPU, 20 GB; Windows on an AMD EPYC 9R45, 16 vCPU, 63 GB.
+Every other table still holds the run of 2026-11-08.
 
 **What changed on macOS since 0.1.** 0.1 shipped four macOS targets set to
 what the runner did rather than the spec: the listing's first batch (400 ms)
@@ -308,21 +312,20 @@ the files were written, which is not counted.
 Not in it: the window and the GPU surface, as in `startup`; a start whose
 files are not in the system's cache, as the first one after a reboot; and
 reading the About dialogue's `third-party.json`, which a release does at
-every start (the 7 MB of 0.6.2 took about 10 ms on the machine below).
+every start (the 7 MB of 0.6.2 took about 10 ms on an Intel Xeon at 2.30 GHz).
 
-The targets are provisional until a bench run has measured the three
-runners. They are the rule's 2 × the median of five runs on another
-machine, on 2026-12-25: Linux x64, Intel Xeon at 2.30 GHz, 4 vCPU, the media
-plugin built with GStreamer. A start took 29.9 ms there, worst 32.7 ms, with
-15 plugins. Loading them was 7.8 ms of it, building the application 1.3 ms
-and the frames 20.7 ms; without plugins a start took 22.7 ms. `startup` took
-24.8 ms, against 10.4 ms on the runner its table is from.
+The targets are the rule's median × 2 on each OS, rounded up. Loading the
+plugins was 4.2 ms of a start on Linux (15 plugins), 10.7 ms on macOS and
+4.6 ms on Windows (13 each), in the median. A start without plugins took
+12.9 ms on Linux and 12.3 ms on Windows; on macOS it took anything from 22
+to 81 ms, 54 ms in the median, so that runner cannot say what the plugins
+add there beyond the loading.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 60 ms | — | — |
-| macOS | 60 ms | — | — |
-| Windows | 60 ms | — | — |
+| Linux | 35 ms | 17.5 ms | 17.8 ms |
+| macOS | 115 ms | 57.2 ms | 68.7 ms |
+| Windows | 35 ms | 16.2 ms | 17.3 ms |
 
 ### `plugin-load` — loading the Git plugin at start
 
