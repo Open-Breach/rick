@@ -392,6 +392,10 @@ pub fn copy_file(
     })?;
     // Once renamed there is nothing left under the hidden name to remove.
     rename_over(staged.path(), to)?;
+    #[cfg(target_os = "macos")]
+    if let Err(error) = imp::lock_like(from, to) {
+        tracing::debug!(%error, to = %to.display(), "the copy is not locked");
+    }
     Ok(*staged.as_file())
 }
 
@@ -1086,6 +1090,47 @@ mod tests {
                 getxattr(&to, name, &mut buffer[..]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(&buffer[..got], value, "{name}");
         }
+    }
+
+    /// A file locked in Finder replaces another, which a locked one cannot
+    /// be renamed over, and the copy is locked as every other copy of it.
+    /// A folder's lock does not get in the way of its time either.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_replaces_another() {
+        use std::os::macos::fs::MetadataExt as _;
+        let lock = |path: &Path, flag: &str| {
+            let done = std::process::Command::new("/usr/bin/chflags")
+                .args([flag.as_ref(), path.as_os_str()])
+                .status()
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(done.success());
+        };
+        let locked =
+            |path: &Path| fs::metadata(path).is_ok_and(|m| m.st_flags() & libc::UF_IMMUTABLE != 0);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&from, b"new").unwrap_or_else(|e| panic!("{e}"));
+        fs::write(&to, b"old").unwrap_or_else(|e| panic!("{e}"));
+        let (folder, other) = (dir.path().join("folder"), dir.path().join("other"));
+        fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir(&other).unwrap_or_else(|e| panic!("{e}"));
+        lock(&from, "uchg");
+        lock(&folder, "uchg");
+
+        let copied = copy_file(&from, &to, true, &mut |_, _| true);
+        let kept = copy_folder_metadata(&folder, &other);
+        let (names, content) = (names_in(dir.path()), fs::read(&to).ok());
+        let are_locked = [&to, &other].map(|path| locked(path));
+        // Unlocked first, or the test's folder stays.
+        for path in [&from, &to, &folder, &other] {
+            lock(path, "nouchg");
+        }
+        copied.unwrap_or_else(|e| panic!("{e}"));
+        kept.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(names, ["a", "b", "folder", "other"]);
+        assert_eq!(content.as_deref(), Some(&b"new"[..]));
+        assert_eq!(are_locked, [true, true]);
     }
 
     #[test]

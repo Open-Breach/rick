@@ -6,6 +6,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -36,6 +37,9 @@ const VDIR: u32 = 2;
 const VLNK: u32 = 5;
 const UF_HIDDEN: u32 = 0x8000;
 const SF_DATALESS: u32 = 0x4000_0000;
+/// What Finder calls locked, and its sibling for logs: such a file is
+/// neither renamed nor removed.
+const LOCKED: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND;
 
 #[repr(C)]
 struct AttrList {
@@ -301,6 +305,9 @@ pub(super) fn copy_new(
         };
         return result
             .and_then(|method| {
+                if sync {
+                    unlock(to)?;
+                }
                 strip_set_id(&meta, to)?;
                 if sync {
                     to_disk(&File::open(to)?)?;
@@ -308,6 +315,7 @@ pub(super) fn copy_new(
                 Ok(method)
             })
             .inspect_err(|_| {
+                let _ = unlock(to);
                 let _ = std::fs::remove_file(to);
             });
     }
@@ -342,6 +350,9 @@ pub(super) fn copy_new(
                 let _ = dst.set_modified(modified);
             }
         }
+        if sync {
+            let _ = unlock(to);
+        }
         let _ = strip_set_id(&meta, to);
     })
 }
@@ -360,6 +371,35 @@ fn strip_set_id(source: &std::fs::Metadata, to: &Path) -> io::Result<()> {
     unix::set_unix_mode(to, source.mode() & 0o777)
 }
 
+/// Takes the lock a copy has from its source off again, for as long as the
+/// copy waits for its name: a locked file is given none.
+fn unlock(file: &Path) -> io::Result<()> {
+    let flags = std::fs::symlink_metadata(file)?.st_flags();
+    if flags & LOCKED == 0 {
+        return Ok(());
+    }
+    set_flags(file, flags & !LOCKED)
+}
+
+/// Locks the copy `to`, which has its name now, if `from` is locked.
+pub(super) fn lock_like(from: &Path, to: &Path) -> io::Result<()> {
+    let lock = std::fs::metadata(from)?.st_flags() & LOCKED;
+    if lock == 0 {
+        return Ok(());
+    }
+    set_flags(to, std::fs::symlink_metadata(to)?.st_flags() | lock)
+}
+
+fn set_flags(path: &Path, flags: u32) -> io::Result<()> {
+    let path = c_path(path)?;
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    if unsafe { libc::lchflags(path.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
     let source = std::fs::metadata(from)?;
     let (c_from, c_to) = (c_path(from)?, c_path(to)?);
@@ -373,10 +413,12 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
             libc::COPYFILE_METADATA,
         )
     };
-    let dir = File::open(to)?;
-    if kept != 0 {
-        dir.set_permissions(source.permissions())?;
+    if kept == 0 {
+        // With the time, which a folder that is locked now does not take.
+        return Ok(());
     }
+    let dir = File::open(to)?;
+    dir.set_permissions(source.permissions())?;
     if let Ok(modified) = source.modified() {
         dir.set_modified(modified)?;
     }
@@ -453,7 +495,6 @@ pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn is_downloaded(path: &Path) -> io::Result<bool> {
-    use std::os::macos::fs::MetadataExt as _;
     Ok(std::fs::symlink_metadata(path)?.st_flags() & SF_DATALESS == 0)
 }
 
