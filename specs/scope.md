@@ -65,7 +65,7 @@ Each cloud is its own plugin implementing `Provider` directly, so a user install
 | RAR | Yes | Yes | No | `unrar`; creation is not licensable |
 | gzip, zstd, xz/LZMA, bzip2, LZ4, Brotli, Snappy (single file) | — | Decompress | Compress | Preview by streaming decompression |
 
-Enter on an archive enters it in the current tab by default; the setting `archives.on_open` can hand it to the system instead (see *Opening files* under General behaviour).
+Enter on an archive enters it in the current tab by default; the setting `archives.on_open` can hand it to the system instead (see *Opening files* under General behaviour). An entry whose path has a `..` in it is not listed, so that nothing copied out of an archive lands beside the folder it is copied to.
 
 ### Disk images
 

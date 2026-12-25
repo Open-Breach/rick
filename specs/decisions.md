@@ -256,7 +256,7 @@ Q242. The three token pairs that missed WCAG contrast were changed in the Figma 
 
 Q243. Mod+W on the last workspace tab of the last window does nothing.
 
-Q244. *Duplicate tab* opens a new one-pane workspace at the focused folder, like Mod+T.
+Q244. *Duplicate tab* opens a new one-pane workspace at the focused folder, like Mod+T. (Superseded by pull request 396: the copy has all the panes, *Duplicate tab* under Functions.)
 
 Q248. No Dual pane command and no F6; Split right is the way to a second pane (decided 2026-11-10).
 

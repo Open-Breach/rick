@@ -870,7 +870,9 @@ pub(crate) mod portal_tests {
             return None;
         };
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !socket.exists() && Instant::now() < deadline {
+        // Its file is there a moment before the daemon listens on it.
+        while std::os::unix::net::UnixStream::connect(&socket).is_err() && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         Some(Bus {
