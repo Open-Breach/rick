@@ -233,6 +233,11 @@ impl App {
     pub(crate) fn forget_timeline(&mut self, location: &Location) {
         self.timelines.cache.remove(location);
     }
+
+    /// Forgets every answer: a source that was not asked has come.
+    pub(crate) fn forget_timelines(&mut self) {
+        self.timelines.cache.clear();
+    }
 }
 
 #[cfg(test)]

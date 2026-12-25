@@ -367,6 +367,8 @@ fn run() -> anyhow::Result<ExitCode> {
         },
         prompts,
         ext_settings,
+        // Every plugin is loaded by now, or refused.
+        Vec::new(),
     );
     app.set_plugins(rows);
     // The plugin registry of this build, with the key compiled into it:

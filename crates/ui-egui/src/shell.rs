@@ -2059,6 +2059,10 @@ impl RickUi {
                 Event::Thumbnail { id, size, frame } => {
                     self.thumbnails.arrived(&self.ctx, id, size, frame);
                 }
+                Event::ExtensionArrived { .. } => {
+                    self.read_keys();
+                    self.thumbnails.forget_failures();
+                }
                 Event::JobFailed { pane, .. } => {
                     // The notice that follows is shown where the user
                     // acted: in the window of the pane the job was
@@ -2342,8 +2346,7 @@ impl RickUi {
             self.applied = Some(key);
         }
         if settings.shortcuts != self.keys_from {
-            self.keys = KeyMap::of(&keys::rows_of(&self.app), settings);
-            self.keys_from = settings.shortcuts.clone();
+            self.read_keys();
         }
         // What the window shows, for everything else that asks "dark or
         // light": the thumbnails.
@@ -2354,6 +2357,14 @@ impl RickUi {
         if self.app.model().shown_scheme != Some(shown) {
             self.handle(Command::SchemeShown(shown));
         }
+    }
+
+    /// Reads the shortcuts anew: of every action there is, with the user's
+    /// rebindings.
+    fn read_keys(&mut self) {
+        let settings = &self.app.model().settings;
+        self.keys = KeyMap::of(&keys::rows_of(&self.app), settings);
+        self.keys_from = settings.shortcuts.clone();
     }
 
     /// The pane keyboard input goes to in `window`.

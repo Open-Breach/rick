@@ -670,6 +670,12 @@ impl Tab {
         self.listing.get(id).or_else(|| self.tree.child(id))
     }
 
+    /// Every entry the tab has read: the listing, the hidden and the
+    /// filtered ones included, and the children of the expanded folders.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.listing.entries().iter().chain(self.tree.entries())
+    }
+
     /// The location of an entry of this tab: on the tab's provider, or on
     /// the entry's own where the two differ, as in a virtual view that lists
     /// entries of other providers.

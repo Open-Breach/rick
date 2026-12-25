@@ -829,6 +829,14 @@ pub enum Event {
         /// The pane.
         pane: PaneId,
     },
+    /// An extension was registered after the start
+    /// ([`App::extension_arrived`](crate::App::extension_arrived)): what
+    /// is kept from the registry, such as the shortcuts of its actions and
+    /// which files have no thumbnail, is out of date.
+    ExtensionArrived {
+        /// The extension.
+        id: ExtId,
+    },
     /// A decorator produced badges or cells.
     Decorated {
         /// The pane.
@@ -1185,6 +1193,9 @@ impl fmt::Debug for Event {
                 .field("done", done)
                 .finish(),
             Self::Changed { pane, change } => pane_struct(f, "Changed", *pane, "change", change),
+            Self::ExtensionArrived { id } => {
+                f.debug_struct("ExtensionArrived").field("id", id).finish()
+            }
             Self::Decorated { pane, items } => {
                 pane_struct(f, "Decorated", *pane, "items", &items.len())
             }

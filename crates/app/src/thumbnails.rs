@@ -168,6 +168,23 @@ impl Queue {
         });
     }
 
+    /// A previewer came that was not asked for what is being drawn: it is
+    /// drawn again, and `office` says once more what LibreOffice draws.
+    pub fn again(&mut self, office: impl Fn(&Entry) -> bool) {
+        for running in self.running.values_mut().filter(|r| !r.dropped) {
+            running.drop_it();
+            self.waiting.push(Ask {
+                entry: running.ask.entry.clone(),
+                size: running.ask.size,
+                panes: std::mem::take(&mut running.ask.panes),
+                office: false,
+            });
+        }
+        for ask in &mut self.waiting {
+            ask.office = office(&ask.entry);
+        }
+    }
+
     /// The next one to draw, with its ticket, when there is a place for it.
     pub fn next(&mut self, places: usize) -> Option<(u64, &Ask)> {
         if self.running.len() >= places {
@@ -300,6 +317,24 @@ mod tests {
         assert_eq!(new.len(), 1);
         assert_eq!(queue.ended(old[0].0), None, "the old picture is not shown");
         assert_eq!(queue.ended(new[0].0), Some(cell(1)));
+    }
+
+    #[test]
+    fn what_is_drawn_is_drawn_again_when_a_previewer_comes() {
+        let mut queue = Queue::default();
+        queue.ask(A, entry(1, "1.docx", 1), 80, false);
+        let old = start(&mut queue, 1);
+        queue.ask(B, entry(2, "2.docx", 1), 80, false);
+        queue.again(|entry| entry.name.ends_with("docx"));
+        assert_eq!(queue.ended(old[0].0), None, "nobody waits for the old one");
+        // Both are LibreOffice's now, which draws one at a time.
+        let first = start(&mut queue, 4);
+        assert_eq!(first.len(), 1);
+        assert!(queue.ended(first[0].0).is_some());
+        let second = start(&mut queue, 4);
+        assert_eq!(second.len(), 1);
+        assert!(queue.ended(second[0].0).is_some());
+        assert_ne!(first[0].1, second[0].1);
     }
 
     #[test]
