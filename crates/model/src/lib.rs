@@ -31,6 +31,7 @@ mod tree;
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 pub use ext::PaneId;
 use ext::{CellValue, Decoration, FsChange};
@@ -3073,8 +3074,15 @@ impl Model {
 
     /// Gives a folder of the pane's active tab the size that was counted
     /// for it: the list shows it, sums it and sorts by it, until the folder
-    /// changes or is listed again. Returns whether the tab has the folder.
-    pub fn folder_sized(&mut self, pane: PaneId, id: EntryId, bytes: u64) -> bool {
+    /// changes or is listed again. `modified` is when the folder was changed
+    /// last as the count began. Returns whether the tab has the folder.
+    pub fn folder_sized(
+        &mut self,
+        pane: PaneId,
+        id: EntryId,
+        bytes: u64,
+        modified: Option<SystemTime>,
+    ) -> bool {
         let settings = self.settings.clone();
         let Some((_, tab)) = self.active_tab_mut(pane) else {
             return false;
@@ -3083,7 +3091,8 @@ impl Model {
         let filter = tab.filter_text();
         let types = tab.types.clone();
         let spec = tab.spec_with(&settings, &filter, types.as_ref());
-        let known = tab.listing.set_size(id, bytes, &spec) || tab.tree.set_size(id, bytes, &spec);
+        let known = tab.listing.set_size(id, bytes, modified, &spec)
+            || tab.tree.set_size(id, bytes, modified, &spec);
         if known {
             tab.rebuild_tree();
         }
@@ -4537,18 +4546,28 @@ mod tests {
         model.listing_batch(pane, vec![folder(1, "/a/b"), entry(2, "f")]);
         assert_eq!(size(&model, 1), Some(None));
         model.counting(pane, &[id(1)]);
-        assert!(model.folder_sized(pane, id(1), 70));
+        let at = |secs| Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        assert!(model.folder_sized(pane, id(1), 70, at(5)));
         assert_eq!(size(&model, 1), Some(Some(70)));
         assert_eq!(active(&model, pane).counting.len(), 0);
-        assert!(!model.folder_sized(pane, id(2), 70), "a file is no folder");
-        model.apply_change(pane, FsChange::Modified(folder(1, "/a/b")));
+        assert!(
+            !model.folder_sized(pane, id(2), 70, None),
+            "a file is no folder"
+        );
+        let told = |modified| Entry {
+            modified,
+            ..folder(1, "/a/b")
+        };
+        model.apply_change(pane, FsChange::Modified(told(at(5))));
+        assert_eq!(size(&model, 1), Some(Some(70)), "nothing new");
+        model.apply_change(pane, FsChange::Modified(told(at(6))));
         assert_eq!(size(&model, 1), Some(None));
 
         model.set_view(pane, ViewMode::Tree);
         model.tree_expand(pane, id(1));
         model.tree_batch(pane, id(1), vec![folder(3, "/a/b/c")]);
         assert_eq!(size(&model, 3), Some(None));
-        assert!(model.folder_sized(pane, id(3), 7));
+        assert!(model.folder_sized(pane, id(3), 7, None));
         assert_eq!(size(&model, 3), Some(Some(7)));
     }
 

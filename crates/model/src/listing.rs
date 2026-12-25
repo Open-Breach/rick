@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -299,8 +300,14 @@ impl Listing {
 
     /// Inserts or replaces one entry, keeping the view in order.
     pub fn upsert(&mut self, entry: Entry, spec: &ViewSpec<'_>) {
-        let entry = unmeasured(entry);
-        if self.index.contains_key(&entry.id) {
+        let mut entry = unmeasured(entry);
+        if let Some(&position) = self.index.get(&entry.id) {
+            // Told again of a folder as it was when it was counted: Windows
+            // does so some time after the folder was last written to.
+            let before = &self.entries[position];
+            if is_dir(&entry) && entry.modified.is_some() && entry.modified == before.modified {
+                entry.size = before.size;
+            }
             self.remove(entry.id);
         }
         self.revision = Revision::next();
@@ -324,9 +331,17 @@ impl Listing {
     }
 
     /// Gives a folder the size that was counted for it, and the place in
-    /// the view that goes with it. The provider's next word on the folder
-    /// takes it away again. Returns whether the folder is known.
-    pub(crate) fn set_size(&mut self, id: EntryId, bytes: u64, spec: &ViewSpec<'_>) -> bool {
+    /// the view that goes with it. `modified` is when the folder was changed
+    /// last as the count began, where that is known: the provider's word on
+    /// a folder changed at another time takes the size away again. Returns
+    /// whether the folder is known.
+    pub(crate) fn set_size(
+        &mut self,
+        id: EntryId,
+        bytes: u64,
+        modified: Option<SystemTime>,
+        spec: &ViewSpec<'_>,
+    ) -> bool {
         let Some(&position) = self.index.get(&id) else {
             return false;
         };
@@ -335,6 +350,9 @@ impl Listing {
         }
         self.revision = Revision::next();
         self.entries[position].size = Some(bytes);
+        if modified.is_some() {
+            self.entries[position].modified = modified;
+        }
         let shown = self.view.len();
         self.view.retain(|&i| i != position);
         if self.view.len() < shown {

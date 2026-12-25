@@ -1,6 +1,7 @@
 //! Tree state: the expandable folders of a tab in Tree view.
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::SystemTime;
 
 use types::{Entry, EntryId, EntryKind};
 
@@ -152,10 +153,16 @@ impl Tree {
     }
 
     /// Gives a listed folder its counted size ([`Listing::set_size`]).
-    pub(crate) fn set_size(&mut self, id: EntryId, bytes: u64, spec: &ViewSpec<'_>) -> bool {
+    pub(crate) fn set_size(
+        &mut self,
+        id: EntryId,
+        bytes: u64,
+        modified: Option<SystemTime>,
+        spec: &ViewSpec<'_>,
+    ) -> bool {
         self.children
             .values_mut()
-            .any(|listing| listing.set_size(id, bytes, spec))
+            .any(|listing| listing.set_size(id, bytes, modified, spec))
     }
 
     pub(crate) fn done(&mut self, folder: EntryId) -> bool {

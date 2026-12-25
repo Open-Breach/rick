@@ -341,6 +341,8 @@ enum Msg {
         generation: u64,
         id: EntryId,
         bytes: u64,
+        /// When the folder was changed last as the count began.
+        modified: Option<std::time::SystemTime>,
     },
     /// A permission job ended.
     PermissionsApplied {
@@ -3981,8 +3983,13 @@ impl App {
             for (done, (id, _, path)) in (0..).zip(folders) {
                 job.progress.report(Progress::Items { done, total });
                 let cancel = job.cancel.clone();
-                let contents = runtime::handle()
-                    .spawn_blocking(move || count_tree(&path, &cancel))
+                let (contents, modified) = runtime::handle()
+                    .spawn_blocking(move || {
+                        // Read before the count, and from the folder: what
+                        // changes from here on makes the size an old one.
+                        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                        Some((count_tree(&path, &cancel)?, modified))
+                    })
                     .await
                     .map_err(|join| Error::Io(std::io::Error::other(join)))?
                     .ok_or(Error::Cancelled)?;
@@ -3991,6 +3998,7 @@ impl App {
                     generation,
                     id,
                     bytes: contents.bytes,
+                    modified,
                 });
             }
             Ok(())
@@ -5633,6 +5641,7 @@ impl App {
                 generation,
                 id,
                 bytes,
+                modified,
             } => {
                 // A count of rows that have been listed again is dropped.
                 if self
@@ -5640,7 +5649,7 @@ impl App {
                     .get(&pane)
                     .is_some_and(|l| l.generation == generation)
                 {
-                    self.model.folder_sized(pane, id, bytes);
+                    self.model.folder_sized(pane, id, bytes, modified);
                 }
             }
             Msg::Properties(asked, result) => {
