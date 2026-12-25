@@ -807,6 +807,49 @@ fn a_button_past_the_edge_of_a_narrow_pane_gives_that_pane_the_keys() {
     }
 }
 
+/// The preview left alone in a tab, or in a window, follows a list that is
+/// drawn elsewhere: Tab goes to the controls there are, not to that list.
+#[test]
+fn tab_reaches_the_controls_beside_a_preview_whose_list_is_elsewhere() {
+    for to in [
+        model::DockTarget::NewWorkspace,
+        model::DockTarget::NewWindow,
+    ] {
+        let dir = folder(&["a.txt", "b.txt"]);
+        let mut harness = window(dir.path());
+        let explorer = pane(&harness);
+        harness
+            .state_mut()
+            .queue(ui_egui::keys::Intent::ToggleInspector, explorer);
+        settle(&mut harness);
+        let model = harness.state().app().model();
+        let first = model.focused_window;
+        let shown = model
+            .window(first)
+            .map_or_else(|| panic!("no window"), |w| w.active);
+        let (tab, _) = model
+            .active_tab(explorer)
+            .unwrap_or_else(|| panic!("no tab"));
+        let preview = model
+            .preview_tab(first)
+            .and_then(|tab| model.pane_of(tab))
+            .unwrap_or_else(|| panic!("no preview"));
+        command(&mut harness, app::Command::MoveTab { tab, to });
+        command(&mut harness, app::Command::ActivateWorkspace(shown));
+        let model = harness.state().app().model();
+        let left = model.window(first).map(|w| w.dock().panes());
+        assert_eq!(left, Some(vec![preview]), "{to:?}");
+        let mut stops = std::collections::HashSet::new();
+        for _ in 0..4 {
+            press(&mut harness, Key::Tab);
+            settle(&mut harness);
+            let (id, _) = focus(&harness).unwrap_or_else(|| panic!("{to:?}: no focus"));
+            stops.insert(id);
+        }
+        assert_eq!(stops.len(), 4, "{to:?}: Tab does not go on");
+    }
+}
+
 /// The buttons of a dialogue show which one Enter will press.
 #[test]
 fn a_dialogues_buttons_show_the_focus_ring() {

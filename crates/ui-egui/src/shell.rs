@@ -2593,10 +2593,13 @@ impl RickUi {
             }
         }
         let strip = self.focused_in(window);
-        let list = self
-            .app
-            .model()
-            .active_tab(pane)
+        // The explorer a preview follows may be in another tab or window:
+        // its list is not drawn here and cannot have the focus.
+        let model = self.app.model();
+        let list = model
+            .window(window)
+            .filter(|w| w.dock().panes().contains(&pane))
+            .and_then(|_| model.active_tab(pane))
             .filter(|(_, tab)| !tab.kind.is_view())
             .map(|(tab, _)| crate::focus::list_id(Some(window), tab));
         self.leave_list(ctx, window, list);
