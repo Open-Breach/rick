@@ -29,6 +29,9 @@ use crate::{Mounts, overlap};
 /// Bytes moved per read when streaming between providers.
 const BUFFER: usize = 1 << 20;
 
+/// A disk of this machine that is held open.
+type Disk = Arc<std::fs::File>;
+
 /// What to do about an item that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -178,6 +181,8 @@ pub struct Arrived {
     left_out: bool,
     /// Where the copy is, if on a disk of this machine.
     on_disk: Option<PathBuf>,
+    /// That disk, open since before the copy began.
+    disk: Option<Disk>,
     copied: Copied,
 }
 
@@ -345,12 +350,14 @@ impl Transfer<'_> {
         let ends = Ends::of(self.mounts, from, to)?;
         let root = ends.src.stat(from).await?;
         self.refuse_overlap(from, &root, to).await?;
+        let disk = self.open_disk(&*ends.dst, to).await;
         let copied = self.copy_entry(&ends, from, &root, to).await?;
         let left_out = copied.left.has(&root.path);
         Ok(Arrived {
             lost,
             left_out,
             on_disk: ends.dst.local_path(to).filter(|_| !left_out),
+            disk,
             src: ends.src,
             dst: ends.dst,
             from: from.clone(),
@@ -443,7 +450,11 @@ impl Transfer<'_> {
         if paths.is_empty() {
             return Vec::new();
         }
-        let done = blocking(move || Ok(platform::fs::sync_trees(&paths))).await;
+        let disks: Vec<_> = on_disk
+            .iter()
+            .filter_map(|n| arrived[*n].disk.clone())
+            .collect();
+        let done = blocking(move || Ok(platform::fs::sync_trees(&paths, &disks))).await;
         let mut done = done.unwrap_or_default().into_iter();
         let lost = self.mounts.lost();
         let other = |why| Error::Io(std::io::Error::other(why));
@@ -459,13 +470,27 @@ impl Transfer<'_> {
         missing.collect()
     }
 
-    /// Waits for what is at `loc` to reach the disk, where that is one of
+    /// The disk `loc` is going to be on, where that is one of this machine's:
+    /// opened before anything is written there, for [`sync`](Self::sync).
+    async fn open_disk(&self, provider: &dyn Provider, loc: &Location) -> Option<Disk> {
+        let path = provider.local_path(loc)?;
+        let opened = blocking(move || Ok(platform::fs::open_disk(&path))).await;
+        let (id, disk) = opened.ok().flatten()?;
+        Some(self.mounts.share_disk(id, disk))
+    }
+
+    /// Waits for what is at `loc` to reach the `disk`, where that is one of
     /// this machine's; another provider has it when it says so.
-    async fn sync(&self, provider: &dyn Provider, loc: &Location) -> Result<(), Error> {
+    async fn sync(
+        &self,
+        provider: &dyn Provider,
+        loc: &Location,
+        disk: Option<Disk>,
+    ) -> Result<(), Error> {
         let Some(path) = provider.local_path(loc) else {
             return Ok(());
         };
-        let synced = blocking(move || platform::fs::sync_tree(&path)).await;
+        let synced = blocking(move || platform::fs::sync_tree(&path, disk.as_slice())).await;
         synced.map_err(|error| self.mounts.note_lost(error))
     }
 
@@ -729,10 +754,11 @@ impl Transfer<'_> {
             return self.copy_tree(ends, from, root, to).await;
         }
         let staged = hidden(&*ends.dst, to, "part");
+        let disk = self.open_disk(&*ends.dst, &staged).await;
         let result = async {
             let copied = self.copy_tree(ends, from, root, &staged).await?;
             if !copied.left.has(&root.path) {
-                self.sync(&*ends.dst, &staged).await?;
+                self.sync(&*ends.dst, &staged, disk).await?;
                 self.swap(&*ends.dst, &staged, true, to, &old).await?;
             }
             Ok(copied)
@@ -910,10 +936,11 @@ impl Transfer<'_> {
             return Ok(true);
         }
         let staged = hidden(dst, file.target, "part");
+        let disk = self.open_disk(dst, &staged).await;
         let result = async {
             self.write(ends, file, &staged, false).await?;
             if !is_link(file.entry) {
-                self.sync(dst, &staged).await?;
+                self.sync(dst, &staged, disk).await?;
             }
             self.swap(dst, &staged, false, file.target, &old).await
         }

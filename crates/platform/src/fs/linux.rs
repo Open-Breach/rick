@@ -9,6 +9,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Statx, StatxFlags, Uid, XattrFlags};
@@ -284,7 +285,12 @@ pub(super) fn to_disk(file: &File) -> io::Result<()> {
 /// opened; where neither the folder, which one may write to but not list,
 /// nor the entry itself is that, every disk is waited for, which anybody may
 /// ask for.
-pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+pub(super) fn sync_trees(paths: &[PathBuf], opened: &[Arc<File>]) -> Vec<io::Result<()>> {
+    let device = |file: &File| Ok::<_, io::Error>(file.metadata()?.dev());
+    let opened: HashMap<u64, &File> = opened
+        .iter()
+        .filter_map(|file| Some((device(file).ok()?, &**file)))
+        .collect();
     let mut disks = HashMap::new();
     let mut folders: HashMap<&Path, rustix::io::Result<()>> = HashMap::new();
     let mut sync = |path| {
@@ -293,10 +299,10 @@ pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
             return Ok((*done)?);
         }
         let done = if let Some(file) = opened_on_its_disk(path)? {
-            let disk = file.metadata()?.dev();
+            let disk = device(&file)?;
             *disks
                 .entry(disk)
-                .or_insert_with(|| rustix::fs::syncfs(&file))
+                .or_insert_with(|| rustix::fs::syncfs(opened.get(&disk).copied().unwrap_or(&file)))
         } else {
             rustix::fs::sync();
             Ok(())
@@ -305,6 +311,13 @@ pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
         Ok(done?)
     };
     paths.iter().map(|path| sync(path)).collect()
+}
+
+/// The file system `path` is on, by its device number, held open.
+pub(super) fn open_disk(path: &Path) -> Option<(u64, File)> {
+    let folder = File::open(super::folder_of(path)).ok()?;
+    let device = folder.metadata().ok()?.dev();
+    Some((device, folder))
 }
 
 /// The folder `path` is in, or else the entry itself; `None` when the user
@@ -580,6 +593,25 @@ mod tests {
             assert_eq!(fs_type(mounts, device), found);
             assert_eq!(is_of_windows(found.unwrap_or_default()), windows);
         }
+    }
+
+    /// A disk's error is told once to whoever asks, so the one that had it
+    /// open before is asked, and not a file opened after everybody else.
+    #[test]
+    fn a_disk_is_waited_for_where_it_was_opened_before() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
+        let (_, disk) = open_disk(&file).unwrap_or_else(|| panic!("a folder opens"));
+        let paths = [file];
+        let done = sync_trees(&paths, &[Arc::new(disk)]);
+        assert!(done.iter().all(Result::is_ok), "{done:?}");
+        // Of the same disk, and nothing can be waited for through it.
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let deaf = rustix::fs::open(dir.path(), flags, Mode::empty());
+        let deaf = deaf.unwrap_or_else(|e| panic!("{e}"));
+        let done = sync_trees(&paths, &[Arc::new(File::from(deaf))]);
+        assert!(done.iter().all(Result::is_err), "{done:?}");
     }
 
     /// From now on this thread is told that closing a file ended with an

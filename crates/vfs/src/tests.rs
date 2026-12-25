@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 
 use ext::{
     Capabilities, ChangeStream, CopyOptions, EntryStream, LinkKind, ListOptions, Provider,
-    ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait,
+    ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait, platform,
 };
 use futures::{StreamExt, stream};
 use runtime::{PauseGate, ProgressSink};
@@ -778,6 +778,56 @@ fn what_a_disk_lost_is_copied_again() {
         b.get("/new/src/sub/b.bin"),
         Some(Node::File(vec![7u8; 3_000_000]))
     );
+}
+
+/// A disk is held open from before the first file is written to it until the
+/// source goes, since only then it tells of every error it has meanwhile,
+/// whoever else was told before.
+#[test]
+fn a_disk_is_open_before_something_is_written_to_it() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    a.denied().insert("/src/a.txt".to_owned());
+    let disk = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let told_there = platform::fs::open_disk(&disk).is_some();
+    *b.disk.lock().unwrap_or_else(PoisonError::into_inner) = Some(disk);
+    let mounts = Arc::new(Mounts::new());
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let open = |mounts: &Mounts| {
+        let disks = mounts.disks.lock();
+        let disks = disks.unwrap_or_else(PoisonError::into_inner);
+        disks.values().map(std::sync::Weak::strong_count).sum()
+    };
+    let (seen, table) = (Arc::new(AtomicUsize::new(0)), Arc::clone(&mounts));
+    let saw = Arc::clone(&seen);
+    let failures = Answers {
+        // About the first file, when no other is there yet.
+        before: Some(Box::new(move |_| {
+            saw.fetch_add(open(&table), Ordering::Relaxed);
+        })),
+        ..Answers::default()
+    };
+    let result = bring(&mounts, false, "b", false, &failures);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(seen.load(Ordering::Relaxed), 0, "a copy waits for nothing");
+    let gate = PauseGate::open();
+    let transfer = Transfer {
+        mounts: &mounts,
+        opts: CopyOptions::default(),
+        progress: ProgressSink::channel().0,
+        cancel: CancelToken::new(),
+        pause: &gate,
+        failures: &failures,
+    };
+    let (from, to) = (loc("a", "/src"), loc("b", "/again"));
+    let first = runtime::block_on(transfer.bring(&from, &to));
+    assert_eq!(seen.load(Ordering::Relaxed), usize::from(told_there));
+    let second = runtime::block_on(transfer.bring(&from, &loc("b", "/third")));
+    assert!(first.is_ok() && second.is_ok());
+    // The second has the same one.
+    assert_eq!(open(&mounts), 2 * usize::from(told_there));
+    drop((first, second));
+    assert_eq!(open(&mounts), 0);
 }
 
 /// The disk says to one of two who wait that it lost something: what the
