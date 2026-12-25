@@ -61,6 +61,10 @@ plugin-panic = { path = "crates/plugin-panic" }
 gix = { version = "0.90", default-features = false, features = ["status", "revision", "parallel", "sha1"] }
 encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+# AVIF (issue 399): decoded in Rust on `rav1d`, without the crate's command
+# line tool. `rav1d` builds its assembly with `nasm` on x86-64.
+avif-decode = { version = "3.0.0", default-features = false }
+avif-parse = "2.1.0"
 # Vector images (issue 83): `resvg` rasterises SVG and SVGZ in pure Rust,
 # text through usvg's font database over the system fonts, embedded raster
 # images through the pure-Rust codecs. No gzip of its own: the image
@@ -279,3 +283,9 @@ debug = "line-tables-only"
 
 [profile.test]
 debug = "line-tables-only"
+
+# rav1d 1.1.0 ends the whole process on a damaged picture (its issue 1497).
+# The fix is in 1.1.1, which is not published yet: this is its commit. Drop
+# the entry, and the git source in deny.toml, once 1.1.1 is on crates.io.
+[patch.crates-io]
+rav1d = { git = "https://github.com/memorysafety/rav1d", rev = "570ea3be127c0ab01793c4da04ec409e56333ba6" }

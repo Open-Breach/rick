@@ -71,6 +71,8 @@ the pull request that brought the change.
   Nix, GraphQL, Protocol Buffers, Julia, Elixir, Lua, R, Scala, Groovy,
   Haskell, LaTeX, batch files and diffs. `Dockerfile`, `Containerfile`,
   `Makefile` and `CMakeLists.txt` are known by their name (#420).
+- AVIF pictures show in the preview, with transparency, upright and with
+  their camera data. Of an animated one the first picture shows.
 
 ### Changed
 
