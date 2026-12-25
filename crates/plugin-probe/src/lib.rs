@@ -9,6 +9,8 @@
 //! cancelled, the job the acceptance tests cancel from the job table. Both
 //! log through `tracing`, so a test can see the plugin's events arrive at
 //! the host's subscriber.
+//!
+//! Behind the C interface it registers more: see [`stand_in`].
 
 #![deny(unsafe_code)]
 
@@ -23,8 +25,20 @@ use ext::{
 };
 use types::{CancelToken, Entry, Error, ExtId, Location, Progress};
 
-/// The extension id.
-pub const ID: ExtId = ExtId("probe");
+pub mod stand_in;
+
+/// The extension id. The benchmark that starts with many probes builds each
+/// with an id of its own.
+pub const ID: ExtId = ExtId(match OWN_ID {
+    Some(id) => id,
+    None => "probe",
+});
+
+const OWN_ID: Option<&str> = option_env!("RICK_PROBE_ID");
+
+/// Whether the probe stands in for others too: behind the C interface, and
+/// not as one of many.
+const STANDS_IN: bool = cfg!(feature = "boundary") && OWN_ID.is_none();
 
 /// The waiting action's id.
 pub const WAIT: ActionId = ActionId("probe.wait");
@@ -55,7 +69,11 @@ impl ProbeExtension {
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
-                points: Points::PREVIEWER | Points::ACTION,
+                points: if STANDS_IN {
+                    Points::PREVIEWER | Points::ACTION | Points::PROVIDER | Points::DECORATOR
+                } else {
+                    Points::PREVIEWER | Points::ACTION
+                },
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
@@ -77,11 +95,17 @@ impl Extension for ProbeExtension {
             jobs: JobRunner::new(),
         }));
         reg.action(Arc::new(Wait));
+        if STANDS_IN {
+            stand_in::register(reg);
+        }
         Ok(())
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(ProbeExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(ProbeExtension::new()) as Arc<dyn Extension>);
 
 /// Previews `*.probe` files through a job.
 #[derive(Debug)]

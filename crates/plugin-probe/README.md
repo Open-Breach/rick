@@ -6,5 +6,9 @@ tests. Built as a `cdylib` beside the test binaries and never shipped, it
 registers a Previewer for `*.probe` files whose `open` spawns a job that
 reads the file through the host's provider and reports the thread it ran
 on, and the action `probe.wait`, a job that runs until it is cancelled from
-the job table. It depends on `ext` and `types` only, like every plugin;
+the job table. Built behind the C interface (the feature `boundary`,
+specs/plugin-boundary.md) it also registers what stands in for the plugins
+that have not moved: a listing, many actions, a decorator, a terminal, a
+picture and contributions that panic (`stand_in`). It depends on `ext` and `types` only, like every plugin, and for that feature on
+`plugin-sdk`;
 only the tests of `plugins-native` and `tests` use it, as a library file.
