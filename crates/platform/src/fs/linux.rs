@@ -279,9 +279,24 @@ pub(super) fn to_disk(file: &File) -> io::Result<()> {
 }
 
 /// The whole file system at once: the kernel knows better than a walk what
-/// of it is not written yet.
+/// of it is not written yet. It has to be shown something on it that may be
+/// opened; where neither the folder, which one may write to but not list,
+/// nor the entry itself is that, every disk is waited for, which anybody may
+/// ask for.
 pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
-    Ok(rustix::fs::syncfs(File::open(super::folder_of(path))?)?)
+    let on_it = match File::open(super::folder_of(path)) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            // Not what a link points to, which may be on another disk.
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let Ok(entry) = rustix::fs::open(path, flags, Mode::empty()) else {
+                rustix::fs::sync();
+                return Ok(());
+            };
+            File::from(entry)
+        }
+        folder => folder?,
+    };
+    Ok(rustix::fs::syncfs(on_it)?)
 }
 
 /// Copies a range with `copy_file_range`, falling back to buffered I/O when

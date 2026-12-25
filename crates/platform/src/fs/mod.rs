@@ -1037,6 +1037,28 @@ mod tests {
         sync_tree(&to.join("inner")).unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// A folder one may put things into but not list, as a shared drop box
+    /// is: what was put there reaches the disk like everything else, also
+    /// what cannot be opened itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_in_a_folder_that_cannot_be_listed_reaches_the_disk() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let shared = dir.path().join("incoming");
+        fs::create_dir(&shared).unwrap_or_else(|e| panic!("{e}"));
+        let (file, link) = (shared.join("f"), shared.join("link"));
+        fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
+        symlink(Path::new("nowhere"), &link).unwrap_or_else(|e| panic!("{e}"));
+        set_unix_mode(&shared, 0o333).unwrap_or_else(|e| panic!("{e}"));
+        let done = [sync_tree(&file), sync_tree(&link)];
+        let holds = fs::read_dir(&shared).is_err();
+        set_unix_mode(&shared, 0o755).unwrap_or_else(|e| panic!("{e}"));
+        if !holds {
+            eprintln!("permissions do not hold this user; nothing is tested");
+        }
+        assert!(done.iter().all(Result::is_ok), "{done:?}");
+    }
+
     /// A file written through [`NewFile`] is there when it is placed, and
     /// one that is given up leaves what was there before, or nothing.
     #[test]
