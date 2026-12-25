@@ -65,7 +65,7 @@ the pull request that brought the change.
 - MKV, WebM, FLAC, Ogg, Opus and AAC files play in the preview, with the
   picture or the waveform, the tags and the cover. They are known by their
   content, whatever their name, and without GStreamer the preview still
-  shows length, codec and tags.
+  shows length, codec and tags (#417).
 
 ### Changed
 
