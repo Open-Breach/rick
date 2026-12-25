@@ -70,7 +70,7 @@ the pull request that brought the change.
   Kotlin, Swift, SCSS, Less, INI, Terraform, CMake, Vue, Svelte, Dart, Zig,
   Nix, GraphQL, Protocol Buffers, Julia, Elixir, Lua, R, Scala, Groovy,
   Haskell, LaTeX, batch files and diffs. `Dockerfile`, `Containerfile`,
-  `Makefile` and `CMakeLists.txt` are known by their name.
+  `Makefile` and `CMakeLists.txt` are known by their name (#420).
 
 ### Changed
 
