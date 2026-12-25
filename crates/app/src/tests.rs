@@ -937,6 +937,58 @@ fn pin_and_unpin_edit_the_settings_and_undo() {
     assert_eq!(h.app.model().settings.pinned, [local(&sub)]);
 }
 
+/// *Reopen closed tab* asks the file system whether the tab's folders are
+/// still there from a job, never from the command, which runs on the
+/// window's thread: a share that does not answer would hold it up for good.
+#[test]
+fn a_closed_tab_is_looked_for_off_the_loop_and_comes_back_in_order() {
+    let mut h = harness();
+    h.settle();
+    let window = h.app.model().focused_window;
+    let sub = h.root.path().join("sub");
+    let gone = h.root.path().join("gone");
+    fs::create_dir(&gone).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(sub.join("inner.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let shown = |h: &Harness| {
+        let model = h.app.model();
+        let row = model.workspaces(window).iter();
+        row.filter_map(|ws| Some(model.active_tab(ws.focused)?.1.location.clone()))
+            .collect::<Vec<_>>()
+    };
+    for path in [&sub, &gone] {
+        h.send(Command::NewTab(local(path)));
+        h.settle();
+    }
+    for _ in 0..2 {
+        let last = h.app.model().workspaces(window)[1].id;
+        h.send(Command::CloseWorkspace(last));
+    }
+    h.settle();
+    assert_eq!(shown(&h), [local(h.root.path())]);
+    fs::remove_dir(&gone).unwrap_or_else(|e| panic!("{e}"));
+
+    // Once more than there are: the last one finds nothing.
+    for _ in 0..3 {
+        h.send(Command::ReopenWorkspace(window));
+    }
+    assert_eq!(shown(&h).len(), 1, "nothing is looked at yet");
+    h.settle();
+    assert_eq!(
+        shown(&h),
+        [local(h.root.path()), local(&sub), local(h.root.path())],
+        "the one that is gone in the nearest folder"
+    );
+    assert_eq!(h.app.model().closed, [] as [model::ClosedWorkspace; 0]);
+    assert_eq!(h.names(), ["inner.txt"], "the last one shows its folder");
+
+    // And again after that.
+    let last = h.app.model().workspaces(window)[2].id;
+    h.send(Command::CloseWorkspace(last));
+    h.send(Command::ReopenWorkspace(window));
+    h.settle();
+    assert_eq!(shown(&h).len(), 3);
+}
+
 /// The items of a drop are looked at by a job, never by the command, which
 /// runs on the window's thread: a share that does not answer would hold it
 /// up. What the look finds counts as before.

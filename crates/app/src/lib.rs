@@ -469,6 +469,8 @@ enum Msg {
         ctx: Box<ActionCtx>,
         result: Result<Option<ops::Clipboard>, Error>,
     },
+    /// The folders of a closed workspace were looked at: open it again.
+    ClosedLookedAt(Box<model::ClosedWorkspace>),
     /// What was dropped on the folder `to` was looked at: `sources` are to
     /// be brought there.
     Dropped {
@@ -582,6 +584,9 @@ pub const RETRY_LOST_AFTER: [Duration; 3] = [
 /// How long one [`App::poll`] may spend applying messages before it leaves
 /// the rest to the next one.
 const POLL_BUDGET: Duration = Duration::from_millis(8);
+/// How long *Reopen closed tab* looks whether the tab's folders are still
+/// there: a network share may never say.
+const REOPEN_LOOK: Duration = Duration::from_secs(1);
 /// How long a reveal waits for its files to be listed before it selects
 /// what is there.
 const REVEAL_FOR: Duration = Duration::from_secs(5);
@@ -856,6 +861,9 @@ pub struct App {
     /// Jobs an action or an undo started, by the pane to refresh when they
     /// finish.
     pane_jobs: BTreeMap<JobId, PaneId>,
+    /// The windows a closed workspace is to be opened again in, the first
+    /// of them once its folders are looked at.
+    reopening: VecDeque<WindowId>,
     undo: Vec<Box<dyn UndoCommand>>,
     redo: Vec<Box<dyn UndoCommand>>,
     settings_path: PathBuf,
@@ -1313,6 +1321,7 @@ impl App {
             live: BTreeMap::new(),
             internal: BTreeSet::new(),
             pane_jobs: BTreeMap::new(),
+            reopening: VecDeque::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             settings_path,
@@ -1637,16 +1646,52 @@ impl App {
         }
     }
 
-    /// Opens the workspace that was closed last again. What is gone since
-    /// opens where a restored session would.
+    /// Opens the workspace that was closed last again, in `window`. What is
+    /// gone since opens where a restored session would.
     fn reopen_workspace(&mut self, window: WindowId) {
+        self.reopening.push_back(window);
+        // One after the other, or they would come back in any order.
+        if self.reopening.len() == 1 {
+            self.look_at_closed();
+        }
+    }
+
+    /// Looks, off the application's thread, whether the folders of the
+    /// workspace that was closed last are still there;
+    /// [`Msg::ClosedLookedAt`] opens it.
+    fn look_at_closed(&mut self) {
         let Some(mut closed) = self.model.closed.pop() else {
+            self.reopening.clear();
             return;
         };
-        for tab in closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs) {
-            repair_tab(&self.mounts, &self.home, tab);
-        }
-        self.model.reopen(&closed, window);
+        let (mounts, home) = (Arc::clone(&self.mounts), self.home.clone());
+        let tx = self.mailbox.clone();
+        let handle = self
+            .jobs
+            .spawn_named("Look for the closed folders", move |_job| async move {
+                let deadline = tokio::time::Instant::now() + REOPEN_LOOK;
+                let tabs = closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs);
+                let looks: Vec<_> = tabs
+                    .map(|tab| {
+                        let (mounts, home, mut there) = (mounts.clone(), home.clone(), tab.clone());
+                        let look = tokio::task::spawn_blocking(move || {
+                            repair_tab(&mounts, &home, &mut there);
+                            there
+                        });
+                        (tab, look)
+                    })
+                    .collect();
+                for (tab, look) in looks {
+                    // One that takes longer opens where it was, and its
+                    // listing says what is wrong.
+                    if let Ok(Ok(there)) = tokio::time::timeout_at(deadline, look).await {
+                        *tab = there;
+                    }
+                }
+                tx.send(Msg::ClosedLookedAt(Box::new(closed)));
+                Ok(())
+            });
+        self.internal.insert(handle.id);
     }
 
     /// Opens a copy of a workspace, or for one with nothing to copy — a
@@ -5409,6 +5454,17 @@ impl App {
                 ctx,
                 result,
             } => self.paste(action, *ctx, result, events),
+            Msg::ClosedLookedAt(closed) => {
+                let window = self.reopening.pop_front();
+                if !window.is_some_and(|window| self.model.reopen(&closed, window)) {
+                    // Its window is gone meanwhile.
+                    self.model.closed.push(*closed);
+                }
+                if !self.reopening.is_empty() {
+                    self.look_at_closed();
+                }
+                self.sync_panes(events);
+            }
             Msg::Dropped {
                 sources,
                 to,
@@ -6894,7 +6950,8 @@ fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
     }
 }
 
-/// [`repair`] for one tab.
+/// [`repair`] for one tab. Looks at the file system and blocks as long as
+/// that takes.
 fn repair_tab(mounts: &Mounts, home: &Location, tab: &mut TabSession) {
     if mounts.provider(tab.location.provider).is_none() {
         tab.note = Some(format!(
