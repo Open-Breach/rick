@@ -729,11 +729,12 @@ fn every_action_declares_the_look_and_the_place_it_had() {
             };
             let looks = (icons::in_menu(action.icon()), action.menu_place(), submenu);
             assert_eq!(looks, expected(action.id().0), "{}", action.id().0);
-            // What Rick handed over by these three ids (issue 391, item 3).
+            // What Rick handed over by these four ids (issue 391, item 3).
             let role = match action.id().0 {
                 "rename.bulk" => Some(ActionRole::RenameSeveral),
                 "terminal.console" => Some(ActionRole::Console),
                 "installer.run" => Some(ActionRole::Run),
+                "trash.restore_items" => Some(ActionRole::Restore),
                 _ => None,
             };
             assert_eq!(action.role(), role, "{}", action.id().0);

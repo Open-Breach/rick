@@ -248,8 +248,8 @@ use crate::search::SearchIndex;
 /// and the plain system calls (paths, `fs`, `process`, the 7-Zip binding,
 /// the SSH agent's socket) are the crate `sys`; and an action says with
 /// [`Action::role`] what Rick hands over to it, a rename of several
-/// entries, the console of a script or the start of a program, where Rick
-/// looked for it by its id.
+/// entries, the console of a script, the start of a program or a restore
+/// from the Trash, where Rick looked for it by its id.
 pub const API_VERSION: u32 = 29;
 
 bitflags::bitflags! {

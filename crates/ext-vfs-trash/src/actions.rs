@@ -6,8 +6,8 @@ use ext::t;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    Text, UiHost, UndoCommand,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability, JobRunner,
+    Shortcut, Text, UiHost, UndoCommand,
 };
 use ext::{Host, TrashedItem};
 use types::{Error, Progress};
@@ -206,6 +206,9 @@ impl Action for RestoreItems {
     }
     fn group(&self) -> ActionGroup {
         GROUP
+    }
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::Restore)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None

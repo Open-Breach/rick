@@ -176,7 +176,7 @@ lists nothing twice:
 | `provider` | The id, and the side panel's `section`, `network` or `cloud`, from the manifest's `connections` |
 | `location` | The name of a virtual location, `rick://<name>` |
 | `decorator` | The `columns`, each with id and label |
-| `action` | The id, label, icon and default `shortcut`; the submenu's label (`group`) and `group_icon`, or the `place` among Rick's own entries, `folder`, `open` or `change` (`ext::MenuPlace`); its `role`, what Rick hands over to it, `rename-several`, `console` or `run` (`ext::ActionRole`); `app_menu` where the application menu lists it too |
+| `action` | The id, label, icon and default `shortcut`; the submenu's label (`group`) and `group_icon`, or the `place` among Rick's own entries, `folder`, `open` or `change` (`ext::MenuPlace`); its `role`, what Rick hands over to it, `rename-several`, `console`, `run` or `restore` (`ext::ActionRole`); `app_menu` where the application menu lists it too |
 | `previewer` | The file name `extensions`, from the manifest's `previews` |
 | `search-index` | That there is one |
 | `command` | The name of the subcommand |

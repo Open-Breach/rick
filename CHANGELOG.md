@@ -111,7 +111,8 @@ the pull request that brought the change.
   `platform`; paths, file system calls, helper processes, the 7-Zip binding
   and the SSH agent's socket are the crate `sys`, which a plugin links. An
   action says with `Action::role` that Rick hands it a rename of several
-  entries, the console of a script or the start of a program (#416).
+  entries, the console of a script, the start of a program or a restore from
+  the Trash (#416).
 
 ### Fixed
 

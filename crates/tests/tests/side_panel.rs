@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -998,6 +998,107 @@ fn a_hidden_panel_has_no_keyboard() {
     harness.step();
     harness.step();
     assert_eq!(tab(&harness).selected().count(), 1);
+}
+
+/// What a [`Restorer`] was asked to restore, a run each.
+type Asked = Arc<Mutex<Vec<Vec<String>>>>;
+
+/// A plugin with an action for the role *restore*, under an id Rick does
+/// not know, that only notes what it was run on.
+struct Restorer(ext::Manifest, Asked);
+
+impl Restorer {
+    fn new(asked: &Asked) -> Self {
+        let manifest = ext::Manifest {
+            id: types::ExtId("restorer"),
+            name: "Restorer",
+            description: "",
+            icon: "",
+            version: ext::Version::new(0, 1, 0),
+            api_version: ext::API_VERSION,
+            requires: ext::Capabilities::empty(),
+            points: ext::Points::ACTION,
+            platforms: ext::Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[],
+            commands: &[],
+        };
+        Self(manifest, Arc::clone(asked))
+    }
+}
+
+impl Extension for Restorer {
+    fn manifest(&self) -> &ext::Manifest {
+        &self.0
+    }
+    fn register(&self, reg: &mut ext::Registry) -> Result<(), types::Error> {
+        reg.action(Arc::new(PutBack(Arc::clone(&self.1))));
+        Ok(())
+    }
+}
+
+struct PutBack(Asked);
+
+impl ext::Action for PutBack {
+    fn id(&self) -> ActionId {
+        ActionId("restorer.back")
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text("Put back")
+    }
+    fn group(&self) -> ext::ActionGroup {
+        ext::ActionGroup::Core
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Restore)
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _: &ext::ActionCtx) -> ext::Availability {
+        ext::Availability::Enabled
+    }
+    fn run(
+        &self,
+        ctx: ext::ActionCtx,
+        _: &ext::JobRunner,
+        _: &dyn ext::UiHost,
+    ) -> Result<ext::ActionOutcome, types::Error> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ctx.selection.iter().map(|e| e.name.clone()).collect());
+        Ok(ext::ActionOutcome::Done)
+    }
+}
+
+/// Issue 391: Enter in the Trash is the action whose role that is, by
+/// whatever id; the first registered where there are two.
+#[test]
+fn enter_in_the_trash_is_the_action_that_says_it_restores() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let asked = Asked::default();
+    let config = fake.config_dir();
+    let restorer: Arc<dyn Extension> = Arc::new(Restorer::new(&asked));
+    let mut harness = harness_with(dir.path(), &config, fake, vec![restorer]);
+    select(&mut harness, "b.txt");
+    run(&mut harness, "core.trash");
+    settle(&mut harness);
+    click_row(&mut harness, "Trash", egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert_eq!(location(&harness), Virtual::Trash.location());
+    assert_eq!(row_names(&harness), ["b.txt"]);
+    harness.get_by_label("b.txt").click();
+    harness.step();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    settle(&mut harness);
+    let seen = asked.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen, [["b.txt"]]);
+    assert!(!dir.path().join("b.txt").exists(), "it only took note");
 }
 
 #[test]

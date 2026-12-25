@@ -190,17 +190,21 @@ pub enum ActionRole {
     /// it is `Enabled` for, before Rick looks at the file itself. Rick asks
     /// first where the file goes by the name of a document.
     Run,
+    /// It puts trashed items back: what Enter and a double-click do in the
+    /// Trash, where nothing opens.
+    Restore,
 }
 
 impl ActionRole {
     /// The role's name, as `plugin.toml` spells it: `rename-several`,
-    /// `console` or `run`.
+    /// `console`, `run` or `restore`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::RenameSeveral => "rename-several",
             Self::Console => "console",
             Self::Run => "run",
+            Self::Restore => "restore",
         }
     }
 }

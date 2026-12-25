@@ -3174,11 +3174,14 @@ impl RickUi {
 
     fn run_action(&mut self, action: ActionId, pane: PaneId, invoked_from: Invocation) {
         if let Some(ctx) = self.app.action_ctx(pane, invoked_from) {
-            // In the Trash view Enter restores through the trash plugin's
-            // action; the Delete key deletes for good through the view's
+            // In the Trash view Enter restores, through the action that is
+            // for that, and opens nothing; the Delete key deletes for good through the view's
             // own `remove`, as the core action does everywhere.
             let action = if vfs_rick::is_trash(&ctx.location) && action.0 == "core.open_default" {
-                ActionId("trash.restore_items")
+                let Some(restore) = self.action_for(ActionRole::Restore) else {
+                    return;
+                };
+                restore
             } else {
                 action
             };
@@ -3431,7 +3434,7 @@ impl RickUi {
             return;
         };
         // A trashed item opens nowhere; Enter and a double-click restore it
-        // through the trash plugin's action.
+        // through the action that is for that.
         if vfs_rick::is_trash(&tab.location) {
             let Some(entry) = tab.entry(id).cloned() else {
                 return;
@@ -3443,7 +3446,9 @@ impl RickUi {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            self.run_action_with(ActionId("trash.restore_items"), ctx);
+            if let Some(restore) = self.action_for(ActionRole::Restore) {
+                self.run_action_with(restore, ctx);
+            }
             return;
         }
         self.handle(Command::Open { pane, id });
