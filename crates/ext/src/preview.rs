@@ -892,10 +892,9 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, Error> + Send + 'static,
 {
-    runtime::handle()
-        .spawn_blocking(work)
+    runtime::blocking(work)
         .await
-        .map_err(|join| Error::Io(std::io::Error::other(join)))?
+        .map_err(|lost| Error::Io(std::io::Error::other(lost)))?
 }
 
 #[cfg(test)]

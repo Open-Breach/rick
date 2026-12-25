@@ -180,6 +180,16 @@ impl PauseGate {
         *self.0.borrow()
     }
 
+    /// Resolves with the new state when the job is paused or resumed; never
+    /// for a job that cannot be paused. For the row of a job that runs
+    /// elsewhere, which passes the switch on.
+    pub async fn changed(&mut self) -> bool {
+        if self.0.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        *self.0.borrow_and_update()
+    }
+
     /// Returns at once while the job runs, and once it is resumed while it
     /// is paused. A runner that is gone counts as resumed.
     pub async fn wait(&self) {
@@ -192,6 +202,126 @@ impl PauseGate {
     }
 }
 
+/// Keeps the jobs of a [`JobRunner`] that is not the application's own: a
+/// plugin with its own copy of this crate runs its jobs itself, while their
+/// ids, their rows in the job list and their buttons belong to Rick
+/// ([`JobRunner::hosted`]).
+///
+/// ```
+/// use std::sync::{Arc, Mutex};
+///
+/// use runtime::{HostedJob, JobControls, JobRunner, JobTable, JobTitle};
+/// use types::{Error, JobId, Progress};
+///
+/// type Log = Arc<Mutex<Vec<String>>>;
+///
+/// struct List(Log);
+/// struct Row(Log);
+///
+/// impl JobTable for List {
+///     fn start(
+///         &self,
+///         title: JobTitle,
+///         _pausable: bool,
+///         _controls: JobControls,
+///     ) -> Result<(JobId, Box<dyn HostedJob>), Error> {
+///         self.0.lock().unwrap().push(title.text);
+///         Ok((JobId(41), Box::new(Row(Arc::clone(&self.0)))))
+///     }
+/// }
+///
+/// impl HostedJob for Row {
+///     fn progress(&mut self, _progress: Progress) {}
+///     fn finished(self: Box<Self>, result: Result<(), Error>) {
+///         self.0.lock().unwrap().push(format!("ok: {}", result.is_ok()));
+///     }
+/// }
+///
+/// let log = Log::default();
+/// let jobs = JobRunner::hosted(Arc::new(List(Arc::clone(&log))));
+/// let job = jobs.spawn_named("Count", |_job| async { Ok::<_, Error>(3) });
+/// assert_eq!(job.id, JobId(41));
+/// assert_eq!(runtime::block_on(job.result).unwrap().unwrap(), 3);
+/// assert_eq!(*log.lock().unwrap(), ["Count", "ok: true"]);
+/// ```
+pub trait JobTable: Send + Sync {
+    /// Enters a job in the list before it runs and gives its id. The
+    /// `controls` work from here on, before this returns too.
+    ///
+    /// # Errors
+    ///
+    /// The job is not started then, and its handle's result is this error.
+    fn start(
+        &self,
+        title: JobTitle,
+        pausable: bool,
+        controls: JobControls,
+    ) -> Result<(JobId, Box<dyn HostedJob>), Error>;
+}
+
+/// One job in the list of a [`JobTable`]. Dropped without a call of
+/// [`finished`](Self::finished) when the job panicked.
+pub trait HostedJob: Send {
+    /// The job's latest report, throttled as for the event sink.
+    fn progress(&mut self, progress: Progress);
+
+    /// How the job ended; nothing follows.
+    fn finished(self: Box<Self>, result: Result<(), Error>);
+}
+
+/// Cancels and pauses one job, for a [`JobTable`] whose list the user works
+/// with.
+#[derive(Debug, Clone)]
+pub struct JobControls {
+    cancel: CancelToken,
+    pause: Option<watch::Sender<bool>>,
+}
+
+impl JobControls {
+    /// Cancels the job.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Pauses or resumes a pausable job; nothing for another.
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(pause) = &self.pause {
+            pause.send_replace(paused);
+        }
+    }
+}
+
+/// Where the task of one job reports to.
+enum Reports {
+    /// The runner's own list and its event sink, if it has one.
+    Own(Arc<Inner>),
+    /// The list of a [`JobTable`].
+    Hosted(Box<dyn HostedJob>),
+}
+
+impl Reports {
+    fn wanted(&self) -> bool {
+        match self {
+            Self::Own(inner) => inner.events.is_some(),
+            Self::Hosted(_) => true,
+        }
+    }
+
+    fn progress(&mut self, id: JobId, progress: Progress) {
+        match self {
+            Self::Own(inner) => inner.publish(JobEvent::Progress { id, progress }),
+            Self::Hosted(job) => job.progress(progress),
+        }
+    }
+
+    fn finished(self, id: JobId, result: Result<(), Error>) {
+        match self {
+            Self::Own(inner) => inner.publish(JobEvent::Finished { id, result }),
+            Self::Hosted(job) => job.finished(result),
+        }
+    }
+}
+
 /// Spawns jobs on the process-wide runtime and keeps track of the running
 /// ones. Cloning gives another handle to the same runner.
 #[derive(Clone, Default)]
@@ -199,23 +329,19 @@ pub struct JobRunner {
     inner: Arc<Inner>,
 }
 
-/// A running job's controls.
-struct Running {
-    cancel: CancelToken,
-    pause: Option<watch::Sender<bool>>,
-}
-
 #[derive(Default)]
 struct Inner {
     next_id: AtomicU64,
-    running: Mutex<BTreeMap<JobId, Running>>,
+    running: Mutex<BTreeMap<JobId, JobControls>>,
     events: Option<mpsc::UnboundedSender<JobEvent>>,
+    /// Where the jobs are listed when that is not here.
+    table: Option<Arc<dyn JobTable>>,
     /// The name-conflict queue every job of this runner asks through.
     conflicts: Arc<Conflicts>,
 }
 
 impl Inner {
-    fn running(&self) -> MutexGuard<'_, BTreeMap<JobId, Running>> {
+    fn running(&self) -> MutexGuard<'_, BTreeMap<JobId, JobControls>> {
         // The map holds plain tokens; a panic elsewhere cannot corrupt it.
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -257,10 +383,24 @@ impl JobRunner {
                 next_id: AtomicU64::new(0),
                 running: Mutex::new(BTreeMap::new()),
                 events: Some(tx),
+                table: None,
                 conflicts: Arc::default(),
             }),
         };
         (runner, rx)
+    }
+
+    /// A runner whose jobs are listed in `table`, which gives them their
+    /// ids: what the adapter of a plugin hands to the plugin's code in
+    /// place of the application's runner.
+    #[must_use]
+    pub fn hosted(table: Arc<dyn JobTable>) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                table: Some(table),
+                ..Inner::default()
+            }),
+        }
     }
 
     /// The queue the runner's jobs ask about name conflicts through; the
@@ -294,7 +434,7 @@ impl JobRunner {
         F: FnOnce(JobCtx) -> Fut,
         Fut: Future<Output = Result<T, Error>> + Send + 'static,
     {
-        self.spawn_with(name, false, job)
+        self.spawn_with(name, false, Duration::ZERO, job)
     }
 
     /// [`spawn_named`](Self::spawn_named) for a job that awaits its
@@ -306,7 +446,26 @@ impl JobRunner {
         F: FnOnce(JobCtx) -> Fut,
         Fut: Future<Output = Result<T, Error>> + Send + 'static,
     {
-        self.spawn_with(name, true, job)
+        self.spawn_with(name, true, Duration::ZERO, job)
+    }
+
+    /// Starts the row of a job that runs elsewhere, in a plugin: `job`
+    /// awaits what the other side reports. Cancelling does not drop the
+    /// future at once; it has `linger` to hear the other side's last word,
+    /// and the job shows as cancelled when the future ends or the time is
+    /// over.
+    pub fn spawn_remote<F, Fut>(
+        &self,
+        name: impl Into<JobTitle>,
+        pausable: bool,
+        linger: Duration,
+        job: F,
+    ) -> JobHandle<()>
+    where
+        F: FnOnce(JobCtx) -> Fut,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        self.spawn_with(name, pausable, linger, job)
     }
 
     // The forwarding loop is one `select!`: the job, its cancellation and
@@ -316,6 +475,7 @@ impl JobRunner {
         &self,
         name: impl Into<JobTitle>,
         pausable: bool,
+        linger: Duration,
         job: F,
     ) -> JobHandle<T>
     where
@@ -323,7 +483,6 @@ impl JobRunner {
         F: FnOnce(JobCtx) -> Fut,
         Fut: Future<Output = Result<T, Error>> + Send + 'static,
     {
-        let id = JobId(self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let cancel = CancelToken::new();
         let (progress_tx, progress_rx) = watch::channel(Progress::Items {
             done: 0,
@@ -332,20 +491,42 @@ impl JobRunner {
         let (result_tx, result_rx) = oneshot::channel();
         let (pause_tx, pause_rx) = watch::channel(false);
 
-        self.inner.running().insert(
-            id,
-            Running {
-                cancel: cancel.clone(),
-                pause: pausable.then_some(pause_tx),
+        let controls = JobControls {
+            cancel: cancel.clone(),
+            pause: pausable.then_some(pause_tx),
+        };
+        let title = name.into();
+        let (id, mut reports) = match &self.inner.table {
+            None => {
+                let id = JobId(self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1);
+                self.inner.running().insert(id, controls);
+                let JobTitle { text, kind } = title;
+                self.inner.publish(JobEvent::Started {
+                    id,
+                    name: text,
+                    kind,
+                    pausable,
+                });
+                (id, Reports::Own(Arc::clone(&self.inner)))
+            }
+            Some(table) => match table.start(title, pausable, controls.clone()) {
+                Ok((id, hosted)) => {
+                    self.inner.running().insert(id, controls);
+                    (id, Reports::Hosted(hosted))
+                }
+                Err(error) => {
+                    // No job, and so no id either; the caller learns why
+                    // from the result.
+                    let _ = result_tx.send(Err(error));
+                    return JobHandle {
+                        id: JobId(0),
+                        cancel,
+                        progress: progress_rx,
+                        result: result_rx,
+                    };
+                }
             },
-        );
-        let JobTitle { text, kind } = name.into();
-        self.inner.publish(JobEvent::Started {
-            id,
-            name: text,
-            kind,
-            pausable,
-        });
+        };
         let deregister = Deregister {
             inner: Arc::clone(&self.inner),
             id,
@@ -360,11 +541,10 @@ impl JobRunner {
         });
         let cancelled = cancel.cancelled();
         let span = tracing::debug_span!("job", %id);
-        let inner = Arc::clone(&self.inner);
         // Progress is forwarded from the job's own task, so the sink sees
         // the latest report before `Finished`; reports closer together than
         // `PROGRESS_EVERY` are coalesced into the one at the window's end.
-        let mut progress = inner.events.as_ref().map(|_| progress_rx.clone());
+        let mut progress = reports.wanted().then(|| progress_rx.clone());
 
         crate::handle().spawn(
             async move {
@@ -378,7 +558,12 @@ impl JobRunner {
                 let result = loop {
                     tokio::select! {
                         biased;
-                        () = &mut cancelled => break Err(Error::Cancelled),
+                        () = &mut cancelled => {
+                            if !linger.is_zero() {
+                                let _ = tokio::time::timeout(linger, &mut future).await;
+                            }
+                            break Err(Error::Cancelled);
+                        }
                         result = &mut future => break result,
                         changed = async {
                             match progress.as_mut() {
@@ -409,7 +594,7 @@ impl JobRunner {
                                 }
                                 _ => {
                                     deferred = false;
-                                    inner.publish(JobEvent::Progress { id, progress: latest });
+                                    reports.progress(id, latest);
                                     last_published = Some(Instant::now());
                                 }
                             }
@@ -420,7 +605,7 @@ impl JobRunner {
                                 .as_mut()
                                 .map(|rx| rx.borrow_and_update().clone());
                             if let Some(latest) = latest {
-                                inner.publish(JobEvent::Progress { id, progress: latest });
+                                reports.progress(id, latest);
                                 last_published = Some(Instant::now());
                             }
                         }
@@ -439,19 +624,13 @@ impl JobRunner {
                     (deferred || value.has_changed()).then(|| value.clone())
                 });
                 if let Some(latest) = last {
-                    inner.publish(JobEvent::Progress {
-                        id,
-                        progress: latest,
-                    });
+                    reports.progress(id, latest);
                 }
                 tracing::debug!(ok = result.is_ok(), "job finished");
                 // Leave the running list before the caller can observe the
                 // result, so `running()` right after `result.await` is exact.
                 drop(deregister);
-                inner.publish(JobEvent::Finished {
-                    id,
-                    result: result.as_ref().map(|_| ()).map_err(Error::replicate),
-                });
+                reports.finished(id, result.as_ref().map(|_| ()).map_err(Error::replicate));
                 // The caller may have dropped its handle; the job is done
                 // regardless.
                 let _ = result_tx.send(result);
@@ -785,6 +964,145 @@ mod tests {
             });
             assert!(handle.result.await.is_err());
             assert_eq!(runner.running(), [] as [JobId; 0]);
+        });
+    }
+
+    /// A table of one job at a time, recording what it is told.
+    #[derive(Default)]
+    struct List {
+        controls: Mutex<Option<JobControls>>,
+        log: Arc<Mutex<Vec<String>>>,
+        full: bool,
+    }
+
+    struct Row(Arc<Mutex<Vec<String>>>, bool);
+
+    fn note(log: &Mutex<Vec<String>>, line: impl Into<String>) {
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(line.into());
+    }
+
+    impl JobTable for List {
+        fn start(
+            &self,
+            title: JobTitle,
+            pausable: bool,
+            controls: JobControls,
+        ) -> Result<(JobId, Box<dyn HostedJob>), Error> {
+            if self.full {
+                return Err(Error::PermissionDenied);
+            }
+            note(&self.log, format!("{} {pausable}", title.text));
+            *self.controls.lock().unwrap_or_else(PoisonError::into_inner) = Some(controls);
+            Ok((JobId(700), Box::new(Row(Arc::clone(&self.log), false))))
+        }
+    }
+
+    impl HostedJob for Row {
+        fn progress(&mut self, progress: Progress) {
+            note(&self.0, format!("{progress:?}"));
+        }
+        fn finished(mut self: Box<Self>, result: Result<(), Error>) {
+            self.1 = true;
+            note(&self.0, format!("{result:?}"));
+        }
+    }
+
+    impl Drop for Row {
+        fn drop(&mut self) {
+            if !self.1 {
+                note(&self.0, "lost");
+            }
+        }
+    }
+
+    fn lines(list: &List) -> Vec<String> {
+        list.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[test]
+    fn a_hosted_runner_lists_its_jobs_in_the_table() {
+        let list = Arc::new(List::default());
+        let runner = JobRunner::hosted(Arc::clone(&list) as Arc<dyn JobTable>);
+        crate::block_on(async {
+            let handle = runner.spawn_pausable("copy", |ctx| async move {
+                assert_eq!(ctx.id, JobId(700), "the table's id");
+                ctx.progress.report(Progress::Message("one".into()));
+                ctx.cancel.cancelled().await;
+                Ok::<_, Error>(())
+            });
+            assert_eq!(handle.id, JobId(700));
+            assert_eq!(runner.running(), [JobId(700)]);
+            while lines(&list).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let controls = list
+                .controls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            controls.unwrap_or_else(|| panic!("controls")).cancel();
+            assert!(matches!(handle.result.await, Ok(Err(Error::Cancelled))));
+        });
+        assert_eq!(
+            lines(&list),
+            ["copy true", "Message(\"one\")", "Err(Cancelled)"]
+        );
+    }
+
+    #[test]
+    fn a_hosted_job_that_panics_is_lost_and_a_refused_one_never_runs() {
+        let list = Arc::new(List::default());
+        let runner = JobRunner::hosted(Arc::clone(&list) as Arc<dyn JobTable>);
+        let handle = runner.spawn(|_| async { panic!("deliberate") });
+        let handle: JobHandle<()> = handle;
+        assert!(crate::block_on(handle.result).is_err());
+        assert_eq!(lines(&list), [" false", "lost"]);
+
+        let full = JobRunner::hosted(Arc::new(List {
+            full: true,
+            ..List::default()
+        }));
+        let handle = full.spawn(|_| -> std::future::Ready<Result<(), Error>> {
+            panic!("a job that was not entered must not run")
+        });
+        assert!(matches!(
+            crate::block_on(handle.result),
+            Ok(Err(Error::PermissionDenied))
+        ));
+        assert_eq!(full.running(), []);
+    }
+
+    #[test]
+    fn a_remote_job_shows_cancelled_with_its_last_word_or_when_the_time_is_over() {
+        let runner = JobRunner::new();
+        crate::block_on(async {
+            let (said, mut heard) = watch::channel(false);
+            let handle = runner.spawn_remote("far", true, Duration::from_mins(1), |ctx| {
+                let mut pause = ctx.pause.clone();
+                async move {
+                    assert!(pause.changed().await, "paused");
+                    ctx.cancel.cancelled().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    said.send_replace(true);
+                    Err(Error::Cancelled)
+                }
+            });
+            assert!(runner.pause(handle.id));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert!(runner.cancel(handle.id));
+            assert!(matches!(handle.result.await, Ok(Err(Error::Cancelled))));
+            assert!(*heard.borrow_and_update(), "the last word came first");
+
+            let handle = runner.spawn_remote("mute", false, Duration::from_millis(20), |_| {
+                std::future::pending()
+            });
+            handle.cancel.cancel();
+            assert!(matches!(handle.result.await, Ok(Err(Error::Cancelled))));
         });
     }
 }

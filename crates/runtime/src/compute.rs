@@ -61,12 +61,16 @@ where
     T: Send + 'static,
 {
     let (tx, rx) = oneshot::channel();
-    pool().spawn(move || {
+    let work = move || {
         let outcome = catch_unwind(AssertUnwindSafe(f));
         // The receiver may be gone: the awaiting job was cancelled and dropped
         // its handle. The work is done either way; nothing to report.
         let _ = tx.send(outcome);
-    });
+    };
+    match crate::GUEST.get() {
+        Some(guest) => (guest.compute)(Box::new(work)),
+        None => pool().spawn(work),
+    }
     Compute(rx)
 }
 
