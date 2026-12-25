@@ -2447,7 +2447,6 @@ name = "ext-preview-image"
 version = "0.6.2"
 dependencies = [
  "avif-decode",
- "avif-parse",
  "ext",
  "ext-preview-code",
  "flate2",

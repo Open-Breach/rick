@@ -30,6 +30,16 @@ const MIN_TILE: u32 = 64;
 /// starts a decoder, and 65536 of them would take a minute.
 const MAX_TILES: usize = 4096;
 
+/// How much more the tiles of a grid may hold than the file does, in bytes.
+/// Several places may show the same small tile, an empty one for example;
+/// a large one that is read thousands of times takes minutes.
+const REPEATED: usize = 64 * 1024 * 1024;
+
+/// The most a file may say of its items: places, properties, references.
+/// Each takes far more memory than the few bytes it is written with, and a
+/// real file has a handful for every tile.
+const MAX_ENTRIES: usize = 1 << 18;
+
 /// The auxiliary type of an item that is the transparency of another.
 const ALPHA: &[u8] = b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
 
@@ -129,11 +139,14 @@ fn decode_grid(container: &Container, id: u32) -> Result<RgbaImage, String> {
     }
     let mut picture = RgbaImage::new(grid.width, grid.height);
     let mut tile_size = None;
+    let mut left = container.file.len().saturating_add(REPEATED);
     for (index, tile) in grid.tiles.iter().enumerate() {
         let alpha = match &alphas {
             Some(alphas) => alphas.get(index).copied(),
             None => container.alpha_of(*tile),
         };
+        let held = container.length(*tile) + alpha.map_or(0, |a| container.length(a));
+        left = left.checked_sub(held).ok_or(DAMAGED)?;
         let premultiplied = premultiplied || container.is_premultiplied(*tile, alpha);
         let decoded = container.decode_item(*tile, alpha, premultiplied)?;
         let (w, h) = *tile_size.get_or_insert(decoded.dimensions());
@@ -288,6 +301,8 @@ struct Container<'a> {
     has: HashMap<u32, Vec<usize>>,
     /// The transparency of an item.
     alphas: HashMap<u32, u32>,
+    /// How much was said of the items, at most [`MAX_ENTRIES`].
+    entries: usize,
 }
 
 /// The part of a picture that is to be seen.
@@ -351,6 +366,12 @@ impl<'a> Container<'a> {
         Some(container)
     }
 
+    /// Counts what the file says of its items; nothing once it is too much.
+    fn count(&mut self, more: usize) -> Option<()> {
+        self.entries = self.entries.checked_add(more)?;
+        (self.entries <= MAX_ENTRIES).then_some(())
+    }
+
     /// `iinf`: the items and their types.
     fn read_items(&mut self, mut bytes: Bytes<'a>) -> Option<()> {
         let (version, _) = bytes.version()?;
@@ -364,6 +385,7 @@ impl<'a> Container<'a> {
             }
             let id = item.id(version > 2)?;
             item.take(2)?;
+            self.count(1)?;
             self.kinds.insert(id, item.array()?);
         }
         Some(())
@@ -394,6 +416,7 @@ impl<'a> Container<'a> {
                 // Data made of that of other items is not known here; such
                 // an item has none.
                 if method < 2 {
+                    self.count(1)?;
                     self.extents.entry(item).or_default().push(Extent {
                         inside: method == 1,
                         offset,
@@ -415,7 +438,9 @@ impl<'a> Container<'a> {
         for (kind, body) in Boxes(bytes.0) {
             let mut reference = Bytes(body);
             let from = reference.id(version > 0)?;
-            let to = (0..reference.u16()?)
+            let count = reference.u16()?;
+            self.count(count.into())?;
+            let to = (0..count)
                 .map(|_| reference.id(version > 0))
                 .collect::<Option<Vec<_>>>()?;
             match &kind {
@@ -435,7 +460,12 @@ impl<'a> Container<'a> {
         for (kind, body) in Boxes(body) {
             let mut bytes = Bytes(body);
             match &kind {
-                b"ipco" => self.properties = Boxes(body).collect(),
+                b"ipco" => {
+                    for property in Boxes(body) {
+                        self.count(1)?;
+                        self.properties.push(property);
+                    }
+                }
                 b"ipma" => {
                     let (version, flags) = bytes.version()?;
                     for _ in 0..bytes.u32()? {
@@ -448,6 +478,7 @@ impl<'a> Container<'a> {
                             } else {
                                 u16::from(bytes.u8()? & 0x7f)
                             };
+                            self.count(1)?;
                             self.has.entry(item).or_default().push(index.into());
                         }
                     }
@@ -548,6 +579,18 @@ impl<'a> Container<'a> {
         alpha.is_some_and(|alpha| self.premultiplied.contains(&(id, alpha)))
     }
 
+    /// How much data an item says to have, without what reaches to the end.
+    fn length(&self, id: u32) -> usize {
+        let extents = self.extents.get(&id).into_iter().flatten();
+        extents.fold(0, |sum, extent| {
+            let length = match extent.length {
+                0 => self.file.len(),
+                length => usize::try_from(length).unwrap_or(usize::MAX),
+            };
+            sum.saturating_add(length)
+        })
+    }
+
     /// The data of an item, its parts joined. No more than the file has:
     /// parts that repeat make no large item of a small file.
     fn data(&self, id: u32) -> Option<Vec<u8>> {
@@ -603,9 +646,8 @@ impl<'a> Container<'a> {
         };
         // The size the coded picture has, whatever the container says of it.
         for coded in [Some(&colour), transparency.as_ref()].into_iter().flatten() {
-            let coded = avif_parse::AV1Metadata::parse_av1_bitstream(coded)
-                .map_err(|_| DAMAGED.to_owned())?;
-            check_size(coded.max_frame_width.get(), coded.max_frame_height.get())?;
+            let (width, height) = coded_size(coded).ok_or(DAMAGED)?;
+            check_size(width, height)?;
         }
         let file = single(&colour, transparency.as_deref(), premultiplied).ok_or(DAMAGED)?;
         let picture = avif_decode::Decoder::from_avif(&file)
@@ -615,6 +657,218 @@ impl<'a> Container<'a> {
                 e => e.to_string(),
             })?;
         rgba(picture).ok_or_else(|| DAMAGED.to_owned())
+    }
+}
+
+/// The largest size a picture coded in AV1 can be decoded at.
+///
+/// Every sequence header in the data says one, and the decoder follows the
+/// last before a frame; a frame may also give a size of its own, of as many
+/// bits as the sequence header has for one.
+fn coded_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut rest = Bytes(data);
+    let mut sequence: Option<Sequence> = None;
+    let mut largest = (0, 0);
+    while !rest.0.is_empty() {
+        let header = rest.u8()?;
+        if header & 0b100 != 0 {
+            rest.u8()?;
+        }
+        let size = if header & 0b10 == 0 {
+            rest.0.len()
+        } else {
+            let mut size = 0_u64;
+            for at in 0..8 {
+                let byte = rest.u8()?;
+                size |= u64::from(byte & 0x7f) << (7 * at);
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            usize::try_from(size).ok()?
+        };
+        let mut bits = Bits {
+            data: rest.take(size)?,
+            at: 0,
+        };
+        let size = match header >> 3 & 15 {
+            // A sequence header.
+            1 => {
+                let read = Sequence::read(&mut bits)?;
+                let size = read.size;
+                sequence = Some(read);
+                size
+            }
+            // A frame header, alone, with its frame or once more.
+            3 | 6 | 7 => {
+                let sequence = sequence.as_ref()?;
+                if !sequence.has_own_size(&mut bits)? {
+                    continue;
+                }
+                (1 << sequence.size_bits.0, 1 << sequence.size_bits.1)
+            }
+            _ => continue,
+        };
+        largest = (largest.0.max(size.0), largest.1.max(size.1));
+    }
+    Some(largest)
+}
+
+/// Reads bits, the high ones of a byte first.
+struct Bits<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl Bits<'_> {
+    /// A number of `n` bits, up to 32.
+    fn uint(&mut self, n: u32) -> Option<u32> {
+        let mut value = 0;
+        for _ in 0..n {
+            let byte = self.data.get(self.at / 8)?;
+            value = value << 1 | u32::from(byte >> (7 - self.at % 8) & 1);
+            self.at += 1;
+        }
+        Some(value)
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        self.uint(1).map(|bit| bit == 1)
+    }
+}
+
+/// What a sequence header says as far as it is needed to find whether a
+/// frame has a size of its own (AV1 specification, 5.5 and 5.9.2).
+struct Sequence {
+    size: (u32, u32),
+    size_bits: (u32, u32),
+    /// The short header of a still picture, whose frame has no size.
+    reduced: bool,
+    /// The length of the time in a frame header, 0 for none.
+    time_bits: u32,
+    /// The length of a frame's number, 0 for none.
+    id_bits: u32,
+    /// Whether the tools for screen content are on; nothing where each
+    /// frame says.
+    screen_content: Option<bool>,
+    /// Whether each frame says if its motion is in whole pixels.
+    asks_whole_motion: bool,
+}
+
+impl Sequence {
+    fn read(bits: &mut Bits) -> Option<Self> {
+        bits.uint(4)?;
+        let reduced = bits.flag()?;
+        let mut time_bits = 0;
+        if reduced {
+            bits.uint(5)?;
+        } else {
+            let mut delay_bits = None;
+            if bits.flag()? {
+                bits.uint(32)?;
+                bits.uint(32)?;
+                let equal = bits.flag()?;
+                if equal {
+                    // A number led by as many zeros as it has bits.
+                    let mut zeros = 0;
+                    while !bits.flag()? {
+                        zeros += 1;
+                    }
+                    if zeros < 32 {
+                        bits.uint(zeros)?;
+                    }
+                }
+                if bits.flag()? {
+                    delay_bits = Some(bits.uint(5)? + 1);
+                    bits.uint(32)?;
+                    bits.uint(5)?;
+                    let length = bits.uint(5)? + 1;
+                    time_bits = if equal { 0 } else { length };
+                }
+            }
+            let display_delay = bits.flag()?;
+            for _ in 0..=bits.uint(5)? {
+                bits.uint(12)?;
+                if bits.uint(5)? > 7 {
+                    bits.flag()?;
+                }
+                if let Some(length) = delay_bits
+                    && bits.flag()?
+                {
+                    bits.uint(length)?;
+                    bits.uint(length)?;
+                    bits.flag()?;
+                }
+                if display_delay && bits.flag()? {
+                    bits.uint(4)?;
+                }
+            }
+        }
+        let size_bits = (bits.uint(4)? + 1, bits.uint(4)? + 1);
+        let size = (bits.uint(size_bits.0)? + 1, bits.uint(size_bits.1)? + 1);
+        let mut sequence = Self {
+            size,
+            size_bits,
+            reduced,
+            time_bits,
+            id_bits: 0,
+            screen_content: None,
+            asks_whole_motion: true,
+        };
+        if reduced {
+            return Some(sequence);
+        }
+        if bits.flag()? {
+            let delta = bits.uint(4)? + 2;
+            sequence.id_bits = delta + bits.uint(3)? + 1;
+        }
+        // Three tools for all pictures, then four for moving ones.
+        bits.uint(7)?;
+        let order = bits.flag()?;
+        if order {
+            bits.uint(2)?;
+        }
+        if !bits.flag()? {
+            sequence.screen_content = Some(bits.flag()?);
+        }
+        if sequence.screen_content != Some(false) && !bits.flag()? {
+            bits.flag()?;
+            sequence.asks_whole_motion = false;
+        }
+        Some(sequence)
+    }
+
+    /// Whether the frame of a header gives a size of its own.
+    fn has_own_size(&self, bits: &mut Bits) -> Option<bool> {
+        // The short header, or a frame shown again.
+        if self.reduced || bits.flag()? {
+            return Some(false);
+        }
+        let kind = bits.uint(2)?;
+        let shown = bits.flag()?;
+        if shown {
+            bits.uint(self.time_bits)?;
+        } else {
+            bits.flag()?;
+        }
+        // A switch frame always has one; so far a key frame that is shown
+        // leaves one bit out.
+        if kind == 3 {
+            return Some(true);
+        }
+        if !(kind == 0 && shown) {
+            bits.flag()?;
+        }
+        bits.flag()?;
+        let screen_content = match self.screen_content {
+            Some(on) => on,
+            None => bits.flag()?,
+        };
+        if screen_content && self.asks_whole_motion {
+            bits.flag()?;
+        }
+        bits.uint(self.id_bits)?;
+        bits.flag()
     }
 }
 
@@ -709,4 +963,192 @@ fn rgba(picture: avif_decode::Image) -> Option<RgbaImage> {
             copy!(i, p => [high(p.value()), high(p.value()), high(p.value()), 255])
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::cast_possible_truncation)] // sizes made here, all small
+
+    use super::*;
+
+    const PLAIN: &[u8] = include_bytes!("../tests/fixtures/plain.avif");
+
+    /// The coded picture of a file and of its transparency.
+    fn coded(file: &[u8]) -> Vec<Vec<u8>> {
+        let container = Container::read(file).unwrap_or_else(|| panic!("no container"));
+        let mut items: Vec<_> = container.kinds.iter().filter(|k| k.1 == b"av01").collect();
+        items.sort();
+        items
+            .iter()
+            .map(|(id, _)| container.data(**id).unwrap_or_else(|| panic!("no data")))
+            .collect()
+    }
+
+    /// An OBU of a type, of fields of a number of bits.
+    fn obu(kind: u8, fields: &[(u32, u32)]) -> Vec<u8> {
+        let mut bits: Vec<u8> = Vec::new();
+        for (length, value) in fields {
+            bits.extend((0..*length).rev().map(|at| (value >> at & 1) as u8));
+        }
+        let mut out = vec![kind << 3 | 2, bits.len().div_ceil(8) as u8 + 1];
+        out.extend(bits.chunks(8).map(|byte| {
+            let value = byte.iter().fold(0, |value, bit| value << 1 | bit);
+            value << (8 - byte.len())
+        }));
+        out.push(0);
+        out
+    }
+
+    /// A long sequence header: a size in 16 bits, frames with a number in
+    /// 15 bits and a time in 3, tools that each frame turns on or off.
+    fn sequence(width: u32, height: u32) -> Vec<u8> {
+        obu(
+            1,
+            &[
+                (5, 0),
+                // Timing, pictures not of equal length, a decoder model.
+                (1, 1),
+                (32, 1),
+                (32, 25),
+                (2, 0b01),
+                (5, 3),
+                (32, 1),
+                (5, 3),
+                (5, 2),
+                // One operating point, with a level that has a tier.
+                (1, 0),
+                (5, 0),
+                (12, 0),
+                (5, 8),
+                (1, 0),
+                (1, 1),
+                (4, 9),
+                (4, 9),
+                (1, 0),
+                (4, 15),
+                (4, 15),
+                (16, width - 1),
+                (16, height - 1),
+                // Numbers of frames.
+                (1, 1),
+                (4, 10),
+                (3, 2),
+                (7, 0),
+                (1, 0),
+                (1, 1),
+                (1, 1),
+                (20, 0),
+            ],
+        )
+    }
+
+    /// A key frame's header, with a size of its own or without.
+    fn frame(own_size: bool) -> Vec<u8> {
+        let fields = [
+            (1, 0),
+            (2, 0),
+            (1, 1),
+            (3, 5),
+            (1, 0),
+            (1, 1),
+            (1, 0),
+            (15, 0x7fff),
+            (1, u32::from(own_size)),
+            (30, 0),
+        ];
+        obu(3, &fields)
+    }
+
+    #[test]
+    fn the_coded_size_is_that_of_the_picture() {
+        for (file, size) in [
+            (PLAIN, (48, 32)),
+            (include_bytes!("../tests/fixtures/alpha.avif"), (48, 32)),
+            (include_bytes!("../tests/fixtures/deep.avif"), (48, 32)),
+            (include_bytes!("../tests/fixtures/grey.avif"), (48, 32)),
+            (include_bytes!("../tests/fixtures/anim.avif"), (48, 32)),
+            (include_bytes!("../tests/fixtures/grid.avif"), (64, 64)),
+        ] {
+            for data in coded(file) {
+                assert_eq!(coded_size(&data), Some(size));
+            }
+        }
+    }
+
+    /// The decoder follows the last header, whatever the first says, and a
+    /// frame that names its own size: 3 KB once took 1.8 GB.
+    #[test]
+    fn a_size_hidden_behind_a_small_one_is_found() {
+        let data = &coded(PLAIN)[0];
+        let refused = |data: &[u8]| {
+            let file = single(data, None, false).unwrap_or_else(|| panic!("no file"));
+            let container = Container::read(&file).unwrap_or_else(|| panic!("no container"));
+            let error = container.decode_item(1, None, false).err();
+            error.unwrap_or_else(|| panic!("decoded"))
+        };
+        let later = [data.as_slice(), &sequence(65536, 65536)].concat();
+        assert_eq!(coded_size(&later), Some((65536, 65536)));
+        assert!(refused(&later).contains("too large"));
+
+        let small = [sequence(48, 32), frame(false)].concat();
+        assert_eq!(coded_size(&small), Some((48, 32)));
+        let own = [sequence(48, 32), frame(true)].concat();
+        assert_eq!(coded_size(&own), Some((65536, 65536)));
+        assert!(refused(&own).contains("too large"));
+
+        // A frame before any sequence header, and an OBU that is cut short.
+        assert_eq!(coded_size(&frame(false)), None);
+        assert_eq!(coded_size(&data[..data.len() - 1]), None);
+    }
+
+    /// More places than a file has reason to name are not kept: each takes
+    /// 24 bytes of memory for one of the file.
+    #[test]
+    fn too_many_places_are_refused() {
+        let places = |items: u8| {
+            let mut body = vec![0, 0, 0, 0, 0x10, 0, 0, items];
+            for _ in 0..items {
+                body.extend_from_slice(&[0, 9, 0, 0, 0xff, 0xff]);
+                body.resize(body.len() + 0xffff, 0);
+            }
+            let size = |body: &[u8]| (body.len() as u32 + 8).to_be_bytes();
+            let place = [&size(&body), b"iloc".as_slice(), &body].concat();
+            let meta = [&[0; 4], place.as_slice()].concat();
+            [&size(&meta), b"meta".as_slice(), &meta].concat()
+        };
+        assert!(Container::read(&places(4)).is_some());
+        assert!(Container::read(&places(5)).is_none());
+    }
+
+    /// A tile that is large and named by every place of the grid is not
+    /// read thousands of times.
+    #[test]
+    fn a_large_tile_is_not_read_again_and_again() {
+        // A tile and after it padding, of 1 MiB less the grid's 8 bytes.
+        let tile = &coded(include_bytes!("../tests/fixtures/grid.avif"))[0];
+        let padding = 1024 * 1024 - 8 - tile.len() - 4;
+        let mut file = [&[0; 8], tile.as_slice()].concat();
+        file.extend([15 << 3 | 2, padding as u8 | 0x80]);
+        file.extend([(padding >> 7) as u8 | 0x80, (padding >> 14) as u8]);
+        file.resize(1024 * 1024, 0);
+        // The grid itself: 64×64 tiles, 4096 pixels a side.
+        file[..8].copy_from_slice(&[0, 0, 63, 63, 16, 0, 16, 0]);
+        let extent = |offset, length| Extent {
+            inside: false,
+            offset,
+            length,
+        };
+        let tile = extent(8, 1024 * 1024 - 8);
+        let container = Container {
+            file: &file,
+            primary: Some(1),
+            kinds: HashMap::from([(1, *b"grid"), (2, *b"av01")]),
+            extents: HashMap::from([(1, vec![extent(0, 8)]), (2, vec![tile])]),
+            tiles: HashMap::from([(1, vec![2; 4096])]),
+            ..Container::default()
+        };
+        let decoded = container.decode_item(2, None, false);
+        assert_eq!(decoded.map(|d| d.dimensions()), Ok((64, 64)));
+        assert_eq!(decode_grid(&container, 1).err().as_deref(), Some(DAMAGED));
+    }
 }
