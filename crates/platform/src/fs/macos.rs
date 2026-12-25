@@ -478,11 +478,14 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
-    // The drive each is on, unless it is a link.
+    // The drive each is on, unless it is a link or has gone.
     let handed_over = |path: &PathBuf| {
         super::sync_each(path, &|path| hand_over(&File::open(path)?))?;
-        let meta = std::fs::symlink_metadata(path)?;
-        Ok((meta.is_dir() || meta.is_file()).then(|| meta.st_dev()))
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => Ok((meta.is_dir() || meta.is_file()).then(|| meta.st_dev())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     };
     let drives: Vec<io::Result<Option<u64>>> = paths.iter().map(handed_over).collect();
     // Once for all that is on it: this empties the drive's cache.

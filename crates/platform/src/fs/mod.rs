@@ -574,6 +574,8 @@ pub fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 /// Waits until what is at `path`, and everything below it, has reached the
 /// disk: before a source is removed whose only copy it is.
 ///
+/// That says nothing of what is no longer there, which is no error.
+///
 /// # Errors
 ///
 /// The I/O error from writing it out.
@@ -592,17 +594,25 @@ pub fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
 }
 
 /// Runs `sync` on every file and folder at and below `path`, links aside.
+/// What has gone by then, which another program may have removed, has
+/// nothing left to write out and holds up nothing beside it.
 #[cfg(not(target_os = "linux"))]
 fn sync_each(path: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path)? {
-            sync_each(&entry?.path(), sync)?;
+    let written = || {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                sync_each(&entry?.path(), sync)?;
+            }
+        } else if !meta.is_file() {
+            return Ok(());
         }
-    } else if !meta.is_file() {
-        return Ok(());
+        sync(path)
+    };
+    match written() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        written => written,
     }
-    sync(path)
 }
 
 /// Bytes the entry occupies on disk, which is less than its size for sparse
@@ -1067,6 +1077,20 @@ mod tests {
             eprintln!("permissions do not hold this user; nothing is tested");
         }
         assert!(done.iter().all(Result::is_ok), "{done:?}");
+    }
+
+    /// What another program removed meanwhile is no failure of the disk, for
+    /// itself or for what is beside it.
+    #[test]
+    fn what_has_gone_has_nothing_to_write_out() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let there = dir.path().join("there");
+        fs::write(&there, b"x").unwrap_or_else(|e| panic!("{e}"));
+        let done = sync_trees(&[dir.path().join("gone"), there]);
+        assert!(
+            done.len() == 2 && done.iter().all(Result::is_ok),
+            "{done:?}"
+        );
     }
 
     /// A file written through [`NewFile`] is there when it is placed, and
