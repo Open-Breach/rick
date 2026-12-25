@@ -646,6 +646,104 @@ fn tab_goes_through_the_window_in_order_and_shows_where_it_is() {
     assert_eq!(selected(&harness), ["a.txt"]);
 }
 
+/// Two panes on two folders: the list's keys act in the pane that shows the
+/// focus, whether Tab went there or *Focus pane to the left* and its
+/// siblings did, and the focus never stays behind in the other one.
+#[test]
+fn the_keys_act_in_the_pane_that_shows_the_focus() {
+    let (left_dir, right_dir) = (folder(&["a.txt", "b.txt"]), folder(&["y.txt", "z.txt"]));
+    let mut harness = window(left_dir.path());
+    let left = pane(&harness);
+    command(
+        &mut harness,
+        app::Command::Split {
+            pane: left,
+            dir: model::SplitDir::Right,
+        },
+    );
+    let right = pane(&harness);
+    assert_ne!(left, right);
+    command(
+        &mut harness,
+        app::Command::Navigate {
+            pane: right,
+            to: local(right_dir.path()),
+        },
+    );
+    let list = |harness: &Harness<'_, RickUi>, pane| {
+        let shown = harness.state().app().model().focused_window;
+        let panes = harness.state().pane_rects_of(shown);
+        let (_, rect) = panes
+            .into_iter()
+            .find(|(p, _)| *p == pane)
+            .unwrap_or_else(|| panic!("no pane"));
+        harness
+            .query_all_by_label("File list")
+            .map(|n| n.rect())
+            .find(|list| rect.contains_rect(*list))
+            .unwrap_or_else(|| panic!("no list"))
+    };
+    // Whatever stop of a pane the focus is on, that pane has the keys; the
+    // preview's stops leave them where they are.
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let mut into = std::collections::BTreeSet::new();
+        for _ in 0..80 {
+            chord(&mut harness, modifiers, Key::Tab);
+            harness.step();
+            let Some((_, rect)) = focus(&harness) else {
+                continue;
+            };
+            let model = harness.state().app().model();
+            let on = harness
+                .state()
+                .pane_rects_of(model.focused_window)
+                .into_iter()
+                .find(|(_, pane)| pane.contains_rect(rect))
+                .map(|(pane, _)| pane)
+                .filter(|pane| [left, right].contains(pane));
+            if let Some(on) = on {
+                assert_eq!(model.focused, on, "{modifiers:?} {rect:?}");
+                into.insert(on);
+            }
+        }
+        assert_eq!(into.len(), 2, "{modifiers:?}: not in both panes");
+    }
+    let to_left = list(&harness, left);
+    let mut tabs = 0;
+    while focus(&harness).is_none_or(|(_, rect)| rect != to_left) {
+        press(&mut harness, Key::Tab);
+        settle(&mut harness);
+        tabs += 1;
+        assert!(tabs < 100, "Tab never comes to the other list");
+    }
+    assert_eq!(pane(&harness), left);
+    chord(&mut harness, Modifiers::COMMAND, Key::A);
+    settle(&mut harness);
+    assert_eq!(selected(&harness), ["a.txt", "b.txt"]);
+    press(&mut harness, Key::Delete);
+    settle(&mut harness);
+    let left_in = |dir: &tempfile::TempDir| fs::read_dir(dir.path()).map_or(0, Iterator::count);
+    assert_eq!((left_in(&left_dir), left_in(&right_dir)), (0, 2));
+
+    // From pane to pane: the list that had the focus gives it up.
+    for (key, to, first) in [
+        (Key::ArrowRight, right, "y.txt"),
+        (Key::ArrowLeft, left, ""),
+    ] {
+        chord(&mut harness, Modifiers::COMMAND | Modifiers::ALT, key);
+        settle(&mut harness);
+        assert_eq!(pane(&harness), to);
+        assert_eq!(focus(&harness).map(|(_, rect)| rect), None, "{key:?}");
+        press(&mut harness, Key::Home);
+        settle(&mut harness);
+        assert_eq!(selected(&harness).first().map_or("", String::as_str), first);
+    }
+    // A click takes the keys along as before.
+    let y = row(&harness, "y.txt").center();
+    click(&mut harness, y, PointerButton::Primary, Modifiers::NONE);
+    assert_eq!(pane(&harness), right);
+}
+
 /// The buttons of a dialogue show which one Enter will press.
 #[test]
 fn a_dialogues_buttons_show_the_focus_ring() {

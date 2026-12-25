@@ -2505,6 +2505,27 @@ impl RickUi {
         control.is_none_or(|control| !control.all) && !crate::focus::escaped(ctx)
     }
 
+    /// The list of another pane than the focused one gives the focus up: a
+    /// command took the keys to another pane, and the focus shows where
+    /// they act.
+    fn leave_list(&self, ctx: &egui::Context, window: WindowId, list: Option<egui::Id>) {
+        let model = self.app.model();
+        let Some(focus) = ctx
+            .memory(egui::Memory::focused)
+            .filter(|f| Some(*f) != list)
+        else {
+            return;
+        };
+        let left = model.window(window).is_some_and(|w| {
+            let tabs = w.dock().panes().into_iter();
+            tabs.filter_map(|pane| model.active_tab(pane))
+                .any(|(tab, _)| crate::focus::list_id(Some(window), tab) == focus)
+        });
+        if left {
+            crate::focus::release(ctx);
+        }
+    }
+
     /// While no control has the focus the list has the keyboard, or the
     /// side panel after a click there: Tab goes on from that, not from the
     /// window's first control.
@@ -2554,6 +2575,7 @@ impl RickUi {
             .active_tab(pane)
             .filter(|(_, tab)| !tab.kind.is_view())
             .map(|(tab, _)| crate::focus::list_id(Some(window), tab));
+        self.leave_list(ctx, window, list);
         let control = crate::focus::control(ctx, list);
         if !self.list_has_keys(ctx, window, control) {
             return;
@@ -5620,10 +5642,12 @@ impl TabViewer for Viewer<'_> {
         let mark = crate::drag::mark(ui);
         let rect = ui.max_rect();
         self.pane(ui, *tab);
-        // The keys follow the focus into another pane.
+        // The keys follow the focus into another pane, except into the
+        // preview, which never takes them from the explorer.
         if let Some(control) = crate::focus::gained(ui.ctx())
             && let Some(pane) = self.app.model().pane_of(*tab)
             && pane != self.focused
+            && !crate::dock::shows_preview(self.app.model(), pane)
             && control.layer_id == ui.layer_id()
             && rect.contains_rect(control.rect)
         {
