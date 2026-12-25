@@ -68,13 +68,13 @@ the pull request that brought the change.
 - The columns of the file list are as wide as their usual content, with
   room between a size and a type, and the names get everything else. No
   column hides itself in a narrow pane any more: the names become shorter
-  instead, and you choose which columns show (#PR).
+  instead, and you choose which columns show (#418).
 - A long name loses its middle, not its end, so its extension and the
-  characters before it stay in view (#PR).
+  characters before it stay in view (#418).
 - Folders are filled and blue in the file list, in search results and on
-  the active tab (#PR).
+  the active tab (#418).
 - The column header has no tint, and its dividers show while the pointer
-  is over it (#PR).
+  is over it (#418).
 - Merging two folders goes on when a file in one meets a folder of the
   same name in the other: both stay, and the item is named at the end
   (#396).
