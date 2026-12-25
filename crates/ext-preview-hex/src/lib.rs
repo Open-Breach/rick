@@ -64,6 +64,7 @@ impl HexPreview {
                 id: ID,
                 name: "Hex preview",
                 description: "Shows any file as a hex dump with an ASCII column: the preview of last resort.",
+                icon: "CODE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,

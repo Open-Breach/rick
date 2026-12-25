@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use app::{App, Command, ConnectionOp, Remedy, SuggestedConnection};
 use ext::{
-    ActionCtx, ActionGroup, Availability, ConnectionField, ConnectionFieldKind, ConnectionForm,
-    ConnectionSection, Connector, Invocation, Level,
+    ActionCtx, ConnectionForm, ConnectionSection, Connector, Field, FieldKind, Invocation, Level,
+    Value,
 };
 use model::{
     PaneId, Place, Section, SidePanel, SidePanelChange, UnmountedVolume, Volume, VolumeKind,
@@ -245,9 +245,10 @@ pub struct ConnectionDialog {
     pub title: String,
     /// The connection's name as typed.
     pub name: String,
-    /// The fields with their values as typed; a `Bool` holds `true` or
-    /// `false`, a `Choice` the chosen option's text.
-    pub values: Vec<(ConnectionField, String)>,
+    /// The fields with their values as typed; a checkbox holds `true` or
+    /// `false`, a choice the chosen option's text. The kinds that only
+    /// arrange a form are not among them.
+    pub values: Vec<(Field, String)>,
     /// What stopped the last OK.
     pub error: Option<String>,
     /// Editing an existing connection: the name is fixed and a secret left
@@ -310,18 +311,18 @@ impl ConnectionDialog {
             name: String::new(),
             values: schema
                 .fields
-                .iter()
+                .into_iter()
+                .filter(|field| !field.kind.is_layout())
                 .map(|field| {
-                    let value = match &field.kind {
-                        ConnectionFieldKind::Text { default } => default.clone(),
-                        ConnectionFieldKind::Integer { default, .. } => default.to_string(),
-                        ConnectionFieldKind::Bool { default } => default.to_string(),
-                        ConnectionFieldKind::Choice { options, default } => {
-                            options.get(*default).cloned().unwrap_or_default()
+                    let value = match field.kind.default() {
+                        Value::Text(text) => text,
+                        Value::Integer(number) => number.to_string(),
+                        Value::Check(on) => on.to_string(),
+                        Value::Choice(index) => {
+                            field.kind.options().get(index).cloned().unwrap_or_default()
                         }
-                        ConnectionFieldKind::Path | ConnectionFieldKind::Secret => String::new(),
                     };
-                    (field.clone(), value)
+                    (field, value)
                 })
                 .collect(),
             error: None,
@@ -437,7 +438,7 @@ impl ConnectionDialog {
     /// edited by hand, and the notes. A secret is not in the form the
     /// connector sees, and a reaction does not set one.
     fn react(&mut self, connector: &dyn Connector, changed: Option<&str>, settled: bool) {
-        let secret = |field: &ConnectionField| field.kind == ConnectionFieldKind::Secret;
+        let secret = |field: &Field| field.kind == FieldKind::Secret;
         let mut values: BTreeMap<String, String> = self
             .values
             .iter()
@@ -472,7 +473,7 @@ impl ConnectionDialog {
         dialog.name.clone_from(&entry.name);
         dialog.editing = true;
         for (field, value) in &mut dialog.values {
-            if field.kind == ConnectionFieldKind::Secret {
+            if field.kind == FieldKind::Secret {
                 continue;
             }
             *value = entry.settings.get(field.key).cloned().unwrap_or_default();
@@ -508,12 +509,12 @@ impl ConnectionDialog {
             let value = value.trim();
             if value.is_empty() {
                 // An edited connection keeps the secret it has.
-                if field.required && !(self.editing && field.kind == ConnectionFieldKind::Secret) {
+                if field.required && !(self.editing && field.kind == FieldKind::Secret) {
                     return Err(t!("connection-field-required", field = field.label.get()));
                 }
                 continue;
             }
-            if let ConnectionFieldKind::Integer { min, max, .. } = field.kind {
+            if let FieldKind::Integer { min, max, .. } = field.kind {
                 match value.parse::<i64>() {
                     Ok(n) if (min..=max).contains(&n) => {}
                     _ => {
@@ -800,14 +801,15 @@ impl AddKind {
 /// Cloud, under Network the network plugins' and, after them, the network
 /// share, none under This Machine.
 pub(crate) fn kinds_of(app: &App, section: Section) -> Vec<AddKind> {
+    let section_of = |provider| app.registry().section_of(provider);
     let mut kinds: Vec<AddKind> = app
         .registry()
         .connectors()
         .iter()
         .filter(|c| match section {
             Section::Machine => false,
-            Section::Network => vfs_rick::is_network_provider(c.provider()),
-            Section::Cloud => vfs_rick::is_cloud_provider(c.provider()),
+            Section::Network => section_of(c.provider()) == Some(ConnectionSection::Network),
+            Section::Cloud => section_of(c.provider()) == Some(ConnectionSection::Cloud),
         })
         .cloned()
         .map(AddKind::Plugin)
@@ -1092,7 +1094,7 @@ fn connection_fields(
 /// `Some(false)`.
 fn connection_field(
     ui: &mut egui::Ui,
-    field: &ConnectionField,
+    field: &Field,
     value: &mut String,
     editing: bool,
 ) -> Option<bool> {
@@ -1113,7 +1115,7 @@ fn connection_field(
         }
     };
     dialog::labelled_row(ui, &label, dialog::FIELD_HEIGHT, |ui| match &field.kind {
-        ConnectionFieldKind::Secret => {
+        FieldKind::Secret => {
             let hint = if editing {
                 t!("connection-unchanged")
             } else {
@@ -1122,7 +1124,7 @@ fn connection_field(
             let response = dialog::secret_field(ui, value, &hint);
             typed(ui, &response)
         }
-        ConnectionFieldKind::Bool { .. } => {
+        FieldKind::Check { .. } => {
             let on = value == "true";
             let response = widgets::checkbox(ui, on, "");
             response.widget_info(|| {
@@ -1133,7 +1135,7 @@ fn connection_field(
                 true
             })
         }
-        ConnectionFieldKind::Choice { options, .. } => {
+        FieldKind::Choice { options, .. } | FieldKind::Segmented { options, .. } => {
             let shown: Vec<String> = options
                 .iter()
                 .map(|option| {
@@ -1150,11 +1152,16 @@ fn connection_field(
             value.clone_from(options.get(picked)?);
             Some(true)
         }
-        ConnectionFieldKind::Text { .. } | ConnectionFieldKind::Integer { .. } => {
-            let response = dialog::text_field(ui, value, "", false, None, false);
+        FieldKind::Text { hint, .. } => {
+            let response = dialog::text_field(ui, value, hint, field.mono, None, false);
             typed(ui, &response)
         }
-        ConnectionFieldKind::Path => {
+        FieldKind::Integer { .. } => {
+            let response = dialog::text_field(ui, value, "", field.mono, None, false);
+            typed(ui, &response)
+        }
+        FieldKind::Section { .. } | FieldKind::Disclosure { .. } | FieldKind::Preview => None,
+        FieldKind::Folder { .. } | FieldKind::File { .. } => {
             let response = dialog::text_field(ui, value, "", true, None, false);
             typed(ui, &response)
         }
@@ -1510,29 +1517,9 @@ fn preview_always_item(
 /// location, as the context menu of a folder would list them: *Open console
 /// here* and *Open in external terminal* on an SSH host.
 fn row_actions(ui: &mut egui::Ui, app: &App, requests: &mut Vec<Request>, ctx: &ActionCtx) {
-    let actions = app.registry().actions();
-    let mut groups: Vec<&'static str> = actions
-        .iter()
-        .filter_map(|a| match a.group() {
-            ActionGroup::Extension(name) => Some(name),
-            ActionGroup::Core => None,
-        })
-        .collect();
-    groups.sort_unstable();
-    groups.dedup();
-    for group in groups {
-        let members: Vec<_> = actions
-            .iter()
-            .filter(|a| {
-                a.group() == ActionGroup::Extension(group)
-                    && a.availability(ctx) == Availability::Enabled
-            })
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
+    for group in menus::extension_groups(app.registry().actions(), ctx) {
         menus::divider(ui);
-        for action in members {
+        for action in group.members {
             if menus::item_of(ui, &**action).clicked() {
                 requests.push(Request::RunAction {
                     action: action.id(),
@@ -2671,25 +2658,14 @@ mod tests {
             ProviderId("reacting")
         }
         fn schema(&self) -> ext::ConnectionSchema {
-            let text = |key, default: &str| ConnectionField {
-                key,
-                label: ext::Text(key),
-                kind: ConnectionFieldKind::Text {
-                    default: default.to_owned(),
-                },
-                required: false,
-            };
+            let text =
+                |key, default: &str| Field::text(key, ext::Text(key), default.to_owned(), "");
             ext::ConnectionSchema {
                 title: ext::Text("reacting"),
                 fields: vec![
                     text("host", ""),
                     text("port", "22"),
-                    ConnectionField {
-                        key: "token",
-                        label: ext::Text("token"),
-                        kind: ConnectionFieldKind::Secret,
-                        required: false,
-                    },
+                    Field::secret("token", ext::Text("token")),
                 ],
             }
         }
@@ -2785,6 +2761,80 @@ mod tests {
         // What was rewritten is the user's own input: a later fill leaves it.
         type_into(&mut dialog, "host", "us.example.org");
         assert_eq!(value(&dialog, "port"), "70");
+    }
+
+    /// The dialogue takes every kind of field that holds a value, as text;
+    /// a choice by its option.
+    #[test]
+    fn the_connection_dialogue_takes_every_kind_of_field_as_text() {
+        struct Every;
+        #[ext::async_trait]
+        impl Connector for Every {
+            fn provider(&self) -> ProviderId {
+                ProviderId("every")
+            }
+            fn schema(&self) -> ext::ConnectionSchema {
+                let two = || vec!["a".to_owned(), "b".to_owned()];
+                ext::ConnectionSchema {
+                    title: ext::Text("every"),
+                    fields: vec![
+                        Field::section(Some("Left out".to_owned()), true),
+                        Field::text("text", "Text", "words", "a hint"),
+                        Field::integer("number", "Number", 5, 1, 10),
+                        Field::check("check", "Check", true),
+                        Field::choice("choice", "Choice", two(), 1),
+                        Field::segmented("side", "Side", two(), 7),
+                        Field::secret("secret", "Secret"),
+                        Field::disclosure("more", "Left out", "", true),
+                        Field::folder("folder", "Folder", "/srv"),
+                        Field::file("file", "File", "/srv/key", Vec::new()).required(),
+                        Field::preview_here(),
+                    ],
+                }
+            }
+            fn update(&self, _connections: Vec<ext::Connection>) {}
+            async fn connect(&self, _name: &str) -> Result<(), types::Error> {
+                Ok(())
+            }
+            fn disconnect(&self, _name: &str) {}
+            fn is_connected(&self, _name: &str) -> bool {
+                false
+            }
+        }
+        let mut dialog = ConnectionDialog::open(&Every);
+        "mine".clone_into(&mut dialog.name);
+        let held: Vec<(&str, &str)> = dialog
+            .values
+            .iter()
+            .map(|(field, value)| (field.key, value.as_str()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("text", "words"),
+                ("number", "5"),
+                ("check", "true"),
+                ("choice", "b"),
+                // Past the options: the first.
+                ("side", "a"),
+                ("secret", ""),
+                ("folder", "/srv"),
+                ("file", "/srv/key"),
+            ]
+        );
+        assert!(dialog.command(&[]).is_ok());
+        let set = |dialog: &mut ConnectionDialog, key: &str, text: &str| {
+            for (field, value) in &mut dialog.values {
+                if field.key == key {
+                    text.clone_into(value);
+                }
+            }
+        };
+        set(&mut dialog, "number", "11");
+        assert!(dialog.command(&[]).is_err(), "out of its bounds");
+        set(&mut dialog, "number", "10");
+        set(&mut dialog, "file", " ");
+        assert!(dialog.command(&[]).is_err(), "required");
     }
 
     /// A run of the model's, as the application leaves it.

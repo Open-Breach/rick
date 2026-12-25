@@ -164,7 +164,7 @@ fn switching_the_language_relabels_the_settings_screen_and_the_menus_live() {
         .actions()
         .iter()
         .find(|a| a.id().0 == "core.copy")
-        .map(|a| a.label());
+        .map(|a| a.label().get());
     assert_eq!(copy.as_deref(), Some("Copy"));
 
     // German, through the setting, without a restart.
@@ -190,7 +190,7 @@ fn switching_the_language_relabels_the_settings_screen_and_the_menus_live() {
         .actions()
         .iter()
         .find(|a| a.id().0 == "core.copy")
-        .map(|a| a.label());
+        .map(|a| a.label().get());
     assert_eq!(
         copy.as_deref(),
         Some("Kopieren"),

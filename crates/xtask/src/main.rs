@@ -14,8 +14,9 @@
 //! names the toolset's redistributable folder (Windows: every module of
 //! the bundle imports them, and a machine without the Visual C++
 //! Redistributable has none),
-//! `plugins/<id>/plugin.toml` with the library for every plugin crate (an
-//! `ext-*` member built as a `cdylib`) whose manifest names this platform,
+//! `plugins/<id>/plugin.toml` with the plugin's translation files in
+//! `locales/` and the library for every plugin crate (an `ext-*` member
+//! built as a `cdylib`) whose manifest names this platform,
 //! the GStreamer runtime into the media plugin's folder
 //! `plugins/preview-media/` when `RICK_GSTREAMER_DIR` names it (macOS and
 //! Windows; Linux uses the system's; see [`gstreamer`]),

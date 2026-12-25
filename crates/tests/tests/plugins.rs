@@ -23,9 +23,10 @@ use std::time::{Duration, Instant};
 use app::{App, Command, Config, Event};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use ext::{API_VERSION, ActionGroup, ActionId, Invocation, Platforms};
+use ext::{API_VERSION, ActionId, Invocation, Platforms};
 use model::{JobState, SettingsChange};
 use platform::{ConfigDir, Fake};
+use plugins_native::contributions::Contribution;
 use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, PluginToml, Source};
 use tests::local;
 use ui_egui::{EguiHost, Intent, RickUi};
@@ -54,7 +55,11 @@ fn library_of(stem: &str) -> PathBuf {
 /// with the manifest the bundler would write, after `edit` had its say.
 /// The manifest is read from the probe plugin when `stem` is a library that
 /// cannot describe itself (the panicking fixture).
-fn install(plugins_dir: &Path, stem: &str, edit: impl FnOnce(&mut PluginToml)) -> PathBuf {
+pub(crate) fn install(
+    plugins_dir: &Path,
+    stem: &str,
+    edit: impl FnOnce(&mut PluginToml),
+) -> PathBuf {
     let library = library_of(stem);
     let mut toml = plugins_native::describe(&library)
         .or_else(|_| plugins_native::describe(&library_of("plugin_probe")))
@@ -76,21 +81,8 @@ fn install(plugins_dir: &Path, stem: &str, edit: impl FnOnce(&mut PluginToml)) -
 /// library built beside this binary in a folder named after its id, with
 /// the manifest the bundler would write. Returns the ids.
 fn install_every_plugin(plugins_dir: &Path) -> Vec<String> {
-    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-    let mut stems: Vec<String> = fs::read_dir(deps_dir())
-        .unwrap_or_else(|e| panic!("{e}"))
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let stem = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
-            // A plugin crate is an `ext-*` one built as a library file;
-            // cargo names the file after the crate, with no hash.
-            stem.starts_with("ext_").then(|| stem.to_owned())
-        })
-        .collect();
-    stems.sort();
     let mut ids = Vec::new();
-    for stem in stems {
+    for stem in plugin_stems() {
         let library = library_of(&stem);
         let mut toml = plugins_native::describe(&library)
             .unwrap_or_else(|e| panic!("{}: {e}", library.display()));
@@ -106,6 +98,24 @@ fn install_every_plugin(plugins_dir: &Path) -> Vec<String> {
         ids.push(toml.id);
     }
     ids
+}
+
+/// The crate stems of every plugin library built beside this binary.
+pub(crate) fn plugin_stems() -> Vec<String> {
+    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    let mut stems: Vec<String> = fs::read_dir(deps_dir())
+        .unwrap_or_else(|e| panic!("{e}"))
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
+            // A plugin crate is an `ext-*` one built as a library file;
+            // cargo names the file after the crate, with no hash.
+            stem.starts_with("ext_").then(|| stem.to_owned())
+        })
+        .collect();
+    stems.sort();
+    stems
 }
 
 fn options(dirs: Vec<(Source, PathBuf)>) -> Options {
@@ -162,8 +172,9 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
         t.id = "probe-api-25".into();
         t.api_version = 25;
     });
-    // Built for 0.6.2, before files on the system's clipboard and network
-    // shares (pull request 396): API 26.
+    // Built for 0.6.2, before a plugin declared its icon and a job its
+    // kind (issue 391), and before files on the system's clipboard and
+    // network shares (pull request 396): API 26.
     install(&plugins, "plugin_probe", |t| {
         t.id = "probe-api-26".into();
         t.api_version = 26;
@@ -190,7 +201,10 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
 
     let host = Host::load(&options(vec![(Source::BesideBinary, plugins)]));
     refused_with(&host, "probe-api", "API version");
-    assert_eq!(API_VERSION, 27, "the contract of files on the clipboard");
+    assert_eq!(
+        API_VERSION, 27,
+        "the contract of the declared icon and kind, and of files on the clipboard"
+    );
     refused_with(&host, "probe-api-26", "API version");
     refused_with(&host, "probe-api-25", "API version");
     refused_with(&host, "probe-api-24", "API version");
@@ -312,6 +326,155 @@ fn a_plugin_built_for_another_rick_is_refused_and_its_library_never_opened() {
     drop(host);
 }
 
+/// The translation keys of every label in `contributions`.
+fn label_keys(contributions: &[Contribution]) -> Vec<&str> {
+    let mut keys: Vec<&str> = Vec::new();
+    for contribution in contributions {
+        match contribution {
+            Contribution::Action(action) => keys.extend(
+                [&action.label, &action.group]
+                    .into_iter()
+                    .filter(|key| !key.is_empty())
+                    .map(String::as_str),
+            ),
+            Contribution::Decorator { columns } => {
+                keys.extend(columns.iter().map(|column| column.label.as_str()));
+            }
+            Contribution::Settings { fields } => {
+                keys.extend(fields.iter().map(|field| field.label.as_str()));
+            }
+            _ => {}
+        }
+    }
+    keys
+}
+
+/// Writes the manifest and the translation files of the plugin `stem` into
+/// `folder`, as the bundler does, and gives back what the file lists. Every
+/// label in it has its English beside it.
+fn written_beside(stem: &str, folder: &Path) -> Vec<Contribution> {
+    let inspected =
+        plugins_native::inspect(&library_of(stem)).unwrap_or_else(|e| panic!("{stem}: {e}"));
+    let file = folder.join(MANIFEST_FILE);
+    inspected
+        .manifest
+        .write(&file)
+        .unwrap_or_else(|e| panic!("{e}"));
+    plugins_native::write_translations(folder, &inspected.translations)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let read = PluginToml::read(&file).unwrap_or_else(|e| panic!("{stem}: {e}"));
+    assert_eq!(read, inspected.manifest, "{stem}");
+    assert!(!read.contributions.is_empty(), "{stem} lists nothing");
+    assert!(read.unknown_kinds().is_empty(), "{stem}");
+
+    let english = folder.join(plugins_native::LOCALES_DIR).join("en.ftl");
+    let english = fs::read_to_string(english).unwrap_or_default();
+    for key in label_keys(&read.contributions) {
+        assert!(
+            english
+                .lines()
+                .any(|line| line.starts_with(&format!("{key} = "))),
+            "{stem}: {key} has no English beside the manifest"
+        );
+    }
+    read.contributions
+}
+
+/// Issue 391, item 7: `plugin.toml` lists what a plugin contributes, with
+/// what Rick shows of it, and its translation files lie beside it: every
+/// label of every plugin is right before the plugin is loaded.
+#[test]
+fn plugin_toml_lists_what_each_plugin_contributes_and_its_labels_have_their_texts() {
+    use plugins_native::contributions::SettingDefault;
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut all: BTreeMap<String, Vec<Contribution>> = BTreeMap::new();
+    for stem in plugin_stems() {
+        let contributions = written_beside(&stem, &dir.path().join(&stem));
+        all.insert(stem, contributions);
+    }
+
+    let text = |stem: &str| {
+        fs::read_to_string(dir.path().join(stem).join(MANIFEST_FILE))
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let terminal = text("ext_action_terminal");
+    assert!(
+        terminal.contains(
+            "\n[[contributions]]\nkind = \"action\"\nid = \"terminal.console\"\n\
+             label = \"terminal-open-console\"\nicon = \"TERMINAL_WINDOW\"\n\
+             place = \"folder\"\nshortcut = \"Mod+`\"\n"
+        ),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("\n[[contributions]]\nkind = \"settings\"\n"),
+        "{terminal}"
+    );
+    let git = text("ext_git");
+    assert!(
+        git.contains(
+            "\nid = \"git.commit\"\nlabel = \"git-commit\"\n\
+             group = \"git-menu\"\ngroup_icon = \"GIT_BRANCH\"\n"
+        ),
+        "{git}"
+    );
+
+    let of = |stem: &str| all.get(stem).map_or(&[] as &[_], Vec::as_slice);
+    assert_eq!(
+        of("ext_vfs_s3"),
+        [Contribution::Provider {
+            id: "s3".to_owned(),
+            section: "cloud".to_owned()
+        }]
+    );
+    assert_eq!(
+        of("ext_vfs_archive")[0],
+        Contribution::Provider {
+            id: "archive".to_owned(),
+            section: String::new()
+        }
+    );
+    assert_eq!(of("ext_search_walk"), [Contribution::SearchIndex]);
+    let installer = of("ext_installer");
+    assert_eq!(
+        installer[0],
+        Contribution::Location {
+            name: "apps".to_owned()
+        }
+    );
+    assert!(installer.contains(&Contribution::Command {
+        name: "install".to_owned()
+    }));
+    assert!(
+        installer.iter().any(|one| matches!(
+            one,
+            Contribution::Action(action) if action.id == "installer.apps" && action.app_menu
+        )),
+        "{installer:?}"
+    );
+    // Several previewers of one plugin are one entry with all they claim.
+    assert!(
+        matches!(
+            of("ext_preview_markup"),
+            [Contribution::Previewer { extensions }] if extensions.iter().any(|e| e == "md")
+        ),
+        "{:?}",
+        of("ext_preview_markup")
+    );
+    // A setting has what its control needs.
+    let sized = of("ext_ssh").iter().any(|one| {
+        matches!(one, Contribution::Settings { fields } if fields.iter().any(|field| {
+            field.kind == "integer"
+                && field.default == SettingDefault::Integer(4)
+                && field.min == Some(1)
+                && field.max == Some(1_000_000)
+        }))
+    });
+    assert!(sized, "{:?}", of("ext_ssh"));
+}
+
 /// Issue 250, item 3: a manifest says what the plugin is for, and
 /// `plugin.toml` carries it (specs/plugin-distribution.md §5). Git and
 /// Subversion name the entry that marks their folders, SSH and the three
@@ -388,12 +551,13 @@ fn plugin_toml_carries_what_each_plugin_is_for() {
         fs::read_to_string(folder.join(MANIFEST_FILE)).unwrap_or_else(|e| panic!("{e}"))
     };
     let git = written("ext_git");
+    assert!(git.contains("\nicon = \"GIT_BRANCH\"\n"), "{git}");
     assert!(git.contains("\nmarkers = [\".git\"]\n"), "{git}");
     assert!(!git.contains("[[connections]]"), "{git}");
     let s3 = written("ext_vfs_s3");
     assert!(s3.contains("\nmarkers = []\n"), "{s3}");
     assert!(
-        s3.contains("\n[[connections]]\nsection = \"cloud\"\ntitle = \"S3\"\n"),
+        s3.contains("\n[[connections]]\nprovider = \"s3\"\nsection = \"cloud\"\ntitle = \"S3\"\n"),
         "{s3}"
     );
 }
@@ -807,7 +971,7 @@ fn the_git_plugin_brings_the_badges_and_the_git_group_like_the_compiled_in_exten
         .registry()
         .actions()
         .iter()
-        .filter(|a| a.group() == ActionGroup::Extension("Git"))
+        .filter(|a| a.group() == ext_git::actions::GROUP)
         .map(|a| a.id().0)
         .collect();
     assert!(git_actions.contains(&"git.commit"), "{git_actions:?}");
@@ -858,6 +1022,7 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
         .map(|p| app::Plugin {
             id: p.id.clone(),
             name: p.name.clone(),
+            icon: p.icon.clone(),
             version: p.version.clone(),
             points: p.points,
             previews: p.previews.clone(),
@@ -872,6 +1037,7 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
                     })
                 })
                 .collect(),
+            unknown_kinds: p.unknown_kinds.clone(),
             status: match &p.status {
                 PluginStatus::Loaded => app::PluginStatus::Loaded,
                 PluginStatus::Disabled => app::PluginStatus::Disabled,
@@ -1064,7 +1230,7 @@ fn the_search_and_svn_plugins_load_on_their_platforms() {
         .registry()
         .actions()
         .iter()
-        .filter(|a| a.group() == ActionGroup::Extension("SVN"))
+        .filter(|a| a.group() == ext_svn::actions::GROUP)
         .map(|a| a.id().0)
         .collect();
     assert_eq!(

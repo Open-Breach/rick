@@ -80,6 +80,7 @@ mod config_file;
 mod ext_settings;
 mod external;
 mod integration;
+mod late;
 mod places;
 pub mod plugins;
 mod program;
@@ -97,6 +98,7 @@ pub use command::{
 pub use ext_settings::ExtSettings;
 pub use external::{External, ExternalReceiver, ExternalSender, external_channel};
 pub use integration::{INSTALL_RICK_COMMAND, IntegrationCommand};
+pub use late::Awaited;
 /// What the Hash dialogue draws with (the format, the rendering, the
 /// Verify logic), re-exported for the UI.
 pub use ops::hash;
@@ -118,10 +120,10 @@ use std::time::Duration;
 
 use config_file::Save;
 use ext::{
-    ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, DecorateCtx,
-    Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState, FsChange,
-    Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query, QueryKind,
-    Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
+    ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, ConnectionSection,
+    DecorateCtx, Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState,
+    FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query,
+    QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
 };
 use futures::StreamExt;
 use model::{
@@ -166,6 +168,9 @@ pub struct Plugin {
     pub name: String,
     /// What its manifest says it does; empty when it says nothing.
     pub description: String,
+    /// The name of its icon, as its manifest gives it; empty when it gives
+    /// none.
+    pub icon: String,
     /// The version its manifest gives.
     pub version: String,
     /// The extension points its manifest lists.
@@ -179,6 +184,9 @@ pub struct Plugin {
     /// The kinds of connection it adds to *Add…* in the side panel, as its
     /// manifest lists them.
     pub connections: Vec<ConnectionKind>,
+    /// The kinds of contribution its manifest lists that this Rick does not
+    /// know, by the names it gives them.
+    pub unknown_kinds: Vec<String>,
     /// Loaded, disabled or refused.
     pub status: PluginStatus,
     /// The plugin's directory.
@@ -277,9 +285,8 @@ enum Msg {
         result: Result<Box<dyn PreviewDoc>, Error>,
         /// The previewer that was asked.
         previewer: ExtId,
-        /// The previewer is the one of last resort: no other claims the
-        /// file.
-        last_resort: bool,
+        /// What it was chosen by; `None` for one the user named.
+        scored: Option<Box<Scored>>,
         /// The bytes served and the file's size, when the previewer got a
         /// prefix of a remote file.
         prefix: Option<(u64, Option<u64>)>,
@@ -355,6 +362,9 @@ enum Msg {
     PreviewNone {
         pane: PaneId,
         generation: u64,
+        /// What the previewers were asked with; `None` when the user named
+        /// one.
+        scored: Option<Box<Scored>>,
         /// The file's mode string and `owner:group`, where they could be
         /// read.
         permissions: Option<String>,
@@ -391,6 +401,9 @@ enum Msg {
     PreviewCapped {
         pane: PaneId,
         generation: u64,
+        /// What the previewers were asked with; `None` when the user named
+        /// one.
+        scored: Option<Box<Scored>>,
         size: u64,
         cap: u64,
     },
@@ -762,10 +775,35 @@ struct PreviewJob {
     full: Entry,
     generation: u64,
     cancel: CancelToken,
+    /// How many previewers there were when it was opened: one that came
+    /// since was not asked.
+    asked: usize,
+    /// What its previewer was chosen by, once it answered; `None` for one
+    /// the user named.
+    scored: Option<Box<Scored>>,
     /// No loaded previewer claims the file but the one of last resort,
     /// or none at all: a plugin that is not there may be suggested for
     /// it ([`App::preview_suggestion`]).
     unclaimed: bool,
+}
+
+/// What a previewer was chosen by.
+struct Scored {
+    /// The entry that is shown: the target of a link.
+    shown: Entry,
+    /// The first bytes of its content.
+    sniff: Vec<u8>,
+    /// The score of the one that was chosen, 0 when nobody claimed the file.
+    score: u8,
+}
+
+impl Scored {
+    /// Whether one of `late` would have been chosen, had it been there.
+    fn outscored_by(&self, late: &[Arc<dyn Previewer>]) -> bool {
+        late.iter()
+            .map(|previewer| previewer.score(&self.shown, &self.sniff))
+            .any(|score| score > 0 && score >= self.score)
+    }
 }
 
 /// What a pane's listing was started for; a different key means relist.
@@ -965,6 +1003,8 @@ pub struct App {
     /// What each extension's providers serve, as the schemes of their
     /// locations: `azure://`, `rick://trash`.
     provider_schemes: BTreeMap<ExtId, Vec<String>>,
+    /// The enabled plugins that are still being loaded.
+    awaited: Vec<Awaited>,
     /// The third-party library a plugin's previewer reported missing in
     /// this session, by the plugin's id.
     missing_libraries: BTreeMap<String, String>,
@@ -1026,13 +1066,22 @@ impl App {
             .config_dir
             .clone()
             .unwrap_or_else(|| config.platform.config_dir());
-        Self::with_services(config, prompts, Arc::new(ExtSettings::new(&dir)))
+        Self::with_services(
+            config,
+            prompts,
+            Arc::new(ExtSettings::new(&dir)),
+            Vec::new(),
+        )
     }
 
     /// [`with_prompts`](Self::with_prompts) with the extension settings
     /// store the binary created before the plugin host ran, so the plugins
     /// loaded there and the extensions compiled in read and write the same
-    /// values.
+    /// values. `awaited` are the enabled plugins that are not in
+    /// `config.extensions` because they are still being loaded: a tab at a
+    /// place of one of them waits for it, until
+    /// [`extension_arrived`](Self::extension_arrived) or
+    /// [`extension_failed`](Self::extension_failed) says what became of it.
     // Start-up is one straight line: registry, settings, session, loop.
     #[allow(clippy::too_many_lines)]
     #[must_use]
@@ -1040,6 +1089,7 @@ impl App {
         config: Config,
         prompts: Arc<Prompts>,
         ext_settings: Arc<ExtSettings>,
+        awaited: Vec<Awaited>,
     ) -> Self {
         let Config {
             platform,
@@ -1080,42 +1130,14 @@ impl App {
         let plugins = extensions.iter().map(|e| (&**e, true));
         for (ext, plugin) in std::iter::once((&core as &dyn Extension, false)).chain(plugins) {
             let id = ext.manifest().id;
-            let before = (
-                registry.actions().len(),
-                registry.providers().len(),
-                registry.views().len(),
-            );
+            let since = late::Mark::of(&registry);
             match registry.load(ext) {
                 Ok(()) if plugin => {
-                    for action in &registry.actions()[before.0..] {
-                        action_owners.insert(action.id().0, id);
-                    }
-                    let mut schemes: Vec<String> = registry.providers()[before.1..]
-                        .iter()
-                        .map(|provider| format!("{}://", provider.id().0))
-                        .chain(
-                            registry.views()[before.2..]
-                                .iter()
-                                .map(|(name, _)| format!("rick://{name}")),
-                        )
-                        .collect();
-                    schemes.dedup();
-                    if !schemes.is_empty() {
-                        provider_schemes.insert(id, schemes);
-                    }
+                    since.own(&registry, id, &mut action_owners, &mut provider_schemes);
                 }
                 Ok(()) => {}
-                Err(error) => {
-                    warn!(%error, ext = id.0, "extension refused");
-                    pending.push(Event::Notify {
-                        level: Level::Error,
-                        text: format!("Extension {} refused: {error}", id.0),
-                    });
-                }
+                Err(error) => pending.push(late::refused(id, &error)),
             }
-        }
-        for provider in registry.providers() {
-            mounts.mount(Arc::clone(provider));
         }
         // The virtual locations go on top of every provider, since the
         // Network and Cloud overviews list the others' roots; the views
@@ -1126,22 +1148,8 @@ impl App {
             Arc::clone(&pins) as Arc<dyn vfs_rick::Favorites>,
             Arc::clone(&mounts),
         ));
-        for (name, provider) in registry.views() {
-            rick.add_view(name, Arc::clone(provider));
-        }
+        late::Mark::default().serve(&registry, &mounts, &rick);
         mounts.mount(Arc::clone(&rick) as Arc<dyn ext::Provider>);
-        let mut cloud_providers: Vec<types::ProviderId> = mounts
-            .ids()
-            .into_iter()
-            .filter(|id| vfs_rick::is_cloud_provider(*id))
-            .collect();
-        cloud_providers.sort();
-        let mut network_providers: Vec<types::ProviderId> = mounts
-            .ids()
-            .into_iter()
-            .filter(|id| vfs_rick::is_network_provider(*id))
-            .collect();
-        network_providers.sort();
 
         let config_dir = config_dir.unwrap_or_else(|| platform.config_dir());
         ext_settings.load(registry.settings_schemas());
@@ -1229,7 +1237,7 @@ impl App {
         let restored = start_layout.or_else(|| last_session.clone());
         let mut model = match restored {
             Some(mut session) => {
-                repair(&mounts, &home, &mut session);
+                repair(&mounts, &awaited, &home, &mut session);
                 let mut model = Model::from_session(settings, &session, &home);
                 if let Some(start) = start {
                     model.new_tab(None, start);
@@ -1240,8 +1248,9 @@ impl App {
         };
         model.set_places(places);
         model.format_tool = platform.has_format_tool();
-        model.cloud_providers = cloud_providers;
-        model.network_providers = network_providers;
+        model.cloud_providers = late::providers_in(ConnectionSection::Cloud, &registry, &mounts);
+        model.network_providers =
+            late::providers_in(ConnectionSection::Network, &registry, &mounts);
         // The search indexes: the platform's feed the title-row search
         // box; a walk searches beneath a location, which the filter bar's
         // toggle asks about per location (`subtree_search`).
@@ -1370,6 +1379,7 @@ impl App {
             plugins: Vec::new(),
             action_owners,
             provider_schemes,
+            awaited,
             missing_libraries: BTreeMap::new(),
             config_dir: config_dir.clone(),
             ext_settings,
@@ -1637,7 +1647,7 @@ impl App {
             .map(str::to_owned)
             .and_then(|name| self.load_layout(&name, events));
         let window = layout.and_then(|mut layout| {
-            repair(&self.mounts, &self.home, &mut layout);
+            repair(&self.mounts, &self.awaited, &self.home, &mut layout);
             let index = layout
                 .focused_window
                 .min(layout.windows.len().saturating_sub(1));
@@ -1678,6 +1688,7 @@ impl App {
             return;
         };
         let (mounts, home) = (Arc::clone(&self.mounts), self.home.clone());
+        let awaited: Arc<[Awaited]> = self.awaited.clone().into();
         let tx = self.mailbox.clone();
         let handle = self
             .jobs
@@ -1687,8 +1698,9 @@ impl App {
                 let looks: Vec<_> = tabs
                     .map(|tab| {
                         let (mounts, home, mut there) = (mounts.clone(), home.clone(), tab.clone());
+                        let awaited = Arc::clone(&awaited);
                         let look = tokio::task::spawn_blocking(move || {
-                            repair_tab(&mounts, &home, &mut there);
+                            repair_tab(&mounts, &awaited, &home, &mut there);
                             there
                         });
                         (tab, look)
@@ -1750,7 +1762,7 @@ impl App {
 
     /// Replaces every window and tab with `session`.
     fn switch_to(&mut self, mut session: Session) {
-        repair(&self.mounts, &self.home, &mut session);
+        repair(&self.mounts, &self.awaited, &self.home, &mut session);
         self.model.open_session(&session, &self.home);
     }
 
@@ -2858,7 +2870,7 @@ impl App {
 
     /// Lists the rows of the section `provider` belongs to again.
     fn refresh_rows_of(&mut self, provider: ProviderId) {
-        if vfs_rick::is_cloud_provider(provider) {
+        if self.registry.section_of(provider) == Some(ConnectionSection::Cloud) {
             self.rick.changed(Virtual::Cloud);
             self.refresh_cloud();
         } else {
@@ -2920,7 +2932,7 @@ impl App {
                 continue;
             }
             match schema.field(&key).map(|f| &f.kind) {
-                Some(ext::ConnectionFieldKind::Secret) => {
+                Some(ext::FieldKind::Secret) => {
                     secrets.push((ext::secret_key(provider, &name, &key), value));
                 }
                 Some(_) => {
@@ -2937,7 +2949,7 @@ impl App {
             .filter(|f| f.required)
             .find(|f| match f.kind {
                 // An edit keeps the secret it has when none is typed.
-                ext::ConnectionFieldKind::Secret => {
+                ext::FieldKind::Secret => {
                     !editing
                         && !secrets
                             .iter()
@@ -3266,7 +3278,8 @@ impl App {
         };
         let loc = Location::new(entry.id.provider, entry.path.clone());
         let cap = provider
-            .remote_preview_cap(&loc)
+            .source_properties(&loc)
+            .preview_cap
             .unwrap_or(REMOTE_PREVIEW_CAP);
         events.push(self.capped_event(pane, &entry, entry.size.unwrap_or(0), cap));
     }
@@ -4351,7 +4364,7 @@ impl App {
             Availability::Disabled(why) => {
                 events.push(Event::Notify {
                     level: Level::Warning,
-                    text: format!("{}: {why}", action.label()),
+                    text: format!("{}: {why}", action.label().get()),
                 });
                 return;
             }
@@ -4410,7 +4423,7 @@ impl App {
         };
         events.push(Event::Notify {
             level,
-            text: format!("{}: {why}", action.label()),
+            text: format!("{}: {why}", action.label().get()),
         });
     }
 
@@ -4418,7 +4431,7 @@ impl App {
     fn perform(&mut self, action: &dyn ext::Action, ctx: ActionCtx, events: &mut Vec<Event>) {
         let pane = ctx.pane;
         let location = ctx.location.clone();
-        let label = action.label();
+        let label = action.label().get();
         let result = action.run(ctx, &self.jobs, &*self.ui);
         self.outcome(pane, location, &label, result, events);
         // A detection kept from an earlier look fills the form at once.
@@ -4558,7 +4571,9 @@ impl App {
     fn list_key(&self, pane: PaneId) -> Option<ListKey> {
         let (tab, state) = self.model.active_tab(pane)?;
         // The preview, a console and a comparison list nothing of their own.
-        if !state.kind.lists() {
+        // A tab whose plugin is still being loaded has nothing to list: it
+        // shows its loading state until the plugin is there.
+        if !state.kind.lists() || self.awaits(&state.location) {
             return None;
         }
         Some(ListKey {
@@ -4597,6 +4612,18 @@ impl App {
             self.stop_listing(pane);
         }
         for pane in panes {
+            // Nothing is known yet of what can be searched there.
+            let waits = self
+                .model
+                .active_tab(pane)
+                .is_some_and(|(_, tab)| self.awaits(&tab.location));
+            if waits {
+                self.stop_listing(pane);
+                // What the folder before it could not say goes now, as
+                // there is no listing to clear it.
+                self.model.listing_failed(pane, None);
+                continue;
+            }
             // A pane that moved to where nothing can be searched beneath
             // lists the folder again; the toggle goes off with it.
             let unsearchable = self.model.active_tab(pane).is_some_and(|(_, tab)| {
@@ -5221,15 +5248,28 @@ impl App {
     /// plugin reads the folder's snapshots, which *Browse snapshots*
     /// needs, in a job it starts from `decorate`).
     fn decorate_folder(&mut self, pane: PaneId, entries: &[Entry], events: &mut Vec<Event>) {
+        let decorators = match self.live.get(&pane) {
+            Some(live) if !live.decorators.is_empty() => live.decorators.clone(),
+            _ => return,
+        };
+        self.decorate_with(pane, &decorators, entries, events);
+    }
+
+    /// Runs `decorators`, all of the pane's or those that have just come,
+    /// over `entries`.
+    fn decorate_with(
+        &mut self,
+        pane: PaneId,
+        decorators: &[Arc<dyn Decorator>],
+        entries: &[Entry],
+        events: &mut Vec<Event>,
+    ) {
         let Some(live) = self.live.get(&pane) else {
             return;
         };
-        if live.decorators.is_empty() {
-            return;
-        }
         let generation = live.generation;
         let mut items = Vec::new();
-        for decorator in &live.decorators {
+        for decorator in decorators {
             let tx = self.mailbox.clone();
             let ctx = DecorateCtx::new(
                 live.key.location.clone(),
@@ -5426,18 +5466,21 @@ impl App {
                 generation,
                 result,
                 previewer,
-                last_resort,
+                scored,
                 prefix,
             } => {
-                let Some(job) = self
-                    .preview
-                    .get_mut(&pane)
-                    .filter(|job| job.generation == generation)
-                else {
-                    return;
-                };
+                // The hex view takes what no other previewer recognises: a
+                // plugin that is not there may then be suggested for the
+                // file. A previewer that was asked for by name was chosen,
+                // not left over.
                 let opened = result.is_ok();
-                job.unclaimed = last_resort && opened;
+                let unclaimed = opened
+                    && scored
+                        .as_ref()
+                        .is_some_and(|scored| scored.score <= ext::FALLBACK_SCORE);
+                if !self.preview_scored(pane, generation, scored, unclaimed) {
+                    return;
+                }
                 if let Ok(doc) = &result {
                     // What the Extensions dialogue calls needing attention.
                     match doc.content() {
@@ -5471,7 +5514,12 @@ impl App {
                 ctx,
                 result,
             } => self.paste(action, *ctx, result, events),
-            Msg::ClosedLookedAt(closed) => {
+            Msg::ClosedLookedAt(mut closed) => {
+                // A plugin that was awaited when the look began may have
+                // failed since.
+                for tab in closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+                    late::not_served(&self.mounts, &self.awaited, &self.home, tab);
+                }
                 let window = self.reopening.pop_front();
                 if !window.is_some_and(|window| self.model.reopen(&closed, window)) {
                     // Its window is gone meanwhile.
@@ -5511,14 +5559,10 @@ impl App {
             Msg::PreviewNone {
                 pane,
                 generation,
+                scored,
                 permissions,
             } => {
-                if let Some(job) = self
-                    .preview
-                    .get_mut(&pane)
-                    .filter(|job| job.generation == generation)
-                {
-                    job.unclaimed = true;
+                if self.preview_scored(pane, generation, scored, true) {
                     events.push(Event::PreviewNone { pane, permissions });
                 }
             }
@@ -5568,13 +5612,12 @@ impl App {
             Msg::PreviewCapped {
                 pane,
                 generation,
+                scored,
                 size,
                 cap,
             } => {
-                if let Some(job) = self
-                    .preview
-                    .get(&pane)
-                    .filter(|job| job.generation == generation)
+                if self.preview_scored(pane, generation, scored, false)
+                    && let Some(job) = self.preview.get(&pane)
                 {
                     events.push(self.capped_event(pane, &job.full, size, cap));
                 }
@@ -6186,6 +6229,34 @@ impl App {
         }
     }
 
+    /// The preview `generation` of the pane answered, with a previewer
+    /// chosen by `scored`. `false` when the answer is moot: the pane shows
+    /// another entry by now, or a previewer came in the meantime that would
+    /// have been chosen, and the preview is opened again.
+    fn preview_scored(
+        &mut self,
+        pane: PaneId,
+        generation: u64,
+        scored: Option<Box<Scored>>,
+        unclaimed: bool,
+    ) -> bool {
+        let Some(job) = self
+            .preview
+            .get_mut(&pane)
+            .filter(|job| job.generation == generation)
+        else {
+            return false;
+        };
+        let late = &self.registry.previewers()[job.asked..];
+        if scored.as_ref().is_some_and(|s| s.outscored_by(late)) {
+            self.restart_preview(pane);
+            return false;
+        }
+        job.scored = scored;
+        job.unclaimed = unclaimed;
+        true
+    }
+
     /// The entry's provider cannot be reached: the preview failed before
     /// it began, and the pane keeps the entry so *Retry* can try again.
     fn preview_unreachable(&mut self, pane: PaneId, entry: Entry, generation: u64, error: Error) {
@@ -6197,6 +6268,8 @@ impl App {
                 full: entry,
                 generation,
                 cancel: CancelToken::new(),
+                asked: self.registry.previewers().len(),
+                scored: None,
                 unclaimed: false,
             },
         );
@@ -6221,14 +6294,12 @@ impl App {
             }
         };
         let remote = provider.capabilities(&loc).contains(Capabilities::REMOTE);
-        let cap = provider
-            .remote_preview_cap(&loc)
-            .unwrap_or(REMOTE_PREVIEW_CAP);
+        let source = provider.source_properties(&loc);
+        let cap = source.preview_cap.unwrap_or(REMOTE_PREVIEW_CAP);
         // The source's *Always preview* switch takes the cap off there,
         // on every remote provider: the provider's own answer, or the
         // switch in the source's connection.
-        let always =
-            remote && (provider.remote_preview_always(&loc) || self.always_previewed(&entry));
+        let always = remote && (source.preview_always || self.always_previewed(&entry));
         let more = self
             .preview_more
             .get(&pane)
@@ -6269,6 +6340,8 @@ impl App {
                 full: job_entry,
                 generation,
                 cancel: handle.cancel,
+                asked: self.registry.previewers().len(),
+                scored: None,
                 unclaimed: false,
             },
         );
@@ -6674,9 +6747,14 @@ impl App {
 
     fn on_job_event(&mut self, event: JobEvent, events: &mut Vec<Event>) {
         match event {
-            JobEvent::Started { id, name, pausable } => {
+            JobEvent::Started {
+                id,
+                name,
+                kind,
+                pausable,
+            } => {
                 if !self.internal.contains(&id) {
-                    self.model.job_started(id, name, pausable);
+                    self.model.job_started(id, name, kind, pausable);
                 }
             }
             JobEvent::Progress { id, progress } => {
@@ -6972,12 +7050,13 @@ pub fn top_of(path: &VPath) -> VPath {
 }
 
 /// Puts every tab of a restored session somewhere that exists: a location
-/// whose provider is not mounted opens at Home; a local folder that is gone
-/// opens at its nearest existing
-/// ancestor, and so does an archive location whose archive is gone, as a
-/// local folder; each with a note for the status line. Locations on other
-/// providers are taken as they are.
-fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
+/// whose provider is not mounted opens at Home, unless one of the `awaited`
+/// plugins brings the provider and the tab waits for it; a local folder
+/// that is gone opens at its nearest existing ancestor, and so does an
+/// archive location whose archive is gone, as a local folder; each with a
+/// note for the status line. Locations on other providers are taken as they
+/// are.
+fn repair(mounts: &Mounts, awaited: &[Awaited], home: &Location, session: &mut Session) {
     let tabs = session
         .windows
         .iter_mut()
@@ -6988,19 +7067,14 @@ fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
         })
         .flat_map(|p| p.tabs.iter_mut());
     for tab in tabs {
-        repair_tab(mounts, home, tab);
+        repair_tab(mounts, awaited, home, tab);
     }
 }
 
 /// [`repair`] for one tab. Looks at the file system and blocks as long as
 /// that takes.
-fn repair_tab(mounts: &Mounts, home: &Location, tab: &mut TabSession) {
-    if mounts.provider(tab.location.provider).is_none() {
-        tab.note = Some(format!(
-            "{} is not available; opened Home instead of {}",
-            tab.location.provider, tab.location.path
-        ));
-        tab.location = home.clone();
+fn repair_tab(mounts: &Mounts, awaited: &[Awaited], home: &Location, tab: &mut TabSession) {
+    if late::not_served(mounts, awaited, home, tab) {
         return;
     }
     let archive = tab.location.provider == ProviderId::ARCHIVE;
@@ -7213,8 +7287,7 @@ impl PreviewRun {
             local,
             tx,
         } = self;
-        let target = link_end(&provider, &entry, local.clone()).await;
-        let (shown, loc) = match target {
+        let (shown, loc) = match link_end(&provider, &entry, local.clone()).await {
             Some(target) => {
                 let at = Location::new(loc.provider, target.path.clone());
                 (target, at)
@@ -7247,19 +7320,17 @@ impl PreviewRun {
             });
             return Ok(());
         }
-        let Some(previewer) = choose_previewer(&previewers, with, &shown, &sniff) else {
+        let (chosen, scored) = choose_previewer(&previewers, with, &shown, sniff);
+        let Some(previewer) = chosen else {
             let permissions = permissions_of(platform, local, entry.kind.clone()).await;
             tx.send(Msg::PreviewNone {
                 pane,
                 generation,
+                scored,
                 permissions,
             });
             return Ok(());
         };
-        // The hex view takes what no other previewer recognises: a plugin
-        // that is not there may then be suggested for the file. A
-        // previewer that was asked for by name was chosen, not left over.
-        let last_resort = with.is_none() && previewer.score(&shown, &sniff) <= ext::FALLBACK_SCORE;
         let mut prefix = None;
         let result = if remote && previewer.reads() == Reads::Prefix {
             let limit = REMOTE_PREFIX_CHUNK * (u64::from(more) + 1);
@@ -7276,6 +7347,7 @@ impl PreviewRun {
             tx.send(Msg::PreviewCapped {
                 pane,
                 generation,
+                scored,
                 size: shown.size.unwrap_or(0),
                 cap,
             });
@@ -7300,7 +7372,7 @@ impl PreviewRun {
             generation,
             result,
             previewer: previewer.id(),
-            last_resort,
+            scored,
             prefix,
         });
         Ok(())
@@ -7480,23 +7552,30 @@ fn local_path(entry: &Entry) -> Option<PathBuf> {
         .flatten()
 }
 
-/// The previewer that shows `entry`: the one `asked` for, whatever the
-/// scores say, else the highest-scoring one that claims the entry at all.
+/// The previewer that shows `shown`: the one `asked` for, whatever the
+/// scores say, else the highest-scoring one that claims the entry at all,
+/// with what it was chosen by.
 fn choose_previewer(
     previewers: &[Arc<dyn Previewer>],
     asked: Option<ExtId>,
-    entry: &Entry,
-    sniff: &[u8],
-) -> Option<Arc<dyn Previewer>> {
-    match asked {
-        Some(asked) => previewers.iter().find(|p| p.id() == asked).cloned(),
-        None => previewers
-            .iter()
-            .map(|p| (p.score(entry, sniff), p))
-            .filter(|(score, _)| *score > 0)
-            .max_by_key(|(score, _)| *score)
-            .map(|(_, p)| Arc::clone(p)),
+    shown: &Entry,
+    sniff: Vec<u8>,
+) -> (Option<Arc<dyn Previewer>>, Option<Box<Scored>>) {
+    if let Some(asked) = asked {
+        let named = previewers.iter().find(|p| p.id() == asked).cloned();
+        return (named, None);
     }
+    let best = previewers
+        .iter()
+        .map(|p| (p.score(shown, &sniff), p))
+        .filter(|(score, _)| *score > 0)
+        .max_by_key(|(score, _)| *score);
+    let scored = Scored {
+        shown: shown.clone(),
+        sniff,
+        score: best.map_or(0, |(score, _)| score),
+    };
+    (best.map(|(_, p)| Arc::clone(p)), Some(Box::new(scored)))
 }
 
 /// The [`permission_line`] of the local file at `path`, read off the UI
@@ -7790,11 +7869,8 @@ impl ext::Provider for Prefixed {
     ) -> Result<(), Error> {
         self.inner.copy(from, to, opts, progress, cancel).await
     }
-    fn remote_preview_cap(&self, loc: &Location) -> Option<u64> {
-        self.inner.remote_preview_cap(loc)
-    }
-    fn remote_preview_always(&self, loc: &Location) -> bool {
-        self.inner.remote_preview_always(loc)
+    fn source_properties(&self, loc: &Location) -> ext::SourceProperties {
+        self.inner.source_properties(loc)
     }
     fn watch(&self, loc: &Location) -> Result<ext::ChangeStream, Error> {
         self.inner.watch(loc)

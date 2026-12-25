@@ -1,12 +1,11 @@
 //! The "SSH" action group: *Open console here* and *Open in external
 //! terminal*, on a remote folder and on a host row of the Network section.
 
-use ext::t;
 use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost, View,
+    Text, UiHost, View,
 };
 use types::{EntryKind, Error, Location};
 
@@ -15,7 +14,10 @@ use crate::console::SshConsole;
 use crate::{message, split};
 
 /// The group every action belongs to.
-pub const GROUP: ActionGroup = ActionGroup::Extension("SSH");
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("ssh-menu"),
+    icon: "",
+};
 /// *Open console here*.
 pub const CONSOLE: ActionId = ActionId("ssh.console");
 /// *Open in external terminal*.
@@ -70,8 +72,8 @@ impl Action for OpenConsole {
     fn id(&self) -> ActionId {
         CONSOLE
     }
-    fn label(&self) -> String {
-        t!("ssh-open-console-here")
+    fn label(&self) -> Text {
+        Text("ssh-open-console-here")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -112,8 +114,8 @@ impl Action for OpenTerminal {
     fn id(&self) -> ActionId {
         TERMINAL
     }
-    fn label(&self) -> String {
-        t!("ssh-open-in-external-terminal")
+    fn label(&self) -> Text {
+        Text("ssh-open-in-external-terminal")
     }
     fn group(&self) -> ActionGroup {
         GROUP

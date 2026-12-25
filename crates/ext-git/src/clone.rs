@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use ext::platform::process::no_window;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, Header,
-    HeaderIcon, JobRunner, Level, PreviewRow, ProgressSink, Shortcut, UiHost, Values, t,
+    HeaderIcon, JobRunner, Level, PreviewRow, ProgressSink, Shortcut, Text, UiHost, Values, t,
 };
 use types::{CancelToken, EntryKind, Error, Location, Progress};
 
@@ -503,7 +503,7 @@ pub(crate) fn form(target: &Path, repository: Option<String>) -> Form {
                 t!("git-clone-url-hint"),
             )
             .mono()
-            .required(t!("git-clone-url-missing"))
+            .warning(t!("git-clone-url-missing"))
             .from_clipboard(URL_RULE),
         )
         .field(Field::preview_here())
@@ -575,8 +575,8 @@ impl Action for CloneRepository {
         ActionId("git.clone")
     }
 
-    fn label(&self) -> String {
-        t!("git-clone")
+    fn label(&self) -> Text {
+        Text("git-clone")
     }
 
     fn group(&self) -> ActionGroup {

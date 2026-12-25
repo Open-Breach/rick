@@ -40,6 +40,7 @@ impl Probe {
                 id: ExtId("scheme-probe"),
                 name: "Scheme probe",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ext::platform::{Trash, TrashedItem};
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost, UndoCommand,
+    Text, UiHost, UndoCommand,
 };
 use types::{Error, Progress};
 
@@ -21,7 +21,11 @@ pub const RESTORE_ITEMS: ActionId = ActionId("trash.restore_items");
 /// Deletes everything in the trash for good, after confirmation.
 pub const EMPTY: ActionId = ActionId("trash.empty");
 
-const GROUP: ActionGroup = ActionGroup::Extension("Trash");
+/// The submenu every action is in.
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("trash-menu"),
+    icon: "TRASH",
+};
 
 /// The three actions over `provider`.
 pub fn all(provider: &Arc<TrashProvider>) -> Vec<Arc<dyn Action>> {
@@ -161,8 +165,8 @@ impl Action for Restore {
     fn id(&self) -> ActionId {
         RESTORE
     }
-    fn label(&self) -> String {
-        t!("trash-restore")
+    fn label(&self) -> Text {
+        Text("trash-restore")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -197,8 +201,8 @@ impl Action for RestoreItems {
     fn id(&self) -> ActionId {
         RESTORE_ITEMS
     }
-    fn label(&self) -> String {
-        t!("trash-restore-trash-items")
+    fn label(&self) -> Text {
+        Text("trash-restore-trash-items")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -232,8 +236,8 @@ impl Action for Empty {
     fn id(&self) -> ActionId {
         EMPTY
     }
-    fn label(&self) -> String {
-        t!("trash-empty-trash")
+    fn label(&self) -> Text {
+        Text("trash-empty-trash")
     }
     fn group(&self) -> ActionGroup {
         GROUP

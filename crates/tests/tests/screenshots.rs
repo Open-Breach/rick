@@ -3465,7 +3465,8 @@ fn screenshots_of_the_small_items() {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use ext::{
         API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-        Capabilities, Extension, Manifest, Platforms, Points, Registry, Shortcut, UiHost, Version,
+        Capabilities, Extension, Manifest, Platforms, Points, Registry, Shortcut, Text, UiHost,
+        Version,
     };
     use types::Error;
 
@@ -3475,8 +3476,8 @@ fn screenshots_of_the_small_items() {
         fn id(&self) -> ActionId {
             ActionId("test.sync")
         }
-        fn label(&self) -> String {
-            "Sync photos".to_owned()
+        fn label(&self) -> Text {
+            Text("Sync photos")
         }
         fn group(&self) -> ActionGroup {
             ActionGroup::Core
@@ -3532,6 +3533,7 @@ fn screenshots_of_the_small_items() {
                 id: types::ExtId("test-sync"),
                 name: "Sync",
                 description: "",
+                icon: "",
                 version: Version::new(1, 0, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -3791,11 +3793,13 @@ fn screenshots_of_the_extensions_dialogue() {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: manifest.version.to_string(),
             points: manifest.points,
             previews: manifest.previews.iter().map(|p| (*p).to_owned()).collect(),
             markers: Vec::new(),
             connections: Vec::new(),
+            unknown_kinds: Vec::new(),
             status: PluginStatus::Loaded,
             path: beside.join(manifest.id.0),
             built_in: true,
@@ -3820,11 +3824,13 @@ fn screenshots_of_the_extensions_dialogue() {
         name: "Word count".to_owned(),
         description: "Counts the words, lines and characters of the selected text files."
             .to_owned(),
+        icon: String::new(),
         version: "1.2.0".to_owned(),
         points: ext::Points::ACTION,
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: PluginStatus::Loaded,
         path: per_user.join("word-count"),
         built_in: false,
@@ -4203,11 +4209,13 @@ fn screenshots_of_the_plugin_suggestions() {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: tests::registry::RICK.to_owned(),
             points: manifest.points,
             previews: Vec::new(),
             markers: vec![".git".to_owned()],
             connections: Vec::new(),
+            unknown_kinds: Vec::new(),
             status: app::PluginStatus::Installed,
             path: Path::new("/home/serge/.config/rick/plugins/git").to_owned(),
             built_in: false,
@@ -4319,11 +4327,13 @@ fn screenshots_of_the_available_plugins() {
                 id: manifest.id.0.to_owned(),
                 name: manifest.name.to_owned(),
                 description: manifest.description.to_owned(),
+                icon: manifest.icon.to_owned(),
                 version: registry::RICK.to_owned(),
                 points: manifest.points,
                 previews: manifest.previews.iter().map(|p| (*p).to_owned()).collect(),
                 markers: Vec::new(),
                 connections: Vec::new(),
+                unknown_kinds: Vec::new(),
                 status: PluginStatus::Loaded,
                 path: beside.join(manifest.id.0),
                 built_in: true,
@@ -4585,12 +4595,14 @@ fn screenshots_of_a_plugin_update() {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: version.to_owned(),
             points: manifest.points,
             previews: manifest.previews.iter().map(|p| (*p).to_owned()).collect(),
             markers: Vec::new(),
             connections: Vec::new(),
             status,
+            unknown_kinds: Vec::new(),
             path: dir.join(manifest.id.0),
             built_in: dir == beside,
             removed: false,

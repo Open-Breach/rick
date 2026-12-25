@@ -27,10 +27,10 @@ use ext::Text;
 use ext::platform::DialogFilter;
 
 use ext::{
-    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
+    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, SettingField, SettingKind, SettingValue,
-    SettingsSchema, SettingsStore, TextBlock, TextLayer, Transport, Version, async_trait,
+    Previewer, Provider, Registry, RenderRequest, SettingsSchema, SettingsStore, TextBlock,
+    TextLayer, Transport, Value, Version, async_trait,
 };
 use pdfium_render::prelude::*;
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -78,6 +78,7 @@ impl PdfPreview {
                 id: ID,
                 name: "PDF preview",
                 description: "Previews PDF files page by page with pdfium, with find in the text.",
+                icon: "FILE_PDF",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -116,13 +117,12 @@ impl Extension for PdfPreview {
 pub fn settings_schema() -> SettingsSchema {
     SettingsSchema {
         ext: ID,
-        fields: vec![SettingField {
-            key: LIBRARY_SETTING,
-            label: Text("preview-pdf-library"),
-            kind: SettingKind::Text {
-                default: String::new(),
-            },
-        }],
+        fields: vec![Field::text(
+            LIBRARY_SETTING,
+            Text("preview-pdf-library"),
+            "",
+            "",
+        )],
     }
 }
 
@@ -247,7 +247,7 @@ impl Library {
     #[must_use]
     pub fn setting(&self) -> Option<PathBuf> {
         match self.settings.as_ref()?.get(ID, LIBRARY_SETTING)? {
-            SettingValue::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
+            Value::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
             _ => None,
         }
     }
@@ -321,7 +321,7 @@ impl Library {
                         && let Err(error) = settings.set(
                             ID,
                             LIBRARY_SETTING,
-                            SettingValue::Text(path.display().to_string()),
+                            Value::Text(path.display().to_string()),
                         )
                     {
                         tracing::warn!(%error, "the pdfium path was not written to the setting");
@@ -850,10 +850,10 @@ mod tests {
 
     /// A store of one extension's values in memory, for the tests.
     #[derive(Default)]
-    struct Memory(Mutex<Vec<(String, SettingValue)>>);
+    struct Memory(Mutex<Vec<(String, Value)>>);
 
     impl SettingsStore for Memory {
-        fn get(&self, ext: ExtId, key: &str) -> Option<SettingValue> {
+        fn get(&self, ext: ExtId, key: &str) -> Option<Value> {
             assert_eq!(ext, ID);
             self.0
                 .lock()
@@ -862,7 +862,7 @@ mod tests {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.clone())
         }
-        fn set(&self, ext: ExtId, key: &str, value: SettingValue) -> Result<(), Error> {
+        fn set(&self, ext: ExtId, key: &str, value: Value) -> Result<(), Error> {
             assert_eq!(ext, ID);
             let mut values = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             values.retain(|(k, _)| k != key);
@@ -875,11 +875,7 @@ mod tests {
     fn the_setting_comes_first_then_the_binary_and_plugin_directories() {
         let store = Arc::new(Memory::default());
         store
-            .set(
-                ID,
-                LIBRARY_SETTING,
-                SettingValue::Text("/opt/pdf/libx.so".into()),
-            )
+            .set(ID, LIBRARY_SETTING, Value::Text("/opt/pdf/libx.so".into()))
             .unwrap_or_else(|e| panic!("{e}"));
         let config = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let library = Library::new(
@@ -918,7 +914,7 @@ mod tests {
             .set(
                 ID,
                 LIBRARY_SETTING,
-                SettingValue::Text(dir.path().display().to_string()),
+                Value::Text(dir.path().display().to_string()),
             )
             .unwrap_or_else(|e| panic!("{e}"));
         let library = Library::new(Some(store as Arc<dyn SettingsStore>), None)
@@ -946,7 +942,7 @@ mod tests {
         };
         // Found by its path (not the system loader): the setting now says
         // where, and the next look starts there.
-        if let Some(SettingValue::Text(path)) = store.get(ID, LIBRARY_SETTING) {
+        if let Some(Value::Text(path)) = store.get(ID, LIBRARY_SETTING) {
             assert!(Path::new(&path).is_file(), "{path}");
             assert_eq!(library.candidates()[0], PathBuf::from(path));
         }

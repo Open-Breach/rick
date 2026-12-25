@@ -1236,12 +1236,10 @@ impl Connector for SshConnector {
 
     fn schema(&self) -> ConnectionSchema {
         let mut schema = self.pool.hosts().schema();
-        schema.fields.push(ext::ConnectionField {
-            key: field::PASSPHRASE,
-            label: Text("ssh-identity-file-passphrase"),
-            kind: ext::ConnectionFieldKind::Secret,
-            required: false,
-        });
+        schema.fields.push(ext::Field::secret(
+            field::PASSPHRASE,
+            Text("ssh-identity-file-passphrase"),
+        ));
         schema
     }
 

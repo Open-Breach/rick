@@ -78,6 +78,11 @@ impl Tree {
         self.children.values().find_map(|l| l.get(id))
     }
 
+    /// Every entry of every child listing, in no particular order.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.children.values().flat_map(Listing::entries)
+    }
+
     pub(crate) fn expand(&mut self, folder: EntryId) -> bool {
         if !self.expanded.insert(folder) {
             return false;

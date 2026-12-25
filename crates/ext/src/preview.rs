@@ -436,7 +436,7 @@ pub struct MissingLibrary {
     /// to download it from.
     pub install: String,
     /// The setting that holds its path: the extension and the key the
-    /// extension declared ([`SettingKind::Text`](crate::SettingKind::Text)).
+    /// extension declared ([`FieldKind::Text`](crate::FieldKind::Text)).
     pub setting: (ExtId, &'static str),
     /// What *Browse…* looks for: the library file's type.
     pub filters: Vec<platform::DialogFilter>,

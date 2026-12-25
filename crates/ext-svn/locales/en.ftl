@@ -1,5 +1,6 @@
 # ext-svn — English, the fallback language.
 
+svn-menu = SVN
 svn-update = Update
 svn-commit = SVN commit
 svn-revert = Revert

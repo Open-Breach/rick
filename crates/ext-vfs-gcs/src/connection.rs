@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ext::Text;
 use ext::platform::Platform;
 use ext::{
-    Connection, ConnectionField, ConnectionFieldKind, ConnectionForm, ConnectionReaction,
-    ConnectionSchema, ConnectionTest, ConnectionTestForm, Connector, async_trait, secret_key,
+    Connection, ConnectionForm, ConnectionReaction, ConnectionSchema, ConnectionTest,
+    ConnectionTestForm, Connector, Field, async_trait, secret_key,
 };
 use types::{CancelToken, Error, ProviderId};
 
@@ -34,28 +34,14 @@ pub fn schema() -> ConnectionSchema {
     ConnectionSchema {
         title: Text("gcs-google-cloud-storage"),
         fields: vec![
-            ConnectionField {
-                key: field::PROJECT,
-                label: Text("gcs-project"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: true,
-            },
-            ConnectionField {
-                key: field::KEY,
-                label: Text("gcs-service-account-key-json-or-its"),
-                kind: ConnectionFieldKind::Secret,
-                required: false,
-            },
-            ConnectionField {
-                key: field::ENDPOINT,
-                label: Text("gcs-endpoint-empty-for-google"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: false,
-            },
+            Field::text(field::PROJECT, Text("gcs-project"), "", "").required(),
+            Field::secret(field::KEY, Text("gcs-service-account-key-json-or-its")),
+            Field::text(
+                field::ENDPOINT,
+                Text("gcs-endpoint-empty-for-google"),
+                "",
+                "",
+            ),
         ],
     }
 }

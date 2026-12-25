@@ -33,11 +33,13 @@ fn plugin(id: &str, name: &str, points: Points, dir: &Path) -> Plugin {
         id: id.to_owned(),
         name: name.to_owned(),
         description: String::new(),
+        icon: String::new(),
         version: "0.4.0-dev".to_owned(),
         points,
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join(id),
         built_in: true,
@@ -86,7 +88,9 @@ fn plugins(beside: &Path, per_user: &Path) -> Vec<Plugin> {
         },
         Plugin {
             built_in: false,
+            icon: String::new(),
             version: "1.0.0".to_owned(),
+            unknown_kinds: vec!["widget".to_owned(), "hologram".to_owned()],
             ..plugin("hello", "Hello", Points::ACTION, per_user)
         },
     ]
@@ -311,6 +315,11 @@ fn the_list_groups_the_plugins_and_the_details_show_the_chosen_one() {
     choose(&mut harness, "Git");
     harness.get_by_label("git  ·  0.4.0-dev  ·  Action");
     harness.get_by_label("Action; Decorator");
+
+    // Contributions of a kind this Rick does not know are named
+    // (specs/plugin-boundary.md §7).
+    choose(&mut harness, "Hello");
+    harness.get_by_label("Action; widget (unknown to this Rick); hologram (unknown to this Rick)");
 
     // The refused plugin needs attention: the card gives the host's
     // reason, and Status says what stopped it.
@@ -594,4 +603,135 @@ fn a_file_that_is_no_package_is_reported_and_changes_nothing() {
         Some(1),
         "only the plugin that was there"
     );
+}
+
+/// Issue 391: Rick knows no plugin by its id. Each declares its icon and
+/// its provider's section, and is drawn and listed as it was when Rick
+/// chose both from the id.
+#[test]
+fn every_plugin_declares_the_icon_and_the_section_it_had() {
+    use ui_egui::icons;
+    let expected = |name: &str| match name {
+        "ext-preview-pdf" => icons::FILE_PDF,
+        "ext-preview-office" => icons::FILE_DOC,
+        "ext-preview-3d" => icons::CUBE,
+        "ext-action-terminal" => icons::TERMINAL,
+        "ext-ssh" => icons::NETWORK,
+        "ext-preview-archive" | "ext-vfs-archive" | "ext-action-compress" => icons::ARCHIVE,
+        "ext-git" | "ext-svn" => icons::BRANCH,
+        "ext-action-rename" => icons::RENAME,
+        "ext-action-compare" => icons::COMPARE,
+        "ext-installer" => icons::INSTALL,
+        "ext-vfs-trash" => icons::TRASH,
+        "ext-vfs-azure" | "ext-vfs-s3" | "ext-vfs-gcs" => icons::CLOUD,
+        name if name.starts_with("ext-search-") => icons::SEARCH,
+        "ext-preview-image" | "ext-preview-icons" => icons::PREVIEW,
+        "ext-preview-media" => icons::FILM,
+        "ext-preview-hex" | "ext-preview-code" => icons::CODE,
+        "ext-preview-text" | "ext-preview-markup" => icons::DOCUMENT,
+        "ext-zfs" => icons::PLUGIN,
+        other => panic!("{other} is new: say here which icon it declares"),
+    };
+    let mut sections = Vec::new();
+    for (name, extension) in tests::readme::extensions() {
+        let manifest = extension.manifest();
+        assert_eq!(icons::declared(manifest.icon), expected(name), "{name}");
+        for kind in manifest.connections {
+            sections.push((kind.provider.0, kind.section.name()));
+        }
+    }
+    sections.sort_unstable();
+    assert_eq!(
+        sections,
+        [
+            ("azure", "cloud"),
+            ("gcs", "cloud"),
+            ("s3", "cloud"),
+            ("ssh", "network"),
+        ]
+    );
+}
+
+/// An action's looks as its extension declares them: its icon, its place in
+/// the context menu, and its submenu with that one's icon.
+type Looks = (
+    Option<&'static str>,
+    Option<ext::MenuPlace>,
+    Option<(String, Option<&'static str>)>,
+);
+
+/// Issue 391, items 3 and 7: Rick gave the plugins' actions their icons,
+/// their places in the context menu and their submenus' icons by id and by
+/// name. The plugins declare them now, and each has what it had.
+#[test]
+fn every_action_declares_the_look_and_the_place_it_had() {
+    use ext::{ActionGroup, MenuPlace};
+    use ui_egui::icons;
+    let expected = |id: &str| -> Looks {
+        let icon = match id {
+            "terminal.console" => Some(icons::TERMINAL),
+            "compare.compare" => Some(icons::COMPARE),
+            "rename.bulk" => Some(icons::RENAME),
+            "installer.install" => Some(icons::INSTALL),
+            "installer.run" => Some(icons::PLAY),
+            _ => None,
+        };
+        let place = match id {
+            "terminal.console" => Some(MenuPlace::Folder),
+            "compare.compare" => Some(MenuPlace::Open),
+            "rename.bulk" => Some(MenuPlace::Change),
+            _ => None,
+        };
+        let submenu = match id.split('.').next().unwrap_or_default() {
+            "git" => Some(("Git", Some(icons::BRANCH))),
+            "svn" => Some(("SVN", Some(icons::BRANCH))),
+            "compress" => Some(("Compress", Some(icons::ARCHIVE))),
+            "installer" => Some(("Installer", Some(icons::INSTALL))),
+            "trash" => Some(("Trash", Some(icons::TRASH))),
+            "ssh" => Some(("SSH", None)),
+            "zfs" => Some(("ZFS", None)),
+            "terminal" | "compare" | "rename" => None,
+            other => panic!("{other} is new: say here how its actions look"),
+        };
+        (
+            icon,
+            place,
+            submenu.map(|(name, icon)| (name.to_owned(), icon)),
+        )
+    };
+    // English, whatever another test has the process speak meanwhile.
+    let english: String = tests::readme::extensions()
+        .iter()
+        .filter_map(|(name, _)| {
+            let file = format!("{}/../{name}/locales/en.ftl", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(file).ok()
+        })
+        .collect();
+    let text = |key: ext::Text| {
+        english
+            .lines()
+            .find_map(|line| line.strip_prefix(key.key())?.strip_prefix(" = "))
+            .unwrap_or_else(|| panic!("no English for {key:?}"))
+            .to_owned()
+    };
+    let mut seen = 0;
+    for (name, extension) in tests::readme::extensions() {
+        let mut registry = ext::Registry::with_platform(Arc::new(
+            platform::Fake::new().unwrap_or_else(|e| panic!("{e}")),
+        ));
+        registry
+            .load(extension.as_ref())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        for action in registry.actions() {
+            let submenu = match action.group() {
+                ActionGroup::Core => None,
+                ActionGroup::Extension { label, icon } => Some((text(label), icons::in_menu(icon))),
+            };
+            let looks = (icons::in_menu(action.icon()), action.menu_place(), submenu);
+            assert_eq!(looks, expected(action.id().0), "{}", action.id().0);
+            text(action.label());
+            seen += 1;
+        }
+    }
+    assert!(seen > 40, "only {seen} actions looked at");
 }

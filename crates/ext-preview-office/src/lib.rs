@@ -37,10 +37,10 @@ use ext::Text;
 use ext::platform::DialogFilter;
 use ext::platform::process::no_window;
 use ext::{
-    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
+    API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, SettingField, SettingKind, SettingValue,
-    SettingsSchema, SettingsStore, TextBlock, TextLayer, Transport, Version, async_trait,
+    Previewer, Provider, Registry, RenderRequest, SettingsSchema, SettingsStore, TextBlock,
+    TextLayer, Transport, Value, Version, async_trait,
 };
 use pdfium_render::prelude::Pdfium;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
@@ -94,6 +94,7 @@ impl OfficePreview {
                 id: ID,
                 name: "Office preview",
                 description: "Previews office documents, Word, Excel, PowerPoint and OpenDocument, by converting them with LibreOffice.",
+                icon: "FILE_DOC",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -133,13 +134,12 @@ impl Extension for OfficePreview {
 pub fn settings_schema() -> SettingsSchema {
     SettingsSchema {
         ext: ID,
-        fields: vec![SettingField {
-            key: SOFFICE_SETTING,
-            label: Text("preview-office-soffice"),
-            kind: SettingKind::Text {
-                default: String::new(),
-            },
-        }],
+        fields: vec![Field::text(
+            SOFFICE_SETTING,
+            Text("preview-office-soffice"),
+            "",
+            "",
+        )],
     }
 }
 
@@ -438,7 +438,7 @@ impl Lookup {
     #[must_use]
     pub fn setting(&self) -> Option<PathBuf> {
         match self.settings.as_ref()?.get(ID, SOFFICE_SETTING)? {
-            SettingValue::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
+            Value::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
             _ => None,
         }
     }
@@ -513,7 +513,7 @@ impl Lookup {
             && let Err(error) = settings.set(
                 ID,
                 SOFFICE_SETTING,
-                SettingValue::Text(found.display().to_string()),
+                Value::Text(found.display().to_string()),
             )
         {
             tracing::warn!(%error, "the LibreOffice path was not written to the setting");

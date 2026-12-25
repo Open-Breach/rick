@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::Instrument;
-use types::{CancelToken, Error, JobId, Progress};
+use types::{CancelToken, Error, JobId, JobKind, Progress};
 
 use crate::conflict::Conflicts;
 
@@ -31,6 +31,8 @@ pub enum JobEvent {
         id: JobId,
         /// Its name, empty for jobs spawned with [`JobRunner::spawn`].
         name: String,
+        /// What it does, [`JobKind::Other`] unless its [`JobTitle`] says.
+        kind: JobKind,
         /// Whether the job honours [`JobRunner::pause`].
         pausable: bool,
     },
@@ -49,6 +51,53 @@ pub enum JobEvent {
         /// How it ended.
         result: Result<(), Error>,
     },
+}
+
+/// What a job is started with: the title the job list shows and what the
+/// job does. A plain string is the title of a job of [`JobKind::Other`].
+///
+/// ```
+/// use runtime::{JobKind, JobRunner, JobTitle};
+/// use types::Error;
+///
+/// let (jobs, mut events) = JobRunner::with_events();
+/// let title = JobTitle::new("Extract photos.zip", JobKind::Archive);
+/// let job = jobs.spawn_named(title, |_job| async { Ok::<_, Error>(()) });
+/// runtime::block_on(job.result).unwrap().unwrap();
+/// assert!(matches!(
+///     events.try_recv(),
+///     Ok(runtime::JobEvent::Started { kind: JobKind::Archive, .. })
+/// ));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct JobTitle {
+    /// The title, for the user to read; empty for a job without one.
+    pub text: String,
+    /// What the job does.
+    pub kind: JobKind,
+}
+
+impl JobTitle {
+    /// The title `text` of a job that does `kind`.
+    #[must_use]
+    pub fn new(text: impl Into<String>, kind: JobKind) -> Self {
+        Self {
+            text: text.into(),
+            kind,
+        }
+    }
+}
+
+impl From<String> for JobTitle {
+    fn from(text: String) -> Self {
+        Self::new(text, JobKind::Other)
+    }
+}
+
+impl From<&str> for JobTitle {
+    fn from(text: &str) -> Self {
+        Self::new(text, JobKind::Other)
+    }
 }
 
 /// What `runtime` hands back for every long operation.
@@ -239,7 +288,7 @@ impl JobRunner {
 
     /// [`spawn`](Self::spawn) with a name for the job list and the event
     /// sink.
-    pub fn spawn_named<T, F, Fut>(&self, name: impl Into<String>, job: F) -> JobHandle<T>
+    pub fn spawn_named<T, F, Fut>(&self, name: impl Into<JobTitle>, job: F) -> JobHandle<T>
     where
         T: Send + 'static,
         F: FnOnce(JobCtx) -> Fut,
@@ -251,7 +300,7 @@ impl JobRunner {
     /// [`spawn_named`](Self::spawn_named) for a job that awaits its
     /// [`PauseGate`] between steps, so [`pause`](Self::pause) and
     /// [`resume`](Self::resume) work on it.
-    pub fn spawn_pausable<T, F, Fut>(&self, name: impl Into<String>, job: F) -> JobHandle<T>
+    pub fn spawn_pausable<T, F, Fut>(&self, name: impl Into<JobTitle>, job: F) -> JobHandle<T>
     where
         T: Send + 'static,
         F: FnOnce(JobCtx) -> Fut,
@@ -263,7 +312,12 @@ impl JobRunner {
     // The forwarding loop is one `select!`: the job, its cancellation and
     // the throttled progress belong together.
     #[allow(clippy::too_many_lines)]
-    fn spawn_with<T, F, Fut>(&self, name: impl Into<String>, pausable: bool, job: F) -> JobHandle<T>
+    fn spawn_with<T, F, Fut>(
+        &self,
+        name: impl Into<JobTitle>,
+        pausable: bool,
+        job: F,
+    ) -> JobHandle<T>
     where
         T: Send + 'static,
         F: FnOnce(JobCtx) -> Fut,
@@ -285,9 +339,11 @@ impl JobRunner {
                 pause: pausable.then_some(pause_tx),
             },
         );
+        let JobTitle { text, kind } = name.into();
         self.inner.publish(JobEvent::Started {
             id,
-            name: name.into(),
+            name: text,
+            kind,
             pausable,
         });
         let deregister = Deregister {

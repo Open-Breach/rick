@@ -71,6 +71,7 @@ impl TextPreview {
                 id: ID,
                 name: "Text preview",
                 description: "Previews plain text in any encoding, large files included, with find.",
+                icon: "FILE_TEXT",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),

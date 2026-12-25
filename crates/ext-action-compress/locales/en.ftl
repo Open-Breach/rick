@@ -1,5 +1,6 @@
 # ext-action-compress — English, the fallback language.
 
+compress-menu = Compress
 compress-compress = Compress
 compress-compress-to = Compress to…
 compress-extract-here = Extract here

@@ -14,6 +14,14 @@ autotests = false
 name = "main"
 path = "tests/main.rs"
 
+# One start of Rick with the plugins of a folder, timed, in a process that
+# holds no plugin yet: what the benchmark `startup-plugins` runs.
+[[bin]]
+name = "start-with-plugins"
+path = "src/bin/start-with-plugins.rs"
+test = false
+doc = false
+
 [dependencies]
 egui_kittest = { workspace = true }
 types = { workspace = true }

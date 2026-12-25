@@ -59,6 +59,9 @@ pub struct Plugin {
     pub name: String,
     /// What the manifest says the plugin does; empty when it says nothing.
     pub description: String,
+    /// The name of its icon, as the manifest gives it; empty when it gives
+    /// none.
+    pub icon: String,
     /// The version the manifest gives.
     pub version: String,
     /// The points the manifest lists.
@@ -72,6 +75,9 @@ pub struct Plugin {
     /// The kinds of connection it adds to *Add…* in the side panel, as the
     /// manifest lists them.
     pub connections: Vec<ConnectionToml>,
+    /// The kinds of contribution its manifest lists that this Rick does not
+    /// know.
+    pub unknown_kinds: Vec<String>,
     /// The plugin's directory.
     pub dir: PathBuf,
     /// Which plugins directory it was found in.
@@ -266,11 +272,13 @@ fn unread(candidate: Candidate, head: Head, reason: String) -> Plugin {
         id: head.id.unwrap_or(dir_name),
         name: head.name,
         description: head.description,
+        icon: head.icon,
         version: head.version,
         points: Points::empty(),
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         dir: candidate.dir,
         source: candidate.source,
         status: PluginStatus::Refused(reason),
@@ -293,9 +301,9 @@ fn process(
     let toml = match PluginToml::parse(text) {
         Ok(toml) => toml,
         Err(error) => {
-            // The file of another release may hold keys this host does not
-            // know. It is refused for its release, which the user can act
-            // on, not for its spelling.
+            // The file of another release may spell a key this host needs
+            // in another way. It is refused for its release, which the user
+            // can act on, not for its spelling.
             let head = Head::parse(text);
             let reason = match &head {
                 Some(head) if head.rick != HOST_RICK => built_for(&head.rick),
@@ -324,9 +332,11 @@ fn process(
     (
         Plugin {
             points: toml.points().unwrap_or_default(),
+            unknown_kinds: toml.unknown_kinds(),
             id: toml.id,
             name: toml.name,
             description: toml.description,
+            icon: toml.icon,
             version: toml.version,
             previews: toml.previews,
             markers: toml.markers,

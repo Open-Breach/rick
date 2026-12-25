@@ -160,6 +160,7 @@ impl AzureExtension {
                 id: ID,
                 name: "Azure Blob",
                 description: "Browse Azure Blob Storage accounts as folders. Containers appear at the root; copy and move inside one account run server-side.",
+                icon: "CLOUD",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -169,6 +170,7 @@ impl AzureExtension {
                 previews: &[],
                 markers: &[],
                 connections: &[ConnectionSpec {
+                    provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,
                     title: "Azure Blob",
                 }],

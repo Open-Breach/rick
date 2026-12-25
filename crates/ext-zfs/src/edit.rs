@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, Field,
-    Form, FormLater, JobRunner, PreviewRow, Shortcut, UiHost, Values, t,
+    Form, FormLater, JobRunner, PreviewRow, Shortcut, Text, UiHost, Values, t,
 };
 use types::{Error, Location, Progress};
 
@@ -500,8 +500,8 @@ impl Action for EditProperties {
         EDIT
     }
 
-    fn label(&self) -> String {
-        t!("zfs-edit-properties")
+    fn label(&self) -> Text {
+        Text("zfs-edit-properties")
     }
 
     fn group(&self) -> ActionGroup {

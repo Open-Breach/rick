@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities,
-    Continuation, Field, Form, FormLater, Key, LinkKind, Modifiers, Shortcut, UiHost, UndoCommand,
+    Continuation, Field, Form, FormLater, Key, LinkKind, Modifiers, Shortcut, Text, UiHost,
+    UndoCommand,
 };
 use runtime::JobRunner;
 use types::{Entry, EntryKind, Error, Location, Progress};
@@ -222,8 +223,8 @@ impl Action for PasteAsLink {
     fn id(&self) -> ActionId {
         crate::clipboard::PASTE_LINK
     }
-    fn label(&self) -> String {
-        t!("action-paste-as-link")
+    fn label(&self) -> Text {
+        Text("action-paste-as-link")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -287,8 +288,8 @@ impl Action for CreateLink {
     fn id(&self) -> ActionId {
         ActionId("core.create_link")
     }
-    fn label(&self) -> String {
-        t!("action-create-link")
+    fn label(&self) -> Text {
+        Text("action-create-link")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

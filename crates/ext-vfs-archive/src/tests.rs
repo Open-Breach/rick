@@ -802,7 +802,7 @@ fn sevenzip_library() -> Option<PathBuf> {
 /// A store of one extension's values in memory: the registry's
 /// `SettingsStore` for a test without the application.
 #[derive(Default)]
-struct Memory(std::sync::Mutex<Vec<(String, ext::SettingValue)>>);
+struct Memory(std::sync::Mutex<Vec<(String, ext::Value)>>);
 
 impl Memory {
     fn new() -> Arc<Self> {
@@ -811,14 +811,14 @@ impl Memory {
 
     fn library(&self) -> Option<PathBuf> {
         match SettingsStore::get(self, ID, LIBRARY_SETTING)? {
-            ext::SettingValue::Text(text) => Some(PathBuf::from(text)),
+            ext::Value::Text(text) => Some(PathBuf::from(text)),
             _ => None,
         }
     }
 }
 
 impl ext::SettingsStore for Memory {
-    fn get(&self, ext: types::ExtId, key: &str) -> Option<ext::SettingValue> {
+    fn get(&self, ext: types::ExtId, key: &str) -> Option<ext::Value> {
         assert_eq!(ext, ID);
         self.0
             .lock()
@@ -828,7 +828,7 @@ impl ext::SettingsStore for Memory {
             .map(|(_, v)| v.clone())
     }
 
-    fn set(&self, ext: types::ExtId, key: &str, value: ext::SettingValue) -> Result<(), Error> {
+    fn set(&self, ext: types::ExtId, key: &str, value: ext::Value) -> Result<(), Error> {
         assert_eq!(ext, ID);
         let mut values = self
             .0

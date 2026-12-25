@@ -211,6 +211,7 @@ impl FixedIndex {
                 id: ExtId("search-fixed"),
                 name: "Fixed index",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),

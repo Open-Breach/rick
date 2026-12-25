@@ -6,7 +6,9 @@ the directory tree they and the benchmarks run against: N entries (200 000 by
 default) with configurable depth and file-size distribution, written into a
 temporary directory, identical for the same seed on every platform, and never
 committed, the `bench` module with the acceptance benchmarks' targets per
-operating system, which `BENCHMARKS.md` documents, the `media` module that
+operating system, which `BENCHMARKS.md` documents, the program
+`start-with-plugins`, one timed start of Rick in a process that holds no
+plugin yet, which the benchmark `startup-plugins` runs, the `media` module that
 writes a photo with EXIF and a PDF, and the `mem` module, an in-memory
 `Provider` under any id with a settable delay per copied file, the tests'
 stand-in for a cloud provider, with a native-transfer mode that counts the

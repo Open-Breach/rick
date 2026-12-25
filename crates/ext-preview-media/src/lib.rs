@@ -72,6 +72,7 @@ impl MediaPreview {
                 id: ID,
                 name: "Media preview",
                 description: "Plays audio and video with GStreamer: transport, waveform, cover art, tags and stream details.",
+                icon: "FILM_STRIP",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,

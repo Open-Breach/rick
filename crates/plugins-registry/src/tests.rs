@@ -38,6 +38,7 @@ fn index(schema: u32, builds: &[serde_json::Value]) -> serde_json::Value {
                         "publisher": "Open-Breach",
                         "meta": {
                             "points": ["decorator", "action"],
+                            "icon": "GIT_BRANCH",
                             "triggers": { "markers": [".git"] },
                         },
                         "builds": builds,
@@ -578,9 +579,11 @@ fn an_index_is_read_leniently_and_only_as_far_as_rick_s_entry() {
     assert_eq!(git.name, "Git");
     assert_eq!(git.publisher, "Open-Breach");
     assert_eq!(git.meta.points, ["decorator", "action"]);
+    assert_eq!(git.meta.icon, "GIT_BRANCH");
     assert_eq!(git.meta.triggers.markers, [".git"]);
     assert_eq!(git.meta.triggers.previews, [] as [String; 0]);
     let s3 = index.plugin("vfs-s3").unwrap_or_else(|| panic!("vfs-s3"));
+    assert_eq!(s3.meta.icon, "", "an entry from before Rick wrote it");
     assert_eq!(
         s3.meta.triggers.connections,
         [Connection {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Key,
-    Modifiers, Shortcut, UiHost, UndoCommand, WriteOptions,
+    Modifiers, Shortcut, Text, UiHost, UndoCommand, WriteOptions,
 };
 use runtime::JobRunner;
 use tokio::io::AsyncWriteExt;
@@ -24,8 +24,8 @@ impl Action for Rename {
     fn id(&self) -> ActionId {
         ActionId("core.rename")
     }
-    fn label(&self) -> String {
-        t!("action-rename")
+    fn label(&self) -> Text {
+        Text("action-rename")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -255,8 +255,8 @@ impl Action for NewFile {
     fn id(&self) -> ActionId {
         ActionId("core.new_file")
     }
-    fn label(&self) -> String {
-        t!("action-new-file")
+    fn label(&self) -> Text {
+        Text("action-new-file")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -294,8 +294,8 @@ impl Action for NewFolder {
     fn id(&self) -> ActionId {
         ActionId("core.new_folder")
     }
-    fn label(&self) -> String {
-        t!("action-new-folder")
+    fn label(&self) -> Text {
+        Text("action-new-folder")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

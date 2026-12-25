@@ -6,9 +6,12 @@ exchange (`Capabilities`, `ListOptions`, `FsChange`, `Decoration`, `ActionCtx`,
 `PreviewDoc`, `Frame`, `Content` with its `Listing`, `Grid`, `Document`
 and `MissingLibrary`, `Transport`, `Query` and friends, the slots an
 action fills from a job, `Compare` for a tab and `Hashes` for the Hash
-dialogue, `Form` with its fields (text, checkbox, choice, folder and file
-paths, a segmented control, sections and cards, disclosure cards, a
-preview marker; a field can be monospace or required, and can carry a
+dialogue, `Form` with its fields, each a `Field` (text, whole number,
+checkbox, choice, secret, folder and file paths, a segmented control,
+sections and cards, disclosure cards, a preview marker; a setting and a
+field of a connection's dialogue are described by the same type, and the
+`field` module says which kinds each of the three draws; a field can be
+monospace or required, and can carry a
 clipboard rule, a regular expression whose match in the clipboard's text
 the field opens with), its `Header`
 (an icon, a title, a pill and a subtitle), its footer note and its titled
@@ -40,9 +43,9 @@ its *Add connection…* dialogue and the calls behind *Connect*, *Disconnect*
 and *Remove connection* on its rows in the side panel. `Provider` carries
 `transfer()` for a move or copy the service does by itself under
 `NATIVE_TRANSFER`, `open_read_at()` for a read from an offset and
-`remote_preview_cap()` for the size above which a whole-file preview waits
-for *Preview anyway*, `remote_preview_always()` for a source whose *Always
-preview* switch is on, and `REMOTE` marks a remote-latency provider, whose
+`source_properties()` for what one source asks of the kernel: the size above
+which a whole-file preview waits for *Preview anyway* and whether its *Always
+preview* switch is on; `REMOTE` marks a remote-latency provider, whose
 files a `Previewer` with `reads() == Reads::Prefix` sees a chunk at a time
 with *Load more*. An extension working off the UI thread asks the user
 through the `Prompts` the registry lends (`Registry::prompts`): a choice

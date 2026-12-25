@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Key,
-    Modifiers, RemoveMode, Shortcut, UiHost, UndoCommand,
+    Modifiers, RemoveMode, Shortcut, Text, UiHost, UndoCommand,
 };
 use platform::TrashedItem;
 use runtime::JobRunner;
@@ -22,8 +22,8 @@ impl Action for Trash {
     fn id(&self) -> ActionId {
         ActionId("core.trash")
     }
-    fn label(&self) -> String {
-        t!("action-move-to-trash")
+    fn label(&self) -> Text {
+        Text("action-move-to-trash")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -156,8 +156,8 @@ impl Action for Delete {
     fn id(&self) -> ActionId {
         ActionId("core.delete")
     }
-    fn label(&self) -> String {
-        t!("action-delete-permanently")
+    fn label(&self) -> Text {
+        Text("action-delete-permanently")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

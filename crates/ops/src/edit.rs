@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities,
-    CopyOptions, Key, Modifiers, Shortcut, TransferMode, UiHost, UndoCommand as _,
+    CopyOptions, Key, Modifiers, Shortcut, Text, TransferMode, UiHost, UndoCommand as _,
 };
-use runtime::{JobCtx, JobRunner};
+use runtime::{JobCtx, JobKind, JobRunner, JobTitle};
 use types::{EntryKind, Error, FailedStep, Location, Progress, VPath};
 use vfs::{Failures, Mounts, Moved, Transfer, Verdict};
 
@@ -32,8 +32,8 @@ impl Action for Copy {
     fn id(&self) -> ActionId {
         ActionId("core.copy")
     }
-    fn label(&self) -> String {
-        t!("action-copy")
+    fn label(&self) -> Text {
+        Text("action-copy")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -65,8 +65,8 @@ impl Action for Cut {
     fn id(&self) -> ActionId {
         ActionId("core.cut")
     }
-    fn label(&self) -> String {
-        t!("action-cut")
+    fn label(&self) -> Text {
+        Text("action-cut")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -98,8 +98,8 @@ impl Action for Paste {
     fn id(&self) -> ActionId {
         clipboard::PASTE
     }
-    fn label(&self) -> String {
-        t!("action-paste")
+    fn label(&self) -> Text {
+        Text("action-paste")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -158,6 +158,7 @@ impl Action for Paste {
                     Arc::clone(&self.0.conflicts),
                     Arc::clone(&self.0.scheduler),
                     format!("Copy {what}"),
+                    JobKind::Copy,
                     pairs,
                 );
                 Ok(ActionOutcome::Started(handle.id))
@@ -275,9 +276,10 @@ pub(crate) fn spawn_copies(
     conflicts: Arc<Conflicts>,
     scheduler: Arc<Scheduler>,
     name: String,
+    kind: JobKind,
     pairs: Vec<(Location, Location)>,
 ) -> runtime::JobHandle<()> {
-    jobs.spawn_pausable(name.clone(), move |job| async move {
+    jobs.spawn_pausable(JobTitle::new(name.clone(), kind), move |job| async move {
         let keys = schedule::volume_keys(&mounts, &pairs).await;
         let _lease = scheduler.acquire(&job, &name, keys).await;
         let total = pairs.len() as u64;
@@ -587,8 +589,8 @@ impl Action for Duplicate {
     fn id(&self) -> ActionId {
         ActionId("core.duplicate")
     }
-    fn label(&self) -> String {
-        t!("action-duplicate")
+    fn label(&self) -> Text {
+        Text("action-duplicate")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -618,6 +620,7 @@ impl Action for Duplicate {
             Arc::clone(&self.0.conflicts),
             Arc::clone(&self.0.scheduler),
             format!("Duplicate {}", describe(&ctx.selection)),
+            JobKind::Copy,
             sources.map(|from| (from.clone(), from)).collect(),
         );
         Ok(ActionOutcome::Started(handle.id))

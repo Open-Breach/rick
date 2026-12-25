@@ -64,8 +64,8 @@ pub use settings::{
 pub use timeline::{PaneTimeline, TimelineState};
 pub use tree::{Tree, TreeRow};
 use types::{
-    Conflict, ConflictId, Entry, EntryId, ExtId, JobId, Location, Progress, ProviderId, Question,
-    QuestionId,
+    Conflict, ConflictId, Entry, EntryId, ExtId, JobId, JobKind, Location, Progress, ProviderId,
+    Question, QuestionId,
 };
 
 /// Identity of a tab, unique within one model.
@@ -670,6 +670,12 @@ impl Tab {
         self.listing.get(id).or_else(|| self.tree.child(id))
     }
 
+    /// Every entry the tab has read: the listing, the hidden and the
+    /// filtered ones included, and the children of the expanded folders.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.listing.entries().iter().chain(self.tree.entries())
+    }
+
     /// The location of an entry of this tab: on the tab's provider, or on
     /// the entry's own where the two differ, as in a virtual view that lists
     /// entries of other providers.
@@ -901,6 +907,8 @@ pub struct SelectedRows {
 pub struct JobInfo {
     /// The name shown in the operations area.
     pub name: String,
+    /// What the job does, as the code that started it declared it.
+    pub kind: JobKind,
     /// Running with progress, or how it ended.
     pub state: JobState,
     /// Whether the job can be paused.
@@ -3176,6 +3184,11 @@ impl Model {
     pub fn evacuate(&mut self, gone: &dyn Fn(&Location) -> bool, home: &Location) -> usize {
         let mut moved = 0;
         for tab in self.tabs.values_mut() {
+            if tab.kind == TabKind::Preview && gone(&tab.location) {
+                // It shows nothing of it, but a window opened from the
+                // preview starts there.
+                tab.location = home.clone();
+            }
             if !tab.kind.lists() {
                 continue;
             }
@@ -3265,11 +3278,12 @@ impl Model {
     }
 
     /// Records a job.
-    pub fn job_started(&mut self, id: JobId, name: String, pausable: bool) {
+    pub fn job_started(&mut self, id: JobId, name: String, kind: JobKind, pausable: bool) {
         self.jobs.insert(
             id,
             JobInfo {
                 name,
+                kind,
                 state: JobState::Running(Progress::Items {
                     done: 0,
                     total: None,
@@ -3286,6 +3300,7 @@ impl Model {
     pub fn job_progress(&mut self, id: JobId, progress: Progress) {
         let info = self.jobs.entry(id).or_insert_with(|| JobInfo {
             name: String::new(),
+            kind: JobKind::Other,
             state: JobState::Running(progress.clone()),
             pausable: false,
             paused: false,
@@ -3342,6 +3357,7 @@ impl Model {
     pub fn job_finished(&mut self, id: JobId, state: JobState) {
         let info = self.jobs.entry(id).or_insert_with(|| JobInfo {
             name: String::new(),
+            kind: JobKind::Other,
             state: JobState::Done,
             pausable: false,
             paused: false,
@@ -4403,7 +4419,7 @@ mod tests {
     #[test]
     fn jobs_and_settings() {
         let mut model = Model::new(Settings::default(), loc("/a"));
-        model.job_started(JobId(1), "copy".into(), true);
+        model.job_started(JobId(1), "copy".into(), JobKind::Copy, true);
         assert!(model.job_paused(JobId(1), true));
         assert!(model.jobs.get(&JobId(1)).is_some_and(|j| j.paused));
         model.job_progress(
