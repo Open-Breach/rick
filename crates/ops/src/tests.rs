@@ -2111,6 +2111,30 @@ fn download_asks_for_the_folder_and_brings_files_and_folders_down() {
     );
 }
 
+/// A folder selected together with something in it, as in the tree view,
+/// brings that along once, with the folder.
+#[test]
+fn a_download_brings_what_lies_in_a_selected_folder_once() {
+    let h = harness();
+    let store = native::Native::new(true, &[("/photos/raw/c.dng", &b"dng"[..])]);
+    h.mounts.mount(Arc::clone(&store) as Arc<dyn ext::Provider>);
+    let target = h.dir.path().join("taken down");
+    fs::create_dir_all(&target).unwrap_or_else(|e| panic!("{e}"));
+    *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(target.to_string_lossy().into_owned());
+    let selection = vec![
+        native::Native::entry("/photos/raw", None),
+        native::Native::entry("/photos/raw/c.dng", Some(3)),
+    ];
+    let outcome = h.run("core.download", store_ctx("/photos", selection));
+    assert!(matches!(outcome, ActionOutcome::Started(_)), "{outcome:?}");
+    assert_eq!(
+        fs::read(target.join("raw/c.dng")).ok().as_deref(),
+        Some(&b"dng"[..])
+    );
+    assert!(!target.join("c.dng").exists(), "it came with its folder");
+}
+
 /// Issue 149: the editor's command is split at spaces outside double
 /// quotes, and the quotes are dropped.
 #[test]

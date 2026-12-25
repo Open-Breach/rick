@@ -218,8 +218,16 @@ use crate::search::SearchIndex;
 /// [`PreviewRow`](crate::PreviewRow) gained `overridable`, `false` by
 /// default, and a form's [`Values`](crate::Values) answer `anyway` once
 /// the user confirmed with the caution button the UI offers for such
-/// problems.
-pub const API_VERSION: u32 = 26;
+/// problems; 27 files on the system's clipboard, network shares and an item
+/// that fails (#396): `platform::Clipboard` gained `set_files`, `files`,
+/// `holds_files` and `clear_files`, `platform::Volumes` gained
+/// `unmounted_volumes`, `mount_volume`, `connect_share` and
+/// `disconnect_share`, `platform::SystemFonts` gained `fallback_fonts`, and
+/// `types::Conflict` gained `failure`, what a job asks about an item it
+/// could not copy, move or delete; no signature of this crate's traits
+/// changed, but [`Provider::rename`] now has to
+/// refuse a target that is taken with an `AlreadyExists` I/O error.
+pub const API_VERSION: u32 = 27;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares

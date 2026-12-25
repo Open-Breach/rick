@@ -86,6 +86,9 @@ the pull request that brought the change.
   GB (#396).
 - The empty Network section now offers a network share even when no
   network plugin is installed (#396).
+- The extension API is 27 (#410): files on the system's clipboard, network
+  shares and items that fail. Plugins built for 0.6.2 are refused with the
+  reason and have to be rebuilt.
 
 ### Fixed
 
@@ -217,6 +220,9 @@ the pull request that brought the change.
   links (#396).
 - A copy or move that is cancelled while it waits no longer blocks the
   later ones on the same disk (#396).
+- The arrow keys reach the entries of the *Group by* menu and of the
+  column header's menu (#410).
+- A folder and something in it, both selected, are downloaded once (#410).
 
 ### Security
 
