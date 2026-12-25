@@ -140,14 +140,20 @@ fn lines_id(ctx: &egui::Context) -> egui::Id {
 /// Notes an entry of a menu for the keyboard, which moves between those
 /// that can be used.
 pub(crate) fn line(ui: &egui::Ui, entry: &egui::Response) {
-    note(ui, entry, None, None);
+    note(ui, entry, entry.hovered(), None, None);
 }
 
 /// [`line`] for an entry with rows folded away under it, `unfolded` or
-/// not: Right unfolds them and Left folds them. Returns whether the
-/// keyboard asked for either.
-pub(crate) fn folding_line(ui: &egui::Ui, entry: &egui::Response, unfolded: bool) -> bool {
-    note(ui, entry, None, Some(unfolded));
+/// not: Right unfolds them and Left folds them. The keyboard goes on from
+/// it while `on` it, which the pointer is on the caret in the entry too.
+/// Returns whether the keyboard asked for either.
+pub(crate) fn folding_line(
+    ui: &egui::Ui,
+    entry: &egui::Response,
+    on: bool,
+    unfolded: bool,
+) -> bool {
+    note(ui, entry, on, None, Some(unfolded));
     let id = lines_id(ui.ctx());
     ui.data_mut(|d| {
         let asked = d
@@ -160,7 +166,13 @@ pub(crate) fn folding_line(ui: &egui::Ui, entry: &egui::Response, unfolded: bool
     })
 }
 
-fn note(ui: &egui::Ui, entry: &egui::Response, opens: Option<egui::Id>, unfolded: Option<bool>) {
+fn note(
+    ui: &egui::Ui,
+    entry: &egui::Response,
+    hovered: bool,
+    opens: Option<egui::Id>,
+    unfolded: Option<bool>,
+) {
     if !entry.enabled() {
         return;
     }
@@ -170,7 +182,7 @@ fn note(ui: &egui::Ui, entry: &egui::Response, opens: Option<egui::Id>, unfolded
         card: egui::containers::menu::find_menu_root(ui).id,
         opens,
         unfolded,
-        hovered: entry.hovered(),
+        hovered,
     };
     let pass = ctx.cumulative_pass_nr();
     let id = lines_id(ctx);
@@ -1361,7 +1373,9 @@ pub(crate) fn need<'a>(ui: &egui::Ui, label: impl Into<Label<'a>>, right: f32) {
     let text = measured(ui, label.text, TEXT_BODY);
     let mut width = (2.0 * ENTRY_PAD_X + ICON + ICON_GAP + text + right).ceil();
     if label.outside {
-        width = width.min(MOST_WIDTH - 2.0 * MENU_PAD);
+        // And no wider than the window has room for.
+        let most = MOST_WIDTH.min(room(ui.ctx()).width());
+        width = width.min(most - 2.0 * MENU_PAD);
     }
     ui.data_mut(|d| {
         let needed = d.get_temp_mut_or_default::<Needed>(needed_id());
@@ -1771,7 +1785,13 @@ fn hang(
     least: f32,
     content: impl FnOnce(&mut egui::Ui),
 ) {
-    note(ui, row, Some(SubMenu::id_from_widget_id(row.id)), None);
+    note(
+        ui,
+        row,
+        row.hovered(),
+        Some(SubMenu::id_from_widget_id(row.id)),
+        None,
+    );
     SubMenu::default()
         .config(config)
         .show(ui, &submenu_anchor(ui, row), |ui| {
@@ -2022,7 +2042,7 @@ pub fn extension_groups<'a>(
     groups
 }
 
-/// The context menu (SPEC.md *Context menu*): a 260 px card of groups
+/// The context menu (SPEC.md *Context menu*): a card of groups at least 260 px wide
 /// separated by hairlines, each entry with an icon slot, its label and its
 /// shortcut, destructive entries in `status/danger`, submenus opening to
 /// the right. On `entry` the file's menu — Open, Edit, Change, the

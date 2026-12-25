@@ -348,7 +348,7 @@ fn the_columns_are_chosen_from_the_menu() {
     let at = entry(&harness, "Columns").rect().center();
     harness.event(egui::Event::PointerMoved(at));
     harness.run_steps(20);
-    harness.get_by_label("Only the Details view has columns");
+    harness.get_by_label("The columns are chosen here in the Details view only");
 }
 
 /// *Group by* names the current choice, and a pick closes the menu.
@@ -390,4 +390,70 @@ fn the_file_types_scroll_in_a_low_window() {
     harness.run_steps(20);
     let last = tick(&harness, "O9").rect();
     assert!(last.bottom() < 420.0 - 7.0, "{last:?}");
+}
+
+/// After a click on a caret, the pointer still on it, the arrows go on from
+/// its kind.
+#[test]
+fn the_arrows_go_on_from_a_kind_whose_caret_was_clicked() {
+    let dir = folder(&MIXED);
+    let mut harness = harness(dir.path(), WINDOW);
+    open(&mut harness, Some("File types"));
+    let caret = harness.get_by_label("Show the types of Images").rect();
+    click_at(&mut harness, caret.center());
+    press(&mut harness, Key::ArrowDown);
+    let png = tick(&harness, "PNG").rect();
+    let id = harness.ctx.memory(egui::Memory::focused);
+    let focus = id
+        .and_then(|id| harness.ctx.read_response(id))
+        .unwrap_or_else(|| panic!("nothing has the focus"));
+    assert!(focus.rect.center().distance(png.center()) < 1.0);
+    press(&mut harness, Key::ArrowUp);
+    press(&mut harness, Key::ArrowLeft);
+    assert!(rows(&harness).iter().all(|row| row != "PNG"), "folded");
+    harness.get_by_label("Show the types of Images");
+}
+
+/// A type is whatever stands after the last dot. A long one is cut before
+/// the number of its entries, and in a window narrower than the widest menu
+/// the card stays inside it.
+#[test]
+fn a_long_type_is_cut_before_its_number() {
+    fn texts(shape: &egui::Shape, found: &mut Vec<(egui::Rect, bool, String)>) {
+        match shape {
+            egui::Shape::Text(text) => found.push((
+                text.galley.rect.translate(text.pos.to_vec2()),
+                text.galley.elided,
+                text.galley.job.text.clone(),
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, found)),
+            _ => {}
+        }
+    }
+    let long = "1. Introduction to the theory of everything and a little more";
+    let kind = long[2..].to_uppercase();
+    let dir = folder(&[long, "a.blend"]);
+    for width in [1200.0, 370.0] {
+        let mut harness = harness(dir.path(), egui::vec2(width, 700.0));
+        open(&mut harness, Some("File types"));
+        let caret = harness.get_by_label("Show the types of Other").rect();
+        assert!(caret.left() > 0.0 && caret.right() < width, "{caret:?}");
+        click_at(&mut harness, caret.center());
+        let row = harness
+            .get_all_by_role(Role::CheckBox)
+            .find(|node| node.accesskit_node().label().as_ref() == Some(&kind))
+            .map_or_else(|| panic!("no row {kind}"), |node| node.rect());
+        assert!(row.left() > 0.0 && row.right() < width, "{row:?}");
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            texts(&clipped.shape, &mut found);
+        }
+        found.retain(|(rect, ..)| row.contains(rect.center()));
+        let label = found.iter().find(|(_, _, text)| *text == kind);
+        let count = found.iter().find(|(_, _, text)| text == "1");
+        let (Some((label, cut, _)), Some((count, ..))) = (label, count) else {
+            panic!("{found:?}");
+        };
+        assert!(*cut && label.right() < count.left(), "{found:?}");
+    }
 }

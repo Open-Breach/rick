@@ -187,7 +187,7 @@ fn choose_columns(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             let title = columns::title(id, &extra);
             menus::need(ui, columns::entry_label(id, &title), 0.0);
             let row = tick_row(ui, id, if on { Ticked::All } else { Ticked::None });
-            row.text(ui, PAD + SLOT, &title);
+            row.text(ui, PAD + SLOT, row.end(), &title);
             if row.finish(ui, &title).clicked() {
                 cx.requests.push(columns::show(cx.tab_id, id, !on));
             }
@@ -238,7 +238,7 @@ fn type_rows(ui: &mut egui::Ui, cx: &PaneCx<'_>, present: &[Present]) -> Option<
         Ticked::None
     };
     let row = tick_row(ui, "show-all", all);
-    row.text(ui, PAD + SLOT, &show_all);
+    row.text(ui, PAD + SLOT, row.end(), &show_all);
     if row.finish(ui, &show_all).clicked() && all == Ticked::None {
         picked = Some(BTreeSet::new());
     }
@@ -276,9 +276,13 @@ fn type_rows(ui: &mut egui::Ui, cx: &PaneCx<'_>, present: &[Present]) -> Option<
             let beside = SLOT + menus::HINT_GAP + menus::measured(ui, &count, TEXT_SECONDARY);
             menus::need(ui, menus::outside(&label), beside + CARET);
             let row = tick_row_at(ui, ("type", name), on, PAD + SLOT);
-            row.count(ui, &count);
-            row.text(ui, PAD + 2.0 * SLOT, &label);
-            if row.finish(ui, &label).clicked() {
+            let right = row.count(ui, &count) - LABEL_GAP;
+            let (_, cut) = row.text(ui, PAD + 2.0 * SLOT, right, &label);
+            let mut row = row.finish(ui, &label);
+            if cut {
+                row = row.on_hover_text(&label);
+            }
+            if row.clicked() {
                 picked = Some(kinds::clicked(present, filter, std::slice::from_ref(one)));
             }
         }
@@ -335,7 +339,8 @@ fn kind_row(ui: &mut egui::Ui, present: &Present, on: Ticked, open: bool) -> Kin
         colour,
     );
     let right = row.count(ui, &count);
-    let end = row.text(ui, PAD + 2.0 * SLOT, &name) + LABEL_GAP;
+    let (end, _) = row.text(ui, PAD + 2.0 * SLOT, right - LABEL_GAP, &name);
+    let end = end + LABEL_GAP;
     let font = egui::FontId::proportional(TEXT_SECONDARY);
     let colour = scheme.text_placeholder;
     let room = right - LABEL_GAP - end;
@@ -382,7 +387,8 @@ fn kind_row(ui: &mut egui::Ui, present: &Present, on: Ticked, open: bool) -> Kin
             scheme.icon_default
         },
     );
-    let folds = menus::folding_line(ui, &row.response, open) || caret.clicked();
+    let on_row = row.response.contains_pointer() || caret.has_focus();
+    let folds = menus::folding_line(ui, &row.response, on_row, open) || caret.clicked();
     let mut response = row.named(&spoken);
     if cut {
         response = response.on_hover_text(types);
@@ -453,18 +459,22 @@ fn tick_row_at(ui: &mut egui::Ui, id: impl egui::AsIdSalt, ticked: Ticked, at: f
 }
 
 impl TickRow {
-    /// Draws `label` `at` px from the row's left edge, cut before its
-    /// right end. Returns where it ends.
-    fn text(&self, ui: &egui::Ui, at: f32, label: &str) -> f32 {
+    /// Where the text of a row without a count ends at the latest.
+    fn end(&self) -> f32 {
+        self.rect.right() - PAD
+    }
+
+    /// Draws `label` `at` px from the row's left edge, cut before `right`.
+    /// Returns where it ends and whether it was cut.
+    fn text(&self, ui: &egui::Ui, at: f32, right: f32, label: &str) -> (f32, bool) {
         let colour = theme::scheme(ui).text_primary;
         let left = self.rect.left() + at;
         let font = egui::FontId::proportional(TEXT_BODY);
-        let room = self.rect.right() - PAD - left;
-        let galley = crate::widgets::elided(ui, label, font, colour, room);
-        let size = galley.size();
+        let galley = crate::widgets::elided(ui, label, font, colour, right - left);
+        let (size, cut) = (galley.size(), galley.elided);
         let at = egui::pos2(left, self.rect.center().y - size.y / 2.0);
         ui.painter().galley(at, galley, colour);
-        left + size.x
+        (left + size.x, cut)
     }
 
     /// Draws the number of entries before the slot of the carets. Returns
