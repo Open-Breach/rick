@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use types::Attrs;
@@ -324,15 +324,17 @@ fn sync_file(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
-    super::sync_each(path, &|path| {
+pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    let sync = |path: &Path| {
         // Folders have nothing of their own to write out here.
         if path.is_dir() {
             Ok(())
         } else {
             sync_file(path)
         }
-    })
+    };
+    let trees = paths.iter().map(|path| super::sync_each(path, &sync));
+    trees.collect()
 }
 
 /// The times, and the read-only, hidden, system and archive attributes; the

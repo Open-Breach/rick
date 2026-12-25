@@ -1,14 +1,14 @@
 //! macOS: `getattrlistbulk` for listing, `clonefile` for copies, with the
 //! shared Unix sparse copy as fallback.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags, fcntl_fullfsync, fsync};
 use rustix::io::{Errno, retry_on_intr};
@@ -477,14 +477,27 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
-    super::sync_each(path, &|path| hand_over(&File::open(path)?))?;
-    // Once for all of it: this empties the drive's cache.
-    let kind = std::fs::symlink_metadata(path)?.file_type();
-    if kind.is_dir() || kind.is_file() {
-        to_disk(&File::open(path)?)?;
-    }
-    Ok(())
+pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    // The drive each is on, unless it is a link.
+    let handed_over = |path: &PathBuf| {
+        super::sync_each(path, &|path| hand_over(&File::open(path)?))?;
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok((meta.is_dir() || meta.is_file()).then(|| meta.st_dev()))
+    };
+    let drives: Vec<io::Result<Option<u64>>> = paths.iter().map(handed_over).collect();
+    // Once for all that is on it: this empties the drive's cache.
+    let mut emptied: HashMap<u64, Result<(), (Option<i32>, io::ErrorKind)>> = HashMap::new();
+    let flushed = |(drive, path): (io::Result<Option<u64>>, &PathBuf)| {
+        let Some(drive) = drive? else {
+            return Ok(());
+        };
+        let done = emptied.entry(drive).or_insert_with(|| {
+            let flushed = File::open(path).and_then(|file| to_disk(&file));
+            flushed.map_err(|e| (e.raw_os_error(), e.kind()))
+        });
+        done.map_err(|(code, kind)| code.map_or_else(|| kind.into(), io::Error::from_raw_os_error))
+    };
+    drives.into_iter().zip(paths).map(flushed).collect()
 }
 
 /// Waits until the file is on the disk. `File::sync_all` is `F_FULLFSYNC`

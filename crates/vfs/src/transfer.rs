@@ -159,6 +159,36 @@ pub struct Moved {
     pub ended: Option<Error>,
 }
 
+/// What a move has copied in full; its source is still to go
+/// ([`Transfer::let_go`]).
+pub struct Arrived {
+    src: Arc<dyn Provider>,
+    from: Location,
+    to: Location,
+    /// The entry itself was left out: there is no copy.
+    left_out: bool,
+    /// Where the copy is, if on a disk of this machine.
+    on_disk: Option<PathBuf>,
+    copied: Copied,
+}
+
+impl Arrived {
+    /// How many files, links and folders were copied.
+    #[must_use]
+    pub fn entries(&self) -> usize {
+        self.copied.plan.items().count()
+    }
+}
+
+impl std::fmt::Debug for Arrived {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Arrived")
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a copy did: everything it planned, but for what was left out.
 struct Copied {
     plan: Plan,
@@ -217,23 +247,116 @@ impl Transfer<'_> {
     ///
     /// As for [`copy`](Self::copy); a failed copy leaves the source.
     pub async fn move_entry(&self, from: &Location, to: &Location) -> Result<Moved, Error> {
-        let ends = Ends::of(self.mounts, from, to)?;
-        let root = ends.src.stat(from).await?;
-        self.refuse_overlap(from, &root, to).await?;
-        if from.provider == to.provider && self.rename(&*ends.src, from, &root, to).await? {
+        if self.rename_entry(from, to).await? {
             return Ok(Moved {
                 parts: vec![(from.clone(), to.clone())],
                 ended: None,
             });
         }
-        let mut copied = self.copy_entry(&ends, from, &root, to).await?;
+        let arrived = self.bring(from, to).await?;
         self.check()?;
-        if copied.left.has(&root.path) || !self.reached_the_disk(&ends, from, to).await? {
-            return Ok(Moved::default());
+        match self.reached_the_disk(&[&arrived]).await.pop() {
+            Some(Err(error)) => Err(error),
+            Some(Ok(false)) => Ok(Moved::default()),
+            _ => Ok(self.let_go(arrived).await),
+        }
+    }
+
+    /// The first step of a [`move_entry`](Self::move_entry) for somebody who
+    /// moves many: renames the entry, or answers `false` when it has to be
+    /// copied. Then follow [`bring`](Self::bring) for each,
+    /// [`reached_the_disk`](Self::reached_the_disk) once for many of them,
+    /// which may take as long for one, and [`let_go`](Self::let_go) for each.
+    ///
+    /// # Errors
+    ///
+    /// As for [`copy`](Self::copy).
+    pub async fn rename_entry(&self, from: &Location, to: &Location) -> Result<bool, Error> {
+        if from.provider != to.provider {
+            return Ok(false);
+        }
+        let provider = self.mounts.resolve(from)?;
+        let root = provider.stat(from).await?;
+        self.refuse_overlap(from, &root, to).await?;
+        self.rename(&*provider, from, &root, to).await
+    }
+
+    /// Copies an entry that is to be moved into `to`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`copy`](Self::copy).
+    pub async fn bring(&self, from: &Location, to: &Location) -> Result<Arrived, Error> {
+        let ends = Ends::of(self.mounts, from, to)?;
+        let root = ends.src.stat(from).await?;
+        self.refuse_overlap(from, &root, to).await?;
+        let copied = self.copy_entry(&ends, from, &root, to).await?;
+        let left_out = copied.left.has(&root.path);
+        Ok(Arrived {
+            left_out,
+            on_disk: ends.dst.local_path(to).filter(|_| !left_out),
+            src: ends.src,
+            from: from.clone(),
+            to: to.clone(),
+            copied,
+        })
+    }
+
+    /// Waits for the copies to reach the disk, for all of them at once. For
+    /// each `false` when it did not and its source is to stay. Nobody is
+    /// asked about another one once the answer was to cancel.
+    pub async fn reached_the_disk(&self, arrived: &[&Arrived]) -> Vec<Result<bool, Error>> {
+        let mut reached: Vec<Result<bool, Error>> = arrived.iter().map(|_| Ok(true)).collect();
+        let on_disk = arrived.iter().enumerate();
+        let mut waiting: Vec<(usize, PathBuf)> = on_disk
+            .filter_map(|(n, item)| Some((n, item.on_disk.clone()?)))
+            .collect();
+        while !waiting.is_empty() {
+            let mut again = Vec::new();
+            let mut cancelled = false;
+            for (n, path, error) in not_on_disk(waiting).await {
+                reached[n] = Ok(false);
+                if cancelled {
+                    continue;
+                }
+                match self.failed(&arrived[n].from, error).await {
+                    Ok(Verdict::Retry) => again.push((n, path)),
+                    Ok(Verdict::Skip) => {}
+                    Err(error) => {
+                        cancelled = matches!(error, Error::Cancelled);
+                        reached[n] = Err(error);
+                    }
+                }
+            }
+            if cancelled {
+                break;
+            }
+            for (n, _) in &again {
+                reached[*n] = Ok(true);
+            }
+            waiting = again;
+        }
+        reached
+    }
+
+    /// Removes the source of what [`bring`](Self::bring) has copied and
+    /// [has reached the disk](Self::reached_the_disk), and returns what was
+    /// moved. When cancelled it says so with [`Moved::ended`].
+    pub async fn let_go(&self, arrived: Arrived) -> Moved {
+        let Arrived {
+            src,
+            from,
+            to,
+            left_out,
+            mut copied,
+            ..
+        } = arrived;
+        if left_out {
+            return Moved::default();
         }
         let mut gone = HashSet::new();
         let ended = self
-            .clear_source(&*ends.src, from, &mut copied, &mut gone)
+            .clear_source(&*src, &from, &mut copied, &mut gone)
             .await
             .err();
         let pair = |part: &VPath| {
@@ -243,10 +366,10 @@ impl Transfer<'_> {
                 Location::new(to.provider, target),
             )
         };
-        Ok(Moved {
+        Moved {
             parts: copied.plan.outermost(&gone).map(pair).collect(),
             ended,
-        })
+        }
     }
 
     /// Removes from the source what was copied and is still what was
@@ -412,25 +535,6 @@ impl Transfer<'_> {
         }
     }
 
-    /// Waits for the copy at `to` to reach the disk. Returns `false` when it did not and the source
-    /// `from` is to stay.
-    async fn reached_the_disk(
-        &self,
-        ends: &Ends,
-        from: &Location,
-        to: &Location,
-    ) -> Result<bool, Error> {
-        loop {
-            match sync(&*ends.dst, to).await {
-                Ok(()) => return Ok(true),
-                Err(error) => match self.failed(from, error).await? {
-                    Verdict::Retry => {}
-                    Verdict::Skip => return Ok(false),
-                },
-            }
-        }
-    }
-
     /// Copies the entry `root` at `from` to `to`, the way that leaves what
     /// is there until the copy is complete.
     async fn copy_entry(
@@ -454,7 +558,7 @@ impl Transfer<'_> {
             ends.dst.remove(to, RemoveMode::Permanent).await?;
             return self.copy_tree(ends, from, root, to).await;
         }
-        let staged = hidden(to, "part");
+        let staged = hidden(&*ends.dst, to, "part");
         let result = async {
             let copied = self.copy_tree(ends, from, root, &staged).await?;
             if !copied.left.has(&root.path) {
@@ -635,7 +739,7 @@ impl Transfer<'_> {
             self.write(ends, file, file.target, false).await?;
             return Ok(true);
         }
-        let staged = hidden(file.target, "part");
+        let staged = hidden(dst, file.target, "part");
         let result = async {
             self.write(ends, file, &staged, false).await?;
             if !is_link(file.entry) {
@@ -763,7 +867,7 @@ impl Transfer<'_> {
         {
             return blocking(move || platform::fs::rename_over(&new, &to)).await;
         }
-        let aside = hidden(to, "old");
+        let aside = hidden(provider, to, "old");
         provider.rename(to, &aside).await?;
         if let Err(error) = provider.rename(new, to).await {
             if let Err(stuck) = provider.rename(&aside, to).await {
@@ -1080,6 +1184,23 @@ async fn sync(provider: &dyn Provider, loc: &Location) -> Result<(), Error> {
     }
 }
 
+/// Waits for the entries at these paths to reach the disk; those that did
+/// not, each with its error.
+async fn not_on_disk(waiting: Vec<(usize, PathBuf)>) -> Vec<(usize, PathBuf, Error)> {
+    let paths: Vec<PathBuf> = waiting.iter().map(|(_, path)| path.clone()).collect();
+    let done = blocking(move || Ok(platform::fs::sync_trees(&paths))).await;
+    let mut done = done.unwrap_or_default().into_iter();
+    let missing = waiting.into_iter().filter_map(|(n, path)| {
+        let error = match done.next() {
+            Some(Ok(())) => return None,
+            Some(Err(error)) => Error::from_io(error),
+            None => Error::Io(std::io::Error::other("the disk was not waited for")),
+        };
+        Some((n, path, error))
+    });
+    missing.collect()
+}
+
 /// Removes what was half made; what cannot be removed stays hidden.
 async fn discard(provider: &dyn Provider, loc: &Location) {
     match provider.remove(loc, RemoveMode::Permanent).await {
@@ -1089,15 +1210,30 @@ async fn discard(provider: &dyn Provider, loc: &Location) {
 }
 
 /// A hidden name beside `to` that nothing else has.
-fn hidden(to: &Location, suffix: &str) -> Location {
+fn hidden(provider: &dyn Provider, to: &Location, suffix: &str) -> Location {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let name = format!(".rick-{:x}-{now:x}-{count:x}.{suffix}", std::process::id());
-    let dir = to.path.parent().unwrap_or_default();
-    Location::new(to.provider, dir.join(name))
+    Location::new(to.provider, folder_of(provider, to).join(name))
+}
+
+/// The path of the folder `loc` is in. `VPath::parent` does not know in
+/// whose name a `\` is just a character: this machine tells for its own
+/// files, and to every other provider only `/` separates.
+fn folder_of(provider: &dyn Provider, loc: &Location) -> VPath {
+    let local = provider.local_path(loc);
+    if let Some(dir) = local.as_deref().and_then(std::path::Path::parent) {
+        return platform::paths::from_path(dir);
+    }
+    let path = loc.path.as_bytes();
+    match path.iter().rposition(|b| *b == b'/') {
+        Some(0) => VPath::from("/"),
+        Some(end) => VPath::from_bytes(path[..end].to_vec()),
+        None => VPath::default(),
+    }
 }
 
 /// Runs a blocking call on the runtime's blocking pool.
@@ -1113,11 +1249,12 @@ where
         .map_err(Error::from_io)
 }
 
-/// `path` with the `from` prefix swapped for `to`, written the way `to` is:
-/// what lies below `C:\src` has backslashes between its names, and a server
-/// would take those for a part of one name. In a path that starts with a
-/// slash a backslash is such a part.
-pub(crate) fn relocate(path: &VPath, from: &VPath, to: &VPath) -> VPath {
+/// `path`, which is `from` or lies in it, with that prefix swapped for `to`
+/// and written the way `to` is: what lies below `C:\src` has backslashes
+/// between its names, and a server would take those for a part of one name.
+/// In a path that starts with a slash a backslash is such a part, and stays.
+#[must_use]
+pub fn relocate(path: &VPath, from: &VPath, to: &VPath) -> VPath {
     let slashes = from.as_bytes().starts_with(b"/");
     match path.as_bytes().strip_prefix(from.as_bytes()) {
         Some(rest) => rest

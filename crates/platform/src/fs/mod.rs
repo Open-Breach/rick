@@ -578,7 +578,17 @@ pub fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 ///
 /// The I/O error from writing it out.
 pub fn sync_tree(path: &Path) -> io::Result<()> {
-    imp::sync_tree(path)
+    let mut done = imp::sync_trees(&[path.to_owned()]);
+    done.pop().unwrap_or(Ok(()))
+}
+
+/// [`sync_tree`] for many at once, which costs little more than for one
+/// where the system empties a disk's cache as a whole. What became of each,
+/// in their order; an error that nobody can put down to one of them is told
+/// of all on that disk.
+#[must_use]
+pub fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    imp::sync_trees(paths)
 }
 
 /// Runs `sync` on every file and folder at and below `path`, links aside.
@@ -1035,6 +1045,28 @@ mod tests {
         assert!(to.join("inner").exists());
         sync_tree(&to).unwrap_or_else(|e| panic!("{e}"));
         sync_tree(&to.join("inner")).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// A folder one may put things into but not list, as a shared drop box
+    /// is: what was put there reaches the disk like everything else, also
+    /// what cannot be opened itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_in_a_folder_that_cannot_be_listed_reaches_the_disk() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let shared = dir.path().join("incoming");
+        fs::create_dir(&shared).unwrap_or_else(|e| panic!("{e}"));
+        let (file, link) = (shared.join("f"), shared.join("link"));
+        fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
+        symlink(Path::new("nowhere"), &link).unwrap_or_else(|e| panic!("{e}"));
+        set_unix_mode(&shared, 0o333).unwrap_or_else(|e| panic!("{e}"));
+        let done = [sync_tree(&file), sync_tree(&link)];
+        let holds = fs::read_dir(&shared).is_err();
+        set_unix_mode(&shared, 0o755).unwrap_or_else(|e| panic!("{e}"));
+        if !holds {
+            eprintln!("permissions do not hold this user; nothing is tested");
+        }
+        assert!(done.iter().all(Result::is_ok), "{done:?}");
     }
 
     /// A file written through [`NewFile`] is there when it is placed, and

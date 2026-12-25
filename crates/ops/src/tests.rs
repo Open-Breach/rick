@@ -1235,6 +1235,8 @@ mod native {
         kept: Mutex<BTreeSet<String>>,
         /// Called with the path of each file that is written.
         written: Mutex<Option<Written>>,
+        /// Called with the path of each file that is read.
+        read: Mutex<Option<Written>>,
         /// A file whose name somebody else takes when it is transferred, and
         /// what they put there.
         taken: Mutex<Option<(String, Vec<u8>)>>,
@@ -1270,6 +1272,7 @@ mod native {
                 refused: Mutex::default(),
                 kept: Mutex::default(),
                 written: Mutex::default(),
+                read: Mutex::default(),
                 taken: Mutex::default(),
             })
         }
@@ -1286,6 +1289,11 @@ mod native {
         /// Calls `then` with the path of each file that is written.
         pub(super) fn when_written(&self, then: impl Fn(&str) + Send + 'static) {
             *lock(&self.written) = Some(Box::new(then));
+        }
+
+        /// Calls `then` with the path of each file that is read.
+        pub(super) fn when_read(&self, then: impl Fn(&str) + Send + 'static) {
+            *lock(&self.read) = Some(Box::new(then));
         }
 
         /// Refuses these files, and no others.
@@ -1424,6 +1432,9 @@ mod native {
             Err(Error::NotFound)
         }
         async fn open_read(&self, loc: &Location) -> Result<ReadHandle, Error> {
+            if let Some(then) = &*lock(&self.read) {
+                then(&key(loc));
+            }
             let bytes = lock(&self.files)
                 .get(&key(loc))
                 .cloned()
@@ -2974,6 +2985,72 @@ fn a_merge_goes_on_after_what_it_cannot_merge() {
     assert!(!src.join("p/a").exists() && !src.join("p/c").exists());
 }
 
+/// A backslash is an ordinary character of a name here, as an archive made
+/// on Windows leaves them: names that are alike after it are two names, for
+/// a merge that moves, its undo, and a merge that copies a link over a file.
+#[cfg(unix)]
+#[test]
+fn a_merge_keeps_names_with_a_backslash_whole() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("p"));
+    mkdir(&dst.join("p"));
+    write(&src.join("p/one\\readme"), "one");
+    write(&src.join("p/two\\readme"), "two");
+    write(&dst.join("p/two\\readme"), "old two");
+    write(&dst.join("p/readme"), "theirs");
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("p")],
+        &dst,
+        vec![once(types::Resolution::Overwrite)],
+    );
+    assert_eq!(read(&dst.join("p/readme")).as_deref(), Some("theirs"));
+    assert_eq!(read(&dst.join("p/one\\readme")).as_deref(), Some("one"));
+    assert_eq!(read(&dst.join("p/two\\readme")).as_deref(), Some("two"));
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(read(&src.join("p/one\\readme")).as_deref(), Some("one"));
+    assert_eq!(read(&src.join("p/two\\readme")).as_deref(), Some("two"));
+
+    write(&dst.join("p/a\\link"), "a file");
+    platform::fs::symlink(Path::new("readme"), &src.join("p/a\\link"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.run("core.copy", h.ctx(&src, &[&src.join("p")]));
+    h.action("core.paste")
+        .run(h.ctx(&dst, &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    answer_conflict(&h, once(types::Resolution::Overwrite));
+    h.settle();
+    assert!(h.conflicts.take_new().is_empty(), "nothing fails");
+    assert_eq!(
+        fs::read_link(dst.join("p/a\\link")).ok().as_deref(),
+        Some(Path::new("readme"))
+    );
+}
+
+/// The same in a store that transfers by itself.
+#[test]
+fn a_native_merge_keeps_names_with_a_backslash_whole() {
+    let h = harness();
+    let store = store_with(
+        &h,
+        &[
+            ("/bucket/p/one\\readme", b"one"),
+            ("/bucket/q/p/readme", b"theirs"),
+        ],
+    );
+    let to = Location::new(native::ID, "/bucket/q");
+    let answers = vec![once(types::Resolution::Overwrite)];
+    let (_, result, _) = bring_from_store(&h, &["p"], &to, TransferKind::Move, answers);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        store.paths(),
+        ["/bucket/q/p/one\\readme", "/bucket/q/p/readme"]
+    );
+}
+
 /// Deleting for good goes on after an item that cannot be deleted.
 #[test]
 fn a_delete_asks_about_what_it_cannot_delete() {
@@ -3130,6 +3207,175 @@ fn a_move_whose_source_cannot_all_be_removed_names_what_stays() {
     assert!(proj.join("a/x").exists() && proj.join("top").exists());
 }
 
+/// What is at `path` of the store whenever one of its files is read.
+fn seen_when_read(
+    h: &Harness,
+    store: &native::Native,
+    path: &'static str,
+) -> Arc<Mutex<Vec<bool>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (mounts, saw) = (Arc::clone(&h.mounts), Arc::clone(&seen));
+    store.when_read(move |_| {
+        let loc = Location::new(native::ID, path);
+        let there = mounts.resolve(&loc).is_ok_and(|store| {
+            let stat = async { store.stat(&loc).await.is_ok() };
+            futures::executor::block_on(stat)
+        });
+        let mut saw = saw.lock().unwrap_or_else(PoisonError::into_inner);
+        saw.push(there);
+    });
+    seen
+}
+
+/// Emptying a disk's cache may take as long for one file as for many, so
+/// what is moved to another disk waits for it together: no source goes
+/// before the others are copied. That holds for items that replace others
+/// and for a merge through several folders as well, and for the undo.
+#[test]
+fn a_move_to_another_disk_waits_for_it_once_for_many_items() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/a", b"aa"),
+        ("/bucket/b", b"bb"),
+        ("/bucket/p/x/1", b"11"),
+        ("/bucket/p/y/2", b"22"),
+    ];
+    let store = store_with(&h, files);
+    let seen = seen_when_read(&h, &store, "/bucket/b");
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst.join("p/x"));
+    mkdir(&dst.join("p/y"));
+    write(&dst.join("b"), "old");
+    write(&dst.join("p/x/1"), "old");
+    let all = types::ConflictAnswer::for_all(types::Resolution::Overwrite);
+    let names = ["a", "b", "p"];
+    let (_, result, outcome) = bring_from_store(
+        &h,
+        &names,
+        &tests_local(&dst),
+        TransferKind::Move,
+        vec![all],
+    );
+    assert!(result.is_ok(), "{result:?}");
+    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen, [true; 4], "one source went before all were copied");
+    assert_eq!(store.paths(), [] as [&str; 0]);
+    for (name, text) in [("a", "aa"), ("b", "bb"), ("p/x/1", "11"), ("p/y/2", "22")] {
+        assert_eq!(read(&dst.join(name)).as_deref(), Some(text));
+    }
+
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let gone = Arc::new(Mutex::new(Vec::new()));
+    let (last, saw) = (dst.join("p/y/2"), Arc::clone(&gone));
+    store.when_written(move |_| {
+        let mut saw = saw.lock().unwrap_or_else(PoisonError::into_inner);
+        saw.push(!last.exists());
+    });
+    let undone = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(undone, Some(Ok(()))), "{undone:?}");
+    assert_eq!(store.paths(), files.iter().map(|f| f.0).collect::<Vec<_>>());
+    let gone = gone.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(gone, [false; 4], "one source went before all were copied");
+    assert!(dst.join("p/x").exists() && !dst.join("p/x/1").exists());
+
+    // And again, which finds nothing in the way any more.
+    let seen = seen_when_read(&h, &store, "/bucket/b");
+    let redone = last_result(&h, |jobs| command.redo(jobs));
+    assert!(matches!(redone, Some(Ok(()))), "{redone:?}");
+    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen, [true; 4]);
+    assert_eq!(store.paths(), [] as [&str; 0]);
+    assert!(dst.join("p/y/2").exists());
+}
+
+/// Cancelled while the third of four files is copied: the two that had
+/// arrived are moved, whatever they waited for, and are on record.
+#[test]
+fn what_has_arrived_is_moved_when_the_job_is_cancelled() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/a", b"aa"),
+        ("/bucket/b", b"bb"),
+        ("/bucket/c", b"cc"),
+        ("/bucket/d", b"dd"),
+    ];
+    let store = store_with(&h, files);
+    let (jobs, _events) = JobRunner::with_events();
+    let runner = jobs.clone();
+    store.when_read(move |path| {
+        if path == "/bucket/c" {
+            runner.running().into_iter().for_each(|id| {
+                runner.cancel(id);
+            });
+        }
+    });
+    let sources: Vec<Location> = files
+        .iter()
+        .map(|(path, _)| Location::new(native::ID, *path))
+        .collect();
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst);
+    let outcome = super::transfer(
+        &jobs,
+        Arc::clone(&h.mounts),
+        Arc::clone(&h.conflicts),
+        Arc::clone(&h.scheduler),
+        &sources,
+        &tests_local(&dst),
+        TransferKind::Move,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.paths() != ["/bucket/c", "/bucket/d"] {
+        assert!(Instant::now() < deadline, "{:?}", store.paths());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(read(&dst.join("b")).as_deref(), Some("bb"));
+    assert!(!dst.join("d").exists());
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(store.paths(), files.iter().map(|f| f.0).collect::<Vec<_>>());
+}
+
+/// *Keep both* for all of several items of one name: each gets a number of
+/// its own, also while the one before is still on its way.
+#[test]
+fn keep_both_for_items_on_their_way_gives_each_a_number() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/1/a", b"11"),
+        ("/bucket/2/a", b"22"),
+        ("/bucket/3/a", b"33"),
+    ];
+    let store = store_with(&h, files);
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst);
+    write(&dst.join("a"), "theirs");
+    let all = types::ConflictAnswer::for_all(types::Resolution::Rename("a (2)".to_owned()));
+    let (_, result, _) = bring_from_store(
+        &h,
+        &["1/a", "2/a", "3/a"],
+        &tests_local(&dst),
+        TransferKind::Move,
+        vec![all],
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(store.paths(), [] as [&str; 0]);
+    for (name, text) in [
+        ("a", "theirs"),
+        ("a (2)", "11"),
+        ("a (3)", "22"),
+        ("a (4)", "33"),
+    ] {
+        assert_eq!(read(&dst.join(name)).as_deref(), Some(text));
+    }
+}
+
 /// Two items of one name from two folders, for one folder of a provider
 /// that transfers by itself: the second one asks, as it does everywhere
 /// else, and does not replace the first.
@@ -3260,6 +3506,27 @@ fn only_rick_s_own_cut_is_cleared_after_the_paste() {
         Some(list),
         "what another program put there is its own"
     );
+}
+
+/// Copied while a paste of cut files is still looking at them: the paste
+/// goes on with those, and what was copied stays on the clipboard.
+#[test]
+fn what_is_copied_while_a_cut_is_read_stays_on_the_clipboard() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src);
+    mkdir(&dst);
+    write(&src.join("a.txt"), "A");
+    write(&src.join("b.txt"), "B");
+    h.run("core.cut", h.ctx(&src, &[&src.join("a.txt")]));
+    h.fake.copy_after_reading(platform::ClipboardFiles {
+        paths: vec![src.join("b.txt")],
+        ..platform::ClipboardFiles::default()
+    });
+    h.run("core.paste", h.ctx(&dst, &[]));
+    assert!(dst.join("a.txt").exists() && !src.join("a.txt").exists());
+    let held = (h.core_clipboard)().map(|c| c.items[0].name.clone());
+    assert_eq!(held.as_deref(), Some("b.txt"));
 }
 
 #[test]

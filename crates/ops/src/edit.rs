@@ -13,7 +13,7 @@ use ext::{
     CopyOptions, Key, Modifiers, Shortcut, TransferMode, UiHost, UndoCommand as _,
 };
 use runtime::{JobCtx, JobRunner};
-use types::{EntryKind, Error, FailedStep, Location, Progress};
+use types::{EntryKind, Error, FailedStep, Location, Progress, VPath};
 use vfs::{Failures, Mounts, Moved, Transfer, Verdict};
 
 use crate::clipboard::{self, ClipMode};
@@ -192,7 +192,7 @@ async fn free_copy_name(mounts: &Mounts, from: &Location) -> Result<Location, Er
 }
 
 /// How `job` brings an entry, asking `failures` about what fails in it.
-fn transfer<'a>(
+pub(crate) fn transfer<'a>(
     mounts: &'a Mounts,
     job: &'a JobCtx,
     overwrite: bool,
@@ -229,7 +229,7 @@ async fn copy_one(
 }
 
 /// All of one item that has moved.
-fn moved_whole(from: &Location, to: Location) -> Moved {
+pub(crate) fn moved_whole(from: &Location, to: Location) -> Moved {
     Moved {
         parts: vec![(from.clone(), to)],
         ended: None,
@@ -370,15 +370,27 @@ pub(crate) fn native_target(
     let (Ok(src), Ok(dst)) = (mounts.resolve(from), mounts.resolve(to)) else {
         return None;
     };
-    if !Arc::ptr_eq(&src, &dst) || from.path.file_name() != to.path.file_name() {
+    let (dir, name) = split(to);
+    if !Arc::ptr_eq(&src, &dst) || split(from).1 != name {
         return None;
     }
-    let dir = Location::new(to.provider, parent(&to.path));
     let native = Capabilities::NATIVE_TRANSFER;
     if !src.capabilities(from).contains(native) || !src.capabilities(&dir).contains(native) {
         return None;
     }
     Some((src, dir))
+}
+
+/// The folder and the name of an entry that a provider transfers itself. To
+/// it only `/` separates, and a `\` is a part of the name.
+fn split(loc: &Location) -> (Location, &[u8]) {
+    let path = loc.path.as_bytes();
+    let path = path.strip_suffix(b"/").unwrap_or(path);
+    let (dir, name) = match path.iter().rposition(|b| *b == b'/') {
+        Some(at) => (&path[..at.max(1)], &path[at + 1..]),
+        None => (&path[..0], path),
+    };
+    (Location::new(loc.provider, VPath::from_bytes(dir)), name)
 }
 
 /// The items waiting for one `transfer` call: all for one provider
@@ -392,8 +404,7 @@ pub(crate) struct Batch {
 }
 
 fn folded_name(loc: &Location) -> String {
-    let name = loc.path.file_name().unwrap_or_default();
-    String::from_utf8_lossy(name).to_lowercase()
+    String::from_utf8_lossy(split(loc).1).to_lowercase()
 }
 
 impl Batch {
@@ -436,10 +447,7 @@ impl Batch {
         };
         let items = std::mem::take(&mut self.items);
         self.names.clear();
-        let place = |from: &Location| {
-            let name = from.path.file_name().unwrap_or_default();
-            crate::inside(&dir, name)
-        };
+        let place = |from: &Location| crate::inside(&dir, split(from).1);
         let result = provider
             .transfer(&items, &dir, mode, job.progress.clone(), job.cancel.clone())
             .await;
@@ -534,7 +542,7 @@ pub(crate) async fn move_alone(
     to: &Location,
     failures: &dyn Failures,
 ) -> Result<Moved, Error> {
-    let dir = Location::new(to.provider, parent(&to.path));
+    let (dir, _) = split(to);
     let items = std::slice::from_ref(from);
     let mode = TransferMode::Move;
     loop {
@@ -641,6 +649,19 @@ mod tests {
         assert_eq!(derived_name(b"Makefile", 1), b"Makefile (copy)");
         assert_eq!(derived_name(b".hidden", 1), b".hidden (copy)");
         assert_eq!(derived_name(b"x.tar.gz", 3), b"x.tar (copy 3).gz");
+    }
+
+    #[test]
+    fn a_remote_name_keeps_its_backslash() {
+        let at = |path: &str| Location::new(types::ProviderId("ssh"), path);
+        for (path, dir, name) in [
+            ("/a/b\\c", "/a", "b\\c"),
+            ("/a", "/", "a"),
+            ("bucket/dir/", "bucket", "dir"),
+            ("bucket", "", "bucket"),
+        ] {
+            assert_eq!(split(&at(path)), (at(dir), name.as_bytes()), "{path}");
+        }
     }
 
     #[test]
