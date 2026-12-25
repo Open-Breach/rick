@@ -62,6 +62,10 @@ the pull request that brought the change.
   panel, in the Network overview and in their properties (#396).
 - Linux: a USB drive or memory card that is plugged in but not mounted
   appears under This Machine; a click mounts and opens it (#396).
+- MKV, WebM, FLAC, Ogg, Opus and AAC files play in the preview, with the
+  picture or the waveform, the tags and the cover. They are known by their
+  content, whatever their name, and without GStreamer the preview still
+  shows length, codec and tags.
 
 ### Changed
 
