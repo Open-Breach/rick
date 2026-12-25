@@ -3494,20 +3494,24 @@ fn keep_both_for_items_on_their_way_gives_each_a_number() {
         ("/bucket/1/a", b"11"),
         ("/bucket/2/a", b"22"),
         ("/bucket/3/a", b"33"),
+        ("/bucket/d/x", b"xx"),
     ];
     let store = store_with(&h, files);
     let dst = h.dir.path().join("dst");
-    mkdir(&dst);
+    mkdir(&dst.join("d"));
     write(&dst.join("a"), "theirs");
     let all = types::ConflictAnswer::for_all(types::Resolution::Rename("a (2)".to_owned()));
-    let (_, result, _) = bring_from_store(
+    let (asked, result, _) = bring_from_store(
         &h,
-        &["1/a", "2/a", "3/a"],
+        &["1/a", "2/a", "3/a", "d"],
         &tests_local(&dst),
         TransferKind::Move,
-        vec![all],
+        vec![all, once(types::Resolution::Overwrite)],
     );
     assert!(result.is_ok(), "{result:?}");
+    // Two folders are asked about; each item before them counts once.
+    let position = asked[1].position;
+    assert_eq!(position, Some((4, 4)));
     assert_eq!(store.paths(), [] as [&str; 0]);
     for (name, text) in [
         ("a", "theirs"),

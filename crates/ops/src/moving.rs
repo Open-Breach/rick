@@ -606,6 +606,7 @@ impl Mover {
             match &landing {
                 // A numbered name that is free, but not for long.
                 Landing::At { to: found, .. } if found != to && self.has_place(found) => {
+                    policy.uncount();
                     self.flush().await?;
                 }
                 _ => return Ok(landing),

@@ -78,6 +78,11 @@ impl Policy {
         self.all.is_none()
     }
 
+    /// Takes back that the last item was counted, which is decided again.
+    pub(crate) fn uncount(&mut self) {
+        self.met = self.met.saturating_sub(1);
+    }
+
     /// Decides where `from` lands when going to `to`, asking through
     /// `conflicts` when `to` is taken and no standing answer applies. The
     /// question carries both sides, the first free numbered name for
