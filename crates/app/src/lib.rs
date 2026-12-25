@@ -181,8 +181,8 @@ pub struct Plugin {
     /// The names of an entry directly inside a folder that make the folder
     /// its business, as its manifest lists them: `.git`.
     pub markers: Vec<String>,
-    /// The kinds of connection it adds to *Add…* in the side panel, as its
-    /// manifest lists them.
+    /// The kinds of connection it adds to *Connect…* in the side panel, as
+    /// its manifest lists them.
     pub connections: Vec<ConnectionKind>,
     /// The kinds of contribution its manifest lists that this Rick does not
     /// know, by the names it gives them.

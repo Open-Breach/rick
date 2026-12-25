@@ -72,8 +72,8 @@ pub struct Plugin {
     /// The names of an entry that make a folder the plugin's business, as
     /// the manifest lists them.
     pub markers: Vec<String>,
-    /// The kinds of connection it adds to *Add…* in the side panel, as the
-    /// manifest lists them.
+    /// The kinds of connection it adds to *Connect…* in the side panel, as
+    /// the manifest lists them.
     pub connections: Vec<ConnectionToml>,
     /// The kinds of contribution its manifest lists that this Rick does not
     /// know.

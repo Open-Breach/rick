@@ -165,7 +165,7 @@ impl SshExtension {
                 connections: &[ConnectionSpec {
                     provider: PROVIDER_ID,
                     section: ConnectionSection::Network,
-                    title: "SSH",
+                    title: "SSH server",
                 }],
                 commands: &[],
             },

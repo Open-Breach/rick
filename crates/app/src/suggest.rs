@@ -47,11 +47,11 @@ use types::{Entry, Location};
 
 use crate::{App, ListKey, Plugin, PluginStatus};
 
-/// A kind of connection a plugin adds to *Add…* in the side panel, as its
-/// manifest lists it.
+/// A kind of connection a plugin adds to *Connect…* in the side panel, as
+/// its manifest lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionKind {
-    /// The section whose *Add…* lists the kind.
+    /// The section its connections are listed in.
     pub section: ConnectionSection,
     /// The kind's title there, *Amazon S3*.
     pub title: String,
@@ -98,8 +98,7 @@ pub enum Pending {
     Enabled,
 }
 
-/// A kind of connection a suggested plugin would add to a section's
-/// *Add…*.
+/// A kind of connection a suggested plugin would add to *Connect…*.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestedConnection {
     /// The kind's title, *Amazon S3*.
@@ -527,10 +526,10 @@ impl App {
         found.map(|index| candidates[index].suggestion())
     }
 
-    /// The kinds of connection the suggested plugins would add to
-    /// `section` of the side panel, in the order the plugins are
-    /// suggested in: what follows the kinds that are there in the
-    /// section's *Add…*.
+    /// The kinds of connection for `section` of the side panel the
+    /// suggested plugins would add, in the order the plugins are
+    /// suggested in: what follows the kinds that are there in the menu
+    /// of *Connect…*.
     #[must_use]
     pub fn suggested_connections(&self, section: ConnectionSection) -> Vec<SuggestedConnection> {
         self.candidates()

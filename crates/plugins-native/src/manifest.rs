@@ -40,8 +40,8 @@
 //! `previews`, `markers` and `connections` are the plugin's triggers: what
 //! Rick can know about a plugin without having it
 //! (specs/plugin-distribution.md §5). A plugin that adds a kind of
-//! connection to *Add…* in the side panel carries one `[[connections]]`
-//! table per kind, the provider, the section and the title:
+//! connection to *Connect…* in the side panel carries one
+//! `[[connections]]` table per kind, the provider, the section and the title:
 //!
 //! ```toml
 //! [[connections]]
@@ -158,8 +158,8 @@ impl From<&CommandSpec> for CommandToml {
     }
 }
 
-/// A kind of connection the plugin adds to *Add…* in the side panel: one
-/// `[[connections]]` table, from the manifest's [`ConnectionSpec`].
+/// A kind of connection the plugin adds to *Connect…* in the side panel:
+/// one `[[connections]]` table, from the manifest's [`ConnectionSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionToml {
     /// The id of the provider the connections belong to: `s3`. Absent in
@@ -168,7 +168,8 @@ pub struct ConnectionToml {
     pub provider: String,
     /// The side panel's section, by name: `network` or `cloud`.
     pub section: String,
-    /// The title of the kind of connection, as its *Add…* entry reads.
+    /// The title of the kind of connection, as its entry in the menu
+    /// reads.
     pub title: String,
 }
 
@@ -229,7 +230,7 @@ pub struct PluginToml {
     pub toolchain: String,
     /// The library's file name per platform.
     pub library: Library,
-    /// The kinds of connection the plugin adds to *Add…* in the side
+    /// The kinds of connection the plugin adds to *Connect…* in the side
     /// panel, as `[[connections]]` tables after the library. Absent in a
     /// manifest written before API 23.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
