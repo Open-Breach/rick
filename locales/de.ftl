@@ -776,6 +776,7 @@ ops-reason-too-large = es ist zu groß für das Dateisystem am Ziel
 ops-reason-name = das Ziel lässt diesen Namen nicht zu
 ops-reason-special = ein Socket, eine Pipe oder ein Gerät hat keinen Inhalt zum Kopieren
 ops-reason-old-kept = das ersetzte Element ließ sich nicht entfernen und ist noch da
+ops-reason-changed = es kam hinzu oder wurde geändert, während der Rest verschoben wurde, und wurde nicht entfernt
 ops-undo-not-empty = „{ $name }“ ist nicht mehr leer; nichts wurde entfernt
 ops-undo-gone = „{ $name }“ ist nicht mehr dort, wohin es verschoben wurde
 ops-undo-other-item = „{ $name }“ ist nicht das Element, das dorthin verschoben wurde; es bleibt

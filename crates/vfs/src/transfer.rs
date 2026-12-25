@@ -2,7 +2,7 @@
 //!
 //! An item that fails does not end the transfer: [`Failures`] says whether
 //! to try it again or to go on without it. A move removes from its source
-//! only what has arrived.
+//! only what has arrived, and is still what was copied.
 //!
 //! What the new entry replaces is given up last. A provider's own copy and
 //! `open_write` put a file in another's place when it is complete; a folder
@@ -50,6 +50,9 @@ pub enum LeftOut {
     /// Nothing is missing: the entry that was replaced could not be removed
     /// and still is where the location says, under a hidden name.
     OldKept,
+    /// It came into the source, or was changed there, while the source was
+    /// copied to be moved; it stays in the source as it is.
+    Changed,
 }
 
 /// Decides about the items of a [`Transfer`] that cannot be brought.
@@ -87,6 +90,9 @@ impl Failures for Stop {
             LeftOut::Special => Err(Error::Unsupported("cannot copy a special file")),
             LeftOut::Mismatch => Err(Error::Io(std::io::ErrorKind::AlreadyExists.into())),
             LeftOut::OldKept => Ok(()),
+            LeftOut::Changed => Err(Error::Io(std::io::Error::other(
+                "something was added or changed while it was moved",
+            ))),
         }
     }
 }
@@ -204,7 +210,8 @@ impl Transfer<'_> {
     /// devices, or the providers differ, it is a [`copy`](Self::copy) after
     /// which the source is removed for good, once the copy has reached the
     /// disk. A part of the source that was left out stays where it is, with
-    /// the folders it is in.
+    /// the folders it is in, and so does what came into the source or was
+    /// changed there since the copy began.
     ///
     /// # Errors
     ///
@@ -219,35 +226,161 @@ impl Transfer<'_> {
                 ended: None,
             });
         }
-        let copied = self.copy_entry(&ends, from, &root, to).await?;
+        let mut copied = self.copy_entry(&ends, from, &root, to).await?;
         self.check()?;
         if copied.left.has(&root.path) || !self.reached_the_disk(&ends, from, to).await? {
             return Ok(Moved::default());
         }
-        let mut moved = Moved::default();
-        for part in copied.parts() {
-            let source = Location::new(from.provider, part.clone());
-            loop {
-                match ends.src.remove(&source, RemoveMode::Permanent).await {
-                    Ok(()) | Err(Error::NotFound) => {
-                        let target = relocate(&part, &from.path, &to.path);
-                        moved
-                            .parts
-                            .push((source, Location::new(to.provider, target)));
-                        break;
-                    }
-                    Err(error) => match self.failed(&source, error).await {
-                        Ok(Verdict::Retry) => {}
-                        Ok(Verdict::Skip) => break,
-                        Err(error) => {
-                            moved.ended = Some(error);
-                            return Ok(moved);
-                        }
+        let mut gone = HashSet::new();
+        let ended = self
+            .clear_source(&*ends.src, from, &mut copied, &mut gone)
+            .await
+            .err();
+        let pair = |part: &VPath| {
+            let target = relocate(part, &from.path, &to.path);
+            (
+                Location::new(from.provider, part.clone()),
+                Location::new(to.provider, target),
+            )
+        };
+        Ok(Moved {
+            parts: copied.plan.outermost(&gone).map(pair).collect(),
+            ended,
+        })
+    }
+
+    /// Removes from the source what was copied and is still what was
+    /// planned, and puts the paths of what has gone into `gone`: a folder's
+    /// alone when all of it has.
+    ///
+    /// Every folder is listed again for this. On this machine its files are
+    /// then removed one by one, and the folder itself only when it is empty.
+    /// Another provider is told to remove whole folders, inside which it
+    /// may be unable to remove anything (the trash) or slow at it (an
+    /// archive is written anew each time), so there everything is looked at
+    /// before the first is removed.
+    async fn clear_source(
+        &self,
+        src: &dyn Provider,
+        from: &Location,
+        copied: &mut Copied,
+        gone: &mut HashSet<VPath>,
+    ) -> Result<(), Error> {
+        let at = |path: &VPath| Location::new(from.provider, path.clone());
+        let one_by_one =
+            src.local_path(from).is_some() && src.capabilities(from).contains(Capabilities::WRITE);
+        let Copied { plan, left } = copied;
+        let dirs: HashSet<&VPath> = plan.dirs.iter().map(|dir| &dir.entry.path).collect();
+        let files: HashMap<&VPath, &Item> = plan
+            .files
+            .iter()
+            .map(|file| (&file.entry.path, file))
+            .collect();
+        // Inner folders come first.
+        let folders = plan.dirs.iter().rev().map(Some);
+        // What is moved is a file, which no folder of the plan holds.
+        let alone = plan.files.iter().find(|file| file.parent.is_none());
+        for folder in folders.chain(alone.map(|_| None)) {
+            let place = folder.map_or(from.clone(), |dir| at(&dir.entry.path));
+            if left.has(&place.path) {
+                continue;
+            }
+            let now = loop {
+                self.pause.wait().await;
+                self.check()?;
+                let now = if folder.is_some() {
+                    list(src, &place, self.cancel.clone()).await
+                } else {
+                    src.stat(&place).await.map(|entry| vec![entry])
+                };
+                match now {
+                    Ok(now) => break Some(now),
+                    Err(Error::NotFound) => break Some(Vec::new()),
+                    Err(error) => match self.failed(&place, error).await? {
+                        Verdict::Retry => {}
+                        Verdict::Skip => break None,
                     },
+                }
+            };
+            let Some(now) = now else {
+                left.0
+                    .insert(place.path, folder.and_then(|dir| dir.parent.clone()));
+                continue;
+            };
+            let mut empty = true;
+            for entry in now {
+                if is_dir(&entry) && dirs.contains(&entry.path) || left.has(&entry.path) {
+                    // It has its reason to be there still.
+                    empty = false;
+                    continue;
+                }
+                let source = at(&entry.path);
+                let same = files
+                    .get(&entry.path)
+                    .is_some_and(|file| is_unchanged(&file.entry, &entry));
+                if !same {
+                    self.failures.left_out(&source, LeftOut::Changed)?;
+                } else if !one_by_one {
+                    continue;
+                } else if self.remove(src, &source, false).await? {
+                    gone.insert(entry.path);
+                    continue;
+                }
+                empty = false;
+                left.0
+                    .insert(entry.path, folder.map(|dir| dir.entry.path.clone()));
+            }
+            if one_by_one && empty && folder.is_some() && self.remove(src, &place, true).await? {
+                gone.insert(place.path);
+            }
+        }
+        if one_by_one {
+            return Ok(());
+        }
+        for part in copied.parts() {
+            let part = at(&part);
+            let removed = self.remove(src, &part, false).await;
+            if matches!(removed, Ok(true)) {
+                gone.insert(part.path);
+            } else {
+                copied.plan.missing(src, &part, gone).await;
+                removed?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes `source`, which was copied, for good; with `if_empty` a
+    /// folder of this machine in which nothing is any more. `false` when it
+    /// stays.
+    async fn remove(
+        &self,
+        src: &dyn Provider,
+        source: &Location,
+        if_empty: bool,
+    ) -> Result<bool, Error> {
+        loop {
+            self.pause.wait().await;
+            self.check()?;
+            let removed = match src.local_path(source).filter(|_| if_empty) {
+                Some(path) => blocking(move || platform::fs::remove_empty_dir(&path)).await,
+                None => src.remove(source, RemoveMode::Permanent).await,
+            };
+            match removed {
+                Ok(()) | Err(Error::NotFound) => return Ok(true),
+                Err(Error::Io(e))
+                    if if_empty && e.kind() == std::io::ErrorKind::DirectoryNotEmpty =>
+                {
+                    self.failures.left_out(source, LeftOut::Changed)?;
+                    return Ok(false);
+                }
+                Err(error) => {
+                    if self.failed(source, error).await? == Verdict::Skip {
+                        return Ok(false);
+                    }
                 }
             }
         }
-        Ok(moved)
     }
 
     /// Renames `from` to `to`, in place of what is there where that is
@@ -670,7 +803,7 @@ impl Transfer<'_> {
             match entry.kind {
                 EntryKind::Dir => {
                     let children = loop {
-                        match self.list(src, &loc).await {
+                        match list(src, &loc, self.cancel.clone()).await {
                             Ok(children) => break Some(children),
                             Err(error) => match self.failed(&loc, error).await? {
                                 Verdict::Retry => {}
@@ -701,23 +834,6 @@ impl Transfer<'_> {
             }
         }
         Ok(plan)
-    }
-
-    async fn list(&self, src: &dyn Provider, dir: &Location) -> Result<Vec<Entry>, Error> {
-        let mut batches = src.list(
-            dir,
-            ListOptions {
-                hidden: true,
-                system: true,
-                depth: Depth::One,
-            },
-            self.cancel.clone(),
-        );
-        let mut children = Vec::new();
-        while let Some(batch) = batches.next().await {
-            children.extend(batch?);
-        }
-        Ok(children)
     }
 
     /// Asks about `item`, unless the job is over.
@@ -834,6 +950,54 @@ struct Item {
     parent: Option<VPath>,
 }
 
+impl Plan {
+    fn items(&self) -> impl Iterator<Item = &Item> {
+        self.dirs.iter().chain(&self.files)
+    }
+
+    /// Those of `paths` that are in no other.
+    fn outermost(&self, paths: &HashSet<VPath>) -> impl Iterator<Item = &VPath> {
+        self.items()
+            .filter(|item| {
+                paths.contains(&item.entry.path)
+                    && item.parent.as_ref().is_none_or(|p| !paths.contains(p))
+            })
+            .map(|item| &item.entry.path)
+    }
+
+    /// Adds to `gone` what is no longer at or in `part`, which could not be
+    /// removed to its end.
+    async fn missing(&self, src: &dyn Provider, part: &Location, gone: &mut HashSet<VPath>) {
+        match src.stat(part).await {
+            Ok(_) => {}
+            Err(Error::NotFound) => {
+                gone.insert(part.path.clone());
+                return;
+            }
+            Err(_) => return,
+        }
+        let mut there = HashSet::from([part.path.clone()]);
+        let mut listed = HashSet::new();
+        for dir in self.dirs.iter().map(|dir| &dir.entry.path) {
+            let loc = Location::new(part.provider, dir.clone());
+            // Also when the job was cancelled: it is for the undo.
+            if there.contains(dir)
+                && let Ok(children) = list(src, &loc, CancelToken::new()).await
+            {
+                there.extend(children.into_iter().map(|child| child.path));
+                listed.insert(dir);
+            }
+        }
+        for item in self.items() {
+            if item.parent.as_ref().is_some_and(|p| listed.contains(p))
+                && !there.contains(&item.entry.path)
+            {
+                gone.insert(item.entry.path.clone());
+            }
+        }
+    }
+}
+
 impl Item {
     /// Whether its folder is one of `left`.
     fn is_in(&self, left: &Left) -> bool {
@@ -854,9 +1018,7 @@ impl Copied {
             }
         }
         self.plan
-            .dirs
-            .iter()
-            .chain(&self.plan.files)
+            .items()
             .filter(|item| {
                 !stay.contains(&item.entry.path)
                     && !item.is_in(&self.left)
@@ -869,6 +1031,35 @@ impl Copied {
 
 fn is_dir(entry: &Entry) -> bool {
     entry.kind == EntryKind::Dir
+}
+
+/// Whether a file or a link is what it was when it was planned.
+fn is_unchanged(planned: &Entry, now: &Entry) -> bool {
+    let kind = match (&planned.kind, &now.kind) {
+        // Not whether it is broken, which it is once its target has moved.
+        (EntryKind::Symlink { target: a, .. }, EntryKind::Symlink { target: b, .. }) => a == b,
+        (a, b) => a == b,
+    };
+    kind && planned.size == now.size && planned.modified == now.modified
+}
+
+/// Everything directly in `dir`.
+async fn list(
+    src: &dyn Provider,
+    dir: &Location,
+    cancel: CancelToken,
+) -> Result<Vec<Entry>, Error> {
+    let options = ListOptions {
+        hidden: true,
+        system: true,
+        depth: Depth::One,
+    };
+    let mut batches = src.list(dir, options, cancel);
+    let mut children = Vec::new();
+    while let Some(batch) = batches.next().await {
+        children.extend(batch?);
+    }
+    Ok(children)
 }
 
 /// What is at `loc`; `None` when nothing is.

@@ -41,6 +41,8 @@ struct Memory {
     native_copies: AtomicUsize,
     /// Paths that can be neither listed, read, copied nor removed.
     denied: Mutex<BTreeSet<String>>,
+    /// Paths that are not removed, while what is beside them is.
+    kept: Mutex<BTreeSet<String>>,
 }
 
 impl Memory {
@@ -52,11 +54,16 @@ impl Memory {
             tree: Arc::new(Mutex::new(tree)),
             native_copies: AtomicUsize::new(0),
             denied: Mutex::default(),
+            kept: Mutex::default(),
         })
     }
 
     fn denied(&self) -> MutexGuard<'_, BTreeSet<String>> {
         self.denied.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn kept(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn allows(&self, loc: &Location) -> Result<(), Error> {
@@ -240,12 +247,17 @@ impl Provider for Memory {
     async fn remove(&self, loc: &Location, _mode: RemoveMode) -> Result<(), Error> {
         self.allows(loc)?;
         let prefix = loc.path.as_bytes().to_vec();
+        let below = |path: &[u8], dir: &[u8]| {
+            path == dir || (path.starts_with(dir) && path.get(dir.len()) == Some(&b'/'))
+        };
+        let kept: Vec<Vec<u8>> = self.kept().iter().map(|p| p.clone().into_bytes()).collect();
         let mut tree = lock(&self.tree);
         let before = tree.len();
-        tree.retain(|path, _| {
-            !(path == &prefix
-                || (path.starts_with(&prefix) && path.get(prefix.len()) == Some(&b'/')))
-        });
+        tree.retain(|path, _| !below(path, &prefix) || kept.iter().any(|kept| below(kept, path)));
+        if tree.keys().any(|path| below(path, &prefix)) {
+            // As `rm -rf`, which goes on after what it cannot remove.
+            return Err(Error::PermissionDenied);
+        }
         if tree.len() == before {
             return Err(Error::NotFound);
         }
@@ -653,6 +665,61 @@ fn what_fails_is_left_out_and_the_rest_arrives() {
             );
         }
     }
+}
+
+/// A provider that removes only a part of a folder it is told to remove, as
+/// an SSH host does: what has gone was moved, and what has not was not.
+#[test]
+fn what_a_removal_leaves_is_not_said_to_have_moved() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    a.kept().insert("/src/sub/b.bin".to_owned());
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let failures = Answers::default();
+    let moved = bring(&mounts, true, "b", false, &failures).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(*failures.asked(), ["/src"]);
+    assert_eq!(a.paths(), ["/src", "/src/sub", "/src/sub/b.bin"]);
+    assert_eq!(moved, ["/src/sub/empty", "/src/a.txt"]);
+}
+
+/// What came into the source, or changed in it, while it was copied stays.
+#[test]
+fn a_move_leaves_what_came_meanwhile() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    a.denied().insert("/src/a.txt".to_owned());
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let source = a.clone();
+    let failures = Answers {
+        // While the job waits for the answer.
+        before: Some(Box::new(move |_| {
+            source.denied().clear();
+            source.put("/src/sub/empty/new", Node::File(b"new".to_vec()));
+            source.put("/src/sub/b.bin", Node::File(b"changed".to_vec()));
+        })),
+        verdicts: vec![Verdict::Retry],
+        ..Answers::default()
+    };
+    let moved = bring(&mounts, true, "b", false, &failures).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(moved, ["/src/a.txt"]);
+    assert_eq!(
+        a.paths(),
+        [
+            "/src",
+            "/src/sub",
+            "/src/sub/b.bin",
+            "/src/sub/empty",
+            "/src/sub/empty/new"
+        ]
+    );
+    let left: Vec<String> = failures
+        .left()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(left, ["/src/sub/empty/new", "/src/sub/b.bin"]);
 }
 
 /// A second try that works leaves nothing out.

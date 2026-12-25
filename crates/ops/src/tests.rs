@@ -1230,7 +1230,11 @@ mod native {
         pub(super) refused: Mutex<BTreeSet<String>>,
         /// Files that are not removed.
         kept: Mutex<BTreeSet<String>>,
+        /// Called with the path of each file that is written.
+        written: Mutex<Option<Written>>,
     }
+
+    type Written = Box<dyn Fn(&str) + Send>;
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1255,7 +1259,13 @@ mod native {
                 transfers: Mutex::new(Vec::new()),
                 refused: Mutex::default(),
                 kept: Mutex::default(),
+                written: Mutex::default(),
             })
+        }
+
+        /// Calls `then` with the path of each file that is written.
+        pub(super) fn when_written(&self, then: impl Fn(&str) + Send + 'static) {
+            *lock(&self.written) = Some(Box::new(then));
         }
 
         /// Refuses these files, and no others.
@@ -1413,6 +1423,9 @@ mod native {
             _opts: WriteOptions,
         ) -> Result<WriteHandle, Error> {
             lock(&self.files).insert(key(loc), Vec::new());
+            if let Some(then) = &*lock(&self.written) {
+                then(&key(loc));
+            }
             Ok(Box::new(tokio::io::sink()))
         }
         async fn create_dir(&self, loc: &Location) -> Result<Entry, Error> {
@@ -2593,23 +2606,56 @@ fn bring_from_store(
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let asked = answers.into_iter().map(|a| answer_conflict(h, a)).collect();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let result = loop {
-        assert!(Instant::now() < deadline, "the job still runs");
-        assert!(h.conflicts.take_new().is_empty(), "the job asks again");
-        match events.try_recv() {
-            Ok(runtime::JobEvent::Finished { result, .. }) => break result,
-            Ok(_) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(5)),
-        }
-    };
-    (asked, result, outcome)
+    (asked, finished(h, &mut events), outcome)
 }
 
 fn store_with(h: &Harness, files: &[(&str, &[u8])]) -> Arc<native::Native> {
     let store = native::Native::new(true, files);
     h.mounts.mount(store.clone());
     store
+}
+
+/// Moves `from`, a folder of this machine, into the store, answering each
+/// question in turn; how the job ended, and the undo.
+fn move_into_store(
+    h: &Harness,
+    from: &Path,
+    answers: Vec<types::ConflictAnswer>,
+) -> (
+    Vec<types::Conflict>,
+    Result<(), types::Error>,
+    ActionOutcome,
+) {
+    let (jobs, mut events) = JobRunner::with_events();
+    let outcome = super::transfer(
+        &jobs,
+        Arc::clone(&h.mounts),
+        Arc::clone(&h.conflicts),
+        Arc::clone(&h.scheduler),
+        &[tests_local(from)],
+        &Location::new(native::ID, "/bucket"),
+        TransferKind::Move,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let asked = answers.into_iter().map(|a| answer_conflict(h, a)).collect();
+    (asked, finished(h, &mut events), outcome)
+}
+
+/// How the one job behind `events` ends, which asks nothing more.
+fn finished(
+    h: &Harness,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<runtime::JobEvent>,
+) -> Result<(), types::Error> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "the job still runs");
+        assert!(h.conflicts.take_new().is_empty(), "the job asks again");
+        match events.try_recv() {
+            Ok(runtime::JobEvent::Finished { result, .. }) => return result,
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 /// What the job says at its end; the key of the sentence, since the tests
@@ -2961,6 +3007,78 @@ fn undo_after_a_cancel_while_the_source_is_removed_takes_back_what_was_moved() {
     let result = last_result(&h, |jobs| command.undo(jobs));
     assert!(matches!(result, Some(Ok(()))), "{result:?}");
     assert_eq!(store.paths(), ["/bucket/f/a", "/bucket/f/b", "/bucket/f/c"]);
+}
+
+/// A move that has to copy removes from its source what it has copied and
+/// nothing else: a file that came into a folder meanwhile stays, and so does
+/// one that was written to after it was read.
+#[test]
+fn what_comes_or_changes_during_a_move_stays() {
+    let h = harness();
+    let store = store_with(&h, &[("/bucket/old", b"old")]);
+    let proj = h.dir.path().join("proj");
+    mkdir(&proj.join("sub/deep"));
+    write(&proj.join("a"), "a");
+    write(&proj.join("sub/b"), "b");
+    write(&proj.join("sub/deep/c"), "c");
+    let source = proj.clone();
+    store.when_written(move |path| {
+        if path == "/bucket/proj/sub/deep/c" {
+            write(&source.join("sub/new"), "new work");
+            write(&source.join("a"), "a, and more of it");
+        }
+    });
+    let (_, result, outcome) = move_into_store(&h, &proj, Vec::new());
+    assert_eq!(read(&proj.join("sub/new")).as_deref(), Some("new work"));
+    assert_eq!(read(&proj.join("a")).as_deref(), Some("a, and more of it"));
+    assert_eq!(sentence(&result), "ops-left-out");
+    assert!(!proj.join("sub/deep").exists() && !proj.join("sub/b").exists());
+    // The undo takes back what was moved, and only that.
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert!(proj.join("sub/deep/c").exists() && proj.join("sub/b").exists());
+    assert_eq!(read(&proj.join("a")).as_deref(), Some("a, and more of it"));
+}
+
+/// A folder of which something cannot be removed after the copy: the job
+/// names that and nothing else, and what has gone from the source is on
+/// record for the undo.
+#[cfg(unix)]
+#[test]
+fn a_move_whose_source_cannot_all_be_removed_names_what_stays() {
+    let h = harness();
+    let _store = store_with(&h, &[("/bucket/old", b"old")]);
+    let proj = h.dir.path().join("proj");
+    mkdir(&proj.join("a"));
+    mkdir(&proj.join("locked"));
+    for path in ["a/x", "locked/f", "top"] {
+        write(&proj.join(path), path);
+    }
+    let mode = |mode| {
+        platform::fs::set_unix_mode(&proj.join("locked"), mode).unwrap_or_else(|e| panic!("{e}"));
+    };
+    mode(0o555);
+    if fs::write(proj.join("locked/probe"), "").is_ok() {
+        eprintln!("permissions do not hold this user; nothing is tested");
+        return;
+    }
+    let (asked, result, outcome) =
+        move_into_store(&h, &proj, vec![types::FailedAnswer::Skip.into()]);
+    let named = proj.join("locked/f").display().to_string();
+    assert_eq!(asked[0].source.path.to_string(), named);
+    assert_eq!(sentence(&result), "ops-left-out");
+    assert!(proj.join("locked/f").exists());
+    assert!(!proj.join("a").exists() && !proj.join("top").exists());
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    mode(0o755);
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert!(proj.join("a/x").exists() && proj.join("top").exists());
 }
 
 /// The bytes the clipboard has under `name`, as text.
