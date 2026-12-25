@@ -53,6 +53,17 @@ impl ShareScheme {
             Self::Davs => "davs",
         }
     }
+
+    /// The port that goes without saying. NFS has none here: `GVfs` keeps
+    /// the port of an NFS address, whichever it is, and drops these.
+    const fn own_port(self) -> Option<u16> {
+        match self {
+            Self::Smb => Some(445),
+            Self::Nfs => None,
+            Self::Dav => Some(80),
+            Self::Davs => Some(443),
+        }
+    }
 }
 
 /// Why a text is no address of a share.
@@ -154,6 +165,7 @@ impl ShareAddress {
             None => (None, None),
         };
         let (host, port) = split_port(host).ok_or(AddressProblem::Host)?;
+        let port = port.filter(|port| Some(*port) != scheme.own_port());
         let path = path
             .split('/')
             .filter(|segment| !segment.is_empty())
@@ -503,6 +515,24 @@ mod tests {
         assert_eq!(
             address("davs://cloud.example.org").label(),
             "cloud.example.org"
+        );
+    }
+
+    #[test]
+    fn a_port_that_is_the_scheme_s_own_is_left_out() {
+        for (text, uri) in [
+            ("smb://nas:445/projects", "smb://nas/projects"),
+            ("dav://nas:80/x", "dav://nas/x"),
+            ("davs://ann@nas:443/files", "davs://ann@nas/files"),
+            ("dav://nas:443/x", "dav://nas:443/x"),
+            ("davs://nas:80/x", "davs://nas:80/x"),
+        ] {
+            assert_eq!(address(text).uri(), uri, "{text}");
+        }
+        assert_eq!(
+            address("smb://nas:445/projects").unc().as_deref(),
+            Some(r"\\nas\projects"),
+            "Windows can reach it"
         );
     }
 

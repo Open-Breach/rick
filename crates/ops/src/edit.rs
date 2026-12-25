@@ -20,7 +20,7 @@ use crate::clipboard::{self, ClipMode};
 use crate::conflict::{Conflicts, Landing, Policy};
 use crate::failed::{Failed, attempt};
 use crate::moving::MoveCommand;
-use crate::place::{Destination, is_taken, overlapping, refusal, taken};
+use crate::place::{Place, is_taken, overlapping, refusal, taken};
 use crate::schedule::{self, Scheduler};
 use crate::track::whole;
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
@@ -130,27 +130,22 @@ impl Action for Paste {
         let Some(clipboard) = self.0.take_clipboard(self.id(), &ctx.location)? else {
             return Ok(ActionOutcome::Done);
         };
-        let mut destination = Destination::new(&self.0.mounts, &ctx.location);
-        if let Some(folder) = clipboard
-            .items
-            .iter()
-            .find(|e| destination.is_in(&location_of(e)))
-        {
-            return Err(refusal(t!("ops-into-itself", name = folder.name.as_str())));
-        }
-        let mut items = clipboard.items;
-        let mut pairs = Vec::with_capacity(items.len());
-        items.retain(|item| {
-            let from = location_of(item);
-            let to = match (destination.holds(&from), clipboard.mode) {
-                (false, _) => inside(&ctx.location, &file_name(item)),
+        let mut items = Vec::with_capacity(clipboard.items.len());
+        let mut pairs = Vec::with_capacity(clipboard.items.len());
+        for (item, place) in clipboard.items.into_iter().zip(clipboard.places) {
+            let from = location_of(&item);
+            let to = match (place, clipboard.mode) {
+                (Place::Around, _) => {
+                    return Err(refusal(t!("ops-into-itself", name = item.name.as_str())));
+                }
+                (Place::Elsewhere, _) => inside(&ctx.location, &file_name(&item)),
                 // Its own target: spawn_copies finds it a name.
-                (true, ClipMode::Copy) => from.clone(),
-                (true, ClipMode::Cut) => return false,
+                (Place::Here, ClipMode::Copy) => from.clone(),
+                (Place::Here, ClipMode::Cut) => continue,
             };
             pairs.push((from, to));
-            true
-        });
+            items.push(item);
+        }
         if pairs.is_empty() {
             return Ok(ActionOutcome::Done);
         }

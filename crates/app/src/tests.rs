@@ -573,6 +573,24 @@ fn a_broken_places_file_is_kept_and_a_repaired_one_is_read() {
     assert!(text.contains("local:/srv/work"), "{text}");
 }
 
+/// An editor that empties the file and then writes it is read in between:
+/// the empty file is not the repaired one, and what follows still counts.
+#[test]
+fn a_places_file_read_while_it_is_written_is_not_the_repaired_one() {
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().with_file_name(super::PLACES_FILE);
+    read_until(&path, |t| t.contains("Downloads"));
+    fs::write(&path, "[[place]]\ntitle = \n").unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let work = model::Place::new("Work", local(Path::new("/srv/work")));
+    for read in [Vec::new(), vec![work.clone()]] {
+        h.app
+            .on_msg(super::Msg::Places(Ok(Some(read))), &mut h.events);
+    }
+    assert_eq!(h.app.model().places.rows().len(), 1, "the repaired list");
+}
+
 #[test]
 fn actions_run_through_the_registry_and_refresh_the_pane() {
     let mut h = harness();
@@ -978,6 +996,130 @@ fn pin_and_unpin_edit_the_settings_and_undo() {
     assert_eq!(h.app.model().settings.pinned, [local(&sub), local(&a)]);
     h.send(Command::Undo);
     assert_eq!(h.app.model().settings.pinned, [local(&sub)]);
+}
+
+/// *Reopen closed tab* asks the file system whether the tab's folders are
+/// still there from a job, never from the command, which runs on the
+/// window's thread: a share that does not answer would hold it up for good.
+#[test]
+fn a_closed_tab_is_looked_for_off_the_loop_and_comes_back_in_order() {
+    let mut h = harness();
+    h.settle();
+    let window = h.app.model().focused_window;
+    let sub = h.root.path().join("sub");
+    let gone = h.root.path().join("gone");
+    fs::create_dir(&gone).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(sub.join("inner.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let shown = |h: &Harness| {
+        let model = h.app.model();
+        let row = model.workspaces(window).iter();
+        row.filter_map(|ws| Some(model.active_tab(ws.focused)?.1.location.clone()))
+            .collect::<Vec<_>>()
+    };
+    for path in [&sub, &gone] {
+        h.send(Command::NewTab(local(path)));
+        h.settle();
+    }
+    for _ in 0..2 {
+        let last = h.app.model().workspaces(window)[1].id;
+        h.send(Command::CloseWorkspace(last));
+    }
+    h.settle();
+    assert_eq!(shown(&h), [local(h.root.path())]);
+    fs::remove_dir(&gone).unwrap_or_else(|e| panic!("{e}"));
+
+    // Once more than there are: the last one finds nothing.
+    for _ in 0..3 {
+        h.send(Command::ReopenWorkspace(window));
+    }
+    assert_eq!(shown(&h).len(), 1, "nothing is looked at yet");
+    h.settle();
+    assert_eq!(
+        shown(&h),
+        [local(h.root.path()), local(&sub), local(h.root.path())],
+        "the one that is gone in the nearest folder"
+    );
+    assert_eq!(h.app.model().closed, [] as [model::ClosedWorkspace; 0]);
+    assert_eq!(h.names(), ["inner.txt"], "the last one shows its folder");
+
+    // And again after that.
+    let last = h.app.model().workspaces(window)[2].id;
+    h.send(Command::CloseWorkspace(last));
+    h.send(Command::ReopenWorkspace(window));
+    h.settle();
+    assert_eq!(shown(&h).len(), 3);
+}
+
+/// The items of a drop are looked at by a job, never by the command, which
+/// runs on the window's thread: a share that does not answer would hold it
+/// up. What the look finds counts as before.
+#[test]
+fn what_is_dropped_is_looked_at_off_the_loop() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let sub = h.root.path().join("sub");
+    let a = id_of(&h, "a.txt");
+    h.take_events();
+    h.send(Command::Transfer {
+        items: vec![a],
+        from: pane,
+        to: local(&sub),
+        mode: super::TransferMode::Move,
+    });
+    assert_eq!(h.app.undo_label(), None, "nothing is decided yet");
+    h.settle();
+    assert_eq!(h.app.undo_label().as_deref(), Some("Move a.txt to sub"));
+    assert!(sub.join("a.txt").exists());
+
+    // A link to the folder the item is in: nothing to bring, no word.
+    let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let link = outside.path().join("link");
+    if platform::fs::symlink(h.root.path(), &link).is_err() {
+        return; // Windows without developer mode has no links.
+    }
+    let b = id_of(&h, "b.txt");
+    h.take_events();
+    h.send(Command::Transfer {
+        items: vec![b],
+        from: pane,
+        to: local(&link),
+        mode: super::TransferMode::Copy,
+    });
+    h.settle();
+    let events = h.take_events();
+    assert!(events.is_empty(), "{events:?}");
+}
+
+/// Two drops in a row are carried out in that order, however long the look
+/// at the items of the first takes.
+#[test]
+fn drops_keep_their_order() {
+    let mut h = harness();
+    h.settle();
+    let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let many: Vec<Location> = (0..1500)
+        .map(|n| {
+            let path = outside.path().join(format!("{n}.txt"));
+            fs::write(&path, "").unwrap_or_else(|e| panic!("{e}"));
+            local(&path)
+        })
+        .collect();
+    let to = local(&h.root.path().join("sub"));
+    for items in [many, vec![local(&h.root.path().join("a.txt"))]] {
+        h.send(Command::Receive {
+            items,
+            to: to.clone(),
+            mode: super::TransferMode::Copy,
+        });
+    }
+    assert!(wait_until(&mut h, Duration::from_secs(10), |h| {
+        h.app.model().jobs.len() == 2
+    }));
+    let jobs = h.app.model().jobs.values();
+    let names: Vec<_> = jobs.map(|job| job.name.clone()).collect();
+    assert_eq!(names, ["Copy 1500 items to sub", "Copy a.txt to sub"]);
+    h.settle();
 }
 
 #[test]
@@ -3272,6 +3414,15 @@ fn a_connection_test_runs_the_connector_s_checks_and_saves_nothing() {
         values: vec![("password".into(), "hunter2".into())],
     };
     assert!(!format!("{:?}", crate::command::Logged(&add)).contains("hunter2"));
+    // So does the answer to a question, a share's password.
+    let answer = Command::AnswerQuestion {
+        id: types::QuestionId(1),
+        answer: types::Answer::Secret {
+            secret: "hunter2".into(),
+            remember: false,
+        },
+    };
+    assert!(!format!("{:?}", crate::command::Logged(&answer)).contains("hunter2"));
 }
 
 /// Every file beneath `dir`.

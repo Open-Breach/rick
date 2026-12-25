@@ -604,6 +604,8 @@ mod tests {
         assert_eq!(find(projects, "smb://bob@nas/projects"), None);
         assert_eq!(find(projects, "smb://nas/project"), None);
         assert_eq!(find(projects, "smb://nas:4455/projects"), None);
+        // GVfs leaves the usual port out of the folder's name.
+        assert_eq!(find(projects, "smb://nas:445/projects"), Some(vec![]));
         assert_eq!(find(projects, "nfs://nas/projects"), None);
         // A user the connection does not name is another user.
         assert_eq!(
@@ -618,6 +620,11 @@ mod tests {
             find(dav, "davs://cloud.example.org/files/ann"),
             Some(vec!["ann".to_owned()])
         );
+        assert_eq!(
+            find(dav, "davs://cloud.example.org:443/files"),
+            Some(vec![])
+        );
+        assert_eq!(find("dav:host=nas,ssl=false", "dav://nas:80"), Some(vec![]));
         assert_eq!(find(dav, "dav://cloud.example.org/files/ann"), None);
         assert_eq!(find(dav, "davs://cloud.example.org/Files"), None);
     }

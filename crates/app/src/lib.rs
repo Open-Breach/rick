@@ -471,6 +471,16 @@ enum Msg {
         ctx: Box<ActionCtx>,
         result: Result<Option<ops::Clipboard>, Error>,
     },
+    /// The folders of a closed workspace were looked at: open it again.
+    ClosedLookedAt(Box<model::ClosedWorkspace>),
+    /// What was dropped on the folder `to` was looked at: `sources` are to
+    /// be brought there.
+    Dropped {
+        sources: Vec<Location>,
+        to: Location,
+        kind: ops::TransferKind,
+        pane: PaneId,
+    },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
     WentTo {
@@ -576,6 +586,12 @@ pub const RETRY_LOST_AFTER: [Duration; 3] = [
 /// How long one [`App::poll`] may spend applying messages before it leaves
 /// the rest to the next one.
 const POLL_BUDGET: Duration = Duration::from_millis(8);
+/// How long a drop waits for the look at the one before it: that one may be
+/// from a network share that never answers.
+const DROP_TURN: Duration = Duration::from_secs(1);
+/// How long *Reopen closed tab* looks whether the tab's folders are still
+/// there: a network share may never say.
+const REOPEN_LOOK: Duration = Duration::from_secs(1);
 /// How long a reveal waits for its files to be listed before it selects
 /// what is there.
 const REVEAL_FOR: Duration = Duration::from_secs(5);
@@ -850,6 +866,12 @@ pub struct App {
     /// Jobs an action or an undo started, by the pane to refresh when they
     /// finish.
     pane_jobs: BTreeMap<JobId, PaneId>,
+    /// Cancelled once the drop made last was looked at and handed on: the
+    /// next one waits for that, so that drops keep their order.
+    last_drop: Option<CancelToken>,
+    /// The windows a closed workspace is to be opened again in, the first
+    /// of them once its folders are looked at.
+    reopening: VecDeque<WindowId>,
     undo: Vec<Box<dyn UndoCommand>>,
     redo: Vec<Box<dyn UndoCommand>>,
     settings_path: PathBuf,
@@ -1307,6 +1329,8 @@ impl App {
             live: BTreeMap::new(),
             internal: BTreeSet::new(),
             pane_jobs: BTreeMap::new(),
+            last_drop: None,
+            reopening: VecDeque::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             settings_path,
@@ -1631,16 +1655,52 @@ impl App {
         }
     }
 
-    /// Opens the workspace that was closed last again. What is gone since
-    /// opens where a restored session would.
+    /// Opens the workspace that was closed last again, in `window`. What is
+    /// gone since opens where a restored session would.
     fn reopen_workspace(&mut self, window: WindowId) {
+        self.reopening.push_back(window);
+        // One after the other, or they would come back in any order.
+        if self.reopening.len() == 1 {
+            self.look_at_closed();
+        }
+    }
+
+    /// Looks, off the application's thread, whether the folders of the
+    /// workspace that was closed last are still there;
+    /// [`Msg::ClosedLookedAt`] opens it.
+    fn look_at_closed(&mut self) {
         let Some(mut closed) = self.model.closed.pop() else {
+            self.reopening.clear();
             return;
         };
-        for tab in closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs) {
-            repair_tab(&self.mounts, &self.home, tab);
-        }
-        self.model.reopen(&closed, window);
+        let (mounts, home) = (Arc::clone(&self.mounts), self.home.clone());
+        let tx = self.mailbox.clone();
+        let handle = self
+            .jobs
+            .spawn_named("Look for the closed folders", move |_job| async move {
+                let deadline = tokio::time::Instant::now() + REOPEN_LOOK;
+                let tabs = closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs);
+                let looks: Vec<_> = tabs
+                    .map(|tab| {
+                        let (mounts, home, mut there) = (mounts.clone(), home.clone(), tab.clone());
+                        let look = tokio::task::spawn_blocking(move || {
+                            repair_tab(&mounts, &home, &mut there);
+                            there
+                        });
+                        (tab, look)
+                    })
+                    .collect();
+                for (tab, look) in looks {
+                    // One that takes longer opens where it was, and its
+                    // listing says what is wrong.
+                    if let Ok(Ok(there)) = tokio::time::timeout_at(deadline, look).await {
+                        *tab = there;
+                    }
+                }
+                tx.send(Msg::ClosedLookedAt(Box::new(closed)));
+                Ok(())
+            });
+        self.internal.insert(handle.id);
     }
 
     /// Opens a copy of a workspace, or for one with nothing to copy — a
@@ -1973,11 +2033,11 @@ impl App {
                     .iter()
                     .filter_map(|id| self.locate(from, *id))
                     .collect();
-                self.transfer(sources, &to, mode, from, events);
+                self.transfer(sources, to, mode, from, events);
             }
             Command::Receive { items, to, mode } => {
                 let pane = self.model.focused;
-                self.transfer(items, &to, mode, pane, events);
+                self.transfer(items, to, mode, pane, events);
             }
             Command::Pin { items, at } => {
                 let command = ops::pin_command(self.pin_store(), items, at);
@@ -3722,18 +3782,20 @@ impl App {
     /// the refresh when it ends. Drops that would change nothing (an item
     /// into its own folder, a folder into itself or its subtree) are
     /// skipped without a word, as the spec asks; `Ask` is the UI's to
-    /// answer and is reported when it gets this far.
+    /// answer and is reported when it gets this far. Which items those are
+    /// is found out off the application's thread where the file system has
+    /// to be asked, which may take its time; [`Msg::Dropped`] goes on.
     fn transfer(
         &mut self,
         sources: Vec<Location>,
-        to: &Location,
+        to: Location,
         mode: TransferMode,
         pane: PaneId,
         events: &mut Vec<Event>,
     ) {
         let sources: Vec<Location> = sources
             .into_iter()
-            .filter(|source| !transfer_is_noop(source, to))
+            .filter(|source| !transfer_is_noop(source, &to))
             .collect();
         if sources.is_empty() {
             debug!(%to, "transfer with nothing to do");
@@ -3750,12 +3812,60 @@ impl App {
                 return;
             }
         };
+        let looking = |drop: &CancelToken| !drop.is_cancelled();
+        if !self.last_drop.as_ref().is_some_and(looking)
+            && !ops::needs_look(&self.mounts, &sources, &to)
+        {
+            self.bring(&sources, &to, kind, pane, events);
+            return;
+        }
+        let mounts = Arc::clone(&self.mounts);
+        let tx = self.mailbox.clone();
+        let done = CancelToken::new();
+        let before = self.last_drop.replace(done.clone());
+        let handle = self
+            .jobs
+            .spawn_named("Look at what was dropped", move |_job| async move {
+                let looked =
+                    tokio::task::spawn_blocking(move || (ops::to_bring(&mounts, sources, &to), to))
+                        .await;
+                if let Some(before) = before {
+                    let _ = tokio::time::timeout(DROP_TURN, before.cancelled()).await;
+                }
+                let looked = looked.map(|(sources, to)| {
+                    tx.send(Msg::Dropped {
+                        sources,
+                        to,
+                        kind,
+                        pane,
+                    });
+                });
+                done.cancel();
+                looked.map_err(|join| Error::Io(std::io::Error::other(join)))
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Starts the job of a [`transfer`](Self::transfer) that brings
+    /// `sources`, unless none is left to bring.
+    fn bring(
+        &mut self,
+        sources: &[Location],
+        to: &Location,
+        kind: ops::TransferKind,
+        pane: PaneId,
+        events: &mut Vec<Event>,
+    ) {
+        if sources.is_empty() {
+            debug!(%to, "transfer with nothing to do");
+            return;
+        }
         match ops::transfer(
             &self.jobs,
             Arc::clone(&self.mounts),
             Arc::clone(&self.conflicts),
             Arc::clone(&self.scheduler),
-            &sources,
+            sources,
             to,
             kind,
         ) {
@@ -3765,7 +3875,7 @@ impl App {
             }
             Ok(ActionOutcome::Started(id)) => {
                 self.pane_jobs.insert(id, pane);
-                let what = match sources.as_slice() {
+                let what = match sources {
                     [one] => one.path.file_name().map_or_else(
                         || one.path.to_string(),
                         |n| String::from_utf8_lossy(n).into_owned(),
@@ -5367,6 +5477,23 @@ impl App {
                 ctx,
                 result,
             } => self.paste(action, *ctx, result, events),
+            Msg::ClosedLookedAt(closed) => {
+                let window = self.reopening.pop_front();
+                if !window.is_some_and(|window| self.model.reopen(&closed, window)) {
+                    // Its window is gone meanwhile.
+                    self.model.closed.push(*closed);
+                }
+                if !self.reopening.is_empty() {
+                    self.look_at_closed();
+                }
+                self.sync_panes(events);
+            }
+            Msg::Dropped {
+                sources,
+                to,
+                kind,
+                pane,
+            } => self.bring(&sources, &to, kind, pane, events),
             Msg::PreviewText { result } => {
                 let outcome = result.and_then(|text| self.platform.set_text(&text).map(|()| text));
                 match outcome {
@@ -6871,7 +6998,8 @@ fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
     }
 }
 
-/// [`repair`] for one tab.
+/// [`repair`] for one tab. Looks at the file system and blocks as long as
+/// that takes.
 fn repair_tab(mounts: &Mounts, home: &Location, tab: &mut TabSession) {
     if mounts.provider(tab.location.provider).is_none() {
         tab.note = Some(format!(

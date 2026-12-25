@@ -252,6 +252,10 @@ impl App {
             return;
         }
         match result {
+            // Emptied by an editor that is about to write it, as likely as
+            // not: taken for the list, the next change would replace what
+            // is written then.
+            Ok(Some(places)) if places.is_empty() => {}
             Ok(places) => {
                 if let Some(places) = places {
                     self.model.set_places(places);

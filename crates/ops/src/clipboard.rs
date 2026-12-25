@@ -14,7 +14,7 @@ use platform::{ClipboardEntry, ClipboardFiles};
 use types::{Attrs, Entry, EntryId, EntryKind, Error, Location};
 use vfs_local::PROVIDER_ID as LOCAL;
 
-use crate::place::Destination;
+use crate::place::{Destination, Place};
 use crate::{State, file_name, local_path, location_of};
 
 /// *Paste*.
@@ -39,6 +39,9 @@ pub struct Clipboard {
     pub items: Vec<Entry>,
     /// Copy or move.
     pub mode: ClipMode,
+    /// Where each item is, seen from the folder Paste puts them into, found
+    /// out with the reading; empty for *Paste as link*, which does not ask.
+    pub(crate) places: Vec<Place>,
 }
 
 /// Reads the clipboard for the pasting actions, on any thread.
@@ -62,7 +65,8 @@ impl ClipboardReader {
     /// when there are none. For Paste, files that were cut are taken: the
     /// clipboard is emptied, if it still holds what Rick put there, unless
     /// the paste will move nothing. Blocks for as long as the owner of the
-    /// clipboard takes, up to some seconds.
+    /// clipboard takes, up to some seconds, and then the file systems the
+    /// items are on, which are asked about each.
     ///
     /// # Errors
     ///
@@ -76,6 +80,13 @@ impl ClipboardReader {
     pub fn hand_over(&self, clipboard: Clipboard) {
         *self.0.clipboard() = Some(clipboard);
     }
+}
+
+/// Whether a paste moves any of the items at `places`: one is elsewhere,
+/// and none is the folder pasted into or holds it, for which the paste is
+/// refused.
+fn brings(places: &[Place]) -> bool {
+    places.contains(&Place::Elsewhere) && !places.contains(&Place::Around)
 }
 
 impl State {
@@ -146,23 +157,24 @@ impl State {
         } else {
             ClipMode::Copy
         };
+        let places = if action == PASTE {
+            let mut destination = Destination::new(&self.mounts, into);
+            let locations = items.iter().map(location_of);
+            locations.map(|item| destination.place_of(&item)).collect()
+        } else {
+            Vec::new()
+        };
         if mode == ClipMode::Cut
-            && action == PASTE
-            && self.brings(&items, into)
+            && brings(&places)
             && let Err(error) = self.platform.clear_files()
         {
             tracing::warn!(%error, "the clipboard was not cleared after a cut");
         }
-        Ok(Some(Clipboard { items, mode }))
-    }
-
-    /// Whether moving `items` into `into` moves any: one is elsewhere, and
-    /// none is that folder or holds it, for which the paste is refused.
-    fn brings(&self, items: &[Entry], into: &Location) -> bool {
-        let mut destination = Destination::new(&self.mounts, into);
-        let locations: Vec<Location> = items.iter().map(location_of).collect();
-        locations.iter().any(|item| !destination.holds(item))
-            && !locations.iter().any(|item| destination.is_in(item))
+        Ok(Some(Clipboard {
+            items,
+            mode,
+            places,
+        }))
     }
 
     /// The locations `files` name. Another program may have written them:
