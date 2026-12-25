@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 use ext::{Capabilities, RemoveMode, TransferMode, UndoCommand, t};
 use runtime::{JobCtx, JobRunner};
 use tokio::sync::OwnedMutexGuard;
-use types::{CancelToken, Entry, EntryId, EntryKind, Error, FailedStep, Location, Progress};
+use types::{CancelToken, Entry, EntryId, EntryKind, Error, FailedStep, Location, Progress, VPath};
 use vfs::{Arrived, Failures, LeftOut, Mounts, Moved, Stop};
 
 use crate::conflict::{self, Conflicts, Landing, Policy, name_of};
@@ -101,6 +101,8 @@ pub(crate) struct Seen {
     created: Option<SystemTime>,
     size: Option<u64>,
     modified: Option<SystemTime>,
+    /// Where a link points.
+    target: Option<VPath>,
 }
 
 impl Seen {
@@ -111,6 +113,10 @@ impl Seen {
             created: entry.created,
             size: entry.size,
             modified: entry.modified,
+            target: match &entry.kind {
+                EntryKind::Symlink { target, .. } => Some(target.clone()),
+                _ => None,
+            },
         }
     }
 
@@ -122,9 +128,13 @@ impl Seen {
     /// file: some providers make it from the path, and a file system gives a
     /// removed file's id to the next one. The creation time, which an edit
     /// leaves alone, or else size and time tell. Those also stand in where
-    /// ids do not last, as on FAT.
+    /// ids do not last, as on FAT. A link is where it points: a copy of one
+    /// that came back from another disk has a time of its own.
     pub(crate) fn is(&self, entry: &Entry) -> bool {
         let now = Self::of(entry);
+        if self.target.is_some() || now.target.is_some() {
+            return self.target == now.target;
+        }
         let same_id = self.id == now.id && self.created == now.created;
         let same_content = self.size == now.size && self.modified == now.modified;
         self.is_dir == now.is_dir
@@ -1054,5 +1064,35 @@ impl Left {
                 count = self.more
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What came back from another disk is a new entry with a new time. A
+    /// link in a folder is known by where it points, whichever step of a
+    /// move had it.
+    #[test]
+    fn a_link_that_was_made_again_is_the_same_link() {
+        let link = |target: &str, time: u64| Entry {
+            id: EntryId::new(types::ProviderId("local"), u128::from(time)),
+            name: "link".into(),
+            path: VPath::from("/link"),
+            kind: EntryKind::Symlink {
+                target: VPath::from(target),
+                broken: false,
+            },
+            size: None,
+            created: None,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(time)),
+            accessed: None,
+            attrs: types::Attrs::default(),
+            mime: None,
+        };
+        let seen = Seen::of(&link("a.txt", 1));
+        assert!(seen.is(&link("a.txt", 2)));
+        assert!(!seen.is(&link("b.txt", 1)));
     }
 }

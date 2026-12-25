@@ -107,20 +107,11 @@ struct LinkCommand {
     made: Track<Vec<(Location, Entry)>>,
 }
 
-/// Whether `now` is the link that was `made`.
-fn is_that_link(made: &Entry, now: &Entry) -> bool {
-    match (&made.kind, &now.kind) {
-        (EntryKind::Symlink { target: a, .. }, EntryKind::Symlink { target: b, .. }) => a == b,
-        // A shortcut is a file.
-        _ => Seen::of(made).is(now),
-    }
-}
-
 /// Removes the link that was `made` at `at`; anything else there stays.
 async fn remove_link(mounts: &Mounts, at: &Location, made: &Entry) -> Result<(), Error> {
     let provider = mounts.resolve(at)?;
     match provider.stat(at).await {
-        Ok(now) if is_that_link(made, &now) => {}
+        Ok(now) if Seen::of(made).is(&now) => {}
         Ok(_) => return Err(refusal(t!("ops-undo-other-link", name = name_of(at)))),
         Err(Error::NotFound) => return Ok(()),
         Err(error) => return Err(error),
