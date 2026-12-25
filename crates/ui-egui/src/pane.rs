@@ -39,9 +39,11 @@ const CRUMB_PAD: f32 = 4.0;
 const BAR_COPY: f32 = 20.0;
 /// The footer's filter field: 200 px wide, 26 px tall (SPEC.md *Footer*).
 const FILTER_FIELD: egui::Vec2 = egui::vec2(200.0, FOOTER_CONTROL);
-/// The least a filter field is of use at; with less room than that beside
-/// the counts and the selection pill it is its icon.
+/// The least a filter field is of use at: the counts give way before it
+/// is narrower.
 const FILTER_LEAST: f32 = 110.0;
+/// The room between two things in the footer.
+const FOOT_GAP: f32 = 12.0;
 /// The room the selection pill has around its text, both sides together.
 const PILL_PAD: egui::Vec2 = egui::vec2(16.0, 6.0);
 /// The padding inside the filter field.
@@ -1261,11 +1263,11 @@ fn crumb_zone(
 /// The footer (SPEC.md *Footer*, QUESTIONS.md 254): the Figma status
 /// bar's height — a hairline, then the 26 px controls with the toolbar
 /// padding above and below — with `space/toolbar-x` padding. Left to
-/// right: the hidden-files toggle, the statistics, a divider and the
-/// selection pill while something is selected, the pane's note; the filter
-/// field at the right. In a pane too narrow for all of it the field gives
-/// way first: it narrows, and with no room for a field it is an icon that
-/// opens it. Then the total size goes, and last the pill's text is cut.
+/// right: the hidden-files toggle, the statistics, the selection pill
+/// while something is selected, the pane's note; at the right the filter,
+/// an icon until it is used. In a pane too narrow for all of it the field
+/// narrows, then the total size goes, then the counts, and last the pill's
+/// text is cut.
 fn foot(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let metrics = theme::metrics(ui.ctx());
     let height = metrics.footer_height();
@@ -1279,19 +1281,14 @@ fn foot(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         .hline(row.x_range(), row.top() + 0.5, scheme.hairline());
     let inner = row.shrink2(egui::vec2(metrics.space_toolbar_x, 0.0));
     let gap = ui.spacing().item_spacing.x;
-    // The field while it is typed in or filters keeps room for its text;
-    // otherwise it can shrink to its icon.
-    let field = filter_id(cx);
-    let in_use = !cx.tab.filter.is_empty()
-        || cx.tab_ui.focus_filter
-        || ui.memory(|memory| memory.has_focus(field));
-    // The second toggle takes its width from the text.
-    let text_least = if cx.tab.subtree {
-        FILTER_LEAST + FIELD_TOGGLE + 2.0
-    } else {
-        FILTER_LEAST
+    let open = filter_open(ui, cx);
+    // The field keeps room for its text; the second toggle takes its width
+    // from that.
+    let least = match (open, cx.tab.subtree) {
+        (false, _) => FOOTER_CONTROL,
+        (true, false) => FILTER_LEAST,
+        (true, true) => FILTER_LEAST + FIELD_TOGGLE + 2.0,
     };
-    let least = if in_use { text_least } else { FOOTER_CONTROL };
     // The counts and the pill from the left, clipped before the least the
     // field can be.
     let left_rect = egui::Rect::from_min_max(
@@ -1307,31 +1304,33 @@ fn foot(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             .layout(egui::Layout::left_to_right(Align::Center)),
     );
     left.set_clip_rect(left_rect.intersect(left.clip_rect()));
-    left.spacing_mut().item_spacing.x = 12.0;
+    left.spacing_mut().item_spacing.x = FOOT_GAP;
     hidden_toggle(&mut left, cx);
     let pill = (!cx.tab.selection.is_empty()).then(|| {
         let text = selection_text(cx);
-        // The pill with the divider before it.
-        let width = pill_galley(&left, &text, f32::INFINITY).size().x + PILL_PAD.x + 25.0;
+        // The pill with the gap before it.
+        let galley = pill_galley(&left, &text, f32::INFINITY, scheme.text_primary);
+        let width = FOOT_GAP + galley.size().x + PILL_PAD.x;
         (text, width)
     });
     let beside = pill.as_ref().map_or(0.0, |(_, width)| *width);
     statistics(&mut left, cx, left_rect.right() - beside);
     if let Some((text, _)) = &pill {
-        divider(&mut left, 16.0);
-        selection_pill(&mut left, text, left_rect.right());
+        selection_pill(&mut left, text, left_rect.right(), cx.focused);
     }
     let taken = left.min_rect().right();
-    // The filter field at the right, as wide as they leave.
-    let room = (inner.right() - gap - taken).clamp(least, FILTER_FIELD.x);
-    let as_icon = room < text_least;
-    let width = if as_icon { FOOTER_CONTROL } else { room };
+    // The filter at the right: its icon, or the field as wide as they leave.
+    let width = if open {
+        (inner.right() - gap - taken).clamp(least, FILTER_FIELD.x)
+    } else {
+        FOOTER_CONTROL
+    };
     let field_rect =
         egui::Rect::from_min_max(egui::pos2(inner.right() - width, inner.top()), inner.max);
     if let Some(note) = cx.tab.note.as_deref() {
         // Between the two, cut where the field begins.
         let note_rect = egui::Rect::from_min_max(
-            egui::pos2(taken + 12.0, inner.top()),
+            egui::pos2(taken + FOOT_GAP, inner.top()),
             egui::pos2(field_rect.left() - gap, inner.bottom()),
         );
         if note_rect.is_positive() {
@@ -1341,7 +1340,7 @@ fn foot(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                     .layout(egui::Layout::left_to_right(Align::Center)),
             );
             between.set_clip_rect(note_rect.intersect(between.clip_rect()));
-            between.spacing_mut().item_spacing.x = 12.0;
+            between.spacing_mut().item_spacing.x = FOOT_GAP;
             divider(&mut between, 16.0);
             between.add(
                 egui::Label::new(
@@ -1359,10 +1358,10 @@ fn foot(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
             .max_rect(field_rect)
             .layout(egui::Layout::right_to_left(Align::Center)),
     );
-    if as_icon {
-        filter_icon(&mut right, cx);
-    } else {
+    if open {
         filter_field(&mut right, cx, width);
+    } else {
+        filter_icon(&mut right, cx);
     }
 }
 
@@ -1374,150 +1373,175 @@ fn filter_id(cx: &PaneCx<'_>) -> egui::Id {
     egui::Id::new(("filter-field", window, cx.tab_id))
 }
 
-/// The filter field without room for a text: its `MAGNIFYING_GLASS` as a
-/// ghost button that opens the field over what is beside it.
+/// The id of one of the toggles inside the filter field.
+fn filter_toggle_id(cx: &PaneCx<'_>, toggle: &'static str) -> egui::Id {
+    filter_id(cx).with(toggle)
+}
+
+/// Whether the filter is its field and not its icon: while it holds a
+/// filter, while the field or a toggle inside it has the focus, and while
+/// the pointer presses something in it, which takes the focus off the text
+/// before the click is done.
+fn filter_open(ui: &egui::Ui, cx: &PaneCx<'_>) -> bool {
+    let focused = ui.memory(|memory| {
+        [
+            filter_id(cx),
+            filter_toggle_id(cx, "subtree"),
+            filter_toggle_id(cx, "contents"),
+        ]
+        .into_iter()
+        .any(|id| memory.has_focus(id))
+    });
+    let pressed = || {
+        let Some(rect) = cx.tab_ui.filter_field else {
+            return false;
+        };
+        ui.input(|input| {
+            let at = if input.pointer.any_released() {
+                input.pointer.latest_pos()
+            } else {
+                input.pointer.press_origin()
+            };
+            at.is_some_and(|at| rect.contains(at))
+        })
+    };
+    !cx.tab.filter.is_empty() || cx.tab_ui.focus_filter || focused || pressed()
+}
+
+/// The filter at rest: its `MAGNIFYING_GLASS` as a ghost button that opens
+/// the field in its place, with the shortcut in its tooltip.
 fn filter_icon(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
-    let scheme = theme::scheme(ui);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::Vec2::splat(FOOTER_CONTROL), egui::Sense::click());
-    cx.tab_ui.filter_rect = Some(rect);
-    if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            theme::metrics(ui.ctx()).corner_radius(),
-            scheme.bg_subtle,
-        );
-    }
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icons::SEARCH,
-        egui::FontId::proportional(ICON),
-        scheme.icon_default,
-    );
-    let label = t!("footer-filter");
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str()));
-    if response.on_hover_text(label.as_str()).clicked() {
+    let name = t!("footer-filter");
+    let response = tool_button(ui, icons::SEARCH, FOOTER_CONTROL, true, None, &name);
+    cx.tab_ui.filter_rect = Some(response.rect);
+    cx.tab_ui.filter_field = None;
+    let hint = match cx.keys.text_for(Intent::Filter) {
+        Some(keys) => format!("{name} ({keys})"),
+        None => name,
+    };
+    if response.on_hover_text(hint).clicked() {
         cx.tab_ui.focus_filter = true;
     }
 }
 
 /// The hidden-files toggle, icon only and the filter field's 26 px: `EYE`
-/// on `bg/selected-soft` while hidden files are shown, `EYE_SLASH` as a
-/// ghost button while they are hidden.
+/// with the tint of an active toggle while hidden files are shown,
+/// `EYE_SLASH` as a ghost button while they are hidden.
 fn hidden_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let shown = cx.tab.show_hidden;
-    let scheme = theme::scheme(ui);
-    let size = FOOTER_CONTROL;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    let radius = theme::metrics(ui.ctx()).corner_radius();
-    let (glyph, colour) = if shown {
-        ui.painter()
-            .rect_filled(rect, radius, scheme.bg_selected_soft);
-        (icons::HIDDEN_SHOWN, scheme.text_on_selected)
+    let (glyph, text) = if shown {
+        (icons::HIDDEN_SHOWN, t!("footer-hide-hidden"))
     } else {
-        if response.hovered() {
-            ui.painter().rect_filled(rect, radius, scheme.bg_subtle);
-        }
-        (icons::HIDDEN_HIDDEN, scheme.icon_default)
+        (icons::HIDDEN_HIDDEN, t!("pane-show-hidden"))
     };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        glyph,
-        egui::FontId::proportional(ICON),
-        colour,
-    );
-    let text = if shown {
-        t!("footer-hide-hidden")
-    } else {
-        t!("pane-show-hidden")
-    };
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, shown, text.clone())
-    });
-    if response.on_hover_text(text).clicked() {
+    if tool_button(ui, glyph, FOOTER_CONTROL, true, Some(shown), &text)
+        .on_hover_text(text)
+        .clicked()
+    {
         intent(cx, Intent::ToggleHidden);
     }
 }
 
-/// The statistics in 12 px `text/secondary`: `FOLDER` and the folder
-/// count, `FILE` and the file count, the files' total size; while a filter
-/// narrows the list the counts read as *12 of 340*, and *listing…* follows
-/// while entries still arrive. The total size is there only where it ends
-/// before `right`.
-fn statistics(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, right: f32) {
-    let listing = &cx.tab.listing;
-    let model::Counts {
-        folders,
-        files,
-        bytes,
-    } = listing.counts();
-    let narrowed = !cx.tab.filter.is_empty() && !cx.tab.is_searching();
-    let (folders_text, folders_label, files_text, files_label) = if narrowed {
-        // Of the folder as the tab shows it: the hidden entries it leaves
-        // out are no part of the total.
-        let all =
-            listing.unfiltered_counts(cx.tab.show_hidden, cx.app.model().settings.show_system);
-        let (all_folders, all_files) = (all.folders, all.files);
-        (
-            t!("footer-of", shown = folders, total = all_folders),
-            t!("footer-folders-of", shown = folders, total = all_folders),
-            t!("footer-of", shown = files, total = all_files),
-            t!("footer-files-of", shown = files, total = all_files),
-        )
-    } else {
-        (
-            folders.to_string(),
-            t!("footer-folders", count = folders),
-            files.to_string(),
-            t!("footer-files", count = files),
-        )
+/// The statistics in 12 px `text/secondary`: the counts and, after them,
+/// the files' total size where it ends before `right`; the counts too are
+/// there only where they fit. *listing…* follows while entries still
+/// arrive.
+fn statistics(ui: &mut egui::Ui, cx: &PaneCx<'_>, right: f32) {
+    let listing_text = (!cx.tab.listing.complete).then(|| t!("footer-listing"));
+    let width = |ui: &egui::Ui, text: &str| {
+        let font = egui::FontId::proportional(TEXT_SECONDARY);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
+        galley.size().x
     };
-    stat(ui, icons::FOLDER, &folders_text, &folders_label);
-    stat(ui, icons::FILE, &files_text, &files_label);
-    let size = format::size(Some(bytes));
-    let width = ui
-        .painter()
-        .layout_no_wrap(
-            size.clone(),
-            egui::FontId::proportional(TEXT_SECONDARY),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x;
-    if ui.cursor().left() + width <= right {
-        secondary_text(ui, &size, &t!("footer-total-size", size = size.as_str()));
+    let right = listing_text
+        .as_deref()
+        .map_or(right, |text| right - width(ui, text) - FOOT_GAP);
+    let (counts, whole) = counts_text(cx);
+    if let Some(text) = whole.iter().chain(&counts).find(|text| {
+        // Half a pixel for the rounding of the label's own layout.
+        ui.cursor().left() + width(ui, text) <= right + 0.5
+    }) {
+        secondary_text(ui, text);
     }
-    if !listing.complete {
-        let listing_text = t!("footer-listing");
-        secondary_text(ui, &listing_text, &listing_text);
+    if let Some(text) = listing_text {
+        secondary_text(ui, &text);
     }
 }
 
-/// One statistic: a 16 px glyph in `icon/default` and its number, read
-/// aloud as `label`.
-fn stat(ui: &mut egui::Ui, glyph: &str, text: &str, label: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let scheme = theme::scheme(ui);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(glyph)
-                    .size(ICON)
-                    .color(scheme.icon_default),
+/// The statistics in words, without and with the files' total size: *4
+/// folders, 2 files* and *4 folders, 2 files · 84 B*. A count of none is
+/// left out, and an empty folder reads *Empty*. While a filter narrows the
+/// list the counts are *12 of 340 files*, of the folder as the tab shows
+/// it: the hidden entries it leaves out are no part of the total. There
+/// are none while a list without entries is on its way or could not be
+/// read, and no size without files.
+fn counts_text(cx: &PaneCx<'_>) -> (Option<String>, Option<String>) {
+    let shown = cx.tab.listing.counts();
+    let searching = cx.tab.is_searching();
+    let narrowed = !searching && (!cx.tab.filter.is_empty() || cx.tab.types.is_some());
+    let all = if narrowed {
+        cx.tab
+            .listing
+            .unfiltered_counts(cx.tab.show_hidden, cx.app.model().settings.show_system)
+    } else {
+        shown
+    };
+    let nothing = shown.folders + shown.files == 0;
+    if nothing && (!cx.tab.listing.complete || cx.tab.failure.is_some()) {
+        return (None, None);
+    }
+    if nothing && all.folders + all.files == 0 {
+        let text = if searching {
+            t!("footer-files", count = 0)
+        } else {
+            t!("footer-empty")
+        };
+        return (Some(text), None);
+    }
+    // A filter that leaves nothing says of how many.
+    let counts_for = |shown: usize, all: usize| shown > 0 || nothing && all > 0;
+    let folders = counts_for(shown.folders, all.folders).then(|| {
+        if narrowed {
+            t!(
+                "footer-folders-of",
+                shown = shown.folders,
+                total = all.folders
             )
-            .selectable(false),
-        );
-        secondary_text(ui, text, label);
+        } else {
+            t!("footer-folders", count = shown.folders)
+        }
     });
+    let files = counts_for(shown.files, all.files).then(|| {
+        if narrowed {
+            t!("footer-files-of", shown = shown.files, total = all.files)
+        } else {
+            t!("footer-files", count = shown.files)
+        }
+    });
+    let counts = match (folders, files) {
+        (Some(folders), Some(files)) => t!(
+            "footer-counts",
+            folders = folders.as_str(),
+            files = files.as_str()
+        ),
+        (folders, files) => folders.or(files).unwrap_or_default(),
+    };
+    let sized = (shown.files > 0).then(|| {
+        t!(
+            "footer-counts-size",
+            counts = counts.as_str(),
+            size = format::size(Some(shown.bytes)).as_str()
+        )
+    });
+    (Some(counts), sized)
 }
 
-/// A 12 px `text/secondary` label whose accessible name is `label`.
-fn secondary_text(ui: &mut egui::Ui, text: &str, label: &str) {
+/// A 12 px `text/secondary` label.
+fn secondary_text(ui: &mut egui::Ui, text: &str) {
     let scheme = theme::scheme(ui);
-    let response = ui.add(
+    ui.add(
         egui::Label::new(
             egui::RichText::new(text)
                 .size(TEXT_SECONDARY)
@@ -1525,8 +1549,6 @@ fn secondary_text(ui: &mut egui::Ui, text: &str, label: &str) {
         )
         .selectable(false),
     );
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.to_owned()));
 }
 
 /// What the selection pill says: *1 selected · 568 B*, the size being that
@@ -1546,31 +1568,39 @@ fn selection_text(cx: &PaneCx<'_>) -> String {
 
 /// The pill's text laid out for `width`, cut with an ellipsis where it is
 /// longer.
-fn pill_galley(ui: &egui::Ui, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+fn pill_galley(
+    ui: &egui::Ui,
+    text: &str,
+    width: f32,
+    colour: egui::Color32,
+) -> std::sync::Arc<egui::Galley> {
     crate::widgets::elided(
         ui,
         text,
         egui::FontId::proportional(TEXT_SECONDARY),
-        theme::scheme(ui).text_on_selected,
+        colour,
         width,
     )
 }
 
-/// The selection pill: `bg/selected-soft` with `text/on-selected`, `text`
-/// in it, ending before `right`.
-fn selection_pill(ui: &mut egui::Ui, text: &str, right: f32) {
+/// The selection pill with `text` in it, ending before `right`, in the
+/// colours of the rows it counts: `bg/selected-soft` with
+/// `text/on-selected` in the focused pane, `bg/selected-inactive` with
+/// `text/primary` in another.
+fn selection_pill(ui: &mut egui::Ui, text: &str, right: f32, focused: bool) {
     let scheme = theme::scheme(ui);
-    let galley = pill_galley(ui, text, right - ui.cursor().left() - PILL_PAD.x);
+    let (fill, colour) = if focused {
+        (scheme.bg_selected_soft, scheme.text_on_selected)
+    } else {
+        (scheme.bg_selected_inactive, scheme.text_primary)
+    };
+    let galley = pill_galley(ui, text, right - ui.cursor().left() - PILL_PAD.x, colour);
     let size = galley.size() + PILL_PAD;
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, rect.height() / 2.0, scheme.bg_selected_soft);
+    ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
     let cut = galley.elided;
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        scheme.text_on_selected,
-    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, colour);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     if cut {
         response.on_hover_text(text);
@@ -1587,8 +1617,11 @@ fn selection_pill(ui: &mut egui::Ui, text: &str, right: f32) {
 fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
     let scheme = theme::scheme(ui);
     let radius = theme::metrics(ui.ctx()).corner_radius();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, FILTER_FIELD.y), egui::Sense::hover());
+    // A click beside the text is one into the field. No stop of Tab.
+    let (rect, surface) =
+        ui.allocate_exact_size(egui::vec2(width, FILTER_FIELD.y), egui::Sense::CLICK);
     cx.tab_ui.filter_rect = Some(rect);
+    cx.tab_ui.filter_field = Some(rect);
     ui.painter().rect(
         rect,
         radius,
@@ -1668,6 +1701,18 @@ fn filter_field(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, width: f32) {
         contents_toggle(ui, cx, beside);
     }
     subtree_toggle(ui, cx, toggle);
+    if surface.clicked() {
+        cx.tab_ui.focus_filter = true;
+    }
+}
+
+/// A toggle in the filter field was used: a click on it took the focus off
+/// the text and gives it back, so that an empty field does not fold. From
+/// the keyboard the focus stays on the toggle.
+fn after_toggle(ui: &egui::Ui, cx: &mut PaneCx<'_>) {
+    if ui.input(|input| input.pointer.any_released()) {
+        cx.tab_ui.focus_filter = true;
+    }
 }
 
 /// The include-subfolders toggle inside the filter field: `TREE_STRUCTURE`,
@@ -1682,7 +1727,7 @@ fn subtree_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         t!("footer-subtree-off")
     };
     let toggle = FieldToggle {
-        id: ui.id().with(("subtree", cx.tab_id)),
+        id: filter_toggle_id(cx, "subtree"),
         icon: icons::SUBTREE,
         label: t!("footer-subtree"),
         hint,
@@ -1690,6 +1735,7 @@ fn subtree_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         available: cx.app.subtree_search(&cx.tab.location),
     };
     if toggle.show(ui, rect) {
+        after_toggle(ui, cx);
         intent(cx, Intent::ToggleSubtree);
     }
 }
@@ -1705,7 +1751,7 @@ fn contents_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         t!("footer-contents-off")
     };
     let toggle = FieldToggle {
-        id: ui.id().with(("contents", cx.tab_id)),
+        id: filter_toggle_id(cx, "contents"),
         icon: icons::CONTENTS,
         label: t!("footer-contents"),
         hint,
@@ -1713,6 +1759,7 @@ fn contents_toggle(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         available: cx.app.contents_search(&cx.tab.location),
     };
     if toggle.show(ui, rect) {
+        after_toggle(ui, cx);
         cx.requests.push(Request::Command(Command::SubtreeContents {
             pane: cx.pane,
             on: !on,
@@ -1757,7 +1804,7 @@ impl FieldToggle {
         let response = ui.interact(rect, self.id, egui::Sense::click());
         let colour = if self.on {
             ui.painter().rect_filled(rect, 4.0, scheme.bg_selected_soft);
-            scheme.text_on_selected
+            scheme.accent_focus
         } else {
             if response.hovered() {
                 ui.painter().rect_filled(rect, 4.0, scheme.bg_subtle);
