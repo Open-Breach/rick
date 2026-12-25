@@ -469,6 +469,9 @@ impl Mover {
                 total: Some(total),
             });
             done += 1;
+            if self.batch.has_name(&to) {
+                self.flush().await?;
+            }
             let landing = match policy
                 .land_or_ask(
                     &at.env.conflicts,

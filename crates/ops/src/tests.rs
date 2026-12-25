@@ -1232,6 +1232,9 @@ mod native {
         kept: Mutex<BTreeSet<String>>,
         /// Called with the path of each file that is written.
         written: Mutex<Option<Written>>,
+        /// A file whose name somebody else takes when it is transferred, and
+        /// what they put there.
+        taken: Mutex<Option<(String, Vec<u8>)>>,
     }
 
     type Written = Box<dyn Fn(&str) + Send>;
@@ -1242,6 +1245,10 @@ mod native {
 
     fn key(loc: &Location) -> String {
         loc.path.to_string_lossy().trim_end_matches('/').to_owned()
+    }
+
+    fn taken() -> Error {
+        Error::Io(std::io::ErrorKind::AlreadyExists.into())
     }
 
     impl Native {
@@ -1260,7 +1267,17 @@ mod native {
                 refused: Mutex::default(),
                 kept: Mutex::default(),
                 written: Mutex::default(),
+                taken: Mutex::default(),
             })
+        }
+
+        /// Has somebody put `bytes` where `path` is transferred to.
+        pub(super) fn take_name_of(&self, path: &str, bytes: &[u8]) {
+            *lock(&self.taken) = Some((path.to_owned(), bytes.to_vec()));
+        }
+
+        pub(super) fn size(&self, path: &str) -> Option<usize> {
+            lock(&self.files).get(path).map(Vec::len)
         }
 
         /// Calls `then` with the path of each file that is written.
@@ -1452,11 +1469,14 @@ mod native {
             &self,
             from: &Location,
             to: &Location,
-            _opts: CopyOptions,
+            opts: CopyOptions,
             progress: ProgressSink,
             _cancel: CancelToken,
         ) -> Result<(), Error> {
             self.check(&key(from))?;
+            if !opts.overwrite && lock(&self.files).contains_key(&key(to)) {
+                return Err(taken());
+            }
             let bytes = lock(&self.files)
                 .get(&key(from))
                 .cloned()
@@ -1487,6 +1507,12 @@ mod native {
                 let from = key(item);
                 self.check(&from)?;
                 let name = from.rsplit('/').next().unwrap_or(&from).to_owned();
+                if let Some((path, bytes)) = &*lock(&self.taken)
+                    && *path == from
+                {
+                    files.insert(format!("{dir}/{name}"), bytes.clone());
+                    return Err(taken());
+                }
                 let moved: Vec<(String, Vec<u8>)> = files
                     .iter()
                     .filter(|(k, _)| **k == from || k.starts_with(&format!("{from}/")))
@@ -3079,6 +3105,60 @@ fn a_move_whose_source_cannot_all_be_removed_names_what_stays() {
     mode(0o755);
     assert!(matches!(result, Some(Ok(()))), "{result:?}");
     assert!(proj.join("a/x").exists() && proj.join("top").exists());
+}
+
+/// Two items of one name from two folders, for one folder of a provider
+/// that transfers by itself: the second one asks, as it does everywhere
+/// else, and does not replace the first.
+#[test]
+fn two_items_of_one_name_in_a_native_transfer_ask() {
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/a/x", b"from a"),
+        ("/bucket/b/X", b"from b"),
+        ("/bucket/b/x", b"from b"),
+        ("/bucket/to/old", b"old"),
+    ];
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let run = |second: &str, answers| {
+            let h = harness();
+            let store = store_with(&h, files);
+            let to = Location::new(native::ID, "/bucket/to");
+            let (_, result, _) = bring_from_store(&h, &["a/x", second], &to, kind, answers);
+            assert!(result.is_ok(), "{result:?}");
+            let calls = store
+                .transfers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            calls
+                .iter()
+                .map(|(_, items, _)| items.join(" "))
+                .collect::<Vec<_>>()
+        };
+        let asked = run("b/x", vec![once(types::Resolution::Skip)]);
+        assert_eq!(asked, ["/bucket/a/x"]);
+        // Some hosts take these for one name, so the second waits until the
+        // first is there.
+        assert_eq!(run("b/X", Vec::new()), ["/bucket/a/x", "/bucket/b/X"]);
+    }
+}
+
+/// A name that somebody else takes while a native copy runs is not the half
+/// of a copy: it is not replaced.
+#[test]
+fn a_native_copy_does_not_replace_a_name_taken_meanwhile() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/a", b"aa"),
+        ("/bucket/b", b"bb"),
+        ("/bucket/to/old", b"old"),
+    ];
+    let store = store_with(&h, files);
+    store.take_name_of("/bucket/b", b"somebody's");
+    let to = Location::new(native::ID, "/bucket/to");
+    let (_, result, _) = bring_from_store(&h, &["a", "b"], &to, TransferKind::Copy, Vec::new());
+    assert_eq!(sentence(&result), "ops-left-out");
+    assert_eq!(store.size("/bucket/to/a"), Some(2));
+    assert_eq!(store.size("/bucket/to/b"), Some(10));
 }
 
 /// The bytes the clipboard has under `name`, as text.
