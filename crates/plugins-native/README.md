@@ -122,8 +122,9 @@ writes `plugins/<id>/plugin.toml` beside a copy of the library:
 id = "hello"
 name = "Hello"
 description = "Says hello."
+icon = "STAR"
 version = "0.5.0"
-api_version = 26
+api_version = 27
 points = ["action"]
 platforms = ["linux", "macos", "windows"]
 previews = []
@@ -137,7 +138,10 @@ macos = "libext_hello.dylib"
 windows = "ext_hello.dll"
 ```
 
-`rick` is the version of Rick the plugin was built with, and the host
+`icon` names the plugin's icon in the Phosphor set; one this Rick does not
+know, and none, is drawn as the puzzle piece. A key the host does not know is
+passed over. `rick` is the version of Rick the plugin was built with, and the
+host
 looks at it first. A plugin shares the kernel libraries with its Rick, so
 a build loads in that release and in no other: a plugin of another one is
 refused before its library is opened, with *Built for Rick 0.5.0*, and a

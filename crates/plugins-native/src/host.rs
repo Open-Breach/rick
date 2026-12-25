@@ -59,6 +59,9 @@ pub struct Plugin {
     pub name: String,
     /// What the manifest says the plugin does; empty when it says nothing.
     pub description: String,
+    /// The name of its icon, as the manifest gives it; empty when it gives
+    /// none.
+    pub icon: String,
     /// The version the manifest gives.
     pub version: String,
     /// The points the manifest lists.
@@ -266,6 +269,7 @@ fn unread(candidate: Candidate, head: Head, reason: String) -> Plugin {
         id: head.id.unwrap_or(dir_name),
         name: head.name,
         description: head.description,
+        icon: head.icon,
         version: head.version,
         points: Points::empty(),
         previews: Vec::new(),
@@ -293,9 +297,9 @@ fn process(
     let toml = match PluginToml::parse(text) {
         Ok(toml) => toml,
         Err(error) => {
-            // The file of another release may hold keys this host does not
-            // know. It is refused for its release, which the user can act
-            // on, not for its spelling.
+            // The file of another release may spell a key this host needs
+            // in another way. It is refused for its release, which the user
+            // can act on, not for its spelling.
             let head = Head::parse(text);
             let reason = match &head {
                 Some(head) if head.rick != HOST_RICK => built_for(&head.rick),
@@ -327,6 +331,7 @@ fn process(
             id: toml.id,
             name: toml.name,
             description: toml.description,
+            icon: toml.icon,
             version: toml.version,
             previews: toml.previews,
             markers: toml.markers,

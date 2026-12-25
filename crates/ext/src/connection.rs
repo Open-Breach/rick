@@ -307,8 +307,10 @@ impl ConnectionSection {
 ///
 /// ```
 /// use ext::{ConnectionSection, ConnectionSpec};
+/// use types::ProviderId;
 ///
 /// const S3: ConnectionSpec = ConnectionSpec {
+///     provider: ProviderId("s3"),
 ///     section: ConnectionSection::Cloud,
 ///     title: "S3",
 /// };
@@ -318,6 +320,9 @@ impl ConnectionSection {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectionSpec {
+    /// The provider the connections of the kind belong to. What it lists
+    /// at its root is listed in `section`.
+    pub provider: ProviderId,
     /// The section whose *Add…* lists the kind.
     pub section: ConnectionSection,
     /// The kind's title there, in English: what the entry reads once the

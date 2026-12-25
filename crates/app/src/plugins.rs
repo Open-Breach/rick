@@ -522,6 +522,8 @@ struct Described {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    icon: String,
+    #[serde(default)]
     version: String,
     #[serde(default)]
     points: Vec<String>,
@@ -559,6 +561,7 @@ pub fn describe(dir: &Path) -> Plugin {
         id: said.id.unwrap_or(folder),
         name: said.name,
         description: said.description,
+        icon: said.icon,
         version: said.version,
         points: said
             .points

@@ -573,6 +573,7 @@ fn row(plugin: &plugins_native::Plugin) -> app::Plugin {
         id: plugin.id.clone(),
         name: plugin.name.clone(),
         description: plugin.description.clone(),
+        icon: plugin.icon.clone(),
         version: plugin.version.clone(),
         points: plugin.points,
         previews: plugin.previews.clone(),

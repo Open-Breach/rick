@@ -118,10 +118,10 @@ use std::time::Duration;
 
 use config_file::Save;
 use ext::{
-    ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, DecorateCtx,
-    Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState, FsChange,
-    Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query, QueryKind,
-    Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
+    ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, ConnectionSection,
+    DecorateCtx, Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState,
+    FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query,
+    QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
 };
 use futures::StreamExt;
 use model::{
@@ -166,6 +166,9 @@ pub struct Plugin {
     pub name: String,
     /// What its manifest says it does; empty when it says nothing.
     pub description: String,
+    /// The name of its icon, as its manifest gives it; empty when it gives
+    /// none.
+    pub icon: String,
     /// The version its manifest gives.
     pub version: String,
     /// The extension points its manifest lists.
@@ -1129,17 +1132,20 @@ impl App {
         for (name, provider) in registry.views() {
             rick.add_view(name, Arc::clone(provider));
         }
+        for kind in registry.manifests().iter().flat_map(|m| m.connections) {
+            rick.add_section(kind.provider, kind.section);
+        }
         mounts.mount(Arc::clone(&rick) as Arc<dyn ext::Provider>);
         let mut cloud_providers: Vec<types::ProviderId> = mounts
             .ids()
             .into_iter()
-            .filter(|id| vfs_rick::is_cloud_provider(*id))
+            .filter(|id| registry.section_of(*id) == Some(ConnectionSection::Cloud))
             .collect();
         cloud_providers.sort();
         let mut network_providers: Vec<types::ProviderId> = mounts
             .ids()
             .into_iter()
-            .filter(|id| vfs_rick::is_network_provider(*id))
+            .filter(|id| registry.section_of(*id) == Some(ConnectionSection::Network))
             .collect();
         network_providers.sort();
 
@@ -2858,7 +2864,7 @@ impl App {
 
     /// Lists the rows of the section `provider` belongs to again.
     fn refresh_rows_of(&mut self, provider: ProviderId) {
-        if vfs_rick::is_cloud_provider(provider) {
+        if self.registry.section_of(provider) == Some(ConnectionSection::Cloud) {
             self.rick.changed(Virtual::Cloud);
             self.refresh_cloud();
         } else {

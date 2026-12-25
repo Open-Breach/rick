@@ -381,7 +381,7 @@ impl SettingsWindow {
                     inner.center().y,
                 ),
                 Align2::CENTER_CENTER,
-                page_icon(page),
+                page_icon(page, app),
                 FontId::proportional(theme::ICON),
                 if active {
                     scheme.text_on_selected
@@ -591,14 +591,14 @@ fn close_button(ui: &mut egui::Ui, center: egui::Pos2) -> bool {
 }
 
 /// The category list's glyph for a page.
-fn page_icon(page: &Page) -> &'static str {
+fn page_icon(page: &Page, app: &App) -> &'static str {
     match page {
         Page::General => icons::GEAR,
         Page::View => icons::VIEW_LIST,
         Page::Appearance => icons::HIDDEN_SHOWN,
         Page::Behaviour => icons::BEHAVIOUR,
         Page::Integration => icons::LINK,
-        Page::Plugin(id) => icons::for_plugin(id),
+        Page::Plugin(id) => icons::declared(manifest_of(id, app).map_or("", |m| m.icon)),
     }
 }
 
@@ -610,13 +610,13 @@ fn page_name(page: &Page, app: &App) -> String {
         Page::Appearance => t!("settings-appearance"),
         Page::Behaviour => t!("settings-behaviour"),
         Page::Integration => t!("settings-integration"),
-        Page::Plugin(id) => app
-            .registry()
-            .manifests()
-            .iter()
-            .find(|m| m.id.0 == id)
-            .map_or_else(|| id.clone(), |m| m.name.to_owned()),
+        Page::Plugin(id) => manifest_of(id, app).map_or_else(|| id.clone(), |m| m.name.to_owned()),
     }
+}
+
+/// The manifest of the loaded plugin `id`.
+fn manifest_of<'a>(id: &str, app: &'a App) -> Option<&'a ext::Manifest> {
+    app.registry().manifests().iter().find(|m| m.id.0 == id)
 }
 
 /// The groups of a page with their rows' labels and descriptions, in the

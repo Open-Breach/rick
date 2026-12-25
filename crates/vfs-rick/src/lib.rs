@@ -49,8 +49,9 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use ext::{
-    Capabilities, ChangeStream, CopyOptions, Depth, EntryStream, FsChange, LinkKind, ListOptions,
-    Provider, ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait,
+    Capabilities, ChangeStream, ConnectionSection, CopyOptions, Depth, EntryStream, FsChange,
+    LinkKind, ListOptions, Provider, ReadHandle, RemoveMode, WriteHandle, WriteOptions,
+    async_trait,
 };
 use futures::StreamExt;
 use futures::stream;
@@ -64,16 +65,6 @@ pub const PROVIDER_ID: ProviderId = ProviderId("rick");
 
 /// The scheme the virtual locations are written with: `rick://trash`.
 pub const SCHEME: &str = "rick://";
-
-/// Provider ids that count as cloud providers: account-addressed object
-/// stores, one plugin each (SPEC.md "Object storage"). The Cloud section
-/// shows while one of them is mounted (QUESTIONS.md 87).
-pub const CLOUD_PROVIDERS: &[&str] = &["s3", "azure", "gcs"];
-
-/// Provider ids that count as network providers: host-addressed
-/// connections, listed under Network beside the mounted shares, one row
-/// per connection the provider lists at its root.
-pub const NETWORK_PROVIDERS: &[&str] = &["ssh"];
 
 /// The six virtual locations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -170,18 +161,6 @@ pub fn parse_uri(text: &str) -> Option<Location> {
         .map(Virtual::location)
 }
 
-/// Whether a provider id names a cloud provider.
-#[must_use]
-pub fn is_cloud_provider(id: ProviderId) -> bool {
-    CLOUD_PROVIDERS.contains(&id.0)
-}
-
-/// Whether a provider id names a network provider.
-#[must_use]
-pub fn is_network_provider(id: ProviderId) -> bool {
-    NETWORK_PROVIDERS.contains(&id.0)
-}
-
 /// The pinned locations, as the application keeps them; the Favorites view
 /// lists them.
 pub trait Favorites: Send + Sync {
@@ -229,6 +208,9 @@ pub fn view_name(loc: &Location) -> Option<&str> {
 
 /// The providers extensions registered for views, by view name.
 type Views = Arc<RwLock<BTreeMap<String, Arc<dyn Provider>>>>;
+
+/// The overview each provider's root is listed in, by provider.
+type Sections = Arc<RwLock<BTreeMap<ProviderId, ConnectionSection>>>;
 
 /// The folder entry for a path on the local disk, with the local provider's
 /// own id when the path can be examined and a hashed one otherwise.
@@ -319,6 +301,9 @@ pub struct RickProvider {
     /// The views extensions serve, by name; a location in one of them is
     /// theirs.
     views: Views,
+    /// Which overview lists what a provider has at its root, as the
+    /// extensions declare it; a provider of no section is in neither.
+    sections: Sections,
     /// One change counter per virtual location; a watch stream yields a
     /// `Rescan` on every increment.
     changes: [watch::Sender<u64>; 6],
@@ -345,6 +330,7 @@ impl RickProvider {
             favorites,
             mounts,
             views: Arc::default(),
+            sections: Arc::default(),
             changes: std::array::from_fn(|_| watch::channel(0).0),
         }
     }
@@ -357,6 +343,16 @@ impl RickProvider {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(name.to_owned(), provider);
+    }
+
+    /// Lists what `provider` has at its root, its connections or accounts,
+    /// in the overview of `section` once the provider is mounted: Network
+    /// beside the mounted shares, or Cloud.
+    pub fn add_section(&self, provider: ProviderId, section: ConnectionSection) {
+        self.sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(provider, section);
     }
 
     /// The provider serving the view `rick://<name>`, if an extension
@@ -445,24 +441,28 @@ impl RickProvider {
         .await
     }
 
-    /// The roots of the mounted providers `pick` accepts.
-    fn provider_roots(&self, pick: fn(ProviderId) -> bool) -> Vec<ProviderId> {
+    /// The mounted providers of `section`.
+    fn provider_roots(&self, section: ConnectionSection) -> Vec<ProviderId> {
+        let sections = self
+            .sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ids: Vec<ProviderId> = self
             .mounts
             .ids()
             .into_iter()
-            .filter(|id| pick(*id))
+            .filter(|id| sections.get(id) == Some(&section))
             .collect();
         ids.sort();
         ids
     }
 
-    /// What each mounted provider `pick` accepts lists at its root, its
+    /// What each mounted provider of `section` lists at its root, its
     /// accounts or connections, with the provider's own ids and paths; a
     /// provider whose root cannot be listed is one row for the provider.
-    async fn list_roots(&self, pick: fn(ProviderId) -> bool, cancel: CancelToken) -> Vec<Entry> {
+    async fn list_roots(&self, section: ConnectionSection, cancel: CancelToken) -> Vec<Entry> {
         let mut out = Vec::new();
-        for id in self.provider_roots(pick) {
+        for id in self.provider_roots(section) {
             let Some(provider) = self.mounts.provider(id) else {
                 continue;
             };
@@ -496,7 +496,7 @@ impl RickProvider {
     /// The Cloud overview: what each cloud provider lists at its root, its
     /// accounts.
     async fn list_cloud(&self, cancel: CancelToken) -> Result<Vec<Entry>, Error> {
-        Ok(self.list_roots(is_cloud_provider, cancel).await)
+        Ok(self.list_roots(ConnectionSection::Cloud, cancel).await)
     }
 }
 
@@ -531,6 +531,7 @@ impl Provider for RickProvider {
             favorites: Arc::clone(&self.favorites),
             mounts: Arc::clone(&self.mounts),
             views: Arc::clone(&self.views),
+            sections: Arc::clone(&self.sections),
             changes: self.changes.clone(),
         };
         stream::once(async move {
@@ -545,7 +546,7 @@ impl Provider for RickProvider {
                 Virtual::Machine => this.list_volumes(false, opts.hidden).await,
                 Virtual::Network => {
                     let mut entries = this.list_volumes(true, opts.hidden).await?;
-                    entries.extend(this.list_roots(is_network_provider, cancel).await);
+                    entries.extend(this.list_roots(ConnectionSection::Network, cancel).await);
                     Ok(entries)
                 }
                 Virtual::Cloud => this.list_cloud(cancel).await,
@@ -864,8 +865,6 @@ mod tests {
         assert!(is_trash(&trash_location()));
         assert!(Virtual::Machine.is_overview());
         assert!(!Virtual::Trash.is_overview());
-        assert!(is_cloud_provider(ProviderId("s3")));
-        assert!(!is_cloud_provider(vfs_local::PROVIDER_ID));
     }
 
     /// Issue 367: the system volumes are the hidden entries of the This

@@ -129,6 +129,7 @@ fn disabled(id: &str, name: &str, description: &str, previews: &[&str]) -> app::
         id: id.to_owned(),
         name: name.to_owned(),
         description: description.to_owned(),
+        icon: String::new(),
         version: "0.6.0".to_owned(),
         points: ext::Points::PREVIEWER,
         previews: previews.iter().map(|p| (*p).to_owned()).collect(),

@@ -162,6 +162,12 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
         t.id = "probe-api-25".into();
         t.api_version = 25;
     });
+    // Built for 0.6.2, before a plugin declared its icon and a job its
+    // kind (issue 391): API 26.
+    install(&plugins, "plugin_probe", |t| {
+        t.id = "probe-api-26".into();
+        t.api_version = 26;
+    });
     install(&plugins, "plugin_probe", |t| {
         t.id = "probe-toolchain".into();
         t.toolchain = "rustc 0.0.0 (nowhere 2000-01-01)".into();
@@ -184,7 +190,11 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
 
     let host = Host::load(&options(vec![(Source::BesideBinary, plugins)]));
     refused_with(&host, "probe-api", "API version");
-    assert_eq!(API_VERSION, 26, "the contract of the overridable problem");
+    assert_eq!(
+        API_VERSION, 27,
+        "the contract of the declared icon and kind"
+    );
+    refused_with(&host, "probe-api-26", "API version");
     refused_with(&host, "probe-api-25", "API version");
     refused_with(&host, "probe-api-24", "API version");
     refused_with(&host, "probe-api-22", "API version");
@@ -194,7 +204,7 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     refused_with(&host, "panic", "panicked during registration");
     refused_with(&host, "empty", "no plugin.toml");
     assert_eq!(status_of(&host, "probe"), &PluginStatus::Loaded);
-    assert_eq!(host.plugins().len(), 10, "{:?}", host.plugins());
+    assert_eq!(host.plugins().len(), 11, "{:?}", host.plugins());
 
     // The host keeps running: the one good plugin is an extension that
     // registers into an application registry.
@@ -381,12 +391,13 @@ fn plugin_toml_carries_what_each_plugin_is_for() {
         fs::read_to_string(folder.join(MANIFEST_FILE)).unwrap_or_else(|e| panic!("{e}"))
     };
     let git = written("ext_git");
+    assert!(git.contains("\nicon = \"GIT_BRANCH\"\n"), "{git}");
     assert!(git.contains("\nmarkers = [\".git\"]\n"), "{git}");
     assert!(!git.contains("[[connections]]"), "{git}");
     let s3 = written("ext_vfs_s3");
     assert!(s3.contains("\nmarkers = []\n"), "{s3}");
     assert!(
-        s3.contains("\n[[connections]]\nsection = \"cloud\"\ntitle = \"S3\"\n"),
+        s3.contains("\n[[connections]]\nprovider = \"s3\"\nsection = \"cloud\"\ntitle = \"S3\"\n"),
         "{s3}"
     );
 }
@@ -851,6 +862,7 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
         .map(|p| app::Plugin {
             id: p.id.clone(),
             name: p.name.clone(),
+            icon: p.icon.clone(),
             version: p.version.clone(),
             points: p.points,
             previews: p.previews.clone(),

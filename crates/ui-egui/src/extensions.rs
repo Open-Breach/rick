@@ -1117,7 +1117,7 @@ fn row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         icon,
     );
@@ -1243,7 +1243,7 @@ fn available_row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         scheme.icon_default,
     );
@@ -1421,7 +1421,7 @@ fn available_head(ui: &mut egui::Ui, plugin: &Available, install: bool, asked: &
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );
@@ -1542,7 +1542,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );

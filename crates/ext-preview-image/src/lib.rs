@@ -69,6 +69,7 @@ impl ImagePreview {
                 id: ID,
                 name: "Image preview",
                 description: "Previews images: the common raster formats with their EXIF data, and SVG drawn at the size of the pane.",
+                icon: "IMAGE",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),

@@ -1423,6 +1423,7 @@ mod tests {
             Plugin {
                 id: "git".to_owned(),
                 name: "Git".to_owned(),
+                icon: String::new(),
                 version: "0.3.0-dev".to_owned(),
                 points: ext::Points::empty(),
                 previews: Vec::new(),
@@ -1437,6 +1438,7 @@ mod tests {
             Plugin {
                 id: "probe".to_owned(),
                 name: "Probe".to_owned(),
+                icon: String::new(),
                 version: "1.0.0".to_owned(),
                 points: ext::Points::empty(),
                 previews: Vec::new(),
@@ -1624,6 +1626,7 @@ mod tests {
         let plugin = |id: &str, name: &str, path: &Path| Plugin {
             id: id.to_owned(),
             name: name.to_owned(),
+            icon: String::new(),
             version: "1".to_owned(),
             points: ext::Points::empty(),
             previews: Vec::new(),

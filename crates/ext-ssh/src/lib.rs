@@ -154,6 +154,7 @@ impl SshExtension {
                 id: ID,
                 name: "SSH",
                 description: "Browses remote hosts over SSH as folders: the hosts of ~/.ssh/config and your own in the Network section, with a console on the host.",
+                icon: "NETWORK",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -163,6 +164,7 @@ impl SshExtension {
                 previews: &[],
                 markers: &[],
                 connections: &[ConnectionSpec {
+                    provider: PROVIDER_ID,
                     section: ConnectionSection::Network,
                     title: "SSH",
                 }],

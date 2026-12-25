@@ -10,8 +10,9 @@
 //! id = "git"
 //! name = "Git"
 //! description = "Shows Git status badges and adds the Git actions."
+//! icon = "GIT_BRANCH"
 //! version = "0.5.0"
-//! api_version = 26
+//! api_version = 27
 //! points = ["decorator", "action"]
 //! platforms = ["linux", "macos", "windows"]
 //! previews = []
@@ -40,13 +41,18 @@
 //! Rick can know about a plugin without having it
 //! (specs/plugin-distribution.md §5). A plugin that adds a kind of
 //! connection to *Add…* in the side panel carries one `[[connections]]`
-//! table per kind, the section and the title:
+//! table per kind, the provider, the section and the title:
 //!
 //! ```toml
 //! [[connections]]
+//! provider = "s3"
 //! section = "cloud"
 //! title = "S3"
 //! ```
+//!
+//! A key this host does not know is passed over, so the file of a newer
+//! plugin can be read and its row say why it does not load
+//! (specs/plugin-boundary.md §7).
 
 use std::path::{Path, PathBuf};
 
@@ -87,7 +93,6 @@ pub enum ManifestError {
 
 /// The library's file name on each platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Library {
     /// On Linux: `libext_git.so`.
     pub linux: String,
@@ -126,7 +131,6 @@ impl Library {
 /// A subcommand of the `rick` command line the plugin provides: one
 /// `[[commands]]` table, from the manifest's [`CommandSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CommandToml {
     /// The subcommand, as typed after `rick`.
     pub name: String,
@@ -146,8 +150,11 @@ impl From<&CommandSpec> for CommandToml {
 /// A kind of connection the plugin adds to *Add…* in the side panel: one
 /// `[[connections]]` table, from the manifest's [`ConnectionSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConnectionToml {
+    /// The id of the provider the connections belong to: `s3`. Absent in
+    /// a manifest written before API 27.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
     /// The side panel's section, by name: `network` or `cloud`.
     pub section: String,
     /// The title of the kind of connection, as its *Add…* entry reads.
@@ -157,6 +164,7 @@ pub struct ConnectionToml {
 impl From<&ConnectionSpec> for ConnectionToml {
     fn from(spec: &ConnectionSpec) -> Self {
         Self {
+            provider: spec.provider.0.to_owned(),
             section: spec.section.name().to_owned(),
             title: spec.title.to_owned(),
         }
@@ -167,7 +175,6 @@ impl From<&ConnectionSpec> for ConnectionToml {
 /// it without loading the library, plus the facts of the build the library
 /// came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PluginToml {
     /// The extension id, also the plugin's directory name.
     pub id: String,
@@ -178,6 +185,11 @@ pub struct PluginToml {
     /// before API 18.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The icon beside the plugin's name, by its name in the Phosphor set.
+    /// Absent for a plugin that names none, and in a manifest written
+    /// before API 27.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     /// The crate's version, from its `Cargo.toml`.
     pub version: String,
     /// The extension API version the library was built against.
@@ -229,6 +241,7 @@ impl PluginToml {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
             description: manifest.description.to_owned(),
+            icon: manifest.icon.to_owned(),
             version: manifest.version.to_string(),
             api_version: manifest.api_version,
             points: manifest
@@ -357,6 +370,9 @@ pub(crate) struct Head {
     /// What the plugin does.
     #[serde(default)]
     pub description: String,
+    /// The icon's name.
+    #[serde(default)]
+    pub icon: String,
     /// The plugin's version.
     #[serde(default)]
     pub version: String,
@@ -374,7 +390,7 @@ impl Head {
 mod tests {
     use super::*;
     use ext::{API_VERSION, Capabilities, ConnectionSection, Version};
-    use types::ExtId;
+    use types::{ExtId, ProviderId};
 
     #[test]
     fn describe_round_trips_through_the_file() {
@@ -382,6 +398,7 @@ mod tests {
             id: ExtId("git"),
             name: "Git",
             description: "",
+            icon: "GIT_BRANCH",
             version: Version::parse("0.2.0-dev").unwrap_or_else(|e| panic!("{e}")),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -390,6 +407,7 @@ mod tests {
             previews: &["pdf", "tar.gz"],
             markers: &[".git"],
             connections: &[ConnectionSpec {
+                provider: ProviderId("s3"),
                 section: ConnectionSection::Cloud,
                 title: "Amazon S3",
             }],
@@ -406,10 +424,12 @@ mod tests {
         );
         assert_eq!(toml.previews, ["pdf", "tar.gz"]);
         assert_eq!(toml.rick, "0.5.0");
+        assert_eq!(toml.icon, "GIT_BRANCH");
         assert_eq!(toml.markers, [".git"]);
         assert_eq!(
             toml.connections,
             [ConnectionToml {
+                provider: "s3".to_owned(),
                 section: "cloud".to_owned(),
                 title: "Amazon S3".to_owned()
             }]
@@ -434,10 +454,13 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
         assert!(text.starts_with("id = \"git\"\n"), "{text}");
         assert!(text.contains("\nrick = \"0.5.0\"\n"), "{text}");
+        assert!(text.contains("\nicon = \"GIT_BRANCH\"\n"), "{text}");
         assert!(text.contains("\nmarkers = [\".git\"]\n"), "{text}");
         assert!(text.contains("\n[library]\n"), "{text}");
         assert!(
-            text.contains("\n[[connections]]\nsection = \"cloud\"\ntitle = \"Amazon S3\"\n"),
+            text.contains(
+                "\n[[connections]]\nprovider = \"s3\"\nsection = \"cloud\"\ntitle = \"Amazon S3\"\n"
+            ),
             "{text}"
         );
         assert!(
@@ -482,6 +505,25 @@ mod tests {
         assert!(matches!(parsed.points(), Err(ManifestError::UnknownPoint(p)) if p == "wizard"));
         assert_eq!(parsed.library.for_os("macos"), Some("b"));
         assert_eq!(parsed.library.for_os("plan9"), None);
+    }
+
+    #[test]
+    fn a_key_this_host_does_not_know_is_passed_over() {
+        let text = "id = \"git\"\nname = \"Git\"\nversion = \"9.0.0\"\napi_version = 99\n\
+                    points = []\nplatforms = [\"linux\"]\nrick = \"9.0.0\"\ntoolchain = \"t\"\n\
+                    holograms = true\n\
+                    [library]\nlinux = \"a\"\nmacos = \"b\"\nwindows = \"c\"\nplan9 = \"d\"\n\
+                    [[connections]]\nsection = \"cloud\"\ntitle = \"S3\"\ncolour = \"red\"\n\
+                    [[commands]]\nname = \"git\"\nhelp = \"Git\"\nalias = \"g\"\n\
+                    [[wormholes]]\nto = \"moon\"\n";
+        let toml = PluginToml::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(toml.id, "git");
+        assert_eq!(toml.api_version, 99);
+        assert_eq!(toml.icon, "", "an older manifest names no icon");
+        assert_eq!(toml.library.linux, "a");
+        assert_eq!(toml.connections[0].title, "S3");
+        assert_eq!(toml.connections[0].provider, "");
+        assert_eq!(toml.commands[0].name, "git");
     }
 
     #[test]

@@ -33,6 +33,7 @@ fn plugin(id: &str, name: &str, points: Points, dir: &Path) -> Plugin {
         id: id.to_owned(),
         name: name.to_owned(),
         description: String::new(),
+        icon: String::new(),
         version: "0.4.0-dev".to_owned(),
         points,
         previews: Vec::new(),
@@ -86,6 +87,7 @@ fn plugins(beside: &Path, per_user: &Path) -> Vec<Plugin> {
         },
         Plugin {
             built_in: false,
+            icon: String::new(),
             version: "1.0.0".to_owned(),
             ..plugin("hello", "Hello", Points::ACTION, per_user)
         },
@@ -593,5 +595,52 @@ fn a_file_that_is_no_package_is_reported_and_changes_nothing() {
         fs::read_dir(&per_user).map(Iterator::count).ok(),
         Some(1),
         "only the plugin that was there"
+    );
+}
+
+/// Issue 391: Rick knows no plugin by its id. Each declares its icon and
+/// its provider's section, and is drawn and listed as it was when Rick
+/// chose both from the id.
+#[test]
+fn every_plugin_declares_the_icon_and_the_section_it_had() {
+    use ui_egui::icons;
+    let expected = |name: &str| match name {
+        "ext-preview-pdf" => icons::FILE_PDF,
+        "ext-preview-office" => icons::FILE_DOC,
+        "ext-preview-3d" => icons::CUBE,
+        "ext-action-terminal" => icons::TERMINAL,
+        "ext-ssh" => icons::NETWORK,
+        "ext-preview-archive" | "ext-vfs-archive" | "ext-action-compress" => icons::ARCHIVE,
+        "ext-git" | "ext-svn" => icons::BRANCH,
+        "ext-action-rename" => icons::RENAME,
+        "ext-action-compare" => icons::COMPARE,
+        "ext-installer" => icons::INSTALL,
+        "ext-vfs-trash" => icons::TRASH,
+        "ext-vfs-azure" | "ext-vfs-s3" | "ext-vfs-gcs" => icons::CLOUD,
+        name if name.starts_with("ext-search-") => icons::SEARCH,
+        "ext-preview-image" | "ext-preview-icons" => icons::PREVIEW,
+        "ext-preview-media" => icons::FILM,
+        "ext-preview-hex" | "ext-preview-code" => icons::CODE,
+        "ext-preview-text" | "ext-preview-markup" => icons::DOCUMENT,
+        "ext-zfs" => icons::PLUGIN,
+        other => panic!("{other} is new: say here which icon it declares"),
+    };
+    let mut sections = Vec::new();
+    for (name, extension) in tests::readme::extensions() {
+        let manifest = extension.manifest();
+        assert_eq!(icons::declared(manifest.icon), expected(name), "{name}");
+        for kind in manifest.connections {
+            sections.push((kind.provider.0, kind.section.name()));
+        }
+    }
+    sections.sort_unstable();
+    assert_eq!(
+        sections,
+        [
+            ("azure", "cloud"),
+            ("gcs", "cloud"),
+            ("s3", "cloud"),
+            ("ssh", "network"),
+        ]
     );
 }

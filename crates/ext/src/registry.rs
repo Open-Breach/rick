@@ -80,6 +80,7 @@
 //!     id: ExtId("demo"),
 //!     name: "Demo",
 //!     description: "",
+//!     icon: "",
 //!     version: Version::new(0, 1, 0),
 //!     api_version,
 //!     requires: Capabilities::empty(),
@@ -218,8 +219,14 @@ use crate::search::SearchIndex;
 /// [`PreviewRow`](crate::PreviewRow) gained `overridable`, `false` by
 /// default, and a form's [`Values`](crate::Values) answer `anyway` once
 /// the user confirmed with the caution button the UI offers for such
-/// problems.
-pub const API_VERSION: u32 = 26;
+/// problems; 27 an extension declares what Rick used to guess (#391,
+/// specs/plugin-boundary.md §7): [`Manifest`] gained `icon`, a
+/// [`ConnectionSpec`](crate::ConnectionSpec) its `provider`, and a job its
+/// [`JobKind`](crate::JobKind) through [`JobTitle`](crate::JobTitle); and
+/// `Provider::source_properties` with
+/// [`SourceProperties`](crate::SourceProperties) took the place of
+/// `remote_preview_cap` and `remote_preview_always`.
+pub const API_VERSION: u32 = 27;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares
@@ -354,6 +361,12 @@ pub struct Manifest {
     /// the text under its name in the Extensions dialogue, and
     /// `description` in `plugin.toml`. Empty for one that says nothing.
     pub description: &'static str,
+    /// The icon Rick shows beside the extension's name, by the name the
+    /// Phosphor icon set gives it (`"GIT_BRANCH"`), as `places.toml` stores
+    /// a place's. Rick knows the icons a place can be given and a few more,
+    /// the kinds of file and the tools; empty, or a name this Rick does not
+    /// know, shows the puzzle piece.
+    pub icon: &'static str,
     /// The extension's own version.
     pub version: Version,
     /// The [`API_VERSION`] the extension was built against.
@@ -382,8 +395,10 @@ pub struct Manifest {
     /// calls for.
     pub markers: &'static [&'static str],
     /// The kinds of connection the extension adds to *Add…* in the side
-    /// panel, each with its section and its title; `plugin.toml` carries
-    /// them as `[[connections]]`. Empty for an extension that adds none.
+    /// panel, each with its provider, its section and its title;
+    /// `plugin.toml` carries them as `[[connections]]`. They say in which
+    /// section Rick lists what a provider has at its root
+    /// ([`Registry::section_of`]). Empty for an extension that adds none.
     pub connections: &'static [crate::ConnectionSpec],
     /// The subcommands of the `rick` command line the extension provides
     /// (`rick <name> <args…>`), each with its help line: what `rick
@@ -845,6 +860,18 @@ impl Registry {
         &self.connectors
     }
 
+    /// The section of the side panel `provider` is listed in, as the
+    /// manifest of a loaded extension declares it with the kind of
+    /// connection it adds; `None` for a provider of no section.
+    #[must_use]
+    pub fn section_of(&self, provider: types::ProviderId) -> Option<crate::ConnectionSection> {
+        self.manifests
+            .iter()
+            .flat_map(|manifest| manifest.connections)
+            .find(|kind| kind.provider == provider)
+            .map(|kind| kind.section)
+    }
+
     /// The connector of `provider`, if a network provider registered one.
     #[must_use]
     pub fn connector_of(&self, provider: types::ProviderId) -> Option<&Arc<dyn Connector>> {
@@ -937,6 +964,7 @@ mod tests {
             id: ExtId("broken"),
             name: "Broken",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -997,6 +1025,7 @@ mod tests {
             id: ExtId("undeclared"),
             name: "Undeclared",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -1058,6 +1087,7 @@ mod tests {
             id: ExtId("chatty"),
             name: "Chatty",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -1092,6 +1122,47 @@ mod tests {
         let mut other = Registry::new();
         other.absorb(&registry);
         assert_eq!(other.commands().len(), 1);
+    }
+
+    #[test]
+    fn a_provider_s_section_is_the_one_its_manifest_declares() {
+        struct Cloudy(Manifest);
+        impl Extension for Cloudy {
+            fn manifest(&self) -> &Manifest {
+                &self.0
+            }
+            fn register(&self, _reg: &mut Registry) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let mut registry = Registry::new();
+        let store = types::ProviderId("nimbus");
+        assert_eq!(registry.section_of(store), None);
+        let loaded = registry.load(&Cloudy(Manifest {
+            id: ExtId("vfs-nimbus"),
+            name: "Nimbus",
+            description: "",
+            icon: "CLOUD",
+            version: Version::new(0, 1, 0),
+            api_version: API_VERSION,
+            requires: Capabilities::empty(),
+            points: Points::empty(),
+            platforms: Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[crate::ConnectionSpec {
+                provider: types::ProviderId("nimbus"),
+                section: crate::ConnectionSection::Cloud,
+                title: "Nimbus",
+            }],
+            commands: &[],
+        }));
+        assert!(loaded.is_ok(), "{loaded:?}");
+        assert_eq!(
+            registry.section_of(store),
+            Some(crate::ConnectionSection::Cloud)
+        );
+        assert_eq!(registry.section_of(types::ProviderId("local")), None);
     }
 
     #[test]

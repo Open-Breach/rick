@@ -9,8 +9,8 @@
 //! `<id>/` exactly as the bundle lays it out under `plugins/`, which is
 //! what *Install from file…* reads. Beside the packages it writes
 //! `plugins-<platform>.json`, the manifest the registry's publisher reads
-//! (`docs/spec.md` 7.4 in Open-Breach/trebuchet), with `meta.points` and
-//! `meta.triggers` from each `plugin.toml`.
+//! (`docs/spec.md` 7.4 in Open-Breach/trebuchet), with `meta.points`,
+//! `meta.triggers` and, where the plugin names one, `meta.icon` from each `plugin.toml`.
 //!
 //! The same bundle gives the same bytes: the entries of an archive are
 //! written in the order of their names, with one fixed timestamp and one
@@ -90,6 +90,7 @@ struct Plugin {
     id: String,
     name: String,
     description: String,
+    icon: String,
     version: String,
     api_version: i64,
     rick: String,
@@ -155,6 +156,11 @@ fn read_plugin(dir: &Path, os: &str) -> Result<Plugin> {
         name: text(&table, "name", &file)?,
         description: table
             .get("description")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        icon: table
+            .get("icon")
             .and_then(toml::Value::as_str)
             .unwrap_or_default()
             .to_owned(),
@@ -265,13 +271,19 @@ fn entry(plugin: &Plugin, file: &str, size: u64, sha256: &str) -> serde_json::Va
             .collect();
         triggers.insert("connections".to_owned(), connections.into());
     }
+    let mut meta = serde_json::Map::new();
+    meta.insert("points".to_owned(), plugin.points.clone().into());
+    if !plugin.icon.is_empty() {
+        meta.insert("icon".to_owned(), plugin.icon.clone().into());
+    }
+    meta.insert("triggers".to_owned(), triggers.into());
     serde_json::json!({
         "id": plugin.id,
         "name": plugin.name,
         "description": plugin.description,
         "version": plugin.version,
         "api_version": plugin.api_version,
-        "meta": { "points": plugin.points, "triggers": triggers },
+        "meta": meta,
         "file": file,
         "size": size,
         "sha256": sha256,
@@ -408,7 +420,13 @@ mod tests {
     /// S3, and the trash, which is not separate.
     fn bundle(root: &Path) -> PathBuf {
         let plugins = root.join("plugins");
-        let git = plugin(&plugins, "git", "ext_git", "9.9.9", "markers = [\".git\"]");
+        let git = plugin(
+            &plugins,
+            "git",
+            "ext_git",
+            "9.9.9",
+            "icon = \"GIT_BRANCH\"\nmarkers = [\".git\"]",
+        );
         std::fs::create_dir_all(git.join("share").join("deep")).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(git.join("share").join("deep").join("notes.txt"), "notes")
             .unwrap_or_else(|e| panic!("{e}"));
@@ -599,7 +617,6 @@ mod tests {
                     "sha256"
                 ]
             );
-            assert_eq!(keys(&entry["meta"]), ["points", "triggers"]);
             assert_eq!(entry["id"], package.id.as_str());
             assert_eq!(entry["version"], "1.2.3");
             assert_eq!(entry["api_version"], 23);
@@ -620,6 +637,7 @@ mod tests {
             git["meta"],
             serde_json::json!({
                 "points": ["decorator", "action"],
+                "icon": "GIT_BRANCH",
                 "triggers": { "markers": [".git"] },
             })
         );

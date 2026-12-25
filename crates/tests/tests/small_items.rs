@@ -80,6 +80,7 @@ impl SyncExtension {
             id: ExtId("test-sync"),
             name: "Sync",
             description: "",
+            icon: "",
             version: Version::new(1, 0, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),

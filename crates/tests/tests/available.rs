@@ -720,6 +720,7 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
             id: p.id.clone(),
             name: p.name.clone(),
             description: p.description.clone(),
+            icon: p.icon.clone(),
             version: p.version.clone(),
             points: p.points,
             previews: p.previews.clone(),

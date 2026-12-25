@@ -392,7 +392,7 @@ impl Facts {
                 }
             }
             if let Some(provider) = registry.providers().first() {
-                if vfs_rick::is_cloud_provider(provider.id()) {
+                if registry.section_of(provider.id()) == Some(ext::ConnectionSection::Cloud) {
                     facts.cloud.push(manifest.name.to_owned());
                 } else {
                     facts.storage.push(manifest.name.to_owned());

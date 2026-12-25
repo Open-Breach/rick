@@ -882,6 +882,8 @@ pub enum Category {
         id: ExtId,
         /// Its name, as its manifest gives it.
         name: &'static str,
+        /// The name of its icon, as its manifest gives it.
+        icon: &'static str,
     },
 }
 
@@ -940,14 +942,11 @@ pub struct Row {
 /// Every intent that takes a shortcut, in the order of the Keyboard
 /// shortcuts dialogue's list: Rick's own categories first — the kernel's
 /// actions at the head of *File operations* — then the plugins' actions,
-/// plugin by plugin in the order of their names. `plugin_of` gives the id
-/// and the name of the plugin that registered an action, `None` for the
+/// plugin by plugin in the order of their names. `plugin_of` gives the
+/// category of the plugin that registered an action, `None` for the
 /// kernel's own, so an action is filed under its plugin and nowhere else.
 #[must_use]
-pub fn rows(
-    registry: &Registry,
-    plugin_of: &dyn Fn(ActionId) -> Option<(ExtId, &'static str)>,
-) -> Vec<Row> {
+pub fn rows(registry: &Registry, plugin_of: &dyn Fn(ActionId) -> Option<Category>) -> Vec<Row> {
     let mut core = Vec::new();
     let mut plugins = Vec::new();
     for action in registry.actions() {
@@ -955,10 +954,7 @@ pub fn rows(
         let row = Row {
             intent: Intent::Action(action.id()),
             label: action.label(),
-            category: plugin.map_or(Category::FileOperations, |(id, name)| Category::Plugin {
-                id,
-                name,
-            }),
+            category: plugin.unwrap_or(Category::FileOperations),
             defaults: action.default_shortcut().into_iter().collect(),
         };
         if plugin.is_some() {
@@ -990,7 +986,7 @@ pub fn rows(
     }
     // By name, and as registered within a plugin.
     plugins.sort_by_key(|row| match row.category {
-        Category::Plugin { id, name } => (name.to_lowercase(), id),
+        Category::Plugin { id, name, .. } => (name.to_lowercase(), id),
         _ => (String::new(), ExtId("")),
     });
     rows.append(&mut plugins);
@@ -1004,7 +1000,11 @@ pub fn rows(
 pub fn rows_of(app: &app::App) -> Vec<Row> {
     rows(app.registry(), &|action| {
         app.action_extension(action)
-            .map(|manifest| (manifest.id, manifest.name))
+            .map(|manifest| Category::Plugin {
+                id: manifest.id,
+                name: manifest.name,
+                icon: manifest.icon,
+            })
     })
 }
 
@@ -1397,7 +1397,7 @@ mod tests {
 
     /// A registry with the kernel's `core.copy` and two plugins' actions,
     /// and who registered which.
-    fn with_plugins() -> (Registry, impl Fn(ActionId) -> Option<(ExtId, &'static str)>) {
+    fn with_plugins() -> (Registry, impl Fn(ActionId) -> Option<Category>) {
         let mut registry = Registry::new();
         // Registered before the kernel's own, to show that the order of
         // the list does not follow it.
@@ -1405,9 +1405,16 @@ mod tests {
         registry.action(std::sync::Arc::new(Act("core.copy", Some("Mod+C"))));
         registry.action(std::sync::Arc::new(Act("git.commit", None)));
         registry.action(std::sync::Arc::new(Act("git.push", Some("Mod+T"))));
-        let plugin_of = |action: ActionId| match action.0.split_once('.') {
-            Some(("git", _)) => Some((ExtId("git"), "Git")),
-            Some(("zip", _)) => Some((ExtId("action-zip"), "archives")),
+        let plugin = |id, name, icon| {
+            Some(Category::Plugin {
+                id: ExtId(id),
+                name,
+                icon,
+            })
+        };
+        let plugin_of = move |action: ActionId| match action.0.split_once('.') {
+            Some(("git", _)) => plugin("git", "Git", "GIT_BRANCH"),
+            Some(("zip", _)) => plugin("action-zip", "archives", "FILE_ARCHIVE"),
             _ => None,
         };
         (registry, plugin_of)
@@ -1440,6 +1447,7 @@ mod tests {
         let git = Category::Plugin {
             id: ExtId("git"),
             name: "Git",
+            icon: "GIT_BRANCH",
         };
         assert_eq!(category("git.commit"), git);
         assert_eq!(category("git.push"), git);

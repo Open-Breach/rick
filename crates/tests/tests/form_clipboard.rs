@@ -96,6 +96,7 @@ fn window(start: &Path) -> (Harness<'static, RickUi>, Arc<Fake>, Taken) {
             id: ExtId("test-link"),
             name: "Link",
             description: "",
+            icon: "",
             version: Version::new(1, 0, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),

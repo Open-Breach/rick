@@ -250,6 +250,8 @@ pub struct Available {
     pub name: String,
     /// What it does, in one line.
     pub description: String,
+    /// The name of its icon; empty when the list gives none.
+    pub icon: String,
     /// The version of the build that fits.
     pub version: String,
     /// The extension points it fills.
@@ -747,6 +749,7 @@ impl App {
                                 plugin.name.clone()
                             },
                             description: plugin.description.clone(),
+                            icon: plugin.meta.icon.clone(),
                             version: offered.build.version.clone(),
                             points: plugin
                                 .meta

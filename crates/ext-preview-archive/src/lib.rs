@@ -92,6 +92,7 @@ impl ArchivePreview {
                 id: ID,
                 name: "Archive preview",
                 description: "Lists what is inside archives and disk images, zip, the tar family, 7z, RAR, ISO and more, without extracting or mounting them.",
+                icon: "FILE_ARCHIVE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,

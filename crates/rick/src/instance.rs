@@ -585,6 +585,7 @@ mod tests {
             id: ExtId("echoer"),
             name: "Echoer",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),

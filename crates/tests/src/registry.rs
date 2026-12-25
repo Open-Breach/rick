@@ -39,7 +39,7 @@ pub fn plugin(manifest: &ext::Manifest, builds: &[Value]) -> Value {
         "name": manifest.name,
         "description": manifest.description,
         "publisher": "Open-Breach",
-        "meta": { "points": manifest.points.names(), "triggers": triggers },
+        "meta": { "points": manifest.points.names(), "icon": manifest.icon, "triggers": triggers },
         "builds": builds,
     })
 }

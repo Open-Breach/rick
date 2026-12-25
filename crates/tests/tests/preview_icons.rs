@@ -258,6 +258,7 @@ fn with_the_plugin_disabled_an_ico_shows_the_card_that_says_plugin_available() {
     harness.state_mut().app_mut().set_plugins(vec![app::Plugin {
         id: toml.id.clone(),
         name: toml.name.clone(),
+        icon: toml.icon.clone(),
         version: toml.version.clone(),
         points: ext::Points::PREVIEWER,
         previews: toml.previews.clone(),

@@ -800,14 +800,15 @@ impl AddKind {
 /// Cloud, under Network the network plugins' and, after them, the network
 /// share, none under This Machine.
 pub(crate) fn kinds_of(app: &App, section: Section) -> Vec<AddKind> {
+    let section_of = |provider| app.registry().section_of(provider);
     let mut kinds: Vec<AddKind> = app
         .registry()
         .connectors()
         .iter()
         .filter(|c| match section {
             Section::Machine => false,
-            Section::Network => vfs_rick::is_network_provider(c.provider()),
-            Section::Cloud => vfs_rick::is_cloud_provider(c.provider()),
+            Section::Network => section_of(c.provider()) == Some(ConnectionSection::Network),
+            Section::Cloud => section_of(c.provider()) == Some(ConnectionSection::Cloud),
         })
         .cloned()
         .map(AddKind::Plugin)

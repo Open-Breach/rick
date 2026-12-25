@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24, waiting for Serge's review. Not binding.** Until it is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` §2.4 and §3 stand, and nothing here is built. Numbers marked *proposed* and everything under *Decisions to make* (§12) are open.
+Status: **draft of 2026-12-24, waiting for Serge's review. Not binding.** Phase 1 (§7 and the services and late registration of §9) is being built since 2026-12-25; it changes nothing at the library boundary. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` §2.4 and §3 stand, and nothing else here is built. Numbers marked *proposed* and everything under *Decisions to make* (§12) are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 

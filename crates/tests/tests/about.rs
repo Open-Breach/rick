@@ -80,6 +80,7 @@ fn plugins() -> Vec<app::Plugin> {
         app::Plugin {
             id: "git".to_owned(),
             name: "Git".to_owned(),
+            icon: String::new(),
             version: "0.3.0-dev".to_owned(),
             points: ext::Points::empty(),
             previews: Vec::new(),
@@ -94,6 +95,7 @@ fn plugins() -> Vec<app::Plugin> {
         app::Plugin {
             id: "probe".to_owned(),
             name: "Probe".to_owned(),
+            icon: String::new(),
             version: "1.0.0".to_owned(),
             points: ext::Points::empty(),
             previews: Vec::new(),

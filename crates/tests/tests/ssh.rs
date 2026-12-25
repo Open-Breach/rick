@@ -554,6 +554,7 @@ fn counted_ssh() -> (Arc<AtomicU64>, Arc<dyn Extension>) {
             id: ext_ssh::ID,
             name: "SSH",
             description: "",
+            icon: "",
             version: ext::Version::new(0, 0, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),

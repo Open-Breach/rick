@@ -130,6 +130,7 @@ impl InstallerExtension {
                 id: ID,
                 name: "Installer",
                 description: "Installs a tar or zip archive or an AppImage as an application under ~/.local/opt, with its desktop entry, icon and commands, and updates, reverts, repairs and uninstalls it; runs an AppImage as it is. Linux only.",
+                icon: "DOWNLOAD_SIMPLE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
