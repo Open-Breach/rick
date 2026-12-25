@@ -3342,6 +3342,73 @@ fn what_has_arrived_is_moved_when_the_job_is_cancelled() {
     assert_eq!(store.paths(), files.iter().map(|f| f.0).collect::<Vec<_>>());
 }
 
+/// What was copied to be moved may be removed at the new place while the job
+/// asks about another item, and before the old place is cleared: it stays
+/// there then, whatever the answer.
+#[test]
+fn what_is_removed_at_the_new_place_meanwhile_stays_at_the_old() {
+    for answer in [types::FailedAnswer::Skip, types::FailedAnswer::Cancel] {
+        let h = harness();
+        let files: &[(&str, &[u8])] = &[
+            ("/bucket/a", b"aa"),
+            ("/bucket/d/kept", b"kept"),
+            ("/bucket/d/sub/x", b"xx"),
+            ("/bucket/e", b"ee"),
+            ("/bucket/f", b"ff"),
+        ];
+        let store = store_with(&h, files);
+        store.refuse(&["/bucket/f"]);
+        let dst = h.dir.path().join("dst");
+        mkdir(&dst);
+        let (jobs, mut events) = JobRunner::with_events();
+        let sources = ["a", "d", "e", "f"].map(|n| format!("/bucket/{n}"));
+        let sources = sources.map(|path| Location::new(native::ID, path.as_str()));
+        let outcome = super::transfer(
+            &jobs,
+            Arc::clone(&h.mounts),
+            Arc::clone(&h.conflicts),
+            Arc::clone(&h.scheduler),
+            &sources,
+            &tests_local(&dst),
+            TransferKind::Move,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let question = loop {
+            if let Some(question) = h.conflicts.take_new().pop() {
+                break question;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        fs::remove_file(dst.join("a")).unwrap_or_else(|e| panic!("{e}"));
+        fs::remove_dir_all(dst.join("d/sub")).unwrap_or_else(|e| panic!("{e}"));
+        h.conflicts.answer(question.id, answer.into());
+        let _ = finished(&h, &mut events);
+        // A cancelled job names nothing more, and ends the folder there.
+        let left: &[&str] = match answer {
+            types::FailedAnswer::Skip => &["/bucket/a", "/bucket/d/sub/x", "/bucket/f"],
+            _ => &[
+                "/bucket/a",
+                "/bucket/d/kept",
+                "/bucket/d/sub/x",
+                "/bucket/f",
+            ],
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while store.paths() != left && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(store.paths(), left, "{answer:?}");
+        assert_eq!(read(&dst.join("d/kept")).as_deref(), Some("kept"));
+        assert_eq!(read(&dst.join("e")).as_deref(), Some("ee"));
+        let ActionOutcome::Undoable(command) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let undone = last_result(&h, |jobs| command.undo(jobs));
+        assert!(matches!(undone, Some(Ok(()))), "{undone:?}");
+        assert_eq!(store.paths(), files.iter().map(|f| f.0).collect::<Vec<_>>());
+    }
+}
+
 /// *Keep both* for all of several items of one name: each gets a number of
 /// its own, also while the one before is still on its way.
 #[test]

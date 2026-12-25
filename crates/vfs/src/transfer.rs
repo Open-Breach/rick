@@ -53,6 +53,9 @@ pub enum LeftOut {
     /// It came into the source, or was changed there, while the source was
     /// copied to be moved; it stays in the source as it is.
     Changed,
+    /// It was copied to be moved, and the copy is no longer there or no
+    /// longer whole; it stays in the source.
+    CopyGone,
 }
 
 /// Decides about the items of a [`Transfer`] that cannot be brought.
@@ -92,6 +95,9 @@ impl Failures for Stop {
             LeftOut::OldKept => Ok(()),
             LeftOut::Changed => Err(Error::Io(std::io::Error::other(
                 "something was added or changed while it was moved",
+            ))),
+            LeftOut::CopyGone => Err(Error::Io(std::io::Error::other(
+                "its copy was removed before the move was done",
             ))),
         }
     }
@@ -191,6 +197,37 @@ impl Arrived {
         is_dir(planned) == is_dir(there)
             && (planned.kind != EntryKind::File || sizes.is_none_or(|(all, now)| now >= all))
     }
+
+    /// The copies of what is in the folder `dir` of the source, as far as
+    /// its copy can be listed.
+    async fn copies_in(&self, dir: &VPath) -> HashMap<VPath, Entry> {
+        let place = self.place_of(dir);
+        match list(&*self.dst, &place, CancelToken::new()).await {
+            Ok(there) => there.into_iter().map(|e| (e.path.clone(), e)).collect(),
+            Err(_) => HashMap::new(),
+        }
+    }
+
+    /// Where the copy of the entry at `path` of the source is.
+    fn place_of(&self, path: &VPath) -> Location {
+        let place = relocate(path, &self.from.path, &self.to.path);
+        Location::new(self.to.provider, place)
+    }
+
+    /// Whether the copy of the file or link `planned` is still there, which
+    /// is looked up by itself if it is not among the `listed`.
+    async fn has_copy(
+        &self,
+        planned: &Entry,
+        listed: &HashMap<VPath, Entry>,
+    ) -> Result<bool, Error> {
+        let place = self.place_of(&planned.path);
+        if let Some(there) = listed.get(&place.path) {
+            return Ok(self.is_copy(planned, there));
+        }
+        let there = at(&*self.dst, &place).await?;
+        Ok(there.is_some_and(|there| self.is_copy(planned, &there)))
+    }
 }
 
 impl std::fmt::Debug for Arrived {
@@ -254,7 +291,7 @@ impl Transfer<'_> {
     /// which the source is removed for good, once the copy has reached the
     /// disk. A part of the source that was left out stays where it is, with
     /// the folders it is in, and so does what came into the source or was
-    /// changed there since the copy began.
+    /// changed there since the copy began, and that whose copy has gone.
     ///
     /// # Errors
     ///
@@ -419,38 +456,25 @@ impl Transfer<'_> {
     /// Removes the source of what [`bring`](Self::bring) has copied and
     /// [has reached the disk](Self::reached_the_disk), and returns what was
     /// moved. When cancelled it says so with [`Moved::ended`].
-    pub async fn let_go(&self, arrived: Arrived) -> Moved {
-        let Arrived {
-            src,
-            from,
-            to,
-            left_out,
-            mut copied,
-            ..
-        } = arrived;
-        if left_out {
+    pub async fn let_go(&self, mut arrived: Arrived) -> Moved {
+        if arrived.left_out {
             return Moved::default();
         }
         let mut gone = HashSet::new();
-        let ended = self
-            .clear_source(&*src, &from, &mut copied, &mut gone)
-            .await
-            .err();
+        let ended = self.clear_source(&mut arrived, &mut gone).await.err();
         let pair = |part: &VPath| {
-            let target = relocate(part, &from.path, &to.path);
-            (
-                Location::new(from.provider, part.clone()),
-                Location::new(to.provider, target),
-            )
+            let source = Location::new(arrived.from.provider, part.clone());
+            (source, arrived.place_of(part))
         };
+        let gone = arrived.copied.plan.outermost(&gone);
         Moved {
-            parts: copied.plan.outermost(&gone).map(pair).collect(),
+            parts: gone.map(pair).collect(),
             ended,
         }
     }
 
     /// Removes from the source what was copied and is still what was
-    /// planned, and puts the paths of what has gone into `gone`: a folder's
+    /// planned, if its copy is there still, and puts the paths of what has gone into `gone`: a folder's
     /// alone when all of it has.
     ///
     /// Every folder is listed again for this. On this machine its files are
@@ -461,15 +485,15 @@ impl Transfer<'_> {
     /// before the first is removed.
     async fn clear_source(
         &self,
-        src: &dyn Provider,
-        from: &Location,
-        copied: &mut Copied,
+        arrived: &mut Arrived,
         gone: &mut HashSet<VPath>,
     ) -> Result<(), Error> {
+        let mut left = std::mem::take(&mut arrived.copied.left);
+        let (src, from) = (&*arrived.src, &arrived.from);
         let at = |path: &VPath| Location::new(from.provider, path.clone());
         let one_by_one =
             src.local_path(from).is_some() && src.capabilities(from).contains(Capabilities::WRITE);
-        let Copied { plan, left } = copied;
+        let plan = &arrived.copied.plan;
         let dirs: HashSet<&VPath> = plan.dirs.iter().map(|dir| &dir.entry.path).collect();
         let files: HashMap<&VPath, &Item> = plan
             .files
@@ -507,6 +531,10 @@ impl Transfer<'_> {
                     .insert(place.path, folder.and_then(|dir| dir.parent.clone()));
                 continue;
             };
+            let copies = match folder {
+                Some(dir) if !now.iter().all(is_dir) => arrived.copies_in(&dir.entry.path).await,
+                _ => HashMap::new(),
+            };
             let mut empty = true;
             for entry in now {
                 if is_dir(&entry) && dirs.contains(&entry.path) || left.has(&entry.path) {
@@ -515,16 +543,20 @@ impl Transfer<'_> {
                     continue;
                 }
                 let source = at(&entry.path);
-                let same = files
-                    .get(&entry.path)
-                    .is_some_and(|file| is_unchanged(&file.entry, &entry));
-                if !same {
-                    self.failures.left_out(&source, LeftOut::Changed)?;
-                } else if !one_by_one {
-                    continue;
-                } else if self.remove(src, &source, false).await? {
-                    gone.insert(entry.path);
-                    continue;
+                let planned = files.get(&entry.path).map(|file| &file.entry);
+                match planned.filter(|planned| is_unchanged(planned, &entry)) {
+                    None => self.failures.left_out(&source, LeftOut::Changed)?,
+                    Some(planned) => {
+                        if self.keeps_copy(arrived, planned, &copies).await? {
+                            if !one_by_one {
+                                continue;
+                            }
+                            if self.remove(src, &source, false).await? {
+                                gone.insert(entry.path);
+                                continue;
+                            }
+                        }
+                    }
                 }
                 empty = false;
                 left.0
@@ -537,17 +569,43 @@ impl Transfer<'_> {
         if one_by_one {
             return Ok(());
         }
-        for part in copied.parts() {
+        arrived.copied.left = left;
+        for part in arrived.copied.parts() {
             let part = at(&part);
             let removed = self.remove(src, &part, false).await;
             if matches!(removed, Ok(true)) {
                 gone.insert(part.path);
             } else {
-                copied.plan.missing(src, &part, gone).await;
+                plan.missing(src, &part, gone).await;
                 removed?;
             }
         }
         Ok(())
+    }
+
+    /// Whether what was copied of `planned` still is where it was put; it is
+    /// left out if not, since what is in the source is all there is then.
+    async fn keeps_copy(
+        &self,
+        arrived: &Arrived,
+        planned: &Entry,
+        listed: &HashMap<VPath, Entry>,
+    ) -> Result<bool, Error> {
+        let source = Location::new(arrived.from.provider, planned.path.clone());
+        loop {
+            match arrived.has_copy(planned, listed).await {
+                Ok(true) => return Ok(true),
+                Ok(false) => {
+                    self.failures.left_out(&source, LeftOut::CopyGone)?;
+                    return Ok(false);
+                }
+                Err(error) => {
+                    if self.failed(&source, error).await? == Verdict::Skip {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
     }
 
     /// Removes `source`, which was copied, for good; with `if_empty` a
