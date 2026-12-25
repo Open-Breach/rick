@@ -3266,7 +3266,8 @@ impl App {
         };
         let loc = Location::new(entry.id.provider, entry.path.clone());
         let cap = provider
-            .remote_preview_cap(&loc)
+            .source_properties(&loc)
+            .preview_cap
             .unwrap_or(REMOTE_PREVIEW_CAP);
         events.push(self.capped_event(pane, &entry, entry.size.unwrap_or(0), cap));
     }
@@ -6221,14 +6222,12 @@ impl App {
             }
         };
         let remote = provider.capabilities(&loc).contains(Capabilities::REMOTE);
-        let cap = provider
-            .remote_preview_cap(&loc)
-            .unwrap_or(REMOTE_PREVIEW_CAP);
+        let source = provider.source_properties(&loc);
+        let cap = source.preview_cap.unwrap_or(REMOTE_PREVIEW_CAP);
         // The source's *Always preview* switch takes the cap off there,
         // on every remote provider: the provider's own answer, or the
         // switch in the source's connection.
-        let always =
-            remote && (provider.remote_preview_always(&loc) || self.always_previewed(&entry));
+        let always = remote && (source.preview_always || self.always_previewed(&entry));
         let more = self
             .preview_more
             .get(&pane)
@@ -7795,11 +7794,8 @@ impl ext::Provider for Prefixed {
     ) -> Result<(), Error> {
         self.inner.copy(from, to, opts, progress, cancel).await
     }
-    fn remote_preview_cap(&self, loc: &Location) -> Option<u64> {
-        self.inner.remote_preview_cap(loc)
-    }
-    fn remote_preview_always(&self, loc: &Location) -> bool {
-        self.inner.remote_preview_always(loc)
+    fn source_properties(&self, loc: &Location) -> ext::SourceProperties {
+        self.inner.source_properties(loc)
     }
     fn watch(&self, loc: &Location) -> Result<ext::ChangeStream, Error> {
         self.inner.watch(loc)

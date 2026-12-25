@@ -292,6 +292,36 @@ pub type ReadHandle = Box<dyn AsyncRead + Send + Unpin>;
 /// An open entry for writing.
 pub type WriteHandle = Box<dyn AsyncWrite + Send + Unpin>;
 
+/// What one source of a provider asks of the kernel, as
+/// [`Provider::source_properties`] answers it for a location: one place for
+/// everything the kernel has to know about a source, each with a default
+/// that changes nothing.
+///
+/// ```
+/// use ext::SourceProperties;
+///
+/// let host = SourceProperties {
+///     preview_cap: Some(2 * 1024 * 1024),
+///     ..SourceProperties::default()
+/// };
+/// assert!(!host.preview_always);
+/// assert_eq!(SourceProperties::default().preview_cap, None);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SourceProperties {
+    /// The size in bytes above which a whole-file previewer is held behind
+    /// *Preview anyway*, for a provider with [`Capabilities::REMOTE`]: a
+    /// per-host override of the kernel's default, 4 MiB
+    /// (`specs/ext-ssh.md`, "Previews over SSH"). `None` leaves the
+    /// kernel's default in force.
+    pub preview_cap: Option<u64>,
+    /// Whether the source has *Always preview* on: its `preview_always`
+    /// switch, set from the cap message or the source's editor, after
+    /// which no whole-file preview there is held behind the cap (SPEC.md,
+    /// Preview, *Remote sources*).
+    pub preview_always: bool,
+}
+
 /// A tree of entries: local, archive, SFTP, object storage.
 ///
 /// Every method takes a [`Location`] whose `provider` is this provider's id;
@@ -426,24 +456,11 @@ pub trait Provider: Send + Sync + 'static {
         ))
     }
 
-    /// The size in bytes above which a whole-file previewer is held behind
-    /// *Preview anyway* for an entry at `loc`, for a provider with
-    /// [`Capabilities::REMOTE`]: a per-host override of the kernel's
-    /// default, 4 MiB (`specs/ext-ssh.md`, "Previews over SSH"). `None`,
-    /// the default, leaves the kernel's default in force.
-    fn remote_preview_cap(&self, loc: &Location) -> Option<u64> {
+    /// What the source holding `loc` (one SSH host, one cloud account)
+    /// asks of the kernel. The default asks for nothing special.
+    fn source_properties(&self, loc: &Location) -> SourceProperties {
         let _ = loc;
-        None
-    }
-
-    /// Whether the source holding `loc` (one SSH host, one cloud account)
-    /// has *Always preview* on: its `preview_always` switch, set from the
-    /// cap message or the source's editor, after which no whole-file
-    /// preview there is held behind the cap (SPEC.md, Preview, *Remote
-    /// sources*). `false`, the default, leaves the cap in force.
-    fn remote_preview_always(&self, loc: &Location) -> bool {
-        let _ = loc;
-        false
+        SourceProperties::default()
     }
 
     /// Change notifications for one location, if `WATCH` is set.

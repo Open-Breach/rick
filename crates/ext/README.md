@@ -40,9 +40,9 @@ its *Add connection…* dialogue and the calls behind *Connect*, *Disconnect*
 and *Remove connection* on its rows in the side panel. `Provider` carries
 `transfer()` for a move or copy the service does by itself under
 `NATIVE_TRANSFER`, `open_read_at()` for a read from an offset and
-`remote_preview_cap()` for the size above which a whole-file preview waits
-for *Preview anyway*, `remote_preview_always()` for a source whose *Always
-preview* switch is on, and `REMOTE` marks a remote-latency provider, whose
+`source_properties()` for what one source asks of the kernel: the size above
+which a whole-file preview waits for *Preview anyway* and whether its *Always
+preview* switch is on; `REMOTE` marks a remote-latency provider, whose
 files a `Previewer` with `reads() == Reads::Prefix` sees a chunk at a time
 with *Load more*. An extension working off the UI thread asks the user
 through the `Prompts` the registry lends (`Registry::prompts`): a choice

@@ -512,11 +512,8 @@ impl Provider for Counting {
     ) -> Result<(), Error> {
         self.inner.transfer(items, to, mode, progress, cancel).await
     }
-    fn remote_preview_cap(&self, loc: &Location) -> Option<u64> {
-        self.inner.remote_preview_cap(loc)
-    }
-    fn remote_preview_always(&self, loc: &Location) -> bool {
-        self.inner.remote_preview_always(loc)
+    fn source_properties(&self, loc: &Location) -> ext::SourceProperties {
+        self.inner.source_properties(loc)
     }
     fn watch(&self, loc: &Location) -> Result<ext::ChangeStream, Error> {
         self.inner.watch(loc)

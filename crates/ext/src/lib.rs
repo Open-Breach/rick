@@ -90,7 +90,7 @@ pub use preview::{
 };
 pub use provider::{
     Capabilities, ChangeStream, CopyOptions, Depth, EntryStream, FsChange, LinkKind, ListOptions,
-    Provider, ReadHandle, RemoveMode, TransferMode, WriteHandle, WriteOptions,
+    Provider, ReadHandle, RemoveMode, SourceProperties, TransferMode, WriteHandle, WriteOptions,
 };
 pub use registry::{
     API_VERSION, Extension, Manifest, Platforms, Points, Registry, SettingField, SettingKind,
