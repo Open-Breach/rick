@@ -10,7 +10,7 @@
 //! made under a hidden name beside the target and change places with it.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1379,9 +1379,33 @@ async fn at(provider: &dyn Provider, loc: &Location) -> Result<Option<Entry>, Er
 
 /// Removes what was half made; what cannot be removed stays hidden.
 async fn discard(provider: &dyn Provider, loc: &Location) {
-    match provider.remove(loc, RemoveMode::Permanent).await {
+    let mut removed = provider.remove(loc, RemoveMode::Permanent).await;
+    if let (Err(Error::PermissionDenied), Some(path)) = (&removed, provider.local_path(loc)) {
+        // Its folders may have the permissions of the source by now.
+        let opened = blocking(move || {
+            open_up(&path);
+            Ok(())
+        });
+        if opened.await.is_ok() {
+            removed = provider.remove(loc, RemoveMode::Permanent).await;
+        }
+    }
+    match removed {
         Ok(()) | Err(Error::NotFound) => {}
         Err(error) => tracing::warn!(%error, %loc, "an incomplete copy was not removed"),
+    }
+}
+
+/// Lets the owner remove what is in the folder `path` and in those below it.
+fn open_up(path: &Path) {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    if let Err(error) = platform::fs::make_private(path) {
+        tracing::debug!(%error, path = %path.display(), "the folder stays closed");
+    }
+    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        open_up(&entry.path());
     }
 }
 
@@ -1401,7 +1425,7 @@ fn hidden(provider: &dyn Provider, to: &Location, suffix: &str) -> Location {
 /// files, and to every other provider only `/` separates.
 fn folder_of(provider: &dyn Provider, loc: &Location) -> VPath {
     let local = provider.local_path(loc);
-    if let Some(dir) = local.as_deref().and_then(std::path::Path::parent) {
+    if let Some(dir) = local.as_deref().and_then(Path::parent) {
         return platform::paths::from_path(dir);
     }
     let path = loc.path.as_bytes();

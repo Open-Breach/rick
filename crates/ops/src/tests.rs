@@ -2967,6 +2967,53 @@ fn a_replacement_that_fails_leaves_what_was_there() {
     }
 }
 
+/// The hidden copy of a folder that nobody may write to is cleared away like
+/// any other when it does not get to its end.
+#[cfg(unix)]
+#[test]
+fn a_half_copy_of_a_read_only_folder_is_cleared_away() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("d/in"));
+    mkdir(&dst);
+    write(&src.join("d/in/x"), "x");
+    write(&src.join("d/unread"), "secret");
+    write(&dst.join("d"), "the old one");
+    let mode = |name: &str, mode| {
+        platform::fs::set_unix_mode(&src.join(name), mode).unwrap_or_else(|e| panic!("{e}"));
+    };
+    mode("d/unread", 0);
+    let holds = fs::read(src.join("d/unread")).is_err();
+    mode("d/in", 0o555);
+    mode("d", 0o555);
+    h.run("core.copy", h.ctx(&src, &[&src.join("d")]));
+    let action = h.action("core.paste");
+    action
+        .run(h.ctx(&dst, &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    answer_conflict(&h, once(types::Resolution::Overwrite));
+    if holds {
+        answer_conflict(&h, types::FailedAnswer::Cancel.into());
+    }
+    // The job ends at once, and clears up behind itself.
+    let there = || fs::read_dir(&dst).map(Iterator::count).ok();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while there() != Some(1) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.settle();
+    let left = there();
+    for name in ["d", "d/in"] {
+        mode(name, 0o755);
+    }
+    if !holds {
+        eprintln!("permissions do not hold this user; nothing is tested");
+        return;
+    }
+    assert_eq!(left, Some(1), "something was left beside it");
+    assert_eq!(read(&dst.join("d")).as_deref(), Some("the old one"));
+}
+
 /// A provider that stops in the middle of a transfer of its own: what it
 /// had brought stays brought, the item it stopped at is asked about, and
 /// the ones after it follow. The undo takes back what was moved.
