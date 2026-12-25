@@ -574,7 +574,7 @@ pub fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 /// Waits until what is at `path`, and everything below it, has reached the
 /// disk: before a source is removed whose only copy it is.
 ///
-/// That says nothing of what is no longer there, which is no error.
+/// That says nothing of what is no longer in its folder, which is no error.
 ///
 /// # Errors
 ///
@@ -594,8 +594,9 @@ pub fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
 }
 
 /// Runs `sync` on every file and folder at and below `path`, links aside.
-/// What has gone by then, which another program may have removed, has
-/// nothing left to write out and holds up nothing beside it.
+/// What has gone by then from a folder that is there, which another program
+/// may have removed, has nothing left to write out and holds up nothing
+/// beside it.
 #[cfg(not(target_os = "linux"))]
 fn sync_each(path: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let written = || {
@@ -610,7 +611,10 @@ fn sync_each(path: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<
         sync(path)
     };
     match written() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match path.parent() {
+            Some(folder) => std::fs::symlink_metadata(folder).map(drop),
+            None => Err(e),
+        },
         written => written,
     }
 }
@@ -1091,6 +1095,8 @@ mod tests {
             done.len() == 2 && done.iter().all(Result::is_ok),
             "{done:?}"
         );
+        // Without its folder nothing tells what became of it.
+        assert!(sync_tree(&dir.path().join("no folder/gone")).is_err());
     }
 
     /// A file written through [`NewFile`] is there when it is placed, and
