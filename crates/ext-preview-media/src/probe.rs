@@ -61,11 +61,30 @@ fn extension(name: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
+/// The brands of an ISO base media file that holds pictures and no film:
+/// AVIF, HEIC and the general image formats of the same standard, and
+/// Canon's CR3. They begin with the same box as an MP4.
+const PICTURE_BRANDS: [&[u8; 4]; 11] = [
+    b"avif", b"avis", b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1",
+    b"crx ",
+];
+
+/// Whether the file begins as an ISO base media file of a picture brand.
+fn is_picture(sniff: &[u8]) -> bool {
+    sniff.len() >= 12
+        && &sniff[4..8] == b"ftyp"
+        && PICTURE_BRANDS.iter().any(|brand| sniff[8..12] == brand[..])
+}
+
 /// What the file is, with the score to claim it: 200 for a signature, 150
 /// for MPEG audio frames without a tag, 120 for a known extension on an
-/// empty sniff, 60 for a known extension the content contradicts.
+/// empty sniff, 60 for a known extension the content contradicts. A photo
+/// in an MP4's container is no media file, whatever its name.
 #[must_use]
 pub fn detect(name: &str, sniff: &[u8]) -> Option<(Kind, u8)> {
+    if is_picture(sniff) {
+        return None;
+    }
     let by_magic = if sniff.starts_with(b"ID3") {
         Some((Kind::Mp3, 200))
     } else if sniff.len() >= 12 && &sniff[..4] == b"RIFF" && &sniff[8..12] == b"WAVE" {
