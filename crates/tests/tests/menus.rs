@@ -264,10 +264,15 @@ impl ext::Action for Declared {
 
 /// A plugin nobody knows, with an action for each place and two submenus;
 /// the one without a place renames several entries.
-struct Stranger(ext::Manifest, Ran);
+struct Stranger(ext::Manifest, Ran, &'static str);
 
 impl Stranger {
     fn new(ran: &Ran) -> Self {
+        Self::renaming_as("s.unplaced", ran)
+    }
+
+    /// With `id` for the action that renames several entries.
+    fn renaming_as(id: &'static str, ran: &Ran) -> Self {
         let manifest = ext::Manifest {
             id: types::ExtId("stranger"),
             name: "Stranger",
@@ -283,7 +288,7 @@ impl Stranger {
             connections: &[],
             commands: &[],
         };
-        Self(manifest, Arc::clone(ran))
+        Self(manifest, Arc::clone(ran), id)
     }
 }
 
@@ -302,7 +307,7 @@ impl ext::Extension for Stranger {
             icon: "ROCKET",
         };
         for (id, label, icon, group, place) in [
-            ("s.unplaced", "Unplaced", "STAR", ActionGroup::Core, None),
+            (self.2, "Unplaced", "STAR", ActionGroup::Core, None),
             (
                 "s.change",
                 "Shuffle",
@@ -335,7 +340,7 @@ impl ext::Extension for Stranger {
                 icon,
                 group,
                 place,
-                role: (id == "s.unplaced").then_some(ext::ActionRole::RenameSeveral),
+                role: (id == self.2).then_some(ext::ActionRole::RenameSeveral),
                 ran: Arc::clone(&self.1),
             }));
         }
@@ -393,6 +398,26 @@ fn renaming_several_entries_is_the_action_that_says_it_does_that() {
     harness.step();
     harness.step();
     assert_eq!(seen(), [("s.unplaced", 3)]);
+}
+
+/// An action for that role under the id of Rick's own *Rename* is not handed
+/// to itself for ever: Rick's own runs, as without a plugin.
+#[test]
+fn an_action_that_renames_under_ricks_own_id_does_not_go_round_in_circles() {
+    let dir = tree();
+    let ran = Ran::default();
+    let stranger = Stranger::renaming_as("core.rename", &ran);
+    let mut harness = harness_with(dir.path(), vec![Arc::new(stranger)]);
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Primary);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    harness.step();
+    harness.key_press(egui::Key::F2);
+    harness.step();
+    harness.step();
+    let seen = ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen, []);
 }
 
 /// Issue 391: what an extension's actions declare is all Rick needs to list

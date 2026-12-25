@@ -3299,10 +3299,12 @@ impl RickUi {
     fn intercept(&mut self, action: ActionId, ctx: &ActionCtx) -> bool {
         match action.0 {
             // Rename with several selected is another action's, where one is
-            // for that.
+            // for that. One that goes by this very id would come back here
+            // without end.
             "core.rename"
                 if ctx.selection.len() > 1
-                    && let Some(several) = self.action_for(ActionRole::RenameSeveral) =>
+                    && let Some(several) = self.action_for(ActionRole::RenameSeveral)
+                    && several != action =>
             {
                 self.run_action_with(several, ctx.clone());
                 true
