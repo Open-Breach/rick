@@ -1113,20 +1113,17 @@ where
         .map_err(Error::from_io)
 }
 
-/// `path` with the `from` prefix swapped for `to`.
+/// `path` with the `from` prefix swapped for `to`, written the way `to` is:
+/// what lies below `C:\src` has backslashes between its names, and a server
+/// would take those for a part of one name. In a path that starts with a
+/// slash a backslash is such a part.
 pub(crate) fn relocate(path: &VPath, from: &VPath, to: &VPath) -> VPath {
+    let slashes = from.as_bytes().starts_with(b"/");
     match path.as_bytes().strip_prefix(from.as_bytes()) {
-        Some(rest) => {
-            let rest = rest
-                .strip_prefix(b"/")
-                .or_else(|| rest.strip_prefix(b"\\"))
-                .unwrap_or(rest);
-            if rest.is_empty() {
-                to.clone()
-            } else {
-                to.join(rest)
-            }
-        }
+        Some(rest) => rest
+            .split(|&b| b == b'/' || b == b'\\' && !slashes)
+            .filter(|name| !name.is_empty())
+            .fold(to.clone(), |path, name| path.join(name)),
         None => to.join(path.file_name().unwrap_or_default()),
     }
 }

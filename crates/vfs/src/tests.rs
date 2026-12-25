@@ -828,4 +828,18 @@ fn relocate_swaps_the_prefix() {
         relocate(&"/elsewhere/z".into(), &"/src".into(), &"/dst".into()).to_string(),
         "/dst/z"
     );
+    for (path, from, to, expected) in [
+        // A server does not know a backslash as a separator.
+        (r"C:\src\x\y", r"C:\src", "/dst", "/dst/x/y"),
+        (r"C:\src\x\y", r"C:\src", r"D:\dst", r"D:\dst\x\y"),
+        ("/src/x/y", "/src", r"D:\dst", r"D:\dst\x\y"),
+        // Where a slash separates, a backslash belongs to the name.
+        (r"/src/x/y\z", "/src", "/dst", r"/dst/x/y\z"),
+        (r"/src/\x", "/src", "/dst", r"/dst/\x"),
+    ] {
+        assert_eq!(
+            relocate(&path.into(), &from.into(), &to.into()).to_string(),
+            expected
+        );
+    }
 }
