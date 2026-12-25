@@ -693,6 +693,7 @@ ops-reason-too-large = it is too large for the file system at the destination
 ops-reason-name = the destination does not allow this name
 ops-reason-special = a socket, a pipe or a device has no content to copy
 ops-reason-old-kept = the replaced item could not be removed and is still there
+ops-reason-changed = it was added or changed while the rest was moved, and was not removed
 ops-undo-not-empty = “{ $name }” is no longer empty; nothing was removed
 ops-undo-gone = “{ $name }” is no longer where it was moved to
 ops-undo-other-item = “{ $name }” is not the item that was moved there; it stays

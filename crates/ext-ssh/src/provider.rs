@@ -331,12 +331,57 @@ fn temporary_beside(path: &[u8]) -> Vec<u8> {
 /// Gives the complete file `temporary` its name, in place of what has it;
 /// one that cannot have it goes.
 async fn place(pool: &Pool, alias: &str, temporary: &[u8], target: &[u8]) -> Result<(), Error> {
-    let mv = Command::new("mv").raw(" -f --").arg(temporary).arg(target);
-    let placed = pool.run_ok(alias, mv.as_bytes()).await.map(drop);
+    let placed = move_onto(pool, alias, temporary, target).await;
     if placed.is_err() {
         discard(pool, alias, temporary).await;
     }
     placed
+}
+
+/// Moves `temporary` to `target` and never into it: `mv` puts a file into
+/// the folder that has its name, and into the one a link there points to.
+async fn move_onto(pool: &Pool, alias: &str, temporary: &[u8], target: &[u8]) -> Result<(), Error> {
+    let [plain, attempts @ .., last] = placing(temporary, target);
+    let output = pool.run(alias, &plain).await?;
+    if output.status == 0 {
+        return Ok(());
+    }
+    if !output.stderr.is_empty() {
+        return Err(output.error());
+    }
+    // The test says without a word that a folder is in the way.
+    for command in attempts {
+        if pool.run(alias, &command).await?.status == 0 {
+            return Ok(());
+        }
+    }
+    let output = pool.run(alias, &last).await?;
+    match output.status {
+        0 => Ok(()),
+        _ if output.stderr.is_empty() => Err(already_exists()),
+        _ => Err(output.error()),
+    }
+}
+
+/// The commands of [`move_onto`]: the one for a target that is no folder,
+/// then those that take the place of a link to a folder. `mv` does that in
+/// one step with `-T` on GNU and newer `BusyBox` and with `-h` on BSD and
+/// newer macOS; for the others the link is removed first. None does anything
+/// where its test does not hold.
+fn placing(temporary: &[u8], target: &[u8]) -> [Vec<u8>; 4] {
+    let onto = |test: &str, then: &str| {
+        let command = Command::new(test).arg(target).raw(" ] && ").raw(then);
+        command.arg(temporary).arg(target)
+    };
+    let last = Command::new("[ -L").arg(target).raw(" ] && rm -f --");
+    let last = last.arg(target).raw(" && mv -f --");
+    [
+        onto("[ ! -d", "mv -f --"),
+        onto("[ -L", "mv -fT --"),
+        onto("[ -L", "mv -fh --"),
+        last.arg(temporary).arg(target),
+    ]
+    .map(Command::into_bytes)
 }
 
 /// Removes a file that will not be completed.
@@ -1054,5 +1099,54 @@ impl Provider for SshProvider {
         Err(Error::Unsupported(
             "a remote host sends no change notifications; the folder refreshes on request",
         ))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::symlink;
+
+    use super::placing;
+
+    /// Each command that may take the place of a link to a folder does it
+    /// or changes nothing, the last one on every host, and a folder stays.
+    #[test]
+    fn a_file_never_goes_into_the_folder_in_its_way() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| dir.path().join(name);
+        let (temporary, target, folder) = (at("it's.part"), at("tar get"), at("folder"));
+        fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let run = |index: usize| {
+            fs::write(&temporary, "new").unwrap_or_else(|e| panic!("{e}"));
+            let commands = placing(
+                temporary.as_os_str().as_bytes(),
+                target.as_os_str().as_bytes(),
+            );
+            let command = String::from_utf8_lossy(&commands[index]).into_owned();
+            let output = std::process::Command::new("sh")
+                .args(["-c", &command])
+                .output()
+                .unwrap_or_else(|e| panic!("{e}"));
+            let inside = fs::read_dir(&folder).map(Iterator::count);
+            assert_eq!(inside.ok(), Some(0), "{command}");
+            output.status.success()
+        };
+        let last = placing(b"", b"").len() - 1;
+        for index in 0..=last {
+            symlink(&folder, &target).unwrap_or_else(|e| panic!("{e}"));
+            let placed = run(index);
+            assert_eq!(target.is_symlink(), !placed);
+            assert_eq!(temporary.exists(), !placed);
+            assert!(placed || index != last);
+            fs::remove_file(&target).unwrap_or_else(|e| panic!("{e}"));
+
+            fs::create_dir(&target).unwrap_or_else(|e| panic!("{e}"));
+            assert!(!run(index));
+            fs::remove_dir(&target).unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert!(run(0), "nothing is in the way");
+        assert!(run(0), "a file is");
     }
 }

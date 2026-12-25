@@ -5,6 +5,7 @@
 //! the clipboard.
 
 use ext::t;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ext::{
@@ -19,7 +20,7 @@ use crate::clipboard::{self, ClipMode};
 use crate::conflict::{Conflicts, Landing, Policy};
 use crate::failed::{Failed, attempt};
 use crate::moving::MoveCommand;
-use crate::place::{Destination, overlapping, refusal, taken};
+use crate::place::{Destination, is_taken, overlapping, refusal, taken};
 use crate::schedule::{self, Scheduler};
 use crate::track::whole;
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
@@ -267,12 +268,12 @@ pub(crate) async fn move_one(
 /// asks about existing names. Pairs whose source and target share one
 /// provider instance with `NATIVE_TRANSFER`, and that land under their own
 /// name without overwriting, are handed to the provider's `transfer` in one
-/// batch per target folder, so a copy inside an object-storage account
-/// never streams through the machine; a provider that answers `Unsupported`
-/// (an SFTP server copies nothing by itself) gets the kernel's path for
-/// those items. Everything else goes through [`copy_one`]. An item that
-/// fails is asked about, and what is left out is named at the end. Moves
-/// are [`MoveCommand`]'s.
+/// batch per target folder, no name twice, so a copy inside an
+/// object-storage account never streams through the machine; a provider that
+/// answers `Unsupported` (an SFTP server copies nothing by itself) gets the
+/// kernel's path for those items. Everything else goes through
+/// [`copy_one`]. An item that fails is asked about, and what is left out is
+/// named at the end. Moves are [`MoveCommand`]'s.
 pub(crate) fn spawn_copies(
     jobs: &JobRunner,
     mounts: Arc<Mounts>,
@@ -296,6 +297,9 @@ pub(crate) fn spawn_copies(
                 done: done as u64,
                 total: Some(total),
             });
+            if batch.has_name(to) {
+                bring(&mut batch, &mounts, &job, &failed).await?;
+            }
             let landing = if from == to {
                 beside(&mounts, from, &failed).await?
             } else {
@@ -388,6 +392,13 @@ pub(crate) fn native_target(
 pub(crate) struct Batch {
     target: Option<(Arc<dyn ext::Provider>, Location)>,
     items: Vec<Location>,
+    /// The [`folded_name`] of each.
+    names: HashSet<String>,
+}
+
+fn folded_name(loc: &Location) -> String {
+    let name = loc.path.file_name().unwrap_or_default();
+    String::from_utf8_lossy(name).to_lowercase()
 }
 
 impl Batch {
@@ -396,10 +407,18 @@ impl Batch {
         self.target.as_ref().is_none_or(|(_, d)| d == dir)
     }
 
+    /// Whether an item that waits is going to have the name of `to`: it has
+    /// to be there before anybody asks whether `to` is free. Upper and lower
+    /// case are taken for one, as they are on some hosts.
+    pub(crate) fn has_name(&self, to: &Location) -> bool {
+        self.names.contains(&folded_name(to))
+    }
+
     pub(crate) fn push(&mut self, provider: Arc<dyn ext::Provider>, dir: Location, item: Location) {
         if self.target.is_none() {
             self.target = Some((provider, dir));
         }
+        self.names.insert(folded_name(&item));
         self.items.push(item);
     }
 
@@ -421,6 +440,7 @@ impl Batch {
             return Ok(());
         };
         let items = std::mem::take(&mut self.items);
+        self.names.clear();
         let place = |from: &Location| {
             let name = from.path.file_name().unwrap_or_default();
             crate::inside(&dir, name)
@@ -443,6 +463,9 @@ impl Batch {
             tracing::debug!(%error, ?mode, "no native transfer; the kernel's path");
         }
         let cancelled = matches!(error, Error::Cancelled);
+        // What was refused for a name that is taken was not begun, so what
+        // has the name is somebody else's.
+        let halved = native && !is_taken(&error);
         let alone = items.len() == 1;
         for (n, from) in items.iter().enumerate() {
             let to = place(from);
@@ -464,7 +487,7 @@ impl Batch {
             match mode {
                 // What is at a place that was free is the half it brought.
                 TransferMode::Copy => {
-                    copy_one(mounts, job, from, &to, native, failures).await?;
+                    copy_one(mounts, job, from, &to, halved, failures).await?;
                 }
                 TransferMode::Move => {
                     let parts = if native {

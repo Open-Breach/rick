@@ -123,6 +123,7 @@ impl Failures for Failed {
             LeftOut::Special => with_reason(item, t!("ops-reason-special")),
             LeftOut::Mismatch => t!("ops-merge-mismatch", name = name_of(item)),
             LeftOut::OldKept => with_reason(item, t!("ops-reason-old-kept")),
+            LeftOut::Changed => with_reason(item, t!("ops-reason-changed")),
         });
         Ok(())
     }
