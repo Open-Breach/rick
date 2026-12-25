@@ -94,8 +94,8 @@ The 7-Zip library (`7z.so` / `7z.dll`, LGPL) is bundled in the plugins directory
 | Images | JPEG, PNG, WebP, BMP, GIF (animated) | `image` crate, downscaled to the pane, EXIF shown |
 | Vector images | SVG, SVGZ | `resvg`, rasterised at the size the pane asks for and again at every size change, so it is sharp at any zoom; the source one toggle away (see *Vector images*) |
 | Icon containers | ICO, CUR, ICNS, XPM | `ext-preview-icons`: every embedded variant, stepped through as pages, magnified pixel-sharp (see *Icon containers*) |
-| Audio | MP3, WAV | Waveform and playback |
-| Video | MP4, AVI | GStreamer on all platforms, hardware-decoded where available, frames to texture |
+| Audio | MP3, WAV, FLAC, Ogg (Vorbis, FLAC), Opus, AAC | Waveform and playback |
+| Video | MP4, AVI, MKV, WebM, Ogg (Theora) | GStreamer on all platforms, hardware-decoded where available, frames to texture |
 | 3D models | STL, OBJ, 3MF | Parsed natively, shaded mesh rendered through wgpu; orbit, zoom; triangle count and bounding box (0.2) |
 
 ### Source code repositories
