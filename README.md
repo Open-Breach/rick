@@ -19,7 +19,7 @@ I also believe more and more people will move to Linux, and those coming from Wi
 ## Features
 
 <!-- generated:features -->
-- **Previews 87 file types**, listed by kind below.
+- **Previews 93 file types**, listed by kind below.
 - **Multi-pane, multi-tab view:** split panes side by side, drag them around, keep as many tabs as you like.
 - **Browses** local disks, Archives, SSH, ZFS and the cloud (S3, Azure Blob, Google Cloud Storage), and **searches** through Tracker and Baloo on Linux, Spotlight on macOS and Windows Search on Windows.
 - **Works with the tools you already use**, like Git and SVN: status badges in the file list and actions in the context menu.
@@ -29,9 +29,9 @@ I also believe more and more people will move to Linux, and those coming from Wi
 
 <!-- generated:file-types -->
 <details open>
-<summary>Media (17)</summary>
+<summary>Media (23)</summary>
 
-JPG, PNG, GIF, BMP, WebP, TIFF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, CUR, ICNS, ICO, XPM
+JPG, PNG, GIF, BMP, WebP, TIFF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, MKV, WebM, FLAC, OGG, Opus, AAC, CUR, ICNS, ICO, XPM
 
 </details>
 

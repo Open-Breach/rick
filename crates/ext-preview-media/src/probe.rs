@@ -1,12 +1,18 @@
 //! What a media file says about itself without decoding it: the container
-//! and stream headers of MP3, WAV, MP4 and AVI, and the tags they carry
-//! (ID3 through the `id3` crate, RIFF `INFO` lists, MP4 `ilst` items).
-//! This is what the preview shows when GStreamer is not there, and the
-//! File info rows in every case.
+//! and stream headers of each [`Kind`], and the tags they carry (ID3
+//! through the `id3` crate, RIFF `INFO` lists, MP4 `ilst` items, Vorbis
+//! comments, a Matroska title). This is what the preview shows when
+//! GStreamer is not there, and the File info rows in every case.
 
 use std::time::Duration;
 
-/// The four formats.
+pub mod aac;
+pub mod flac;
+pub mod matroska;
+pub mod ogg;
+mod vorbis;
+
+/// The formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// MPEG audio layer III.
@@ -17,11 +23,37 @@ pub enum Kind {
     Mp4,
     /// RIFF AVI.
     Avi,
+    /// Matroska.
+    Mkv,
+    /// `WebM`, the web's subset of Matroska.
+    WebM,
+    /// FLAC.
+    Flac,
+    /// Ogg with sound: Vorbis, FLAC and the rarer ones.
+    Ogg,
+    /// Opus, which is Ogg too.
+    Opus,
+    /// Ogg with a video stream.
+    OggVideo,
+    /// AAC in ADTS frames.
+    Aac,
 }
 
 impl Kind {
-    /// All four.
-    pub const ALL: [Self; 4] = [Self::Mp3, Self::Wav, Self::Mp4, Self::Avi];
+    /// All of them. A name two of them go by means the first.
+    pub const ALL: [Self; 11] = [
+        Self::Mp3,
+        Self::Wav,
+        Self::Mp4,
+        Self::Avi,
+        Self::Mkv,
+        Self::WebM,
+        Self::Flac,
+        Self::Ogg,
+        Self::Opus,
+        Self::OggVideo,
+        Self::Aac,
+    ];
 
     /// The name shown in the status bar and File info.
     #[must_use]
@@ -31,13 +63,23 @@ impl Kind {
             Self::Wav => "WAV audio",
             Self::Mp4 => "MP4 video",
             Self::Avi => "AVI video",
+            Self::Mkv => "MKV video",
+            Self::WebM => "WebM video",
+            Self::Flac => "FLAC audio",
+            Self::Ogg => "Ogg audio",
+            Self::Opus => "Opus audio",
+            Self::OggVideo => "Ogg video",
+            Self::Aac => "AAC audio",
         }
     }
 
     /// Whether the format is audio only.
     #[must_use]
     pub fn is_audio(self) -> bool {
-        matches!(self, Self::Mp3 | Self::Wav)
+        match self {
+            Self::Mp3 | Self::Wav | Self::Flac | Self::Ogg | Self::Opus | Self::Aac => true,
+            Self::Mp4 | Self::Avi | Self::Mkv | Self::WebM | Self::OggVideo => false,
+        }
     }
 
     /// The extensions the kind is known by, lower case.
@@ -48,6 +90,13 @@ impl Kind {
             Self::Wav => &["wav", "wave"],
             Self::Mp4 => &["mp4", "m4v", "m4a", "mov"],
             Self::Avi => &["avi"],
+            Self::Mkv => &["mkv"],
+            Self::WebM => &["webm"],
+            Self::Flac => &["flac"],
+            Self::Ogg => &["ogg", "oga"],
+            Self::Opus => &["opus"],
+            Self::OggVideo => &["ogg"],
+            Self::Aac => &["aac"],
         }
     }
 }
@@ -76,8 +125,24 @@ fn is_picture(sniff: &[u8]) -> bool {
         && PICTURE_BRANDS.iter().any(|brand| sniff[8..12] == brand[..])
 }
 
+/// The kind of a file that begins with an ID3 tag: MP3, unless FLAC or AAC
+/// follows the tag. Where the tag, with its cover, is longer than the
+/// bytes at hand, the name decides between the three.
+fn behind_id3(name: &str, sniff: &[u8]) -> Kind {
+    match sniff.get(mp3::id3v2_size(sniff)..) {
+        Some(audio) if audio.starts_with(flac::MAGIC) => Kind::Flac,
+        Some(audio) if aac::frames_at(audio, 0).is_some() => Kind::Aac,
+        Some(audio) if audio.len() >= 4 => Kind::Mp3,
+        _ => match extension(name).as_deref() {
+            Some("flac") => Kind::Flac,
+            Some("aac") => Kind::Aac,
+            _ => Kind::Mp3,
+        },
+    }
+}
+
 /// What the file is, with the score to claim it: 200 for a signature, 150
-/// for MPEG audio frames without a tag, 120 for a known extension on an
+/// for MPEG or AAC audio frames without a tag, 120 for a known extension on an
 /// empty sniff, 60 for a known extension the content contradicts. A photo
 /// in an MP4's container is no media file, whatever its name.
 #[must_use]
@@ -86,15 +151,23 @@ pub fn detect(name: &str, sniff: &[u8]) -> Option<(Kind, u8)> {
         return None;
     }
     let by_magic = if sniff.starts_with(b"ID3") {
-        Some((Kind::Mp3, 200))
+        Some((behind_id3(name, sniff), 200))
     } else if sniff.len() >= 12 && &sniff[..4] == b"RIFF" && &sniff[8..12] == b"WAVE" {
         Some((Kind::Wav, 200))
     } else if sniff.len() >= 12 && &sniff[..4] == b"RIFF" && &sniff[8..12] == b"AVI " {
         Some((Kind::Avi, 200))
     } else if sniff.len() >= 12 && &sniff[4..8] == b"ftyp" {
         Some((Kind::Mp4, 200))
+    } else if sniff.starts_with(matroska::MAGIC) {
+        matroska::kind(sniff).map(|kind| (kind, 200))
+    } else if sniff.starts_with(flac::MAGIC) {
+        Some((Kind::Flac, 200))
+    } else if sniff.starts_with(ogg::MAGIC) {
+        Some((ogg::kind(sniff), 200))
     } else if mp3::frames_at(sniff, 0).is_some() {
         Some((Kind::Mp3, 150))
+    } else if aac::frames_at(sniff, 0).is_some() {
+        Some((Kind::Aac, 150))
     } else {
         None
     };
@@ -154,6 +227,10 @@ pub fn read(kind: Kind, bytes: &[u8], file_size: u64) -> Probe {
         Kind::Wav => riff::probe_wav(bytes),
         Kind::Mp4 => mp4::probe(bytes),
         Kind::Avi => riff::probe_avi(bytes),
+        Kind::Mkv | Kind::WebM => matroska::probe(bytes),
+        Kind::Flac => flac::probe(bytes),
+        Kind::Ogg | Kind::Opus | Kind::OggVideo => ogg::probe(bytes, file_size),
+        Kind::Aac => aac::probe(bytes, file_size),
     }
 }
 
@@ -177,6 +254,15 @@ fn le32(b: &[u8], at: usize) -> Option<u32> {
 
 fn le16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))
+}
+
+/// A count of units, `rate` of them a second, as a time; `None` for a rate
+/// of zero.
+fn seconds(count: u64, rate: u32) -> Option<Duration> {
+    // Samples or frames to seconds; the loss is immaterial.
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = count as f64 / f64::from(rate);
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// `m:ss` or `h:mm:ss`.

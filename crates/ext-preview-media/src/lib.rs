@@ -1,5 +1,5 @@
-//! Audio and video previews: MP3, WAV, MP4 and AVI through GStreamer, one
-//! code path on every platform (system GStreamer on Linux, the runtime a
+//! Audio and video previews: MP3, WAV, FLAC, Ogg, Opus, AAC, MP4, AVI, MKV
+//! and `WebM` through GStreamer, one code path on every platform (system GStreamer on Linux, the runtime a
 //! bundle carries on macOS and Windows, QUESTIONS.md 106).
 //!
 //! `open` reads what the file says about itself without decoding (the
@@ -49,7 +49,10 @@ pub const PROBE_BYTES: usize = 4 * 1024 * 1024;
 pub const REMOTE_LIMIT: usize = 256 * 1024 * 1024;
 
 /// The file name extensions the manifest claims: every [`Kind`]'s.
-const PREVIEWS: &[&str] = &["mp3", "wav", "wave", "mp4", "m4v", "m4a", "mov", "avi"];
+const PREVIEWS: &[&str] = &[
+    "mp3", "wav", "wave", "mp4", "m4v", "m4a", "mov", "avi", "mkv", "webm", "flac", "ogg", "oga",
+    "opus", "aac",
+];
 
 /// The extension: registers [`MediaPreviewer`].
 #[derive(Debug)]
@@ -475,40 +478,50 @@ fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider.0 == "local").then(|| PathBuf::from(loc.path.to_string_lossy().into_owned()))
 }
 
-/// The headers of a local file: the start, and for an MP4 whose `moov`
-/// box sits at the end, the end too.
+/// The last `length` bytes of the file at `path`, `size` bytes long.
+fn read_tail(path: &std::path::Path, length: usize, size: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(size.saturating_sub(length as u64)))?;
+    let mut tail = Vec::new();
+    // No further than asked, should the file be growing.
+    file.take(length as u64).read_to_end(&mut tail)?;
+    Ok(tail)
+}
+
+/// The headers of a local file: the start, and the end too for an MP4
+/// whose `moov` box sits there and for Ogg, whose last pages give the
+/// playing time.
 fn probe_local(kind: Kind, path: &std::path::Path, head: &[u8], size: u64) -> Probe {
     let mut probe = probe::read(kind, head, size);
+    if matches!(kind, Kind::Ogg | Kind::Opus | Kind::OggVideo)
+        && size > head.len() as u64
+        && let Ok(tail) = read_tail(path, probe::ogg::TAIL_BYTES, size)
+    {
+        probe.duration = probe::ogg::duration(head, &tail);
+    }
     if kind == Kind::Mp4 && probe.duration.is_none() && size > head.len() as u64 {
-        use std::io::{Read, Seek, SeekFrom};
-        let tail_len = (PROBE_BYTES as u64).min(size);
-        if let Ok(mut file) = std::fs::File::open(path)
-            && file.seek(SeekFrom::Start(size - tail_len)).is_ok()
+        // The tail starts mid-box; scan for `moov` from every plausible
+        // offset.
+        if let Ok(tail) = read_tail(path, PROBE_BYTES, size)
+            && let Some(at) = tail
+                .windows(4)
+                .position(|w| w == b"moov")
+                .filter(|&at| at >= 4)
         {
-            let mut tail = Vec::new();
-            if file.read_to_end(&mut tail).is_ok() {
-                // The tail starts mid-box; scan for `moov` from every
-                // plausible offset.
-                if let Some(at) = tail
-                    .windows(4)
-                    .position(|w| w == b"moov")
-                    .filter(|&at| at >= 4)
-                {
-                    let from_moov = probe::read(kind, &tail[at - 4..], size);
-                    if from_moov.duration.is_some() {
-                        probe.duration = from_moov.duration;
-                        probe.dimensions = probe.dimensions.or(from_moov.dimensions);
-                        probe.video_codec = probe.video_codec.or(from_moov.video_codec);
-                        probe.audio_codec = probe.audio_codec.or(from_moov.audio_codec);
-                        probe.sample_rate = probe.sample_rate.or(from_moov.sample_rate);
-                        probe.channels = probe.channels.or(from_moov.channels);
-                        if probe.tags.is_empty() {
-                            probe.tags = from_moov.tags;
-                        }
-                        if probe.cover.is_none() {
-                            probe.cover = from_moov.cover;
-                        }
-                    }
+            let from_moov = probe::read(kind, &tail[at - 4..], size);
+            if from_moov.duration.is_some() {
+                probe.duration = from_moov.duration;
+                probe.dimensions = probe.dimensions.or(from_moov.dimensions);
+                probe.video_codec = probe.video_codec.or(from_moov.video_codec);
+                probe.audio_codec = probe.audio_codec.or(from_moov.audio_codec);
+                probe.sample_rate = probe.sample_rate.or(from_moov.sample_rate);
+                probe.channels = probe.channels.or(from_moov.channels);
+                if probe.tags.is_empty() {
+                    probe.tags = from_moov.tags;
+                }
+                if probe.cover.is_none() {
+                    probe.cover = from_moov.cover;
                 }
             }
         }
@@ -658,7 +671,9 @@ impl Previewer for MediaPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let entry = provider.stat(loc).await?;
         let head = ext::read_bytes(&*provider, loc, Some(PROBE_BYTES), &cancel).await?;
-        let (kind, _) = detect(&entry.name, &head[..head.len().min(4096)])
+        // The whole head, not the start the score was given for: the format
+        // behind a long ID3 tag is only seen here.
+        let (kind, _) = detect(&entry.name, &head)
             .ok_or(Error::Unsupported("not a media file this previewer plays"))?;
         let size = entry.size;
         let file_size = size.unwrap_or(head.len() as u64);
