@@ -2236,7 +2236,7 @@ fn a_paste_looks_at_no_file_system_once_the_clipboard_is_read() {
         .read(ActionId("core.paste"), &tests_local(&link))
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_else(|| panic!("nothing on the clipboard"));
-    fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
+    platform::fs::remove_file_or_link(&link).unwrap_or_else(|e| panic!("{e}"));
     reader.hand_over(found);
     let pasted = h
         .action("core.paste")
