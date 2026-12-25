@@ -1198,8 +1198,8 @@ const WINDOW_GROUP_GAP: f32 = 25.0;
 /// 16 px icon in a step of the icon and its 12 px gap, as tall as a tool
 /// button, which answers over the whole of it — so the controls are
 /// neither crowded nor small to hit. It is drawn on the band, in the
-/// band's colours; `on` makes it a toggle, whose filled glyph and — on a
-/// band that agrees with the scheme — `accent/focus` tint mark it active.
+/// band's colours; `on` makes it a toggle, which on a band that agrees with
+/// the scheme is `accent/focus` while it is active.
 /// `name` is its accessible name and its tooltip.
 fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) -> egui::Response {
     use crate::theme::ICON;
@@ -1220,16 +1220,11 @@ fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) 
     } else {
         band.icon
     };
-    let family = if active {
-        egui::FontFamily::Name(icons::FILL_FAMILY.into())
-    } else {
-        egui::FontFamily::Proportional
-    };
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         glyph,
-        egui::FontId::new(ICON, family),
+        egui::FontId::proportional(ICON),
         colour,
     );
     response.widget_info(|| match on {
