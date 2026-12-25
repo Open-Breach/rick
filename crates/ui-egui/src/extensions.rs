@@ -214,7 +214,8 @@ fn waits_for_restart(app: &App, plugin: &Plugin) -> bool {
 
 /// What the plugin fills its points with: the points in the order of the
 /// kinds, a provider with the schemes of its locations and a previewer
-/// with its file types — *Provider · azure://*.
+/// with its file types — *Provider · azure://* — and after them the kinds
+/// this Rick does not know.
 fn contributes(app: &App, plugin: &Plugin) -> String {
     let mut parts = Vec::new();
     let detail = |name: String, of: String| {
@@ -244,6 +245,9 @@ fn contributes(app: &App, plugin: &Plugin) -> String {
     }
     if plugin.points.contains(Points::DECORATOR) {
         parts.push(t!("extensions-decorator"));
+    }
+    for kind in &plugin.unknown_kinds {
+        parts.push(t!("extensions-point-unknown", kind = kind.as_str()));
     }
     parts.join("; ")
 }

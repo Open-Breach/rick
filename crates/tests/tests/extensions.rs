@@ -39,6 +39,7 @@ fn plugin(id: &str, name: &str, points: Points, dir: &Path) -> Plugin {
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join(id),
         built_in: true,
@@ -89,6 +90,7 @@ fn plugins(beside: &Path, per_user: &Path) -> Vec<Plugin> {
             built_in: false,
             icon: String::new(),
             version: "1.0.0".to_owned(),
+            unknown_kinds: vec!["widget".to_owned(), "hologram".to_owned()],
             ..plugin("hello", "Hello", Points::ACTION, per_user)
         },
     ]
@@ -313,6 +315,11 @@ fn the_list_groups_the_plugins_and_the_details_show_the_chosen_one() {
     choose(&mut harness, "Git");
     harness.get_by_label("git  ·  0.4.0-dev  ·  Action");
     harness.get_by_label("Action; Decorator");
+
+    // Contributions of a kind this Rick does not know are named
+    // (specs/plugin-boundary.md §7).
+    choose(&mut harness, "Hello");
+    harness.get_by_label("Action; widget (unknown to this Rick); hologram (unknown to this Rick)");
 
     // The refused plugin needs attention: the card gives the host's
     // reason, and Status says what stopped it.

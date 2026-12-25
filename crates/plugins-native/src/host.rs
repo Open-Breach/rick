@@ -75,6 +75,9 @@ pub struct Plugin {
     /// The kinds of connection it adds to *Add…* in the side panel, as the
     /// manifest lists them.
     pub connections: Vec<ConnectionToml>,
+    /// The kinds of contribution its manifest lists that this Rick does not
+    /// know.
+    pub unknown_kinds: Vec<String>,
     /// The plugin's directory.
     pub dir: PathBuf,
     /// Which plugins directory it was found in.
@@ -275,6 +278,7 @@ fn unread(candidate: Candidate, head: Head, reason: String) -> Plugin {
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         dir: candidate.dir,
         source: candidate.source,
         status: PluginStatus::Refused(reason),
@@ -328,6 +332,7 @@ fn process(
     (
         Plugin {
             points: toml.points().unwrap_or_default(),
+            unknown_kinds: toml.unknown_kinds(),
             id: toml.id,
             name: toml.name,
             description: toml.description,

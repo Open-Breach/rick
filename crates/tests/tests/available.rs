@@ -735,6 +735,7 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
                     })
                 })
                 .collect(),
+            unknown_kinds: p.unknown_kinds.clone(),
             status: match &p.status {
                 PluginStatus::Loaded => app::PluginStatus::Loaded,
                 PluginStatus::Disabled => app::PluginStatus::Disabled,

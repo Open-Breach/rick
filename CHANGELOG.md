@@ -89,9 +89,14 @@ the pull request that brought the change.
 - The extension API is 27 (#397): a plugin says itself how it is shown. A
   plugin declares its icon (`ext::Manifest::icon`) and the provider behind
   each kind of connection (`ConnectionSpec::provider`), which says whether
-  it is listed under Network or Cloud; a job declares its `JobKind`; and
-  `Provider::source_properties` takes the place of `remote_preview_cap`
-  and `remote_preview_always`. A `plugin.toml` with a key this Rick does
+  it is listed under Network or Cloud; a job declares its `JobKind`; an
+  action declares its icon and its place in the context menu
+  (`Action::icon`, `Action::menu_place`), its label is a translation key
+  (`ext::Text`), and `ActionGroup::Extension` carries the submenu's label
+  and icon; and `Provider::source_properties` takes the place of
+  `remote_preview_cap` and `remote_preview_always`. `plugin.toml` lists
+  what the plugin contributes, with its translation files in `locales/`
+  beside it, and one with a key or a kind of contribution this Rick does
   not know can be read.
 
 ### Fixed

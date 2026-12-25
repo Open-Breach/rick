@@ -184,6 +184,9 @@ pub struct Plugin {
     /// The kinds of connection it adds to *Add…* in the side panel, as its
     /// manifest lists them.
     pub connections: Vec<ConnectionKind>,
+    /// The kinds of contribution its manifest lists that this Rick does not
+    /// know, by the names it gives them.
+    pub unknown_kinds: Vec<String>,
     /// Loaded, disabled or refused.
     pub status: PluginStatus,
     /// The plugin's directory.

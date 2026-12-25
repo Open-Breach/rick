@@ -22,7 +22,7 @@ Out of scope: a WASM host, plugins in a process of their own, permissions that a
 
 What is not general enough:
 
-- **Rick knows plugins by name.** Until 2026-12-25 it chose a plugin's icon, a provider's section and the archive job's icon that way. What is left: `ui-egui/src/menus.rs` gives actions their icons and their places in the menus by id or group name, `shell.rs` hands a rename of several entries to `rename.bulk`, `app/src/lib.rs` starts `terminal.console` and `installer.run` itself, and `app/src/thumbnails.rs` names `preview-office`.
+- **Rick knows plugins by name.** Until 2026-12-25 it chose a plugin's icon, a provider's section and the archive job's icon that way. It gave their actions their icons and their places in the menus by id or group name as well. What is left: `shell.rs` hands a rename of several entries to `rename.bulk`, `app/src/lib.rs` starts `terminal.console` and `installer.run` itself, and `app/src/thumbnails.rs` names `preview-office`.
 - **Three form models.** `SettingKind`, `ConnectionFieldKind` and `FieldKind` describe the same fields three times.
 - **Contributions that are no extension point.** Virtual locations and connectors are counted as `provider`; settings and commands are counted as nothing.
 
@@ -168,9 +168,9 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 - For a plugin of the new kind, **`protocol` and `protocol_min`** take the place of `rick`, `toolchain` and `api_version` as what decides: the protocol the plugin was built with and the oldest it can work with. `rick` and `toolchain` stay as information. The old kind keeps today's check until phase 5.
 - **Unknown keys are ignored**, so an older Rick reads the manifest of a newer plugin and can say what is wrong with it. Rick does so since 2026-12-25. Rick 0.6.2 and older refuse a file with an unknown key and show only the plugin's name and that it was built for another Rick.
 - **`icon`** — a name from the icon set, as `places.toml` stores one. Without it the plugin gets the puzzle piece.
-- **Contributions** are a list, each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu and default shortcut; providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
+- *(done)* **Contributions** are a list, each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu and default shortcut; providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
 - The markers, the connection titles and the other triggers of `specs/plugin-distribution.md` §5 stay. `permissions` comes with the trust check of `specs/system-integration.md` §9.
-- Labels are translation keys, and the plugin's translation files lie beside the manifest, so a label is right before the code is loaded.
+- *(done)* Labels are translation keys, and the plugin's translation files lie beside the manifest, so a label is right before the code is loaded.
 - `cargo xtask bundle` writes the file from the extension as today; nobody maintains it by hand.
 
 In `ext` itself:

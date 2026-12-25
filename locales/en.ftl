@@ -441,6 +441,7 @@ extensions-action = Action
 extensions-decorator = Decorator
 extensions-plugin = Plugin
 extensions-point-of = { $point }  ·  { $of }
+extensions-point-unknown = { $kind } (unknown to this Rick)
 extensions-built-in = Built-in plugin
 extensions-user = User plugin
 extensions-restart = restart

@@ -93,8 +93,8 @@ pub use provider::{
     Provider, ReadHandle, RemoveMode, SourceProperties, TransferMode, WriteHandle, WriteOptions,
 };
 pub use registry::{
-    API_VERSION, Extension, Manifest, Platforms, Points, Registry, SettingField, SettingKind,
-    SettingValue, SettingsSchema, SettingsStore,
+    API_VERSION, CONTRIBUTION_KINDS, Extension, Manifest, Platforms, Points, Registry,
+    SettingField, SettingKind, SettingValue, SettingsSchema, SettingsStore,
 };
 pub use runtime::{Conflicts, JobCtx, JobKind, JobRunner, JobTitle, ProgressSink, Prompts};
 pub use search::{Filter, Query, QueryKind, SearchHit, SearchIndex, SearchScope};

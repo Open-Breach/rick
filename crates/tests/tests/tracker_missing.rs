@@ -129,6 +129,7 @@ fn window(dir: &Path) -> Harness<'static, RickUi> {
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join("search-tracker"),
         built_in: true,

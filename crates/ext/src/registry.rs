@@ -228,7 +228,8 @@ use crate::search::SearchIndex;
 /// `remote_preview_cap` and `remote_preview_always`; an [`Action`] gained
 /// `icon` and `menu_place`, its `label` is a [`Text`](crate::Text) key, and
 /// [`ActionGroup::Extension`](crate::ActionGroup::Extension) carries the
-/// submenu's label and icon.
+/// submenu's label and icon; and `plugin.toml` lists everything a plugin
+/// contributes, by the [`CONTRIBUTION_KINDS`].
 pub const API_VERSION: u32 = 27;
 
 bitflags::bitflags! {
@@ -280,6 +281,22 @@ impl Points {
             .map(|(point, _)| *point)
     }
 }
+
+/// The kinds of contribution an extension can make, as `plugin.toml` names
+/// them. They say more than [`Points`]: a virtual location is a kind of its
+/// own, and so are the subcommands and the settings, which fill no point.
+/// Rick passes over a kind that is not here and names it in the Extensions
+/// dialogue.
+pub const CONTRIBUTION_KINDS: [&str; 8] = [
+    "provider",
+    "location",
+    "decorator",
+    "action",
+    "previewer",
+    "search-index",
+    "command",
+    "settings",
+];
 
 impl fmt::Display for Points {
     /// The names, comma-separated; `none` for no point at all.
@@ -566,6 +583,7 @@ pub struct Registry {
     settings: Vec<SettingsSchema>,
     /// The plugin subcommands of the command line.
     commands: Vec<Arc<dyn CliCommand>>,
+    translations: Vec<(&'static str, &'static str)>,
 }
 
 impl Default for Registry {
@@ -587,6 +605,7 @@ impl Default for Registry {
             search_indexes: Vec::new(),
             settings: Vec::new(),
             commands: Vec::new(),
+            translations: Vec::new(),
         }
     }
 }
@@ -720,6 +739,7 @@ impl Registry {
         self.search_indexes.append(&mut staging.search_indexes);
         self.settings.append(&mut staging.settings);
         self.commands.append(&mut staging.commands);
+        self.translations.append(&mut staging.translations);
         Ok(())
     }
 
@@ -784,10 +804,20 @@ impl Registry {
     /// language, `include_str!`'d from the crate's `locales/` directory.
     /// Every key the extension uses in [`t!`](crate::t) comes from here, and
     /// English is the one language every key must have.
-    pub fn translations(&mut self, files: &[(&str, &str)]) {
+    pub fn translations(&mut self, files: &[(&'static str, &'static str)]) {
         for (language, source) in files {
             crate::i18n::add_bundled(language, source);
         }
+        self.translations.extend_from_slice(files);
+    }
+
+    /// The translation files the extensions loaded into this registry handed
+    /// over, as `(language tag, Fluent source)`: what the bundler writes
+    /// beside a plugin's manifest. [`absorb`](Self::absorb) does not take
+    /// them; the lookup has them already.
+    #[must_use]
+    pub fn translation_files(&self) -> &[(&'static str, &'static str)] {
+        &self.translations
     }
 
     /// The points filled so far: the kinds of contribution registered.

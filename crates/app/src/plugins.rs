@@ -533,6 +533,16 @@ struct Described {
     markers: Vec<String>,
     #[serde(default)]
     connections: Vec<DescribedConnection>,
+    #[serde(default)]
+    contributions: Vec<DescribedContribution>,
+}
+
+/// A `[[contributions]]` table of a `plugin.toml`, as far as a row needs
+/// it.
+#[derive(Debug, Default, Deserialize)]
+struct DescribedContribution {
+    #[serde(default)]
+    kind: String,
 }
 
 /// A `[[connections]]` table of a `plugin.toml`, as far as a row needs
@@ -557,6 +567,12 @@ pub fn describe(dir: &Path) -> Plugin {
         .ok()
         .and_then(|text| toml::from_str(&text).ok())
         .unwrap_or_default();
+    let mut unknown_kinds: Vec<String> = Vec::new();
+    for DescribedContribution { kind } in said.contributions {
+        if !ext::CONTRIBUTION_KINDS.contains(&kind.as_str()) && !unknown_kinds.contains(&kind) {
+            unknown_kinds.push(kind);
+        }
+    }
     Plugin {
         id: said.id.unwrap_or(folder),
         name: said.name,
@@ -580,6 +596,7 @@ pub fn describe(dir: &Path) -> Plugin {
                 })
             })
             .collect(),
+        unknown_kinds,
         status: PluginStatus::Installed,
         path: dir.to_owned(),
         built_in: false,
@@ -615,7 +632,9 @@ mod tests {
 
     const MANIFEST: &str = "id = \"hello\"\nname = \"Hello\"\ndescription = \"Says hello.\"\n\
                             version = \"1.2.0\"\npoints = [\"action\", \"previewer\"]\n\
-                            previews = [\"hi\"]\n";
+                            previews = [\"hi\"]\n\
+                            [[contributions]]\nkind = \"action\"\nid = \"hello.say\"\nshortcut = [\"F5\"]\n\
+                            [[contributions]]\nkind = \"widget\"\nedge = \"left\"\n";
 
     #[test]
     fn a_package_of_a_folder_is_unpacked_under_the_folder_s_name() {
@@ -644,6 +663,7 @@ mod tests {
         assert_eq!(row.description, "Says hello.");
         assert_eq!(row.points, Points::ACTION | Points::PREVIEWER);
         assert_eq!(row.previews, ["hi"]);
+        assert_eq!(row.unknown_kinds, ["widget"]);
         assert_eq!(row.status, PluginStatus::Installed);
         assert!(!row.built_in && !row.removed);
         assert_eq!(fs::read_dir(&plugins).map(Iterator::count).ok(), Some(1));

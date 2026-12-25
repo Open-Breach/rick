@@ -590,6 +590,7 @@ fn row(plugin: &plugins_native::Plugin) -> app::Plugin {
                 })
             })
             .collect(),
+        unknown_kinds: plugin.unknown_kinds.clone(),
         status: match &plugin.status {
             PluginStatus::Loaded => app::PluginStatus::Loaded,
             PluginStatus::Disabled => app::PluginStatus::Disabled,

@@ -11,8 +11,9 @@ setting (`preview-pdf.toml` in the config directory) names it,
 `licenses/` with the licence texts those two bring with them (the texts
 a pdfium build carries beside its library into `licenses/pdfium/`, the
 standard library's notices from the toolchain into `licenses/rust/`), and
-`plugins/<id>/plugin.toml` with the library for every plugin crate (an
-`ext-*` member built as a `cdylib`), the GStreamer runtime into the media
+`plugins/<id>/plugin.toml` with the plugin's translation files in
+`locales/` and the library for every plugin crate (an `ext-*` member built
+as a `cdylib`), the GStreamer runtime into the media
 plugin's folder `plugins/preview-media/` on macOS and Windows when
 `RICK_GSTREAMER_DIR` names it, and the 7-Zip library with its licence
 into `plugins/vfs-archive/` beside the archive plugin when

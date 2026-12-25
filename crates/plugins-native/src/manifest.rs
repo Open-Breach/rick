@@ -50,17 +50,28 @@
 //! title = "S3"
 //! ```
 //!
+//! After them come the `[[contributions]]`: everything the plugin adds to
+//! Rick, with what the UI shows of it ([`crate::contributions`]). The
+//! triggers stay beside them, since a plugin list of the registry carries
+//! them for plugins nobody has yet.
+//!
 //! A key this host does not know is passed over, so the file of a newer
 //! plugin can be read and its row say why it does not load
 //! (specs/plugin-boundary.md §7).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ext::{CommandSpec, ConnectionSpec, Manifest, Platforms, Points};
+use ext::{CommandSpec, ConnectionSpec, Manifest, Platforms, Points, Registry};
 use serde::{Deserialize, Serialize};
+
+use crate::contributions::{self, Contribution};
 
 /// The file's name inside a plugin's directory.
 pub const MANIFEST_FILE: &str = "plugin.toml";
+
+/// The folder beside it with the plugin's translation files.
+pub const LOCALES_DIR: &str = "locales";
 
 /// Why a manifest file could not be read, written or understood.
 #[derive(Debug, thiserror::Error)]
@@ -229,14 +240,25 @@ pub struct PluginToml {
     /// before API 15.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandToml>,
+    /// Everything the plugin contributes, with what the UI shows of it, as
+    /// `[[contributions]]` tables ([`contributions`]). Absent in a manifest
+    /// written before API 27.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<Contribution>,
 }
 
 impl PluginToml {
-    /// The file for a library whose entry point registered `manifest`,
-    /// built from the crate `crate_name` for the Rick release `rick` with
-    /// `toolchain`.
+    /// The file for a library whose entry point registered `manifest` and
+    /// what `registry` holds, built from the crate `crate_name` for the Rick
+    /// release `rick` with `toolchain`.
     #[must_use]
-    pub fn describe(manifest: &Manifest, crate_name: &str, rick: &str, toolchain: &str) -> Self {
+    pub fn describe(
+        manifest: &Manifest,
+        registry: &Registry,
+        crate_name: &str,
+        rick: &str,
+        toolchain: &str,
+    ) -> Self {
         Self {
             id: manifest.id.0.to_owned(),
             name: manifest.name.to_owned(),
@@ -267,6 +289,7 @@ impl PluginToml {
                 .map(ConnectionToml::from)
                 .collect(),
             commands: manifest.commands.iter().map(CommandToml::from).collect(),
+            contributions: contributions::of(registry),
         }
     }
 
@@ -308,6 +331,23 @@ impl PluginToml {
         std::fs::write(path, text).map_err(write)
     }
 
+    /// The kinds of contribution this host does not know, each named once, in
+    /// the file's order. A table of a known kind that it cannot read is none
+    /// of them.
+    #[must_use]
+    pub fn unknown_kinds(&self) -> Vec<String> {
+        let mut kinds = Vec::new();
+        for contribution in &self.contributions {
+            if let Contribution::Unknown { kind } = contribution
+                && !ext::CONTRIBUTION_KINDS.contains(&kind.as_str())
+                && !kinds.contains(kind)
+            {
+                kinds.push(kind.clone());
+            }
+        }
+        kinds
+    }
+
     /// The points, parsed.
     ///
     /// # Errors
@@ -335,6 +375,34 @@ impl PluginToml {
                     .ok_or_else(|| ManifestError::UnknownPlatform(name.clone()))
             })
     }
+}
+
+/// Writes a plugin's translation files into `<dir>/locales`, one
+/// `<language>.ftl` each, `dir` being the folder its manifest is in: the
+/// texts of the labels the manifest gives as keys.
+///
+/// # Errors
+///
+/// The I/O error, with the file.
+pub fn write_translations(dir: &Path, files: &[(&str, &str)]) -> Result<(), ManifestError> {
+    let locales = dir.join(LOCALES_DIR);
+    // Two sources of one language are one file, the later one last, as the
+    // lookup takes them.
+    let mut languages: BTreeMap<&str, String> = BTreeMap::new();
+    for (language, source) in files {
+        let text = languages.entry(language).or_default();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(source);
+    }
+    for (language, text) in languages {
+        let path = locales.join(format!("{language}.ftl"));
+        std::fs::create_dir_all(&locales)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|source| ManifestError::Write { path, source })?;
+    }
+    Ok(())
 }
 
 /// The text of the manifest file at `path`.
@@ -418,6 +486,7 @@ mod tests {
         };
         let toml = PluginToml::describe(
             &manifest,
+            &Registry::new(),
             "ext-git",
             "0.5.0",
             "rustc 1.97.0 (abc 2026-07-07)",
@@ -474,6 +543,24 @@ mod tests {
     }
 
     #[test]
+    fn the_translations_lie_beside_the_file_one_per_language() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        write_translations(dir.path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!dir.path().join(LOCALES_DIR).exists(), "none, no folder");
+        write_translations(
+            dir.path(),
+            &[("en", "a = A"), ("de", "a = Ä\n"), ("en", "b = B\n")],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let read = |name: &str| {
+            std::fs::read_to_string(dir.path().join(LOCALES_DIR).join(name))
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        assert_eq!(read("en.ftl"), "a = A\nb = B\n");
+        assert_eq!(read("de.ftl"), "a = Ä\n");
+    }
+
+    #[test]
     fn a_missing_or_broken_file_is_reported() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let path = dir.path().join(MANIFEST_FILE);
@@ -502,6 +589,10 @@ mod tests {
             parsed.markers.is_empty() && parsed.connections.is_empty(),
             "an older manifest names no markers and no connections"
         );
+        assert!(
+            parsed.contributions.is_empty() && parsed.unknown_kinds().is_empty(),
+            "an older manifest lists no contributions"
+        );
         assert!(matches!(parsed.points(), Err(ManifestError::UnknownPoint(p)) if p == "wizard"));
         assert_eq!(parsed.library.for_os("macos"), Some("b"));
         assert_eq!(parsed.library.for_os("plan9"), None);
@@ -515,7 +606,11 @@ mod tests {
                     [library]\nlinux = \"a\"\nmacos = \"b\"\nwindows = \"c\"\nplan9 = \"d\"\n\
                     [[connections]]\nsection = \"cloud\"\ntitle = \"S3\"\ncolour = \"red\"\n\
                     [[commands]]\nname = \"git\"\nhelp = \"Git\"\nalias = \"g\"\n\
-                    [[wormholes]]\nto = \"moon\"\n";
+                    [[wormholes]]\nto = \"moon\"\n\
+                    [[contributions]]\nkind = \"widget\"\nedge = \"left\"\n\
+                    [[contributions]]\nkind = \"search-index\"\n\
+                    [[contributions]]\nkind = \"action\"\nid = \"a\"\nlabel = \"a\"\nshortcut = [\"F5\"]\n\
+                    [[contributions]]\nkind = \"widget\"\nedge = \"right\"\n";
         let toml = PluginToml::parse(text).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(toml.id, "git");
         assert_eq!(toml.api_version, 99);
@@ -524,6 +619,13 @@ mod tests {
         assert_eq!(toml.connections[0].title, "S3");
         assert_eq!(toml.connections[0].provider, "");
         assert_eq!(toml.commands[0].name, "git");
+        assert_eq!(toml.contributions.len(), 4);
+        assert_eq!(toml.contributions[1], Contribution::SearchIndex);
+        assert_eq!(
+            toml.unknown_kinds(),
+            ["widget"],
+            "once, and no kind it knows"
+        );
     }
 
     #[test]
