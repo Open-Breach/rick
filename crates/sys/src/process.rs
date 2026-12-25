@@ -30,6 +30,20 @@ pub fn no_window(command: &mut Command) -> &mut Command {
     command
 }
 
+/// The command that runs `script` in a terminal's window so that its output
+/// can be read. Terminal.app and `cmd /k` stay open by themselves; an
+/// emulator on Linux closes its window with the command, so there the
+/// user's shell follows the script, also after Ctrl+C ended it.
+#[must_use]
+pub fn in_terminal(script: &str) -> Vec<String> {
+    if cfg!(target_os = "linux") {
+        let then_shell = "trap : INT; \"$0\"; exec \"${SHELL:-sh}\"";
+        ["sh", "-c", then_shell, script].map(str::to_owned).to_vec()
+    } else {
+        vec![script.to_owned()]
+    }
+}
+
 /// Gives a process that was started from a terminal, and has no standard
 /// output or error, that terminal's console to print to. Output that is
 /// redirected stays where it goes. Windows only, where a program with a
@@ -236,5 +250,34 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).starts_with("cargo "));
+    }
+
+    /// The script runs in the terminal, whatever its name holds, and the
+    /// user's shell comes after it, also when Ctrl+C, which reaches both,
+    /// ended it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_script_in_a_terminal_is_followed_by_the_users_shell() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|e| panic!("{e}"));
+            path.to_string_lossy().into_owned()
+        };
+        let shell = write("shell", "#!/bin/sh\necho shell\n");
+        let script = write(
+            "it's $HOME \"x\".sh",
+            "#!/bin/sh\necho script\nkill -INT $PPID\nkill -INT $$\necho not reached\n",
+        );
+        let words = in_terminal(&script);
+        let output = Command::new(&words[0])
+            .args(&words[1..])
+            .env("SHELL", shell)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "script\nshell\n");
     }
 }

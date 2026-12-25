@@ -249,7 +249,8 @@ use crate::search::SearchIndex;
 /// the SSH agent's socket) are the crate `sys`; and an action says with
 /// [`Action::role`] what Rick hands over to it, a rename of several
 /// entries, the console of a script, the start of a program or a restore
-/// from the Trash, where Rick looked for it by its id.
+/// from the Trash, where Rick looked for it by its id; `Invocation` gained
+/// `Script`, for the script a console is opened to run.
 pub const API_VERSION: u32 = 29;
 
 bitflags::bitflags! {

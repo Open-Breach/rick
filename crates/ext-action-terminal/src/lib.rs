@@ -25,8 +25,8 @@ use std::sync::Arc;
 use ext::Host;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
-    Capabilities, Extension, Field, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms,
-    Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
+    Capabilities, Extension, Field, Invocation, JobRunner, Key, Manifest, MenuPlace, Modifiers,
+    Platforms, Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -195,7 +195,16 @@ impl Action for OpenConsole {
                 .host
                 .as_ref()
                 .ok_or(Error::Unsupported("no host to open a terminal with"))?;
-            host.open_terminal(&dir, None)?;
+            // Rick types the script into an embedded console; here the
+            // terminal is opened with it.
+            let command = match ctx.selection.as_slice() {
+                [script] if ctx.invoked_from == Invocation::Script => {
+                    let path = sys::paths::to_path(&script.path)?;
+                    Some(sys::process::in_terminal(&path.to_string_lossy()))
+                }
+                _ => None,
+            };
+            host.open_terminal(&dir, command.as_deref())?;
             return Ok(ActionOutcome::Done);
         }
         let session = Session::spawn(&dir, 80, 24)?;

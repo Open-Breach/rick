@@ -20,6 +20,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use model::SelectionChange;
+use platform::process::in_terminal;
 use platform::{ConfigDir, Fake};
 use tests::local;
 use ui_egui::{EguiHost, RickUi};
@@ -31,12 +32,17 @@ struct Window {
 
 /// A window on `start`.
 fn window(start: &Path) -> Window {
+    window_with(start, Vec::new())
+}
+
+/// A window on `start` with `extensions` loaded besides the core.
+fn window_with(start: &Path, extensions: Vec<Arc<dyn ext::Extension>>) -> Window {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
         platform: fake.clone(),
         ui: host.clone(),
-        extensions: Vec::new(),
+        extensions,
         config_dir: Some(fake.config_dir()),
         start: Some(local(start)),
     });
@@ -204,9 +210,49 @@ fn a_double_click_starts_a_binary_and_asks_about_a_script() {
     });
     assert_eq!(
         fake.terminals(),
-        [(bin, Some(vec![script.to_string_lossy().into_owned()]))]
+        [(bin, Some(in_terminal(&script.to_string_lossy())))]
     );
     assert!(harness.query_by_label("Run script?").is_none());
+}
+
+/// With the console plugin loaded and its setting on the system's terminal,
+/// *Run* opened that terminal without the script. It runs the script; *Open
+/// console* with the script selected still opens a terminal alone.
+#[test]
+fn run_starts_a_script_in_the_system_terminal_the_setting_names() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let script = executable(dir.path(), "deploy.sh", b"#!/bin/sh\necho deployed\n");
+    let console = Arc::new(ext_action_terminal::TerminalExtension::new());
+    let mut w = window_with(dir.path(), vec![console]);
+    let fake = Arc::clone(&w.fake);
+    let config = fake.config_dir();
+    fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(
+        config.join("action-terminal.toml"),
+        "console = \"system\"\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let harness = &mut w.harness;
+
+    let at = row(harness, "deploy.sh");
+    double_click(harness, at);
+    step_until(harness, "the question", |h| {
+        h.query_by_label("Run script?").is_some()
+    });
+    harness.get_by_role_and_label(Role::Button, "Run").click();
+    step_until(harness, "a terminal", |_| !fake.terminals().is_empty());
+    let run = (
+        dir.path().to_path_buf(),
+        Some(in_terminal(&script.to_string_lossy())),
+    );
+    assert_eq!(fake.terminals(), std::slice::from_ref(&run));
+
+    select(harness, "deploy.sh");
+    let pane = pane(harness);
+    let open = ui_egui::Intent::Action(ext::ActionId("terminal.console"));
+    harness.state_mut().queue(open, pane);
+    step_until(harness, "another terminal", |_| fake.terminals().len() > 1);
+    assert_eq!(fake.terminals(), [run, (dir.path().to_path_buf(), None)]);
 }
 
 /// Issue 370: *Run script?* was the toolkit's plain window, its buttons
@@ -266,7 +312,7 @@ fn run_script_is_asked_in_the_dialogue_frame() {
         fake.terminals(),
         [(
             dir.path().to_path_buf(),
-            Some(vec![script.to_string_lossy().into_owned()])
+            Some(in_terminal(&script.to_string_lossy()))
         )]
     );
     assert!(harness.query_by_label("Run script?").is_none());

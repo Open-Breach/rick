@@ -3730,21 +3730,22 @@ impl App {
             .next()
             .map(|action| action.id());
         if let Some(console) = console {
-            // The console the action opens is handed the line to type.
+            // The console the action opens is handed the line to type; one
+            // it opens outside Rick starts the script from the selection.
             self.console_line = Some(run_line(&entry.name));
             let ctx = ActionCtx {
                 pane,
                 location: folder,
-                selection: Vec::new(),
-                invoked_from: Invocation::Shortcut,
+                selection: vec![entry],
+                invoked_from: Invocation::Script,
                 other: None,
             };
             self.run(console, ctx, events);
             self.console_line = None;
-        } else if let Err(error) = self
-            .platform
-            .open_terminal(&dir, Some(&[path.to_string_lossy().into_owned()]))
-        {
+        } else if let Err(error) = self.platform.open_terminal(
+            &dir,
+            Some(&platform::process::in_terminal(&path.to_string_lossy())),
+        ) {
             events.push(Event::Notify {
                 level: Level::Error,
                 text: format!("{}: {error}", entry.name),

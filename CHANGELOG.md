@@ -253,6 +253,12 @@ the pull request that brought the change.
 - A folder and something in it, both selected, are downloaded once (#410).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
   Until Rick can show them they appear in the hex view (#412).
+- *Run* on an executable script starts it when the console is set to the
+  system terminal: the terminal opened without the script. On Linux the
+  window also stays open after the script, with your shell in it, so its
+  output can be read; a terminal Rick knows gets the command the way it takes
+  one also when `$TERMINAL` names it, and Rick knows Terminator and MATE
+  Terminal as well (#416).
 
 ### Security
 

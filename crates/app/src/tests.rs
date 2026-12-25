@@ -4728,7 +4728,7 @@ fn an_executable_script_asks_to_run_edit_or_cancel() {
         h.fake.terminals(),
         [(
             h.root.path().to_path_buf(),
-            Some(vec![script.to_string_lossy().into_owned()])
+            Some(platform::process::in_terminal(&script.to_string_lossy()))
         )]
     );
     assert!(h.fake.ran().is_empty(), "a script is not started blind");

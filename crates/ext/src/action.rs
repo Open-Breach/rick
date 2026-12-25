@@ -182,9 +182,11 @@ impl MenuPlace {
 pub enum ActionRole {
     /// It renames a selection of several entries: what *Rename* runs then.
     RenameSeveral,
-    /// It opens a console in the folder it is run in, with nothing selected:
-    /// where an executable script the user chose to run is started. A view
-    /// with a console it returns is handed the line that starts the script.
+    /// It opens a console in the folder it is run in: where an executable
+    /// script the user chose to run is started. The script is the selection
+    /// and [`Invocation::Script`] says so. A view with a console the action
+    /// returns is handed the line that starts the script; an action that
+    /// opens a console elsewhere starts the script there itself.
     Console,
     /// It starts a program: what Enter and a double-click do on a local file
     /// it is `Enabled` for, before Rick looks at the file itself. Rick asks
@@ -232,6 +234,9 @@ pub enum Invocation {
     Shortcut,
     /// From the application menu.
     Menu,
+    /// By Rick, to run the executable script that is selected, as the user
+    /// chose: only for an action with the role [`ActionRole::Console`].
+    Script,
 }
 
 /// What an action sees when asked whether it can run, and when it runs.
