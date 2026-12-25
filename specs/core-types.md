@@ -140,6 +140,8 @@ pub trait Provider: Send + Sync + 'static {
     async fn open_read(&self, loc: &Location) -> Result<Box<dyn AsyncRead + Send + Unpin>, Error>;
     async fn open_write(&self, loc: &Location, opts: WriteOptions) -> Result<Box<dyn AsyncWrite + Send + Unpin>, Error>;
     async fn create_dir(&self, loc: &Location) -> Result<Entry, Error>;
+    /// Nothing is replaced: a `to` that is taken is an `AlreadyExists` I/O
+    /// error, with both entries as they were.
     async fn rename(&self, from: &Location, to: &Location) -> Result<Entry, Error>;
     async fn remove(&self, loc: &Location, mode: RemoveMode) -> Result<(), Error>;   // Trash | Permanent
     async fn link(&self, target: &Location, at: &Location, kind: LinkKind) -> Result<Entry, Error>;
@@ -339,6 +341,9 @@ pub enum Command {
     /// Thumbnail for the icon view, rendered by the best-scoring previewer as an
     /// internal job; answered by Event::Thumbnail.
     Thumbnail { pane: PaneId, id: EntryId, size: u32 },
+    /// The cells on screen without a picture yet, in reading order: they are
+    /// drawn next, and what else the pane asked for is dropped.
+    ThumbnailsVisible { pane: PaneId, cells: Vec<(EntryId, u32)> },
     /// Session, layouts and windows (General behaviour).
     TabOrder { pane: PaneId, tabs: Vec<TabId>, active: TabId }, Layout(DockLayout), Scroll { pane: PaneId, offset: f32 },
     WindowGeometry { window: WindowId, rect: Rect, maximised: bool, monitor: Option<MonitorId> }, SidePanel { window: WindowId, state: SidePanelState },
