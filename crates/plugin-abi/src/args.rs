@@ -529,9 +529,12 @@ fn lend_buffer(buffer: Buffer) -> RickBuffer {
         });
     }
     let buffer = Box::new(buffer);
+    // Asked for once: the owner's own code answers, and a pointer and a
+    // length of two answers might not belong together.
+    let bytes = RickBytes::of(&buffer);
     RickBuffer {
-        ptr: buffer.as_ptr(),
-        len: buffer.len() as u64,
+        ptr: bytes.ptr,
+        len: bytes.len,
         owner: Box::into_raw(buffer).cast(),
         give_back: Some(give_back),
     }

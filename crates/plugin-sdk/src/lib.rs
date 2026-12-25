@@ -56,6 +56,8 @@ mod preview;
 #[doc(hidden)]
 pub use entry::{enter, serve};
 #[doc(hidden)]
+pub use ext::Extension;
+#[doc(hidden)]
 pub use plugin_abi::raw::RickPeer;
 
 /// Declares the plugin's entry point.
@@ -84,8 +86,11 @@ macro_rules! plugin {
         pub unsafe extern "C" fn rick_plugin_entry_v1(
             host: *const $crate::RickPeer,
         ) -> *const $crate::RickPeer {
+            // Outside of the block, which is not for the plugin's own code.
+            let protocol_min: u32 = $min;
+            let ctor: fn() -> ::std::sync::Arc<dyn $crate::Extension> = $ctor;
             // SAFETY: as the function's own.
-            unsafe { $crate::enter(host, $min, $ctor) }
+            unsafe { $crate::enter(host, protocol_min, ctor) }
         }
     };
 }

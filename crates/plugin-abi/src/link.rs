@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use futures::stream::BoxStream;
@@ -708,15 +708,25 @@ unsafe extern "C" fn on_run(
             unsafe { task(self.0) }
         }
     }
-    guard(0, || {
+    // A pool may panic with the task in its queue already. So the task
+    // belongs to whoever claims it first: the pool that runs it, or the
+    // other side, which is told that it was not taken.
+    let claimed = Arc::new(AtomicBool::new(false));
+    let claim = Arc::clone(&claimed);
+    let taken = guard(false, || {
         let data = Data(data);
-        // SAFETY: the task runs once: here, or on the other side when it
-        // was not taken.
-        let task = Box::new(move || unsafe { data.run(task) });
+        let task = Box::new(move || {
+            if !claim.swap(true, Ordering::AcqRel) {
+                // SAFETY: the claim says that nobody else runs it or has it
+                // back.
+                unsafe { data.run(task) }
+            }
+        });
         // SAFETY: as for `on_call`.
         let link = unsafe { mine(to) };
-        u32::from(link.side.run(pool, task).is_ok())
-    })
+        link.side.run(pool, task).is_ok()
+    });
+    u32::from(taken || claimed.swap(true, Ordering::AcqRel))
 }
 
 /// An answer on its way: the structure and everything it points to.

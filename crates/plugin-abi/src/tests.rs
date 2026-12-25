@@ -606,6 +606,53 @@ fn work_runs_on_the_other_sides_pools() {
     drop(host);
 }
 
+#[test]
+fn a_pool_that_panics_with_the_task_in_its_queue_does_not_run_it_twice() {
+    #[derive(Default)]
+    struct Full(Arc<Mutex<Option<Task>>>);
+    impl Side for Full {
+        fn run(&self, _: u32, task: Task) -> Result<(), Task> {
+            *self.0.lock().unwrap() = Some(task);
+            panic!("no more threads");
+        }
+    }
+    let queue = Arc::default();
+    let host = Link::new(Box::new(Full(Arc::clone(&queue))), |_| nothing());
+    let plugin = Link::new(Box::new(Told::default()), |_| nothing());
+    // SAFETY: the tables of two links live for good.
+    unsafe { plugin.meet(host.table()).unwrap() };
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&ran);
+    let task = Box::new(move || {
+        count.fetch_add(1, SeqCst);
+    });
+    let back = plugin.run(pool::BLOCKING, task).err().unwrap();
+    let queued = queue.lock().unwrap().take().unwrap();
+    queued();
+    assert_eq!(ran.load(SeqCst), 0, "it was given back");
+    back();
+    assert_eq!(ran.load(SeqCst), 1);
+}
+
+#[test]
+fn a_buffer_is_asked_for_its_bytes_once() {
+    /// One byte more each time.
+    struct Restless(AtomicUsize);
+    impl AsRef<[u8]> for Restless {
+        fn as_ref(&self) -> &[u8] {
+            &[7; 8][..self.0.fetch_add(1, SeqCst) + 1]
+        }
+    }
+    let (host, ..) = sides(nothing());
+    let mut pack = Pack::new(&host, contract::READER_READ.ends);
+    pack.buffer("bytes", Buffer::new(Restless(AtomicUsize::new(0))));
+    let packed = pack.finish().unwrap();
+    // SAFETY: read as what was just written.
+    let len = packed.leave(|args| unsafe { args.element::<RickArg>(0).value.buffer.len });
+    assert_eq!(len, 1, "a pointer and a length of the same answer");
+}
+
 // ---------------------------------------------------------------------------
 // Started calls
 
