@@ -211,15 +211,14 @@ impl Provider for LocalProvider {
         let path = path_of(loc)?;
         match mode {
             RemoveMode::Permanent => {
-                let meta = tokio::fs::symlink_metadata(&path)
-                    .await
-                    .map_err(Error::from_io)?;
-                if meta.is_dir() {
-                    tokio::fs::remove_dir_all(&path).await
-                } else {
-                    tokio::fs::remove_file(&path).await
-                }
-                .map_err(Error::from_io)
+                blocking(move || {
+                    if std::fs::symlink_metadata(&path)?.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        platform::fs::remove_file_or_link(&path)
+                    }
+                })
+                .await
             }
             RemoveMode::Trash => {
                 let trash = Arc::clone(&self.trash);

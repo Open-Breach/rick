@@ -200,6 +200,27 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     imp::rename_no_replace(from, to)
 }
 
+/// Removes the file or link at `path` itself, never what a link leads to.
+/// Windows keeps a symbolic link or junction to a folder as a folder, which
+/// only the removal of folders takes away.
+///
+/// # Errors
+///
+/// The I/O error, a folder at `path` included.
+pub fn remove_file_or_link(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        if std::fs::symlink_metadata(path)?
+            .file_type()
+            .is_symlink_dir()
+        {
+            return std::fs::remove_dir(path);
+        }
+    }
+    std::fs::remove_file(path)
+}
+
 /// Removes the folder at `path` if it is empty, in the one step the system
 /// has for it.
 ///
@@ -1090,6 +1111,27 @@ mod tests {
                 getxattr(&to, name, &mut buffer[..]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(&buffer[..got], value, "{name}");
         }
+    }
+
+    /// A link to a folder goes and the folder stays: a symbolic link, and
+    /// on Windows a junction, which needs no right to be made.
+    #[test]
+    fn a_link_to_a_folder_is_removed_and_not_the_folder() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (folder, link) = (dir.path().join("folder"), dir.path().join("link"));
+        fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(folder.join("inner"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        for make in [symlink, junction] {
+            if make(&folder, &link).is_err() {
+                continue; // Not on this system, or not without a right.
+            }
+            remove_file_or_link(&link).unwrap_or_else(|e| panic!("{e}"));
+            assert!(fs::symlink_metadata(&link).is_err());
+            assert!(folder.join("inner").exists());
+        }
+        assert!(remove_file_or_link(&folder).is_err());
+        remove_file_or_link(&folder.join("inner")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!folder.join("inner").exists());
     }
 
     /// The access control list goes with the file, also where the copy is a
