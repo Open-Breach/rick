@@ -7,6 +7,235 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Added
+
+- An item that cannot be copied, moved or deleted for good no longer ends
+  the whole operation. Rick names the item with its path and the reason
+  and offers *Retry*, *Skip*, *Skip all* and *Cancel*; at the end it says
+  how many items were left out and which were the first. On a move, what
+  was left out stays where it was (#396).
+- Shift+F10 and the Menu key open the context menu for the selection, or
+  for the folder when nothing is selected. The arrow keys, Enter and
+  Escape work in it, submenus included (#396).
+- Dragging from empty space draws a selection rectangle in the Details,
+  List, Icons and Tree views. Ctrl/Cmd or Shift adds to the selection, and
+  the list scrolls when the pointer reaches its edge (#396).
+- A right-click on a tab opens a menu for that tab: *Duplicate tab*,
+  *Duplicate tab to new window*, *Close tab*, *Close other tabs*, *Close
+  tabs to the left*, *Close tabs to the right*, *Close all tabs* and
+  *Reopen closed tab*. The new ones are in the command palette too; they
+  have no shortcut until you give them one (#396).
+- **Calculate size** for folders: in the menu of the selected folders and
+  in the command box. The size shows in the Size column, counts in the
+  footer's selection and in sorting by size, and goes again when the
+  folder changes or is refreshed. The count is a job that can be
+  cancelled. For folders on this computer (#396).
+- **Choose the columns of the file list**: a right-click on the header
+  shows and hides them, *Created* and *Accessed* among them, and a column
+  is moved by dragging its title. Each tab keeps its choice, also over a
+  restart (#396).
+- **Group by** name, size, date created, date modified or type, in the
+  view options and the command box: the Details view shows the entries
+  under headers that collapse with a click, sorted within each group.
+  *Clear grouping* ends it (#396).
+- Files copied or cut in Rick can be pasted in other programs, and files
+  copied or cut there can be pasted in Rick, on Linux (X11 and Wayland),
+  macOS and Windows. Items without a path on this machine, such as those
+  inside an archive or on a server, reach other programs as text, one path
+  per line (#396).
+- Search inside files: the search box has a choice between Names and
+  Contents above the results. Contents asks the search index of the system
+  (Windows Search, Spotlight, Tracker or Baloo) for files that have the
+  text in them. Without an index the choice is greyed and says why (#396).
+- The search in subfolders can look inside the files too, without an
+  index: turn on Include subfolders beside the filter, then Search inside
+  files. It reads plain text files up to 32 MiB, whatever the case, and
+  leaves out binary files and files a cloud drive has not downloaded
+  (#396).
+- Network shares: *Add network share…* under Network takes an address such
+  as `smb://server/share`, `\\server\share`, `nfs://server/export` or
+  `davs://server/folder` and lets the system connect to it. The path bar
+  takes the same addresses. Rick never stores the password (#396).
+- Linux: shares opened in another program, such as GNOME Files, appear
+  under Network with a readable name, *projects on nas* (#396).
+- Network shares the system can let go of have *Disconnect* in the side
+  panel, in the Network overview and in their properties (#396).
+- Linux: a USB drive or memory card that is plugged in but not mounted
+  appears under This Machine; a click mounts and opens it (#396).
+
+### Changed
+
+- Merging two folders goes on when a file in one meets a folder of the
+  same name in the other: both stay, and the item is named at the end
+  (#396).
+- The bulk rename preview marks names the disk would refuse: too long, and
+  on Windows and on FAT, exFAT and NTFS drives also forbidden characters,
+  a dot or space at the end, and reserved names such as `CON` (#396).
+- *Duplicate tab* copies the whole tab: its panes and their layout, each
+  with its folder, view, sorting, filter, selection and history. It opened
+  a plain tab at the same folder before (#396).
+- Rick has one clipboard for files, the system's: copying anything else
+  after a *Copy* or *Cut* replaces the files, and a paste in a second Rick
+  window or process finds them. After files cut in Rick are pasted in Rick
+  the clipboard is emptied, unless something else was copied meanwhile
+  (#396).
+- The Icons view uses far less memory in a folder of large pictures: only
+  a few pictures are drawn at a time, those on screen first, and drawing
+  stops for what you scrolled past or a folder you left. A folder of 60
+  large PNG files needed about 2.4 GB at its peak and now needs about 0.5
+  GB (#396).
+- The empty Network section now offers a network share even when no
+  network plugin is installed (#396).
+
+### Fixed
+
+- Pasting into the folder the items are already in no longer destroys
+  them. A copy lands beside the original as `name (copy)` without a
+  question; a cut does nothing and stays on the clipboard. The same holds
+  when the folder was reached through a link (#396).
+- A file is never copied or moved onto itself, not even under another name
+  of the same file, and a folder is never copied or moved into itself.
+  Rick refuses before it changes anything (#396).
+- Undo of *New folder* and *New file* no longer deletes what you put into
+  them since: it removes only what is still empty and otherwise says so. A
+  *New folder* that failed because the name was taken has nothing to undo
+  (#396).
+- Undo of a move moves back exactly what the move brought. After *Keep
+  both* it no longer takes the file that was already there; after *Merge*
+  the files that were in the folder before stay; after *Skip* or *Cancel*
+  it leaves alone what was never moved. It asks nothing and replaces
+  nothing: an item whose old place is taken stays, and Rick names it
+  (#396).
+- Rename, bulk rename and their undo never replace another file that has
+  the name by then. A bulk rename that meets one puts every name back
+  (#396).
+- Replacing a file no longer destroys the old one before the new one is
+  complete: a cancelled copy, an error or a full disk leaves the old file
+  as it was. The same holds for a move, for a folder that replaces a file
+  or the reverse, and for copies on an SSH host. On an object store, an
+  item of the other kind is still removed first (#396).
+- Replacing a symbolic link replaces the link, not the file it points to
+  (#396).
+- On Linux a copy keeps the file's permissions, extended attributes and
+  access control lists, and its owner and group where the system permits
+  it. Scripts stay runnable and private files stay private, also while
+  they are being copied. Copied folders keep their permissions and dates
+  (#396).
+- A folder with a socket, a pipe or a device in it can be copied: that
+  item is left out and named at the end (#396).
+- A tar with hard links extracts completely instead of stopping at the
+  first one with *not found*; where the disk has no hard links, the file
+  is copied (#396).
+- Archives with a linked folder and files behind it, such as `lib64`
+  pointing to `lib`, extract and install completely instead of stopping
+  with *File exists* (#396).
+- A bulk rename that fails or is cancelled gives every file its old name
+  back, so none is left hidden under a temporary name, and no other file
+  is replaced (#396).
+- The list's keys keep working after Tab. Only a text field, or a control
+  for the keys it uses itself, keeps them from the list (#396).
+- The focus ring shows on every control that has the focus, buttons in
+  dialogues included, and Tab goes in a sensible order: side panel,
+  toolbar, list, footer, preview (#396).
+- Screen readers announce the Back and Forward buttons by name (#396).
+- A space typed into a filter that has begun is part of the filter; it no
+  longer toggles the selection (#396).
+- Clicks between two rows no longer miss, and a click on empty space
+  clears the selection (#396).
+- Names stay readable in a narrow pane: the Type, Modified and Size
+  columns give way in that order and return when there is room. Columns
+  you sized yourself stay as they are (#396).
+- In a narrow pane the filter field shrinks before the selection and the
+  counts in the footer are cut (#396).
+- Shift+click in Tree view selects the rows between the two clicks, the
+  contents of expanded folders included (#396).
+- *Reopen closed tab* brings the tab back as it was, with its panes, their
+  folders, views and back and forward history, at its old place in the
+  row. It opened only the folder of one pane before (#396).
+- Names and text in Chinese, Japanese, Korean and other scripts the
+  interface font lacks are readable instead of a row of boxes, where the
+  system has a font for them. Such a font is loaded only once it is
+  needed. Text that runs from right to left is still drawn from left to
+  right (#396).
+- A selected folder no longer counts as 4 KiB in the footer on Linux, and
+  sorting by size no longer orders folders by that number (#396).
+- Large folders scroll smoothly with everything selected: the footer, the
+  preview pane and an open menu no longer go through every entry in every
+  frame (#396).
+- Dragging a large selection starts at once; with 100,000 entries it could
+  hang for many seconds (#396).
+- A `rick.toml` or `places.toml` with a mistake in it is no longer
+  overwritten with the defaults. Rick leaves the file as it is and says
+  which line it could not read, with *Open file* to repair it; a change
+  made in Rick before that keeps the old file beside the new one as
+  `rick.toml.broken-<date>`. Once repaired, the file is read again without
+  a restart (#396).
+- One value Rick does not know in `rick.toml`, such as a sort column or
+  theme from a newer version, reads as its default instead of failing the
+  whole file (#396).
+- Photos, documents and other files on exFAT and NTFS drives open in their
+  application on Enter and double-click again. Such drives mark every file
+  as executable, and Rick took them for programs (#396).
+- A program that cannot be started says so, with the reason, instead of
+  nothing happening (#396).
+- Windows: Rick no longer opens a console window beside its own, and git,
+  Subversion, LibreOffice and the other tools it runs no longer flash one.
+  `rick --help`, `--version` and the other commands still print in the
+  terminal they were typed in (#396).
+- A picture in the Icons view follows its file: one that was edited in
+  place shows the new image, and a download shows its picture once it is
+  finished. Refresh tries again where a picture could not be drawn (#396).
+- Previews of several Office documents at once no longer fail: LibreOffice
+  converts them one after the other (#396).
+- The picture of an animated GIF no longer reads the whole animation into
+  memory (#396).
+- On Windows, a folder copied or moved to a server or a cloud store keeps
+  its subfolders. Before, their files arrived under names with backslashes
+  in them (#396).
+- Undo of *Paste as link* and *Create link* removes only the links that
+  were made. Before, it deleted whatever had the name of one by then, a
+  folder with its contents included (#396).
+- On a move to another disk, what was added to the source or changed in it
+  meanwhile stays there and is named at the end. It was deleted with the
+  rest before (#396).
+- Two items of the same name from different folders, copied or moved
+  within an SSH host or an object store in one go, ask what to do. One
+  silently replaced the other before (#396).
+- Loading a saved layout keeps the places, the drives and the search in
+  the side panel and title row working (#396).
+- In German, *Heute*, *Gestern*, the entry types and more of the context
+  menu are no longer in English (#396).
+- Replacing a link to a folder on Windows works and leaves no hidden entry
+  behind (#396).
+- A quick Ctrl+V is no longer lost while the window is busy (#396).
+- A folder and something in it, both selected, are pasted and dropped
+  once: what is in the folder goes with it (#396).
+- A move to a disk or a mounted server that runs full, or that reports an
+  error late, keeps the sources whose copies did not arrive. They were
+  deleted before (#396).
+- Two items of one name from different folders, pasted as links, give two
+  links (#396).
+- A copy or move that is cancelled while it waits no longer blocks the
+  later ones on the same disk (#396).
+
+### Security
+
+- Extracting an archive writes nothing outside the folder it is extracted
+  to. A link inside the archive could lead later files elsewhere; such
+  files are now left out and named, and the rest is extracted. A symlinked
+  folder of your own in the target folder still works (#396).
+- *Install as application* checks where the links in an archive really
+  lead, by way of each other too. What would land outside the app's folder
+  is left out and listed in the summary (#396).
+- A folder copied out of an opened archive cannot write beside the folder
+  it is copied to: entries whose path climbs with `..` are no longer
+  listed (#396).
+- A program that carries the name of a document, a picture, a recording or
+  an archive asks *Run this program?* before it starts, with *Cancel* as
+  the default (#396).
+- serde_json, p521 and ecdsa are updated for four published advisories
+  (#396).
+
 ## [0.6.2] - 2026-12-03
 
 What turned up on a themed Wayland desktop, Omarchy on Linux arm64, is

@@ -9,7 +9,10 @@ mechanism through `platform::Mount`, shown only on the formats this OS
 mounts (the mounted image is a removable volume whose Eject unmounts it);
 each follows the provider's capabilities at the pane's location, so Paste,
 Rename and the rest hide where nothing can be written and Move to trash
-where there is no trash, and in the virtual locations of `vfs-rick` the
+where there is no trash; Copy and Cut write to the system's clipboard
+through `platform::Clipboard`, Paste and Paste as link take what a
+`ClipboardReader` found there, whose reading the application does off its
+thread; and in the virtual locations of `vfs-rick` the
 actions that do not apply hide themselves. New folder, New file and
 Download… follow `CREATE_DIR`, `CREATE_FILE` and `DOWNLOAD`: where a
 location that takes writes, or a remote one, lacks the capability the
@@ -48,7 +51,10 @@ prompt); `Conflicts`,
 where a copy or move that would land on an existing name asks — skip,
 replace (merge between two folders), keep both under the first free
 numbered name, the same for the remaining, cancel — and waits, the job
-having counted its conflicts before it brought anything; and the `Scheduler`,
+having counted its conflicts before it brought anything; `Failed`, where a
+copy, a move or a permanent delete asks what is to become of an item that
+fails — retry, skip, skip all, cancel — and goes on with the rest, and
+which names at the end what was left out; and the `Scheduler`,
 which runs two jobs that share a source or destination volume one after the
 other and jobs on disjoint volumes in parallel, the queued one shown as
 *Waiting*. Every operation that touches the filesystem runs as a `Job`;

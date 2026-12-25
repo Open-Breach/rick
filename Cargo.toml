@@ -196,6 +196,9 @@ jiff = "0.2"
 # (SPEC.md *Dates*): how a locale writes a date, its month and weekday names.
 pure-rust-locales = "0.8"
 eframe = "0.36"
+# The window library eframe runs on, for the one key egui does not know
+# (`ui_egui::menu_key`). eframe picks its features.
+winit = { version = "0.30", default-features = false }
 egui = "0.36"
 # The font parser egui renders with, for checking a system font file.
 ab_glyph = "0.2"
@@ -245,6 +248,10 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 # token a second launch received from its launcher (issue 103).
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
 x11rb = "0.13"
+# The Wayland clipboard for file lists: several types in one offer, which
+# `arboard` cannot write. The crate `arboard` itself goes through for text,
+# so the lock file gains nothing.
+wl-clipboard-rs = "0.9"
 windows = "0.62"
 # Named directly for the `implement` macro, which spells out its paths.
 windows-core = "0.62"

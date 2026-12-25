@@ -674,7 +674,7 @@ fn create_and_extract_round_trip_in_every_creatable_format() {
 
         let into = dir.path().join(format!("into-{ext}"));
         let mut extracted = Vec::new();
-        extract::extract(&archive, *format, &mut |entry| {
+        extract::extract(&archive, *format, &into, &mut |entry| {
             extracted.push(String::from_utf8_lossy(&entry.path).into_owned());
             let rel = String::from_utf8_lossy(&entry.path).into_owned();
             Ok(extract::Target::Write(into.join(rel)))
@@ -702,7 +702,7 @@ fn create_and_extract_round_trip_in_every_creatable_format() {
             .unwrap_or_else(|e| panic!("{ext}: {e}"));
         assert_eq!(Codec::by_extension(ext), Some(*codec));
         let into = dir.path().join(format!("single-{ext}"));
-        extract::extract(&archive, *format, &mut |entry| {
+        extract::extract(&archive, *format, &into, &mut |entry| {
             Ok(extract::Target::Write(
                 into.join(String::from_utf8_lossy(&entry.path).into_owned()),
             ))
@@ -757,7 +757,7 @@ fn extraction_skips_what_the_caller_says_and_refuses_climbing_paths() {
         writer.finish().unwrap_or_else(|e| panic!("{e}"));
     }
     let into = dir.path().join("into");
-    let result = extract::extract(&archive, Format::Zip, &mut |entry| {
+    let result = extract::extract(&archive, Format::Zip, &into, &mut |entry| {
         let rel = String::from_utf8_lossy(&entry.path).into_owned();
         if rel == "skip.txt" {
             return Ok(extract::Target::Skip);
@@ -1033,4 +1033,391 @@ fn a_missing_library_says_how_to_install_it_and_browsing_to_it_stores_the_path()
     assert!(resolver.set_library(&text).is_err());
     assert_eq!(resolver.setting().as_deref(), Some(library.as_path()));
     assert!(format!("{resolver:?}").contains("Resolver"));
+}
+
+/// What a hand-made archive holds, in its order.
+#[derive(Clone, Copy)]
+enum Put<'a> {
+    File(&'a str, &'a str),
+    Dir(&'a str),
+    Link(&'a str, &'a str),
+    /// In a tar only.
+    Hard(&'a str, &'a str),
+}
+
+/// Writes `entries` as a tar, their paths and targets as they are.
+fn hand_made_tar(dir: &Path, entries: &[Put<'_>]) -> (PathBuf, Format) {
+    let tar_at = dir.join("made.tar");
+    let mut tar = tar::Builder::new(File::create(&tar_at).unwrap_or_else(|e| panic!("{e}")));
+    for entry in entries {
+        let (kind, path, link, text) = match *entry {
+            Put::File(path, text) => (tar::EntryType::Regular, path, "", text),
+            Put::Dir(path) => (tar::EntryType::Directory, path, "", ""),
+            Put::Link(path, to) => (tar::EntryType::Symlink, path, to, ""),
+            Put::Hard(path, to) => (tar::EntryType::Link, path, to, ""),
+        };
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_mode(0o755);
+        header.set_mtime(1_000_000_000);
+        header.set_size(text.len() as u64);
+        if let Some(gnu) = header.as_gnu_mut() {
+            gnu.name[..path.len()].copy_from_slice(path.as_bytes());
+            gnu.linkname[..link.len()].copy_from_slice(link.as_bytes());
+        }
+        header.set_cksum();
+        tar.append(&header, text.as_bytes())
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    tar.into_inner().unwrap_or_else(|e| panic!("{e}"));
+    (tar_at, Format::Tar(None))
+}
+
+/// Writes `entries` as a tar and as a zip.
+fn hand_made(dir: &Path, entries: &[Put<'_>]) -> [(PathBuf, Format); 2] {
+    let zip_at = dir.join("made.zip");
+    let mut zip = zip::ZipWriter::new(File::create(&zip_at).unwrap_or_else(|e| panic!("{e}")));
+    let options = zip::write::SimpleFileOptions::default();
+    for entry in entries {
+        match *entry {
+            Put::File(path, text) => zip
+                .start_file(path, options)
+                .and_then(|()| zip.write_all(text.as_bytes()).map_err(Into::into)),
+            Put::Dir(path) => zip.add_directory(path, options),
+            Put::Link(path, to) | Put::Hard(path, to) => zip.add_symlink(path, to, options),
+        }
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+    zip.finish().unwrap_or_else(|e| panic!("{e}"));
+    [hand_made_tar(dir, entries), (zip_at, Format::Zip)]
+}
+
+/// Extracts everything into `into`, where nothing is in the way, and
+/// answers what was left out.
+fn unpack(archive: &Path, format: Format, into: &Path) -> Result<Vec<String>, Error> {
+    let skipped = extract::extract(archive, format, into, &mut |entry| {
+        Ok(extract::Target::Write(
+            into.join(String::from_utf8_lossy(&entry.path).into_owned()),
+        ))
+    })?;
+    Ok(skipped
+        .into_iter()
+        .map(|s| String::from_utf8_lossy(&s.path).into_owned())
+        .collect())
+}
+
+/// Whether this user may make symbolic links; not every Windows user may.
+fn links_work(dir: &Path) -> bool {
+    let probe = dir.join("probe");
+    ext::platform::fs::symlink(Path::new("nowhere"), &probe).is_ok()
+        && fs::remove_file(&probe).is_ok()
+}
+
+fn text(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+/// Whatever links an archive holds, no entry lands outside the folder it is
+/// extracted to; the rest of the archive is extracted, and what was not is
+/// listed. A second extraction of the same archive meets the links of the
+/// first one.
+#[test]
+fn nothing_is_written_through_a_link_that_leaves_the_folder() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    if !links_work(dir.path()) {
+        return;
+    }
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap_or_else(|e| panic!("{e}"));
+    let absolute = outside.to_string_lossy().into_owned();
+    let cases: [(&str, &[Put<'_>], &[&str]); 5] = [
+        (
+            "relative",
+            &[
+                Put::Link("docs", "../../outside"),
+                Put::File("docs/marker", "x"),
+                Put::Dir("docs/sub"),
+                Put::Link("docs/link", "marker"),
+                Put::File("docs/sub/marker", "x"),
+            ],
+            &["docs/marker", "docs/sub", "docs/link", "docs/sub/marker"],
+        ),
+        (
+            "absolute",
+            &[Put::Link("docs", &absolute), Put::File("docs/marker", "x")],
+            &["docs/marker"],
+        ),
+        (
+            "to nothing",
+            &[
+                Put::Link("docs", "../../outside/new"),
+                Put::File("docs/marker", "x"),
+            ],
+            &["docs/marker"],
+        ),
+        (
+            "through another link",
+            &[
+                Put::Link("a/b/up", "../.."),
+                Put::Link("out", "a/b/up/../../outside"),
+                Put::File("out/marker", "x"),
+            ],
+            &["out/marker"],
+        ),
+        (
+            "in the place of a folder",
+            &[
+                Put::File("docs/one", "x"),
+                Put::Link("docs", "../../outside"),
+                Put::File("docs/marker", "x"),
+            ],
+            &["docs/marker"],
+        ),
+    ];
+    for (name, entries, left_out) in cases {
+        let mut all = entries.to_vec();
+        all.push(Put::File("last", "last"));
+        for (archive, format) in hand_made(dir.path(), &all) {
+            let into = dir.path().join("into").join(format!("{name} {format:?}"));
+            for run in 1..=2 {
+                let mut skipped = unpack(&archive, format, &into)
+                    .unwrap_or_else(|e| panic!("{name} {format:?}: {e}"));
+                if run == 2 {
+                    // Now the link is there from the start.
+                    skipped.retain(|path| path != "docs/one");
+                }
+                assert_eq!(skipped, left_out, "{name} {format:?} run {run}");
+                assert_eq!(text(&into.join("last")).as_deref(), Some("last"));
+                assert_eq!(names_in(&outside), Vec::<String>::new(), "{name}");
+            }
+        }
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The link at the name of a file is replaced, and what it points to is
+/// left alone.
+#[test]
+fn a_file_replaces_the_link_that_has_its_name() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    if !links_work(dir.path()) {
+        return;
+    }
+    let mine = dir.path().join("mine");
+    fs::write(&mine, "mine").unwrap_or_else(|e| panic!("{e}"));
+    let entries = [Put::Link("a", "../mine"), Put::File("a", "theirs")];
+    let (archive, format) = hand_made_tar(dir.path(), &entries);
+    let into = dir.path().join("into");
+    assert_eq!(unpack(&archive, format, &into).ok(), Some(Vec::new()));
+    assert_eq!(text(&into.join("a")).as_deref(), Some("theirs"));
+    assert_eq!(text(&mine).as_deref(), Some("mine"));
+}
+
+/// The links ordinary archives hold: versions of a library, a folder under
+/// a second name with files behind it, the commands of `node_modules`, and
+/// one that points out of the archive, with nothing behind it.
+#[test]
+fn links_that_stay_inside_extract_in_full() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    if !links_work(dir.path()) {
+        return;
+    }
+    let entries = [
+        Put::Link("lib64", "usr/lib"),
+        Put::File("lib64/early.so", "early"),
+        Put::File("usr/lib/liba.so.1.2", "a"),
+        Put::Link("usr/lib/liba.so.1", "liba.so.1.2"),
+        Put::Link("usr/lib/liba.so", "liba.so.1"),
+        Put::File("lib64/libb.so", "b"),
+        Put::Link("node_modules/.bin/tool", "../tool/cli.js"),
+        Put::File("node_modules/tool/cli.js", "cli"),
+        Put::Link("etc/localtime", "/usr/share/zoneinfo/UTC"),
+    ];
+    for (archive, format) in hand_made(dir.path(), &entries) {
+        let into = dir.path().join(format!("into {format:?}"));
+        assert_eq!(
+            unpack(&archive, format, &into).unwrap_or_else(|e| panic!("{format:?}: {e}")),
+            Vec::<String>::new()
+        );
+        for (path, holds, by_folder) in [
+            ("usr/lib/early.so", "early", false),
+            ("usr/lib/liba.so", "a", false),
+            ("usr/lib/libb.so", "b", false),
+            ("lib64/libb.so", "b", true),
+            ("node_modules/.bin/tool", "cli", true),
+        ] {
+            // Windows does not read a `/` in the target of a link, nor
+            // follow one made before the folder it points to.
+            if !by_folder || !ext::platform::fs::HAS_WINDOWS_LINKS {
+                assert_eq!(text(&into.join(path)).as_deref(), Some(holds), "{path}");
+            }
+        }
+        let link = |path: &str| fs::read_link(into.join(path)).ok();
+        assert_eq!(link("lib64"), Some(PathBuf::from("usr/lib")));
+        assert_eq!(
+            link("etc/localtime"),
+            Some(PathBuf::from("/usr/share/zoneinfo/UTC"))
+        );
+    }
+}
+
+/// A link the user has in the folder leads where the user wants it, unless
+/// the archive has a link of that name too.
+#[test]
+fn a_link_that_was_there_before_is_followed() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    if !links_work(dir.path()) {
+        return;
+    }
+    for (archive, format) in hand_made(dir.path(), &[Put::File("docs/new/marker", "x")]) {
+        let outside = dir.path().join(format!("outside {format:?}"));
+        let into = dir.path().join(format!("into {format:?}"));
+        for folder in [&outside, &into] {
+            fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        ext::platform::fs::symlink(&outside, &into.join("docs")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(unpack(&archive, format, &into).ok(), Some(Vec::new()));
+        assert_eq!(text(&outside.join("new/marker")).as_deref(), Some("x"));
+    }
+    // The link is left as it is: the archive's own is not extracted.
+    let entries = [
+        Put::Link("docs", "elsewhere"),
+        Put::File("docs/marker", "x"),
+    ];
+    for (archive, format) in hand_made(dir.path(), &entries) {
+        let outside = dir.path().join(format!("outside {format:?}"));
+        let into = dir.path().join(format!("into {format:?}"));
+        let skipped = extract::extract(&archive, format, &into, &mut |entry| {
+            Ok(if entry.path == b"docs" {
+                extract::Target::Skip
+            } else {
+                extract::Target::Write(into.join(String::from_utf8_lossy(&entry.path).into_owned()))
+            })
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].why, extract::Why::Outside);
+        assert!(!outside.join("marker").exists());
+    }
+}
+
+/// What one archive leaves behind is not the user's own: the next one,
+/// whatever its format, does not write through its link.
+#[test]
+fn the_next_archive_does_not_follow_a_link_of_the_one_before() {
+    use hadris_fs::{Content, Node, Tree};
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    if !links_work(dir.path()) {
+        return;
+    }
+    let (outside, into) = (dir.path().join("outside"), dir.path().join("into"));
+    fs::create_dir(&outside).unwrap_or_else(|e| panic!("{e}"));
+    let (first, format) = hand_made_tar(dir.path(), &[Put::Link("docs", "../outside")]);
+    assert_eq!(unpack(&first, format, &into).ok(), Some(Vec::new()));
+
+    let marker = dir.path().join("marker");
+    fs::write(&marker, "x").unwrap_or_else(|e| panic!("{e}"));
+    let mut sources = create::collect(&[marker]).unwrap_or_else(|e| panic!("{e}"));
+    sources[0].path = b"docs/marker".to_vec();
+    let sevenz = dir.path().join("next.7z");
+    create::create(Format::SevenZ, &sevenz, &sources, &mut |_, _| Ok(()))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut tree = Tree::new();
+    tree.insert("docs", Node::dir())
+        .and_then(|()| tree.insert("docs/marker", Node::file(Content::bytes("x"))))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut image: Vec<u8> = Vec::new();
+    hadris_iso::sync::write(
+        &mut image,
+        &tree,
+        &hadris_iso::IsoOptions::new().with_rock_ridge(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let iso = dir.path().join("next.iso");
+    fs::write(&iso, image).unwrap_or_else(|e| panic!("{e}"));
+    for (archive, format) in [(sevenz, Format::SevenZ), (iso, Format::Image)] {
+        // The folder itself is not asked for: it would replace the link.
+        let skipped = extract::extract(&archive, format, &into, &mut |entry| {
+            Ok(if entry.path == b"docs" {
+                extract::Target::Skip
+            } else {
+                extract::Target::Write(into.join("docs/marker"))
+            })
+        })
+        .unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert_eq!(skipped.len(), 1, "{format:?}");
+        assert_eq!(names_in(&outside), Vec::<String>::new(), "{format:?}");
+    }
+}
+
+/// Hard links are made to the entries of the same archive, wherever the
+/// process stands, and to nothing else.
+#[test]
+fn a_tar_with_hard_links_extracts_in_full() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mine = dir.path().join("mine");
+    fs::write(&mine, "mine").unwrap_or_else(|e| panic!("{e}"));
+    let into = dir.path().join("into");
+    let absolute = mine.to_string_lossy().into_owned();
+    let entries = [
+        Put::File("p/one", "one"),
+        Put::Hard("p/two", "p/one"),
+        Put::Hard("q/three", "./p/two"),
+        Put::Hard("p/one", "p/one"),
+        Put::Hard("p/absolute", &absolute),
+        Put::Hard("p/climbing", "../mine"),
+        Put::Hard("p/later", "p/last"),
+        Put::File("p/last", "last"),
+    ];
+    let (archive, format) = hand_made_tar(dir.path(), &entries);
+    let skipped = unpack(&archive, format, &into).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(skipped, ["p/absolute", "p/climbing", "p/later"]);
+    for (path, holds) in [
+        ("p/one", "one"),
+        ("p/two", "one"),
+        ("q/three", "one"),
+        ("p/last", "last"),
+    ] {
+        assert_eq!(text(&into.join(path)).as_deref(), Some(holds), "{path}");
+    }
+    assert!(
+        ext::platform::fs::same_file(&into.join("p/one"), &into.join("q/three")).is_ok_and(|s| s)
+    );
+    assert_eq!(text(&mine).as_deref(), Some("mine"));
+}
+
+/// A folder that became a link after a file was written into it does not
+/// lend its name to what the link leads to.
+#[test]
+fn a_hard_link_is_not_made_through_a_link() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    if !links_work(dir.path()) {
+        return;
+    }
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(outside.join("a"), "mine").unwrap_or_else(|e| panic!("{e}"));
+    let entries = [
+        Put::File("d/a", "theirs"),
+        Put::Link("d", "../outside"),
+        Put::Hard("b", "d/a"),
+        Put::Link("s", "b"),
+        Put::Hard("t", "s"),
+    ];
+    let (archive, format) = hand_made_tar(dir.path(), &entries);
+    let into = dir.path().join("into");
+    assert_eq!(unpack(&archive, format, &into).ok(), Some(vec!["b".into()]));
+    assert!(!into.join("b").exists());
+    assert_eq!(
+        fs::read_link(into.join("t")).ok(),
+        Some(PathBuf::from("b")),
+        "a second name of a link is the link"
+    );
 }

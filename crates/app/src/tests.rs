@@ -1,13 +1,14 @@
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ext::{
-    API_VERSION, ActionId, Availability, Capabilities, Extension, Filter, Invocation, Level,
-    Manifest, Platforms, Points, Query, Registry, SearchHit, SearchIndex, SearchScope, UiHost,
-    Version,
+    API_VERSION, ActionId, Availability, Capabilities, Extension, Filter, FsChange, Invocation,
+    Level, Manifest, Platforms, Points, Query, QueryKind, Registry, SearchHit, SearchIndex,
+    SearchScope, UiHost, Version,
 };
 use futures::StreamExt;
 use futures::stream;
@@ -173,6 +174,38 @@ fn start_lists_the_start_location_and_reports_done() {
         "listings stay out of the job table"
     );
     assert!(!h.app.is_busy());
+}
+
+/// A layout loaded while a folder is still being listed shows its own
+/// folder and nothing of the other, whose rows are on their way.
+#[test]
+fn a_layout_takes_no_rows_of_a_listing_it_ended() {
+    let mut h = harness();
+    let big = h.root.path().join("sub");
+    for i in 0..3000 {
+        fs::write(big.join(format!("{i}")), "").unwrap_or_else(|e| panic!("{e}"));
+    }
+    h.settle();
+    let pane = h.app.model().focused;
+    h.send(Command::SaveLayout("Small".into()));
+    h.send(Command::Navigate {
+        pane,
+        to: local(&big),
+    });
+    h.settle();
+    h.send(Command::SaveLayout("Big".into()));
+    for wait in [0, 5, 50, 200] {
+        h.send(Command::SwitchLayout(Some("Big".into())));
+        // Its rows arrive, and are not read yet.
+        std::thread::sleep(Duration::from_millis(wait));
+        h.send(Command::SwitchLayout(Some("Small".into())));
+        h.settle();
+        assert_eq!(
+            h.names(),
+            ["sub", "a.txt", "b.txt", "c.txt"],
+            "after {wait} ms"
+        );
+    }
 }
 
 #[test]
@@ -390,15 +423,7 @@ fn settings_changes_are_saved_and_disk_edits_are_picked_up() {
     // did the one above, and `settle` returns once nothing has arrived for
     // 80 ms: the warning is waited for, as the reload was (issue 263).
     let warned = wait_until(&mut h, Duration::from_secs(10), |h| {
-        h.events.iter().any(|e| {
-            matches!(
-                e,
-                Event::Notify {
-                    level: Level::Warning,
-                    ..
-                }
-            )
-        })
+        !file_notices(&h.events).is_empty()
     });
     assert!(warned, "no warning for the broken file: {:?}", h.events);
     assert_eq!(
@@ -406,6 +431,196 @@ fn settings_changes_are_saved_and_disk_edits_are_picked_up() {
         15,
         "a broken file keeps the last good settings"
     );
+}
+
+/// The notices about a file that offer to open it.
+fn file_notices(events: &[Event]) -> Vec<(Level, String, PathBuf)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::NotifyFile { level, text, path } => Some((*level, text.clone(), path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The copies kept beside the file at `path`.
+fn copies(path: &Path) -> Vec<PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let prefix = format!("{name}.broken-");
+    fs::read_dir(path.parent().unwrap_or(path))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Starts the application again on the configuration as it is.
+fn restart(h: &mut Harness) {
+    h.app = App::new(Config {
+        platform: h.fake.clone(),
+        ui: h.ui.clone(),
+        extensions: Vec::new(),
+        config_dir: Some(h.fake.config_dir()),
+        start: Some(local(h.root.path())),
+    });
+    h.events.clear();
+    h.settle();
+}
+
+const BROKEN_SETTINGS: &str = "font_size = 16\npinned = [\"local:/srv/work\"\ntheme = \"dark\"\n";
+
+/// A `rick.toml` that does not parse at the start: the notice names the
+/// file and the line and offers to open it; a change the user makes keeps
+/// a copy of what was there and says so.
+#[test]
+fn a_change_after_a_broken_settings_file_keeps_a_copy_of_it() {
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().to_path_buf();
+    fs::write(&path, BROKEN_SETTINGS).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let said = file_notices(&h.take_events());
+    let [(Level::Warning, text, about)] = said.as_slice() else {
+        panic!("one notice: {said:?}");
+    };
+    assert_eq!(*about, path);
+    assert!(text.contains(&path.display().to_string()), "{text}");
+    assert!(text.contains("line 3"), "{text}");
+
+    // *Open file*: the editor.
+    h.send(Command::EditFile(path.clone()));
+    h.settle();
+    assert_eq!(h.fake.edited(), [vec![path.clone()]]);
+    assert_eq!(copies(&path), [] as [PathBuf; 0]);
+
+    h.take_events();
+    h.send(Command::Settings(SettingsChange::FontSize(18)));
+    let text = read_until(&path, |t| t.contains("font_size = 18"));
+    assert!(text.contains("font_size = 18"), "{text}");
+    let kept = copies(&path);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        fs::read_to_string(&kept[0]).unwrap_or_default(),
+        BROKEN_SETTINGS
+    );
+    assert!(wait_until(&mut h, Duration::from_secs(10), |h| {
+        file_notices(&h.events).iter().any(|n| n.2 == kept[0])
+    }));
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::FileReadable(of) if *of == path)),
+        "the first notice is over: {:?}",
+        h.events
+    );
+
+    // The next change is an ordinary one.
+    h.settle();
+    h.send(Command::Settings(SettingsChange::FontSize(19)));
+    read_until(&path, |t| t.contains("font_size = 19"));
+    assert_eq!(copies(&path), kept);
+}
+
+/// The user repairs the file while Rick runs: it is read, and saving goes
+/// on as usual, the records Rick writes by itself included.
+#[test]
+fn a_settings_file_repaired_while_rick_runs_is_read_and_saved_again() {
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().to_path_buf();
+    fs::write(&path, BROKEN_SETTINGS).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let repaired = BROKEN_SETTINGS.replace("work\"", "work\"]");
+    fs::write(&path, &repaired).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        wait_until(&mut h, Duration::from_secs(10), |h| {
+            h.app.model().settings.font_size == 16
+        }),
+        "the repaired file is read"
+    );
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::FileReadable(of) if *of == path))
+    );
+    h.app
+        .record_settings(SettingsChange::IntegrationRecords(BTreeMap::from([(
+            "rick-command".to_owned(),
+            model::ItemRecord::new(model::ItemState::SetUp),
+        )])));
+    let text = read_until(&path, |t| t.contains("rick-command"));
+    assert!(text.contains("rick-command"), "{text}");
+    assert!(text.contains("local:/srv/work"), "{text}");
+    assert_eq!(copies(&path), [] as [PathBuf; 0], "nothing was lost");
+}
+
+/// The same for `places.toml`: a change of the list keeps a copy of a
+/// file that did not parse, and one that was repaired meanwhile is the
+/// list again instead of being written over.
+#[test]
+fn a_broken_places_file_is_kept_and_a_repaired_one_is_read() {
+    const BROKEN: &str = "[[place]]\ntitle = \"Work\"\nlocation = \nicon = \"STAR\"\n";
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().with_file_name(super::PLACES_FILE);
+    read_until(&path, |t| t.contains("Downloads"));
+    let add = |h: &mut Harness, name: &str| {
+        h.send(Command::PlaceAdd {
+            place: model::Place::new(name, local(&h.root.path().join(name))),
+            at: None,
+        });
+    };
+
+    fs::write(&path, BROKEN).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let said = file_notices(&h.take_events());
+    assert!(
+        matches!(said.as_slice(), [(Level::Warning, text, of)]
+            if *of == path && text.contains("line 3")),
+        "{said:?}"
+    );
+    add(&mut h, "sub");
+    let text = read_until(&path, |t| t.contains("\"sub\""));
+    assert!(text.contains("\"sub\""), "{text}");
+    let kept = copies(&path);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read_to_string(&kept[0]).unwrap_or_default(), BROKEN);
+
+    h.settle();
+    fs::write(&path, BROKEN).unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    fs::write(&path, BROKEN.replace("= \n", "= \"local:/srv/work\"\n"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        wait_until(&mut h, Duration::from_secs(10), |h| {
+            h.app.model().places.rows().len() == 1
+        }),
+        "the repaired list is read: {:?}",
+        h.events
+    );
+    add(&mut h, "sub");
+    let text = read_until(&path, |t| t.contains("\"sub\""));
+    assert!(text.contains("local:/srv/work"), "{text}");
+}
+
+/// An editor that empties the file and then writes it is read in between:
+/// the empty file is not the repaired one, and what follows still counts.
+#[test]
+fn a_places_file_read_while_it_is_written_is_not_the_repaired_one() {
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().with_file_name(super::PLACES_FILE);
+    read_until(&path, |t| t.contains("Downloads"));
+    fs::write(&path, "[[place]]\ntitle = \n").unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let work = model::Place::new("Work", local(Path::new("/srv/work")));
+    for read in [Vec::new(), vec![work.clone()]] {
+        h.app
+            .on_msg(super::Msg::Places(Ok(Some(read))), &mut h.events);
+    }
+    assert_eq!(h.app.model().places.rows().len(), 1, "the repaired list");
 }
 
 #[test]
@@ -483,6 +698,53 @@ fn actions_run_through_the_registry_and_refresh_the_pane() {
         .unwrap_or_else(|| panic!("job"));
     h.send(Command::DismissJob(id));
     assert_eq!(h.app.model().jobs.len(), 2);
+}
+
+/// Undo passes over a step whose job did nothing, here a New folder whose
+/// name was taken, and takes the one before it; what it may not take back
+/// it says in the operation's own words, with the content where it was.
+#[test]
+fn undo_passes_over_a_step_that_did_nothing_and_removes_no_content() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let new_folder = |h: &mut Harness, name: &str| {
+        *h.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some(name.into());
+        h.send(Command::Run {
+            action: ActionId("core.new_folder"),
+            ctx: h
+                .app
+                .action_ctx(pane, Invocation::Shortcut)
+                .unwrap_or_else(|| panic!("ctx")),
+        });
+        h.settle();
+    };
+    new_folder(&mut h, "Mine");
+    new_folder(&mut h, "sub");
+    h.send(Command::Undo);
+    h.settle();
+    assert!(h.root.path().join("sub").is_dir(), "it was there before");
+    assert!(!h.root.path().join("Mine").exists());
+
+    h.send(Command::Redo);
+    h.settle();
+    let content = h.root.path().join("Mine/thesis.txt");
+    fs::write(&content, "thesis").unwrap_or_else(|e| panic!("{e}"));
+    h.take_events();
+    h.send(Command::Undo);
+    h.settle();
+    assert_eq!(fs::read_to_string(&content).ok().as_deref(), Some("thesis"));
+    let said = h.take_events().into_iter().find_map(|e| match e {
+        Event::Notify {
+            level: Level::Error,
+            text,
+        } => Some(text),
+        _ => None,
+    });
+    assert_eq!(
+        said.as_deref(),
+        Some("Undo New folder Mine: “Mine” is no longer empty; nothing was removed")
+    );
 }
 
 fn id_of(h: &Harness, name: &str) -> types::EntryId {
@@ -646,6 +908,49 @@ fn spring_loading_pushes_one_step_and_back_restores_the_selection() {
     )));
 }
 
+/// A change of the folder is a change of the selection only where it is
+/// about a selected entry.
+#[test]
+fn a_change_of_the_folder_tells_of_the_selection_it_changes() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let generation = h.app.live[&pane].generation;
+    let entry = |h: &Harness, name: &str| {
+        let tab = h.tab(pane);
+        let mut rows = tab.rows();
+        rows.find(|e| e.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (a, b) = (entry(&h, "a.txt"), entry(&h, "b.txt"));
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::Set(vec![a.id]),
+    });
+    let mut told = |change: FsChange| {
+        let mut events = Vec::new();
+        h.app.change(pane, generation, change, &mut events);
+        events.into_iter().find_map(|event| match event {
+            Event::SelectionChanged { ids, .. } => Some(ids),
+            _ => None,
+        })
+    };
+    assert_eq!(told(FsChange::Modified(b.clone())), None);
+    assert_eq!(told(FsChange::Removed(b.id)), None);
+    let moved = Entry {
+        id: b.id,
+        name: "z.txt".into(),
+        ..a.clone()
+    };
+    let renamed = FsChange::Renamed {
+        from: a.id,
+        to: moved,
+    };
+    assert_eq!(told(renamed), Some(vec![b.id]));
+    assert_eq!(told(FsChange::Removed(b.id)), Some(Vec::new()));
+}
+
 #[test]
 fn pin_and_unpin_edit_the_settings_and_undo() {
     let mut h = harness();
@@ -723,6 +1028,130 @@ fn pin_and_unpin_edit_the_settings_and_undo() {
     assert_eq!(h.app.model().settings.pinned, [local(&sub), local(&a)]);
     h.send(Command::Undo);
     assert_eq!(h.app.model().settings.pinned, [local(&sub)]);
+}
+
+/// *Reopen closed tab* asks the file system whether the tab's folders are
+/// still there from a job, never from the command, which runs on the
+/// window's thread: a share that does not answer would hold it up for good.
+#[test]
+fn a_closed_tab_is_looked_for_off_the_loop_and_comes_back_in_order() {
+    let mut h = harness();
+    h.settle();
+    let window = h.app.model().focused_window;
+    let sub = h.root.path().join("sub");
+    let gone = h.root.path().join("gone");
+    fs::create_dir(&gone).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(sub.join("inner.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let shown = |h: &Harness| {
+        let model = h.app.model();
+        let row = model.workspaces(window).iter();
+        row.filter_map(|ws| Some(model.active_tab(ws.focused)?.1.location.clone()))
+            .collect::<Vec<_>>()
+    };
+    for path in [&sub, &gone] {
+        h.send(Command::NewTab(local(path)));
+        h.settle();
+    }
+    for _ in 0..2 {
+        let last = h.app.model().workspaces(window)[1].id;
+        h.send(Command::CloseWorkspace(last));
+    }
+    h.settle();
+    assert_eq!(shown(&h), [local(h.root.path())]);
+    fs::remove_dir(&gone).unwrap_or_else(|e| panic!("{e}"));
+
+    // Once more than there are: the last one finds nothing.
+    for _ in 0..3 {
+        h.send(Command::ReopenWorkspace(window));
+    }
+    assert_eq!(shown(&h).len(), 1, "nothing is looked at yet");
+    h.settle();
+    assert_eq!(
+        shown(&h),
+        [local(h.root.path()), local(&sub), local(h.root.path())],
+        "the one that is gone in the nearest folder"
+    );
+    assert_eq!(h.app.model().closed, [] as [model::ClosedWorkspace; 0]);
+    assert_eq!(h.names(), ["inner.txt"], "the last one shows its folder");
+
+    // And again after that.
+    let last = h.app.model().workspaces(window)[2].id;
+    h.send(Command::CloseWorkspace(last));
+    h.send(Command::ReopenWorkspace(window));
+    h.settle();
+    assert_eq!(shown(&h).len(), 3);
+}
+
+/// The items of a drop are looked at by a job, never by the command, which
+/// runs on the window's thread: a share that does not answer would hold it
+/// up. What the look finds counts as before.
+#[test]
+fn what_is_dropped_is_looked_at_off_the_loop() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let sub = h.root.path().join("sub");
+    let a = id_of(&h, "a.txt");
+    h.take_events();
+    h.send(Command::Transfer {
+        items: vec![a],
+        from: pane,
+        to: local(&sub),
+        mode: super::TransferMode::Move,
+    });
+    assert_eq!(h.app.undo_label(), None, "nothing is decided yet");
+    h.settle();
+    assert_eq!(h.app.undo_label().as_deref(), Some("Move a.txt to sub"));
+    assert!(sub.join("a.txt").exists());
+
+    // A link to the folder the item is in: nothing to bring, no word.
+    let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let link = outside.path().join("link");
+    if platform::fs::symlink(h.root.path(), &link).is_err() {
+        return; // Windows without developer mode has no links.
+    }
+    let b = id_of(&h, "b.txt");
+    h.take_events();
+    h.send(Command::Transfer {
+        items: vec![b],
+        from: pane,
+        to: local(&link),
+        mode: super::TransferMode::Copy,
+    });
+    h.settle();
+    let events = h.take_events();
+    assert!(events.is_empty(), "{events:?}");
+}
+
+/// Two drops in a row are carried out in that order, however long the look
+/// at the items of the first takes.
+#[test]
+fn drops_keep_their_order() {
+    let mut h = harness();
+    h.settle();
+    let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let many: Vec<Location> = (0..1500)
+        .map(|n| {
+            let path = outside.path().join(format!("{n}.txt"));
+            fs::write(&path, "").unwrap_or_else(|e| panic!("{e}"));
+            local(&path)
+        })
+        .collect();
+    let to = local(&h.root.path().join("sub"));
+    for items in [many, vec![local(&h.root.path().join("a.txt"))]] {
+        h.send(Command::Receive {
+            items,
+            to: to.clone(),
+            mode: super::TransferMode::Copy,
+        });
+    }
+    assert!(wait_until(&mut h, Duration::from_secs(10), |h| {
+        h.app.model().jobs.len() == 2
+    }));
+    let jobs = h.app.model().jobs.values();
+    let names: Vec<_> = jobs.map(|job| job.name.clone()).collect();
+    assert_eq!(names, ["Copy 1500 items to sub", "Copy a.txt to sub"]);
+    h.settle();
 }
 
 #[test]
@@ -1059,6 +1488,109 @@ fn where_nothing_searches_beneath_the_toggle_stays_off_and_no_error_is_shown() {
     assert!(!h.tab(pane).is_searching());
     assert!(!h.app.is_busy());
     assert_eq!(h.names(), ["a.txt"], "the filter narrows the folder itself");
+}
+
+/// A walk that only notes what it is asked.
+struct NotingWalk(Arc<FakeIndex>);
+
+impl SearchIndex for NotingWalk {
+    fn id(&self) -> ExtId {
+        self.0.id()
+    }
+    fn availability(&self) -> Availability {
+        self.0.availability()
+    }
+    fn scope(&self) -> SearchScope {
+        SearchScope::Under(Location::new(vfs_local::PROVIDER_ID, VPath::new()))
+    }
+    fn query(
+        &self,
+        q: &Query,
+        cancel: CancelToken,
+    ) -> ext::BoxStream<'static, Result<Vec<SearchHit>, Error>> {
+        self.0.query(q, cancel)
+    }
+}
+
+/// The subtree search looks inside the files when it is told to, its rows
+/// are kept whatever their names, and it starts with the names again.
+#[test]
+fn the_subtree_search_can_look_inside_the_files() {
+    let mut found = hit(7, "/deep/contract.txt");
+    found.name = "a phrase of a contract, by its name".to_owned();
+    let walk = FakeIndex::new("noting-walk", vec![found]);
+    let mut h = harness_with(vec![IndexExtension::around(
+        "noting-walk",
+        Arc::new(NotingWalk(walk.clone())),
+    )]);
+    h.settle();
+    let pane = h.app.model().focused;
+    let kinds = || -> Vec<QueryKind> {
+        walk.queries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|q| q.kind)
+            .collect()
+    };
+    h.send(Command::SubtreeContents { pane, on: true });
+    assert!(!h.tab(pane).contents, "only with the subfolders");
+    h.send(Command::Subtree { pane, on: true });
+    h.send(Command::Filter {
+        pane,
+        text: "phrase".into(),
+    });
+    h.settle();
+    assert_eq!(kinds(), [QueryKind::Name]);
+    h.send(Command::SubtreeContents { pane, on: true });
+    h.settle();
+    assert_eq!(kinds(), [QueryKind::Name, QueryKind::Content]);
+    assert_eq!(h.names(), ["a phrase of a contract, by its name"]);
+    h.send(Command::Subtree { pane, on: false });
+    h.send(Command::Subtree { pane, on: true });
+    h.settle();
+    assert_eq!(kinds().last(), Some(&QueryKind::Name));
+}
+
+/// Where nothing walks the location there is no search inside files, and
+/// the reason is there to show.
+#[test]
+fn without_a_walk_the_contents_cannot_be_searched() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let location = h.tab(pane).location.clone();
+    assert!(matches!(
+        h.app.contents_search(&location),
+        Availability::Disabled(why) if !why.is_empty()
+    ));
+}
+
+/// The title row's search asks the indexes for names or for contents.
+#[test]
+fn the_title_row_search_asks_the_index_for_contents() {
+    let index = FakeIndex::new("fake-one", vec![hit(1, "/one/foo.txt")]);
+    let mut h = harness_with(vec![IndexExtension::around("fake-one", index.clone())]);
+    h.settle();
+    for contents in [false, true] {
+        h.send(Command::IndexSearch {
+            text: "foo".into(),
+            contents,
+        });
+        assert_eq!(h.app.model().index_search.contents, contents);
+        assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
+            h.app.model().index_search.done
+        }));
+        assert_eq!(h.app.model().index_search.hits.len(), 1);
+    }
+    let kinds: Vec<QueryKind> = index
+        .queries
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|q| q.kind)
+        .collect();
+    assert_eq!(kinds, [QueryKind::Name, QueryKind::Content]);
 }
 
 #[test]
@@ -2914,6 +3446,15 @@ fn a_connection_test_runs_the_connector_s_checks_and_saves_nothing() {
         values: vec![("password".into(), "hunter2".into())],
     };
     assert!(!format!("{:?}", crate::command::Logged(&add)).contains("hunter2"));
+    // So does the answer to a question, a share's password.
+    let answer = Command::AnswerQuestion {
+        id: types::QuestionId(1),
+        answer: types::Answer::Secret {
+            secret: "hunter2".into(),
+            remember: false,
+        },
+    };
+    assert!(!format!("{:?}", crate::command::Logged(&answer)).contains("hunter2"));
 }
 
 /// Every file beneath `dir`.
@@ -3098,7 +3639,10 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     );
     assert!(h.app.model().index_search.done, "nothing asked yet");
 
-    h.send(Command::IndexSearch { text: "foo".into() });
+    h.send(Command::IndexSearch {
+        text: "foo".into(),
+        contents: false,
+    });
     assert_eq!(h.app.model().index_search.text, "foo");
     assert!(!h.app.model().index_search.done);
     assert!(
@@ -3132,9 +3676,13 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     );
 
     // Two texts within the pause: only the last one is asked.
-    h.send(Command::IndexSearch { text: "fo".into() });
+    h.send(Command::IndexSearch {
+        text: "fo".into(),
+        contents: false,
+    });
     h.send(Command::IndexSearch {
         text: " foobar ".into(),
+        contents: false,
     });
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
         h.app.model().index_search.done
@@ -3145,6 +3693,7 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     // An index that fails is reported beside the others' hits.
     h.send(Command::IndexSearch {
         text: "fail".into(),
+        contents: false,
     });
     assert!(wait_until(&mut h, Duration::from_secs(5), |h| {
         h.app.model().index_search.done
@@ -3159,6 +3708,7 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     // An empty text ends the search.
     h.send(Command::IndexSearch {
         text: String::new(),
+        contents: false,
     });
     let search = &h.app.model().index_search;
     assert!(search.done && search.text.is_empty() && search.hits.is_empty());
@@ -3171,7 +3721,10 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     second.available.store(false, Ordering::SeqCst);
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
-    h.send(Command::IndexSearch { text: "foo".into() });
+    h.send(Command::IndexSearch {
+        text: "foo".into(),
+        contents: false,
+    });
     assert!(h.app.model().index_search.done);
     h.settle();
     assert_eq!(first.queries().len(), 3);
@@ -3275,6 +3828,147 @@ fn reveal_opens_the_folder_in_a_tab_and_selects_the_files_once_listed() {
         "{:?}",
         h.events
     );
+}
+
+/// The size of a folder is asked for (specs/gui-main-area.md *File list*):
+/// the selected folders are counted by a job the operations drawer shows,
+/// and what it finds is the folder's size in the list and in the order by
+/// size, until the folder is listed again. A file is left alone.
+#[test]
+fn a_folders_size_is_counted_when_asked_for_and_gone_after_a_refresh() {
+    let mut h = harness();
+    let sub = h.root.path().join("sub");
+    fs::create_dir(sub.join("deeper")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(sub.join("one.bin"), vec![0u8; 1000]).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(sub.join("deeper/two.bin"), vec![0u8; 500]).unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir(h.root.path().join("empty")).unwrap_or_else(|e| panic!("{e}"));
+    h.settle();
+    let pane = h.app.model().focused;
+    h.send(Command::Sort {
+        pane,
+        by: model::Column::Size,
+        dir: model::SortDir::Descending,
+    });
+    let size = |h: &Harness, name: &str| {
+        h.tab(pane)
+            .listing
+            .rows()
+            .find(|e| e.name == name)
+            .map_or_else(|| panic!("{name} is listed"), |e| e.size)
+    };
+    h.settle();
+    assert_eq!(size(&h, "sub"), None);
+    assert_eq!(h.names()[..2], ["empty", "sub"], "by name, both unknown");
+
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::All,
+    });
+    h.send(Command::CalculateSizes(pane));
+    assert_eq!(h.tab(pane).counting.len(), 2, "both are being counted");
+    h.settle();
+    assert_eq!(size(&h, "sub"), Some(1500));
+    assert_eq!(size(&h, "empty"), Some(0));
+    assert_eq!(size(&h, "a.txt"), Some(5));
+    assert!(h.tab(pane).counting.is_empty());
+    assert_eq!(h.names()[..2], ["sub", "empty"], "the larger first");
+    h.send(Command::Sort {
+        pane,
+        by: model::Column::Size,
+        dir: model::SortDir::Ascending,
+    });
+    assert_eq!(h.names()[..2], ["empty", "sub"], "by what was counted");
+    let job = h
+        .app
+        .model()
+        .jobs
+        .values()
+        .find(|job| job.name == "Calculate size of 2 folders")
+        .unwrap_or_else(|| panic!("{:?}", h.app.model().jobs));
+    assert_eq!(job.state, model::JobState::Done);
+
+    h.send(Command::Refresh(pane));
+    h.settle();
+    assert_eq!(size(&h, "sub"), None, "listed again, unknown again");
+    assert_eq!(h.names()[..2], ["empty", "sub"]);
+}
+
+/// A folder that changes while it is counted keeps the date of the change,
+/// and the count, which may have missed it, is no size of the folder.
+#[test]
+fn a_folder_that_changes_while_it_is_counted_takes_no_old_date() {
+    let mut h = harness();
+    let sub = h.root.path().join("sub");
+    fs::write(sub.join("one"), "x").unwrap_or_else(|e| panic!("{e}"));
+    h.settle();
+    let pane = h.app.model().focused;
+    let id = h
+        .tab(pane)
+        .listing
+        .rows()
+        .find(|e| e.name == "sub")
+        .map_or_else(|| panic!("sub is listed"), |e| e.id);
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::Set(vec![id]),
+    });
+    h.send(Command::CalculateSizes(pane));
+    // The change is told of before the count that began ahead of it ends.
+    let mut entry = h
+        .tab(pane)
+        .listing
+        .rows()
+        .find(|e| e.id == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("sub is listed"));
+    let later = std::time::SystemTime::now() + Duration::from_mins(1);
+    entry.modified = Some(later);
+    let generation = h.app.live[&pane].generation;
+    h.app
+        .change(pane, generation, FsChange::Modified(entry), &mut h.events);
+    // The watch knows the real date of the folder, which Windows tells of
+    // late: its word is kept away from the one above.
+    runtime::block_on(async {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), h.app.rx.recv()).await;
+            match msg {
+                Ok(Some(crate::Msg::Change { .. })) => {}
+                Ok(Some(msg)) => {
+                    let counted = matches!(msg, crate::Msg::FolderSized { .. });
+                    h.app.on_msg(msg, &mut h.events);
+                    if counted {
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => panic!("the count does not end"),
+            }
+        }
+    });
+    let row = h.tab(pane).listing.rows().find(|e| e.id == id);
+    assert_eq!(row.map(|e| (e.size, e.modified)), Some((None, Some(later))));
+    assert!(h.tab(pane).counting.is_empty());
+}
+
+/// A count of folder sizes ends with the rows it is for: refreshing or
+/// leaving the folder stops the job, and what it still says is dropped.
+#[test]
+fn a_new_listing_stops_the_count_of_folder_sizes() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::All,
+    });
+    h.send(Command::CalculateSizes(pane));
+    assert_eq!(h.tab(pane).counting.len(), 1);
+    // The job's word is read after the rows were listed again.
+    h.send(Command::Refresh(pane));
+    assert!(h.tab(pane).counting.is_empty());
+    h.settle();
+    let sub = h.tab(pane).listing.rows().find(|e| e.name == "sub");
+    assert_eq!(sub.map(|e| e.size), Some(None));
+    assert!(!h.app.is_busy());
 }
 
 /// The Properties dialogue on a folder (SPEC.md *Dialogues*): the entry
@@ -3818,6 +4512,111 @@ fn a_binary_with_the_execute_bit_runs_detached_in_its_folder() {
     assert!(h.fake.opened().is_empty(), "not handed to the system");
 }
 
+/// On a drive whose file system has no execute bit (exFAT, NTFS) every
+/// file shows one. A photo, a video, an archive and a plain text file are
+/// no programs for it: each opens by its type, nothing is started and
+/// nothing is asked.
+#[cfg(unix)]
+#[test]
+fn the_execute_bit_alone_makes_no_program() {
+    let mut h = harness();
+    let files = [
+        program(&h, "photo.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF\0", true),
+        program(&h, "clip.mp4", b"\0\0\0\x18ftypmp42", true),
+        program(&h, "notes", b"#1 on the list\n", true),
+        program(&h, "todo.txt", b"echo is a word\n", true),
+    ];
+    h.settle();
+    for (nth, name) in ["photo.jpg", "clip.mp4", "notes", "todo.txt"]
+        .into_iter()
+        .enumerate()
+    {
+        open_named(&mut h, name);
+        assert!(
+            wait_until(&mut h, Duration::from_secs(5), |h| {
+                h.fake.opened().len() > nth || !h.app.model().questions.is_empty()
+            }),
+            "{name}"
+        );
+        assert!(h.app.model().questions.is_empty(), "{name}: nothing asked");
+    }
+    assert_eq!(h.fake.opened(), files);
+    assert!(h.fake.ran().is_empty(), "nothing is started");
+}
+
+/// A program that goes by the name of a document asks first and says what
+/// it is; the answer Enter picks, and Escape, start nothing.
+#[cfg(unix)]
+#[test]
+fn a_program_named_like_a_document_asks_before_it_runs() {
+    let mut h = harness();
+    let tool = program(&h, "invoice.pdf", b"\x7fELF\x02\x01\x01\0\0", true);
+    h.settle();
+    for answer in [types::Answer::Cancelled, types::Answer::Choice(0)] {
+        open_named(&mut h, "invoice.pdf");
+        let asked = question(&mut h);
+        assert_eq!(asked.title, "Run this program?");
+        assert!(
+            asked.text.contains("invoice.pdf") && asked.text.contains("is a program"),
+            "{}",
+            asked.text
+        );
+        assert!(asked.warning);
+        assert_eq!(
+            asked.kind,
+            types::QuestionKind::Choice {
+                options: vec!["Cancel".into(), "Run".into()],
+                default: 0,
+            }
+        );
+        h.send(Command::AnswerQuestion {
+            id: asked.id,
+            answer,
+        });
+        h.settle();
+        assert!(h.fake.ran().is_empty() && h.fake.opened().is_empty());
+    }
+    open_named(&mut h, "invoice.pdf");
+    let asked = question(&mut h);
+    h.send(Command::AnswerQuestion {
+        id: asked.id,
+        answer: types::Answer::Choice(1),
+    });
+    h.settle();
+    assert_eq!(
+        h.fake.ran(),
+        [(tool, Vec::new(), h.root.path().to_path_buf())]
+    );
+}
+
+/// A program the system will not start is an error the user sees.
+#[cfg(unix)]
+#[test]
+fn a_launch_that_fails_is_told() {
+    let mut h = harness();
+    program(&h, "tool", b"\x7fELF\x02\x01\x01\0\0", true);
+    h.settle();
+    h.fake.fail_runs(true);
+    h.take_events();
+    open_named(&mut h, "tool");
+    h.settle();
+    let said: Vec<&str> = h
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Notify {
+                level: Level::Error,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(said.as_slice(), [text] if text.contains("tool") && text.contains("Exec format")),
+        "{said:?}"
+    );
+}
+
 /// Issue 369: the mount of an AppImage is there only while that
 /// application runs, so nothing is started from inside it. Enter on a
 /// binary or on an executable script there starts nothing and asks
@@ -4019,8 +4818,8 @@ fn without_the_execute_bit_a_file_opens_with_the_system_default() {
 }
 
 /// An extension standing in for `ext-installer`: its one action goes by
-/// the id of *Run* on an AppImage, applies to a file named `*.AppImage`
-/// and records the files it was run on.
+/// the id of *Run* on an AppImage, applies to a file named `*.AppImage`,
+/// or `AppImage.pdf` for one told by its magic, and records the files it was run on.
 struct AppImageRunner {
     manifest: Manifest,
     ran: Arc<Mutex<Vec<String>>>,
@@ -4043,7 +4842,9 @@ impl ext::Action for FakeAppImageRun {
     }
     fn availability(&self, ctx: &ext::ActionCtx) -> Availability {
         match ctx.selection.as_slice() {
-            [entry] if entry.name.ends_with(".AppImage") => Availability::Enabled,
+            [entry] if entry.name.ends_with(".AppImage") || entry.name == "AppImage.pdf" => {
+                Availability::Enabled
+            }
             _ => Availability::Hidden,
         }
     }
@@ -4071,15 +4872,9 @@ impl Extension for AppImageRunner {
     }
 }
 
-/// Enter and a double-click on an AppImage do what *Run* in its context
-/// menu does, with the execute bit and without it (issue 223, decided
-/// 2026-11-15): the installer's action is run on the file, which sets the
-/// bit and makes its checks, and Rick neither starts the file itself nor
-/// hands it to the system. What the action does not take opens as before.
-#[test]
-fn enter_on_an_appimage_runs_the_installers_run() {
-    let ran = Arc::new(Mutex::new(Vec::new()));
-    let mut h = harness_with(vec![Arc::new(AppImageRunner {
+/// [`AppImageRunner`], recording into `ran`.
+fn app_image_runner(ran: &Arc<Mutex<Vec<String>>>) -> Arc<dyn Extension> {
+    Arc::new(AppImageRunner {
         manifest: Manifest {
             id: ExtId("fake-installer"),
             name: "Fake installer",
@@ -4094,8 +4889,19 @@ fn enter_on_an_appimage_runs_the_installers_run() {
             connections: &[],
             commands: &[],
         },
-        ran: Arc::clone(&ran),
-    })]);
+        ran: Arc::clone(ran),
+    })
+}
+
+/// Enter and a double-click on an AppImage do what *Run* in its context
+/// menu does, with the execute bit and without it (issue 223, decided
+/// 2026-11-15): the installer's action is run on the file, which sets the
+/// bit and makes its checks, and Rick neither starts the file itself nor
+/// hands it to the system. What the action does not take opens as before.
+#[test]
+fn enter_on_an_appimage_runs_the_installers_run() {
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let mut h = harness_with(vec![app_image_runner(&ran)]);
     let elf = b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0";
     for (name, mode) in [("Downloaded.AppImage", 0o644), ("Marked.AppImage", 0o755)] {
         let path = h.root.path().join(name);
@@ -4134,6 +4940,41 @@ fn enter_on_an_appimage_runs_the_installers_run() {
         h.fake.opened() == [h.root.path().join("a.txt")]
     }));
     assert_eq!(seen(&ran).len(), 2);
+}
+
+/// An AppImage under a document's name is a program under a document's
+/// name: the installer's *Run* waits for the answer.
+#[test]
+fn an_appimage_named_like_a_document_asks_before_it_runs() {
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let mut h = harness_with(vec![app_image_runner(&ran)]);
+    fs::write(h.root.path().join("AppImage.pdf"), b"\x7fELF").unwrap_or_else(|e| panic!("{e}"));
+    assert!(wait_until(&mut h, Duration::from_secs(10), |h| {
+        h.names().iter().any(|name| name == "AppImage.pdf")
+    }));
+    h.settle();
+    let seen = || ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    for (answer, expected) in [(0, 0), (1, 1)] {
+        let pane = h.app.model().focused;
+        let id = id_of(&h, "AppImage.pdf");
+        h.send(Command::Open { pane, id });
+        assert!(
+            wait_until(&mut h, Duration::from_secs(5), |h| {
+                !h.app.model().questions.is_empty()
+            }),
+            "asked"
+        );
+        assert_eq!(seen(), [] as [String; 0], "nothing runs before the answer");
+        let asked = h.app.model().questions[0].clone();
+        assert_eq!(asked.title, "Run this program?");
+        h.send(Command::AnswerQuestion {
+            id: asked.id,
+            answer: types::Answer::Choice(answer),
+        });
+        h.settle();
+        assert_eq!(seen().len(), expected);
+    }
+    assert!(h.fake.ran().is_empty(), "the action starts it, not Rick");
 }
 
 /// Issue 221, item 3 (SPEC.md *Icons view for a folder of media* and
@@ -4369,6 +5210,30 @@ fn explorer_at(h: &Harness, pane: model::PaneId) -> Location {
     )
 }
 
+/// A layout that is loaded ends the link: its tabs are others than the one
+/// the console was opened from, and the shell moves none of them.
+#[test]
+fn a_console_moves_no_tab_of_a_layout_loaded_after_it() {
+    let (mut h, console, _) = with_fake_console();
+    let sub = h.root.path().join("sub");
+    for _ in 0..3 {
+        h.send(Command::NewTab(local(h.root.path())));
+    }
+    h.send(Command::SaveLayout("Tabs".into()));
+    h.send(Command::SwitchLayout(Some("Tabs".into())));
+    h.settle();
+    *console.cwd.lock().unwrap_or_else(PoisonError::into_inner) = Some(sub);
+    h.app.poll(&mut h.events);
+    h.settle();
+    let locations: Vec<Location> = h
+        .app
+        .model()
+        .panes()
+        .map(|(pane, _)| explorer_at(&h, pane))
+        .collect();
+    assert_eq!(locations, vec![local(h.root.path()); 4]);
+}
+
 /// The console follows the tab and the tab follows the console
 /// (specs/system-integration.md §4): the shell's working directory moves
 /// the explorer tab the console was opened from; the explorer's
@@ -4584,6 +5449,31 @@ mod integration {
         assert!(text.contains("state = \"set-up\""), "{text}");
         assert!(text.contains("state = \"missing\""), "{text}");
         assert!(text.contains("checked = 20"), "{text}");
+    }
+
+    /// A `rick.toml` that does not parse is the user's file with a slip
+    /// in it: the check that runs by itself at the start has records to
+    /// write, and leaves it alone.
+    #[test]
+    fn the_startup_check_leaves_a_settings_file_that_does_not_parse_alone() {
+        let (mut h, fake) = scripted();
+        h.settle();
+        let path = h.app.settings_path().to_path_buf();
+        fs::write(&path, BROKEN_SETTINGS).unwrap_or_else(|e| panic!("{e}"));
+        restart(&mut h);
+        check(&mut h, true);
+        assert!(!fake.calls().is_empty(), "the check ran");
+        assert_eq!(status(&h, Item::LauncherEntry), Some(ItemStatus::Missing));
+        // What the user declined is in that file: nobody is asked.
+        assert_eq!(asked(&h.take_events()), Some(false));
+        // Whatever is written is written off the loop: give it the time.
+        std::thread::sleep(Duration::from_millis(300));
+        h.settle();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            BROKEN_SETTINGS,
+            "the file stays as it is"
+        );
     }
 
     #[test]
@@ -8306,5 +9196,369 @@ mod suggest {
         h.send(Command::SuggestAgain("ssh".to_owned()));
         h.settle();
         assert_eq!(server.requests().len(), asked, "nobody was asked");
+    }
+}
+
+/// The clipboard as another file manager fills it: `mode` and the files
+/// (specs/system-integration.md §5).
+fn copied_elsewhere(h: &Harness, mode: &str, files: &[&Path]) {
+    let uris: Vec<String> = files.iter().map(|f| platform::paths::file_uri(f)).collect();
+    h.fake.copy_elsewhere(&[
+        (
+            "x-special/gnome-copied-files",
+            format!("{mode}\n{}", uris.join("\n")).as_bytes(),
+        ),
+        ("text/uri-list", uris.join("\r\n").as_bytes()),
+    ]);
+}
+
+#[test]
+fn files_copied_in_another_program_are_pasted_and_cut_ones_moved() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let elsewhere = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (kept, taken) = (
+        elsewhere.path().join("a b.txt"),
+        elsewhere.path().join("cut.txt"),
+    );
+    for file in [&kept, &taken] {
+        fs::write(file, "x").unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    copied_elsewhere(&h, "copy", &[&kept]);
+    h.run(pane, "core.paste");
+    h.settle();
+    assert!(h.root.path().join("a b.txt").exists());
+    assert!(kept.exists(), "a copy leaves the source");
+
+    copied_elsewhere(&h, "cut", &[&taken]);
+    h.run(pane, "core.paste");
+    h.settle();
+    assert!(h.root.path().join("cut.txt").exists());
+    assert!(!taken.exists(), "the source said cut");
+}
+
+#[test]
+fn a_program_slow_to_give_its_clipboard_does_not_hold_the_window() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let sub = h.root.path().join("sub");
+    copied_elsewhere(&h, "copy", &[&h.root.path().join("a.txt")]);
+    h.fake.hold_clipboard(true);
+    h.send(Command::Navigate {
+        pane,
+        to: local(&sub),
+    });
+    // Returns at once; the owner has not answered.
+    h.run(pane, "core.paste");
+    assert!(h.app.model().jobs.is_empty(), "no row for the reading");
+    // The user goes on meanwhile, and the paste lands where it was asked.
+    let root = local(h.root.path());
+    h.send(Command::Navigate { pane, to: root });
+    assert!(!sub.join("a.txt").exists());
+    h.fake.hold_clipboard(false);
+    h.settle();
+    assert!(sub.join("a.txt").exists());
+}
+
+#[test]
+fn a_paste_that_finds_nothing_or_nonsense_says_so() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let mut said = |formats: &[(&str, &[u8])]| {
+        h.fake.copy_elsewhere(formats);
+        h.take_events();
+        h.run(pane, "core.paste");
+        h.settle();
+        let notices = h.take_events().into_iter().filter_map(|event| match event {
+            Event::Notify { level, text } => Some((level, text)),
+            _ => None,
+        });
+        notices.collect::<Vec<_>>()
+    };
+    let nothing = (Level::Warning, "Paste: nothing to paste".to_owned());
+    assert_eq!(
+        said(&[("text/plain", b"/etc/hosts")]),
+        std::slice::from_ref(&nothing)
+    );
+    // The type is there, the files are not.
+    assert_eq!(said(&[("text/uri-list", b"# none\r\n")]), [nothing]);
+    let far = said(&[("text/uri-list", b"sftp://host/x\r\n")]);
+    assert!(
+        matches!(&far[..], [(Level::Error, text)] if text.contains("not on this machine")),
+        "{far:?}"
+    );
+}
+
+/// Network shares and plugged-in drives, which the system connects to and
+/// mounts for Rick.
+mod shares {
+    use super::*;
+    use platform::{FakeShareHost, ShareAddress};
+
+    fn address(text: &str) -> ShareAddress {
+        ShareAddress::parse(text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Where the focused pane is.
+    fn place(h: &Harness) -> PathBuf {
+        let location = &h.tab(h.app.model().focused).location;
+        platform::paths::to_path(&location.path).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn state(h: &Harness, name: &str) -> Option<model::JobState> {
+        let jobs = h.app.model().jobs.values();
+        jobs.filter(|job| job.name == name)
+            .map(|job| job.state.clone())
+            .next_back()
+    }
+
+    fn until(h: &mut Harness, what: &str, done: impl Fn(&Harness) -> bool) {
+        assert!(
+            wait_until(h, Duration::from_secs(10), |h| done(h)),
+            "{what}"
+        );
+    }
+
+    fn connect(h: &mut Harness, text: &str) {
+        let pane = h.app.model().focused;
+        h.send(Command::ConnectShare {
+            pane,
+            address: address(text),
+        });
+    }
+
+    #[test]
+    fn a_share_is_connected_opened_and_disconnected() {
+        let mut h = harness();
+        h.settle();
+        connect(&mut h, "smb://nas/projects/plans");
+        until(&mut h, "the pane shows the folder", |h| {
+            place(h).ends_with("nas-projects/plans")
+        });
+        assert_eq!(h.fake.shares_connected(), ["smb://nas/projects/plans"]);
+        assert_eq!(
+            state(&h, "Connect projects on nas"),
+            Some(model::JobState::Done)
+        );
+        let volumes = &h.app.model().volumes;
+        let share = volumes
+            .iter()
+            .find(|v| v.name == "projects on nas")
+            .unwrap_or_else(|| panic!("{volumes:?}"));
+        assert_eq!(share.kind, platform::VolumeKind::Network);
+        // Disconnected, the pane on it goes Home and the row is gone.
+        let mount_point = share.mount_point.clone();
+        h.send(Command::Eject(mount_point.clone()));
+        until(&mut h, "the share is gone", |h| {
+            h.fake.ejected() == [mount_point.clone()]
+                && !h
+                    .app
+                    .model()
+                    .volumes
+                    .iter()
+                    .any(|v| v.mount_point == mount_point)
+        });
+        assert!(!place(&h).starts_with(&mount_point));
+        assert!(state(&h, "Disconnect projects on nas").is_some());
+    }
+
+    #[test]
+    fn a_password_is_asked_for_and_never_kept_or_named() {
+        let mut h = harness();
+        h.settle();
+        h.fake
+            .set_share_host(FakeShareHost::Password("se cret".into()));
+        connect(&mut h, "smb://ann@nas/projects");
+        let question = |h: &Harness| h.app.model().questions.first().cloned();
+        until(&mut h, "asked", |h| question(h).is_some());
+        let first = question(&h).unwrap_or_else(|| panic!("no question"));
+        assert!(matches!(
+            first.kind,
+            types::QuestionKind::Secret { remember: None }
+        ));
+        assert!(first.text.contains("password of ann"), "{}", first.text);
+        assert!(!first.text.contains("guest"), "{}", first.text);
+        let secret = |text: &str| types::Answer::Secret {
+            secret: text.to_owned(),
+            remember: false,
+        };
+        h.send(Command::AnswerQuestion {
+            id: first.id,
+            answer: secret("wrong"),
+        });
+        until(&mut h, "asked again", |h| {
+            question(h).is_some_and(|q| q.id != first.id)
+        });
+        let second = question(&h).unwrap_or_else(|| panic!("no question"));
+        assert!(second.text.contains("not accepted"), "{}", second.text);
+        h.send(Command::AnswerQuestion {
+            id: second.id,
+            answer: secret("se cret"),
+        });
+        until(&mut h, "connected", |h| place(h).ends_with("nas-projects"));
+        assert!(h.fake.secrets().is_empty(), "the keychain has it");
+        // Nor in what the user, a log or the settings show.
+        h.settle();
+        let shown = format!("{:?} {:?}", h.events, h.app.model().jobs);
+        assert!(!shown.contains("se cret"), "{shown}");
+        for file in walk(&h.fake.config_dir()) {
+            let text = fs::read_to_string(&file).unwrap_or_default();
+            assert!(!text.contains("se cret"), "{}", file.display());
+        }
+    }
+
+    /// Every file under `dir`.
+    fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .flat_map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_address_without_a_user_offers_the_guest_and_a_dismissal_ends_it_quietly() {
+        let mut h = harness();
+        h.settle();
+        let before = place(&h);
+        h.fake.set_share_host(FakeShareHost::Password("x".into()));
+        connect(&mut h, "smb://nas/projects");
+        until(&mut h, "asked", |h| !h.app.model().questions.is_empty());
+        let question = h.app.model().questions[0].clone();
+        assert!(question.text.contains("guest"), "{}", question.text);
+        h.send(Command::AnswerQuestion {
+            id: question.id,
+            answer: types::Answer::Cancelled,
+        });
+        until(&mut h, "ended", |h| {
+            state(h, "Connect projects on nas") == Some(model::JobState::Cancelled)
+        });
+        assert_eq!(place(&h), before);
+        assert!(!h.events.iter().any(|e| matches!(
+            e,
+            Event::Notify {
+                level: Level::Error,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn a_host_that_refuses_is_an_error_and_one_that_is_silent_can_be_cancelled() {
+        let mut h = harness();
+        h.settle();
+        let before = place(&h);
+        h.fake
+            .set_share_host(FakeShareHost::Refuses("No route to host".into()));
+        connect(&mut h, "smb://nas/projects");
+        until(&mut h, "said", |h| {
+            h.events.iter().any(|e| {
+                matches!(e, Event::Notify { level: Level::Error, text }
+                    if text.contains("projects on nas") && text.contains("No route to host"))
+            })
+        });
+        h.fake.set_share_host(FakeShareHost::Silent);
+        connect(&mut h, "nfs://slow/export");
+        // The job is on its own thread: the host may be asked before the model
+        // has heard of the job.
+        until(&mut h, "runs", |h| {
+            h.fake.shares_connected().len() == 2 && state(h, "Connect export on slow").is_some()
+        });
+        let job = h
+            .app
+            .model()
+            .jobs
+            .iter()
+            .find(|(_, job)| job.name == "Connect export on slow")
+            .map_or_else(|| panic!("no job"), |(id, _)| *id);
+        h.send(Command::CancelJob(job));
+        until(&mut h, "cancelled", |h| {
+            state(h, "Connect export on slow") == Some(model::JobState::Cancelled)
+        });
+        assert_eq!(place(&h), before);
+        assert_eq!(h.app.model().volumes, []);
+    }
+
+    #[test]
+    fn a_pane_that_moved_on_is_not_taken_to_the_share() {
+        let mut h = harness();
+        h.settle();
+        h.fake.set_share_host(FakeShareHost::Password("x".into()));
+        connect(&mut h, "smb://nas/projects");
+        until(&mut h, "asked", |h| !h.app.model().questions.is_empty());
+        let pane = h.app.model().focused;
+        let sub = h.root.path().join("sub");
+        h.send(Command::Navigate {
+            pane,
+            to: Location::new(types::ProviderId::LOCAL, platform::paths::from_path(&sub)),
+        });
+        until(&mut h, "moved on", |h| place(h) == sub);
+        let id = h.app.model().questions[0].id;
+        h.send(Command::AnswerQuestion {
+            id,
+            answer: types::Answer::Secret {
+                secret: "x".into(),
+                remember: false,
+            },
+        });
+        until(&mut h, "connected", |h| h.app.model().volumes.len() == 1);
+        h.settle();
+        assert_eq!(place(&h), sub);
+    }
+
+    fn stick() -> platform::UnmountedVolume {
+        platform::UnmountedVolume {
+            name: "STICK".into(),
+            device: "/dev/sdb1".into(),
+            kind: platform::VolumeKind::Removable,
+            fs_type: "vfat".into(),
+            size: Some(32_000_000_000),
+        }
+    }
+
+    #[test]
+    fn a_plugged_in_drive_is_offered_mounted_and_opened() {
+        let mut h = harness();
+        h.settle();
+        assert_eq!(h.app.model().unmounted, []);
+        // Plugged in while Rick runs: the poll finds it.
+        h.fake.set_unmounted(vec![stick()]);
+        until(&mut h, "offered", |h| h.app.model().unmounted == [stick()]);
+        let pane = h.app.model().focused;
+        let mount = |device: &str| Command::MountVolume {
+            pane,
+            device: device.into(),
+        };
+        // The system's refusal is shown, and the drive stays offered.
+        h.fake.set_mount_refusal(Some("wrong fs type"));
+        h.send(mount("/dev/sdb1"));
+        until(&mut h, "said", |h| {
+            h.events.iter().any(|e| {
+                matches!(e, Event::Notify { level: Level::Error, text }
+                    if text.contains("STICK") && text.contains("wrong fs type"))
+            })
+        });
+        assert_eq!(h.app.model().unmounted, [stick()]);
+        h.fake.set_mount_refusal(None);
+        h.send(mount("/dev/sdb1"));
+        until(&mut h, "opened", |h| place(h).ends_with("mounts/STICK"));
+        assert_eq!(h.app.model().unmounted, []);
+        assert_eq!(h.app.model().volumes.len(), 1);
+        // Never a device that is not offered.
+        h.send(mount("/dev/nvme0n1p3"));
+        assert!(h.events.iter().any(|e| {
+            matches!(e, Event::Notify { level: Level::Warning, text }
+                if text.contains("/dev/nvme0n1p3"))
+        }));
     }
 }

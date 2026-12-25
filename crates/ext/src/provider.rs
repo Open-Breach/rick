@@ -374,6 +374,8 @@ pub trait Provider: Send + Sync + 'static {
     async fn create_dir(&self, loc: &Location) -> Result<Entry, Error>;
 
     /// Renames or moves within the provider and returns the entry at `to`.
+    /// Nothing is replaced: a `to` that is taken is an `AlreadyExists` I/O
+    /// error, with both entries as they were.
     async fn rename(&self, from: &Location, to: &Location) -> Result<Entry, Error>;
 
     /// Removes the entry, to the trash or for good.

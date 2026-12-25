@@ -3,12 +3,13 @@
 //! as tall as fits and its entries scroll ([`context_popup`], SPEC.md *A
 //! menu that does not fit*).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use app::{App, Command};
 use ext::t;
 use ext::{Action, ActionCtx, ActionGroup, Availability, Invocation};
-use types::Entry;
+use types::{Entry, EntryId};
 
 use egui::Align;
 use egui::containers::menu::{MenuConfig, MenuState, SubMenu};
@@ -77,6 +78,212 @@ fn lift(ctx: &egui::Context, placed: egui::Rect) -> f32 {
     held(on_screen, placed.height(), room(ctx).y_range()) - placed.top()
 }
 
+/// An entry the keyboard can be on, as it was drawn.
+#[derive(Clone, Copy)]
+struct Line {
+    id: egui::Id,
+    /// The card it is on.
+    card: egui::Id,
+    /// The submenu it opens.
+    opens: Option<egui::Id>,
+    /// The pointer is over it.
+    hovered: bool,
+}
+
+/// The entries of the menu that is open, in the order they were drawn: a
+/// submenu's stand after the row that opens it. They are those of one
+/// pass, the one in which the first was drawn.
+#[derive(Clone, Default)]
+struct Lines {
+    pass: u64,
+    lines: Vec<Line>,
+}
+
+/// The context menu the keyboard asked for in a tab, until it is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuAt {
+    /// The folder's.
+    Folder,
+    /// The selection's, on the row of this entry of it.
+    Row {
+        /// The entry.
+        id: EntryId,
+        /// How many more frames it is scrolled to before the menu is given
+        /// up.
+        tries: u8,
+    },
+}
+
+/// The card whose first entry takes the keyboard once it is drawn.
+#[derive(Clone, Copy)]
+struct Entering(egui::Id);
+
+/// A context menu the keyboard opened, and where: there is no pointer to
+/// open it at.
+#[derive(Clone, Copy)]
+struct Keyed {
+    popup: egui::Id,
+    at: egui::Pos2,
+}
+
+fn lines_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("menu-lines", ctx.viewport_id()))
+}
+
+/// Notes an entry of a menu for the keyboard, which moves between those
+/// that can be used.
+pub(crate) fn line(ui: &egui::Ui, entry: &egui::Response) {
+    note(ui, entry, None);
+}
+
+fn note(ui: &egui::Ui, entry: &egui::Response, opens: Option<egui::Id>) {
+    if !entry.enabled() {
+        return;
+    }
+    let ctx = ui.ctx();
+    let line = Line {
+        id: entry.id,
+        card: egui::containers::menu::find_menu_root(ui).id,
+        opens,
+        hovered: entry.hovered(),
+    };
+    let pass = ctx.cumulative_pass_nr();
+    let id = lines_id(ctx);
+    ctx.data_mut(|d| {
+        let lines = d.get_temp_mut_or_default::<Lines>(id);
+        if lines.pass != pass {
+            lines.pass = pass;
+            lines.lines.clear();
+        }
+        lines.lines.push(line);
+    });
+}
+
+/// How far into a row, or into the empty space, the keyboard's context
+/// menu opens.
+const KEYED_IN: f32 = 24.0;
+
+/// Opens the context menu of `response` for the keyboard, its first entry
+/// with the focus: under a row, `inside` the empty space of a folder.
+/// [`context_popup`] shows it from then on.
+pub(crate) fn open_for_keyboard(response: &egui::Response, inside: bool) {
+    let ctx = &response.ctx;
+    let shown = response.interact_rect;
+    let at = if inside {
+        shown.left_top() + egui::vec2(KEYED_IN, KEYED_IN)
+    } else {
+        shown.left_bottom() + egui::vec2(KEYED_IN, 0.0)
+    };
+    let popup = egui::Popup::default_response_id(response);
+    egui::Popup::open_id(ctx, popup);
+    let id = lines_id(ctx);
+    ctx.data_mut(|d| {
+        d.insert_temp(id, Keyed { popup, at });
+        d.insert_temp(id, Entering(popup));
+    });
+}
+
+/// The keys of an open menu: Up and Down go through the entries of a card
+/// and around its ends, Home and End to them, Right and Enter open a
+/// submenu, Left goes back to its row. Enter on another entry is egui's
+/// click on the widget with the focus, and Escape closes the menu.
+pub(crate) fn keys(ctx: &egui::Context) {
+    use egui::Key;
+    let id = lines_id(ctx);
+    // Of the frame before: a menu that is none of these cards has no keys
+    // here.
+    let pass = ctx.cumulative_pass_nr();
+    let lines = ctx
+        .data(|d| d.get_temp::<Lines>(id))
+        .filter(|lines| lines.pass + 1 >= pass)
+        .unwrap_or_default()
+        .lines;
+    if let Some(Entering(card)) = ctx.data(|d| d.get_temp(id)) {
+        if let Some(first) = lines.iter().find(|line| line.card == card) {
+            ctx.data_mut(|d| d.remove::<Entering>(id));
+            crate::focus::take(ctx, first.id);
+            hold_open(ctx, &lines, card);
+        } else if lines.iter().any(|line| line.opens == Some(card)) {
+            hold_open(ctx, &lines, card);
+        }
+        return;
+    }
+    let focus = ctx.memory(egui::Memory::focused);
+    let focused = lines.iter().find(|line| Some(line.id) == focus);
+    // The pointer takes over once it moves.
+    if focused.is_some() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+        crate::focus::release(ctx);
+        return;
+    }
+    let marked = focused.or_else(|| lines.iter().rfind(|line| line.hovered));
+    let Some(on) = marked.or(lines.first()).copied() else {
+        return;
+    };
+    if focused.is_some() {
+        hold_open(ctx, &lines, on.card);
+        crate::focus::hold(ctx);
+    }
+    let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+    // Enter on a submenu's row would only open it, or close it again.
+    let enter =
+        focused.is_some() && on.opens.is_some() && (pressed(Key::Enter) || pressed(Key::Space));
+    if pressed(Key::ArrowRight) || enter {
+        if let Some(submenu) = on.opens.filter(|_| marked.is_some()) {
+            ctx.data_mut(|d| d.insert_temp(id, Entering(submenu)));
+            hold_open(ctx, &lines, submenu);
+            ctx.request_repaint();
+        }
+        return;
+    }
+    if pressed(Key::ArrowLeft) {
+        if let Some(row) = lines.iter().find(|line| line.opens == Some(on.card)) {
+            MenuState::from_id(ctx, row.card, |menu| menu.open_item = None);
+            crate::focus::take(ctx, row.id);
+        }
+        return;
+    }
+    let card: Vec<egui::Id> = lines
+        .iter()
+        .filter(|line| line.card == on.card)
+        .map(|line| line.id)
+        .collect();
+    let at = marked.and_then(|on| card.iter().position(|id| *id == on.id));
+    let last = card.len().saturating_sub(1);
+    let to = if pressed(Key::ArrowDown) {
+        at.map_or(0, |at| if at == last { 0 } else { at + 1 })
+    } else if pressed(Key::ArrowUp) {
+        at.map_or(last, |at| at.checked_sub(1).unwrap_or(last))
+    } else if pressed(Key::Home) {
+        0
+    } else if pressed(Key::End) {
+        last
+    } else {
+        return;
+    };
+    MenuState::from_id(ctx, on.card, |menu| menu.open_item = None);
+    if let Some(entry) = card.get(to) {
+        crate::focus::take(ctx, *entry);
+    }
+}
+
+/// Keeps the submenu `card` open, and those it hangs on: egui closes one
+/// while the pointer rests on another entry of the menu, which it does
+/// where the pointer opened the menu and the keyboard went on.
+fn hold_open(ctx: &egui::Context, lines: &[Line], card: egui::Id) {
+    let mut card = card;
+    // One step for each menu on the way up; never more than there are
+    // entries.
+    for _ in lines {
+        let Some(row) = lines.iter().find(|line| line.opens == Some(card)) else {
+            return;
+        };
+        // Marked as shown, or egui takes it for one that has gone.
+        MenuState::mark_shown(ctx, card);
+        MenuState::from_id(ctx, row.card, |menu| menu.open_item = Some(card));
+        card = row.card;
+    }
+}
+
 /// A menu's popup, kept in the window (SPEC.md *A menu that does not
 /// fit*): its card stays [`CLEAR`] from the window's top and bottom
 /// edges. `gap` is the popup's own. The entries go in [`scrolling`], which
@@ -104,11 +311,20 @@ fn fitted<'a>(ctx: &egui::Context, popup: egui::Popup<'a>, gap: f32) -> egui::Po
 /// The popup of a context menu on `response`: the card of [`menu_style`],
 /// kept in the window. Its content is [`context_menu`].
 pub fn context_popup(response: &egui::Response) -> egui::Popup<'_> {
-    fitted(
-        &response.ctx,
-        egui::Popup::context_menu(response).style(menu_style),
-        0.0,
-    )
+    let ctx = &response.ctx;
+    let mut popup = egui::Popup::context_menu(response).style(menu_style);
+    let id = lines_id(ctx);
+    if response.secondary_clicked() {
+        ctx.data_mut(|d| {
+            d.remove::<Keyed>(id);
+            d.remove::<Entering>(id);
+        });
+    } else if let Some(keyed) = ctx.data(|d| d.get_temp::<Keyed>(id))
+        && keyed.popup == popup.get_id()
+    {
+        popup = popup.at_position(keyed.at);
+    }
+    fitted(ctx, popup, 0.0)
 }
 
 /// The menu card on a right-click of `response`, for a menu that is not
@@ -174,7 +390,7 @@ pub fn item_with(
         None,
         CONTEXT,
     );
-    labelled(ui.add(row), &format!("{label}, {right}"))
+    labelled(ui, true, row, &format!("{label}, {right}"))
 }
 
 /// [`greyed_item`] with a short text at its right, as [`item_with`] has
@@ -229,8 +445,9 @@ pub fn divider(ui: &mut egui::Ui) {
 
 /// The entries a drive has in its card's menu and in its row of an
 /// overview (SPEC.md *This Machine*), after the ones that open it: under
-/// a hairline *Eject*, for a drive that can be taken out, and *Format…*,
-/// for a removable or a local one — greyed, with the reason as its
+/// a hairline *Eject*, for a drive that can be taken out, *Disconnect*,
+/// for a share the system can let go of, and *Format…*, for a removable or
+/// a local one — greyed, with the reason as its
 /// tooltip, where no disk utility is installed; then, under another,
 /// *Properties*.
 pub fn drive_items(
@@ -244,10 +461,15 @@ pub fn drive_items(
         volume.kind,
         model::VolumeKind::Removable | model::VolumeKind::Fixed
     );
-    if volume.is_removable() || formattable {
+    if volume.is_removable() || volume.can_disconnect() || formattable {
         divider(ui);
     }
     if volume.is_removable() && item(ui, Some(icons::EJECT), &t!("panel-eject-drive")).clicked() {
+        requests.push(Request::Command(Command::Eject(mount_point.clone())));
+        ui.close();
+    }
+    if volume.can_disconnect() && item(ui, Some(icons::UNLINKED), &t!("panel-disconnect")).clicked()
+    {
         requests.push(Request::Command(Command::Eject(mount_point.clone())));
         ui.close();
     }
@@ -332,6 +554,78 @@ pub fn path_bar_menu(
     pick
 }
 
+/// What stands around a workspace tab, for its menu ([`tab_menu`]).
+#[derive(Debug, Clone, Copy)]
+// Four things that are there or not.
+#[allow(clippy::struct_excessive_bools)]
+pub struct TabsAround {
+    /// There are tabs to its left.
+    pub left: bool,
+    /// There are tabs to its right.
+    pub right: bool,
+    /// It can be closed.
+    pub closable: bool,
+    /// A tab was closed that can be opened again.
+    pub closed: bool,
+}
+
+/// The menu on a right-click of a workspace tab: the commands on tabs of
+/// SPEC.md *Functions*, about `tab`. One that has nothing to do — no tab on
+/// that side, none that was closed — is left out, as in the file list's
+/// menu. Returns the one that was clicked.
+#[must_use]
+pub fn tab_menu(tab: &egui::Response, keys: &KeyMap, around: TabsAround) -> Option<Intent> {
+    let copies = [
+        Some((
+            Some(icons::DUPLICATE),
+            t!("menu-duplicate-tab"),
+            Intent::DuplicateTab,
+        )),
+        Some((
+            Some(icons::NEW_WINDOW),
+            t!("menu-duplicate-tab-to-window"),
+            Intent::DuplicateTabToWindow,
+        )),
+    ];
+    let closes = [
+        around
+            .closable
+            .then(|| (Some(icons::CLOSE), t!("shell-close-tab"), Intent::CloseTab)),
+        (around.left || around.right)
+            .then(|| (None, t!("menu-close-other-tabs"), Intent::CloseOtherTabs)),
+        around
+            .left
+            .then(|| (None, t!("menu-close-tabs-left"), Intent::CloseTabsLeft)),
+        around
+            .right
+            .then(|| (None, t!("menu-close-tabs-right"), Intent::CloseTabsRight)),
+        Some((None, t!("menu-close-all-tabs"), Intent::CloseAllTabs)),
+    ];
+    let reopens = [around.closed.then(|| {
+        (
+            Some(icons::UNDO),
+            t!("menu-reopen-closed-tab"),
+            Intent::ReopenTab,
+        )
+    })];
+    let mut pick = None;
+    card(tab, |ui| {
+        for (at, group) in [&copies[..], &closes, &reopens].into_iter().enumerate() {
+            let mut entries = group.iter().flatten().peekable();
+            if at > 0 && entries.peek().is_some() {
+                separator(ui);
+            }
+            for (icon, label, intent) in entries {
+                if entry(ui, *icon, label, keys.text_for(*intent), false).clicked() {
+                    pick = Some(*intent);
+                    ui.close();
+                }
+            }
+        }
+    });
+    pick
+}
+
 /// One workspace tab in the list of all of them ([`all_tabs`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TabEntry<'a> {
@@ -383,7 +677,8 @@ fn tab_entry(ui: &mut egui::Ui, tab: &TabEntry<'_>) -> egui::Response {
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, title.clone())
     });
-    if tab.active || response.hovered() {
+    line(ui, &response);
+    if tab.active || response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             rect,
             theme::metrics(ui.ctx()).corner_radius(),
@@ -437,7 +732,10 @@ fn scrolling(ui: &mut egui::Ui, entries: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .max_height(most)
         .min_scrolled_height(most)
-        .show(ui, entries);
+        .show(ui, |ui| {
+            entries(ui);
+            crate::focus::reveal(ui);
+        });
 }
 
 /// The burger menu at the top of the window, the application menu
@@ -600,7 +898,7 @@ fn app_menu(
             None,
             APP,
         );
-        if labelled(ui.add(entry), &label).clicked() {
+        if labelled(ui, true, entry, &label).clicked() {
             requests.push(Request::RickUpdate);
             ui.close();
         }
@@ -615,7 +913,7 @@ fn app_menu(
         None,
         APP,
     );
-    if labelled(ui.add(about), &label).clicked() {
+    if labelled(ui, true, about, &label).clicked() {
         requests.push(Request::About);
         ui.close();
     }
@@ -712,7 +1010,7 @@ fn intent_item(
         None,
         APP,
     );
-    if labelled(ui.add(row), label).clicked() {
+    if labelled(ui, true, row, label).clicked() {
         requests.push(Request::Intent { intent, pane });
         ui.close();
     }
@@ -759,7 +1057,7 @@ fn action_item(
         None,
         APP,
     );
-    if labelled(ui.add(row), &label).clicked() {
+    if labelled(ui, true, row, &label).clicked() {
         requests.push(Request::RunAction {
             action: action.id(),
             ctx: ctx.clone(),
@@ -843,7 +1141,7 @@ fn layouts_menu(
             let is_start = start == Some(name.as_str());
             let label = t!("menu-set-as-start-layout");
             let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
-            if labelled(ui.add_enabled(!is_start, row), &label).clicked() {
+            if labelled(ui, !is_start, row, &label).clicked() {
                 requests.push(Request::Command(Command::Settings(
                     model::SettingsChange::StartLayout(Some(name.clone())),
                 )));
@@ -851,13 +1149,13 @@ fn layouts_menu(
             }
             let label = t!("rename-ellipsis");
             let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
-            if labelled(ui.add(row), &label).clicked() {
+            if labelled(ui, true, row, &label).clicked() {
                 requests.push(Request::RenameLayout(name.clone()));
                 ui.close();
             }
             let label = t!("delete");
             let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
-            if labelled(ui.add(row), &label).clicked() {
+            if labelled(ui, true, row, &label).clicked() {
                 requests.push(Request::Command(Command::DeleteLayout(name.clone())));
                 ui.close();
             }
@@ -867,24 +1165,62 @@ fn layouts_menu(
     intent_item(ui, requests, pane, keys, None, &save_as, Intent::SaveLayout);
 }
 
-/// The action context for the pane: the selection, or `only` when the menu
-/// was opened on an entry outside the selection.
+/// The action context a menu in the pane acts on, `selection` being what it
+/// was opened on.
 #[must_use]
-pub fn context_for(cx: &PaneCx<'_>, only: Option<Entry>) -> ActionCtx {
-    let selection = match only {
-        Some(entry) => vec![entry],
-        None => cx.tab.selected().cloned().collect(),
-    };
+pub fn context_for(cx: &PaneCx<'_>, selection: Vec<Entry>) -> ActionCtx {
     ActionCtx {
         pane: cx.pane,
         location: cx.tab.location.clone(),
         selection,
         invoked_from: Invocation::ContextMenu,
-        other: cx
-            .app
-            .action_ctx(cx.pane, Invocation::ContextMenu)
-            .and_then(|c| c.other),
+        other: cx.app.other_location(cx.pane),
     }
+}
+
+/// The action context of the menu open on a row, kept while it is open: it
+/// holds every selected entry, and a menu is drawn in every frame.
+#[derive(Debug, Clone)]
+pub(crate) struct RowContext {
+    /// The row.
+    id: types::EntryId,
+    /// The selected rows it was built from; `None` for a row outside the
+    /// selection, which the menu is about alone.
+    from: Option<Arc<model::SelectedRows>>,
+    ctx: Arc<ActionCtx>,
+}
+
+/// The action context of the menu on `entry`: the selection when the entry
+/// is in it, the entry alone otherwise. Built when the menu opens, and
+/// again when the selection or the rows change under it.
+pub(crate) fn row_context(cx: &mut PaneCx<'_>, entry: &Entry) -> Arc<ActionCtx> {
+    let from = cx
+        .tab
+        .selection
+        .contains(&entry.id)
+        .then(|| cx.tab.selected_rows());
+    if let Some(kept) = &cx.tab_ui.menu_ctx
+        && kept.id == entry.id
+        && match (&kept.from, &from) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    {
+        return Arc::clone(&kept.ctx);
+    }
+    let selection = if from.is_some() {
+        cx.tab.selected().cloned().collect()
+    } else {
+        vec![entry.clone()]
+    };
+    let ctx = Arc::new(context_for(cx, selection));
+    cx.tab_ui.menu_ctx = Some(RowContext {
+        id: entry.id,
+        from,
+        ctx: Arc::clone(&ctx),
+    });
+    ctx
 }
 
 /// The context menu's width (SPEC.md *Context menu*).
@@ -1004,9 +1340,16 @@ pub fn app_menu_style(scheme: &'static Scheme) -> egui::style::StyleModifier {
     .into()
 }
 
-/// Gives a row its accessible name: the label alone, without the hint at
-/// its right.
-fn labelled(response: egui::Response, label: &str) -> egui::Response {
+/// Adds an entry's row with its accessible name: the label alone, without
+/// the hint at its right. The keyboard can go to it.
+fn labelled(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    row: egui::Button<'_>,
+    label: &str,
+) -> egui::Response {
+    let response = ui.add_enabled(enabled, row);
+    line(ui, &response);
     let spoken = label.to_owned();
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
@@ -1159,7 +1502,7 @@ fn entry(
         Tone::Plain
     };
     let row = entry_button(ui, icon, label, shortcut, tone, None, CONTEXT);
-    labelled(ui.add(row), label)
+    labelled(ui, true, row, label)
 }
 
 /// An entry that is there and cannot be used now — one the location's
@@ -1254,7 +1597,7 @@ fn entry_button<'a>(
 /// A submenu row: the entry with a caret at its right, opening `content`
 /// to the right on hover. Its accessible name is the label with egui's
 /// arrow, as every submenu's.
-fn submenu(
+pub(crate) fn submenu(
     ui: &mut egui::Ui,
     icon: Option<&str>,
     label: &str,
@@ -1291,6 +1634,7 @@ fn submenu_in(
     }
     let response = ui.add(button);
     ui.style_mut().visuals.widgets.inactive = inactive;
+    note(ui, &response, Some(id));
     SubMenu::default()
         .config(MenuConfig::new().style(style))
         .show(ui, &submenu_anchor(ui, &response), |ui| {
@@ -1458,19 +1802,23 @@ fn available<'a>(
 /// Where a paste from the menu on `target` goes: into the folder the menu
 /// was opened on, when that one folder is what the menu is about; into the
 /// pane's folder on a file, on several entries and on the empty area.
-fn paste_ctx(cx: &PaneCx<'_>, action_ctx: &ActionCtx, target: Option<&Entry>) -> ActionCtx {
+fn paste_ctx<'a>(
+    cx: &PaneCx<'_>,
+    action_ctx: &'a ActionCtx,
+    target: Option<&Entry>,
+) -> Cow<'a, ActionCtx> {
     match target {
         Some(folder)
             if folder.kind == types::EntryKind::Dir
                 && matches!(action_ctx.selection.as_slice(), [one] if one.id == folder.id) =>
         {
-            ActionCtx {
+            Cow::Owned(ActionCtx {
                 location: cx.tab.location_of(folder),
                 selection: Vec::new(),
                 ..action_ctx.clone()
-            }
+            })
         }
-        _ => action_ctx.clone(),
+        _ => Cow::Borrowed(action_ctx),
     }
 }
 
@@ -1652,7 +2000,7 @@ fn context_entries(
     let compress = available(actions, COMPRESS, action_ctx);
     if !compress.is_empty() {
         group_start(ui, &mut any, &mut shown);
-        submenu(ui, group_icon("Compress"), "Compress", |ui| {
+        submenu(ui, group_icon("Compress"), &t!("menu-compress"), |ui| {
             for action in compress {
                 action_entry(ui, cx, action_ctx, &**action);
             }
@@ -1705,9 +2053,19 @@ fn context_entries(
         action_entry(ui, cx, action_ctx, &***hash);
     }
 
-    // Info: Properties on a selection, Folder properties on the empty area.
+    // Info: Calculate size on folders, Properties on a selection, Folder
+    // properties on the empty area.
     let mut shown = false;
     group_start(ui, &mut any, &mut shown);
+    if action_ctx.selection.iter().any(app::has_contents) {
+        intent_entry(
+            ui,
+            cx,
+            Some(icons::CALCULATE),
+            &t!("menu-calculate-size"),
+            Intent::CalculateSize,
+        );
+    }
     let label = if entry_of.is_some() {
         t!("properties")
     } else {

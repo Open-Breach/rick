@@ -17,6 +17,7 @@
 
 mod list;
 mod watch;
+mod write;
 
 use std::fmt;
 use std::io;
@@ -119,11 +120,49 @@ pub(crate) fn entry_from_raw(dir: &Path, dir_vpath: &VPath, raw: RawEntry) -> En
 ///
 /// The I/O error from examining the path.
 pub fn entry_at(path: &Path, vpath: &VPath) -> io::Result<Entry> {
-    let raw = platform::fs::stat(path)?;
+    Ok(entry_of(path, vpath, platform::fs::stat(path)?))
+}
+
+/// The entry for `raw`, which is at `path`.
+fn entry_of(path: &Path, vpath: &VPath, raw: RawEntry) -> Entry {
     let parent = path.parent().unwrap_or(path);
     let mut entry = entry_from_raw(parent, &VPath::new(), raw);
     entry.path = vpath.clone();
-    Ok(entry)
+    entry
+}
+
+/// The entry that was just made at `path`. One that `look` cannot see is
+/// taken away again: what is reported as failed is not to be there.
+fn made(
+    path: &Path,
+    vpath: &VPath,
+    look: &dyn Fn(&Path) -> io::Result<RawEntry>,
+    take_away: fn(&Path) -> io::Result<()>,
+) -> io::Result<Entry> {
+    let entry = look(path).map(|raw| entry_of(path, vpath, raw));
+    entry.inspect_err(|_| {
+        if let Err(error) = take_away(path) {
+            tracing::warn!(%error, path = %path.display(), "a new entry was not taken away");
+        }
+    })
+}
+
+/// Renames `from` to `to`, a free name. Once that is done it is not reported
+/// as failed: an entry that `look` cannot see at its new place is what it was
+/// at the old one.
+fn renamed(
+    from: &Path,
+    to: &Path,
+    vpath: &VPath,
+    look: &dyn Fn(&Path) -> io::Result<RawEntry>,
+) -> io::Result<Entry> {
+    let before = look(from)?;
+    platform::fs::rename_no_replace(from, to)?;
+    let raw = look(to).unwrap_or_else(|_| RawEntry {
+        name: to.file_name().unwrap_or_default().to_owned(),
+        ..before
+    });
+    Ok(entry_of(to, vpath, raw))
 }
 
 /// Runs a blocking filesystem call on the runtime's blocking pool.
@@ -137,6 +176,18 @@ where
         .await
         .map_err(|join| Error::Io(io::Error::other(join)))?
         .map_err(Error::from_io)
+}
+
+/// What `platform::fs::copy_file` ended with. The kinds it uses itself mean
+/// something else from the system: a call that a signal interrupted, and a
+/// name the target's file system does not take for one.
+fn copy_error(error: io::Error) -> Error {
+    match error.kind() {
+        _ if error.raw_os_error().is_some() => Error::from_io(error),
+        io::ErrorKind::Interrupted => Error::Cancelled,
+        io::ErrorKind::InvalidInput => Error::Unsupported("copy directories through vfs::copy"),
+        _ => Error::from_io(error),
+    }
 }
 
 #[async_trait]
@@ -164,6 +215,11 @@ impl Provider for LocalProvider {
         caps
     }
 
+    /// Its own path.
+    fn local_path(&self, loc: &Location) -> Option<PathBuf> {
+        path_of(loc).ok()
+    }
+
     fn list(&self, loc: &Location, opts: ListOptions, cancel: CancelToken) -> EntryStream {
         list::stream(loc, opts, cancel)
     }
@@ -180,46 +236,43 @@ impl Provider for LocalProvider {
         Ok(Box::new(file))
     }
 
+    /// The file is under its name once the writer is shut down: until then
+    /// one it replaces is as it was, and a writer dropped before leaves
+    /// nothing.
     async fn open_write(&self, loc: &Location, opts: WriteOptions) -> Result<WriteHandle, Error> {
         let path = path_of(loc)?;
-        let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).truncate(true);
-        if opts.overwrite {
-            options.create(true);
-        } else {
-            options.create_new(true);
-        }
-        let file = options.open(path).await.map_err(Error::from_io)?;
-        Ok(Box::new(file))
+        let writer = blocking(move || write::Writer::create(&path, opts.overwrite)).await?;
+        Ok(Box::new(writer))
     }
 
     async fn create_dir(&self, loc: &Location) -> Result<Entry, Error> {
-        let path = path_of(loc)?;
-        tokio::fs::create_dir(&path).await.map_err(Error::from_io)?;
-        self.stat(loc).await
+        let (path, vpath) = (path_of(loc)?, loc.path.clone());
+        blocking(move || {
+            std::fs::create_dir(&path)?;
+            let take_away = platform::fs::remove_empty_dir;
+            made(&path, &vpath, &platform::fs::stat, take_away)
+        })
+        .await
     }
 
     async fn rename(&self, from: &Location, to: &Location) -> Result<Entry, Error> {
         let (from_path, to_path) = (path_of(from)?, path_of(to)?);
-        tokio::fs::rename(&from_path, &to_path)
-            .await
-            .map_err(Error::from_io)?;
-        self.stat(to).await
+        let vpath = to.path.clone();
+        blocking(move || renamed(&from_path, &to_path, &vpath, &platform::fs::stat)).await
     }
 
     async fn remove(&self, loc: &Location, mode: RemoveMode) -> Result<(), Error> {
         let path = path_of(loc)?;
         match mode {
             RemoveMode::Permanent => {
-                let meta = tokio::fs::symlink_metadata(&path)
-                    .await
-                    .map_err(Error::from_io)?;
-                if meta.is_dir() {
-                    tokio::fs::remove_dir_all(&path).await
-                } else {
-                    tokio::fs::remove_file(&path).await
-                }
-                .map_err(Error::from_io)
+                blocking(move || {
+                    if std::fs::symlink_metadata(&path)?.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        platform::fs::remove_file_or_link(&path)
+                    }
+                })
+                .await
             }
             RemoveMode::Trash => {
                 let trash = Arc::clone(&self.trash);
@@ -233,14 +286,18 @@ impl Provider for LocalProvider {
 
     async fn link(&self, target: &Location, at: &Location, kind: LinkKind) -> Result<Entry, Error> {
         let (target_path, at_path) = (path_of(target)?, path_of(at)?);
-        blocking(move || match kind {
-            LinkKind::Symbolic => platform::fs::symlink(&target_path, &at_path),
-            LinkKind::Hard => std::fs::hard_link(&target_path, &at_path),
-            LinkKind::Junction => platform::fs::junction(&target_path, &at_path),
-            LinkKind::Shortcut => platform::fs::shortcut(&target_path, &at_path),
+        let vpath = at.path.clone();
+        blocking(move || {
+            match kind {
+                LinkKind::Symbolic => platform::fs::symlink(&target_path, &at_path),
+                LinkKind::Hard => std::fs::hard_link(&target_path, &at_path),
+                LinkKind::Junction => platform::fs::junction(&target_path, &at_path),
+                LinkKind::Shortcut => platform::fs::shortcut(&target_path, &at_path),
+            }?;
+            let take_away = platform::fs::remove_file_or_link;
+            made(&at_path, &vpath, &platform::fs::stat, take_away)
         })
-        .await?;
-        self.stat(at).await
+        .await
     }
 
     /// Copies one regular file with the native fast path; directories are
@@ -273,11 +330,7 @@ impl Provider for LocalProvider {
                 tracing::debug!(?method, "copied");
                 Ok(())
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(Error::Cancelled),
-            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
-                Err(Error::Unsupported("copy directories through vfs::copy"))
-            }
-            Err(e) => Err(Error::from_io(e)),
+            Err(e) => Err(copy_error(e)),
         }
     }
 

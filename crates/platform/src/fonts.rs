@@ -3,10 +3,15 @@
 //! font as files, found the way each operating system names them. Nothing
 //! here parses a font; the caller validates the bytes before it uses them
 //! and falls back to its bundled fonts for whatever is missing.
+//!
+//! No UI font has every script, so the fonts for the characters it lacks —
+//! Chinese, Japanese, Korean, Thai and the rest — are named here as well
+//! ([`fallbacks`]): by fontconfig on Linux, from the files every macOS and
+//! every Windows ships elsewhere.
 
 use std::path::Path;
 
-use crate::traits::{FontFile, Fonts};
+use crate::traits::{FontFile, FontSource, Fonts};
 
 /// The system's UI and monospace fonts, each when this operating system
 /// can name one: fontconfig's `sans-serif` and `monospace` matches on
@@ -38,9 +43,7 @@ pub fn system() -> Fonts {
     }
     #[cfg(windows)]
     {
-        let dir = std::env::var_os("WINDIR")
-            .map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), Into::into)
-            .join("Fonts");
+        let dir = windows_fonts();
         let file = |name: &str| dir.join(name).display().to_string();
         Fonts {
             ui: first_of(&[("Segoe UI", &file("segoeui.ttf"))]),
@@ -49,6 +52,22 @@ pub fn system() -> Fonts {
                 ("Consolas", &file("consola.ttf")),
             ]),
         }
+    }
+}
+
+/// The folder of the fonts Windows ships.
+#[cfg(windows)]
+fn windows_fonts() -> std::path::PathBuf {
+    std::env::var_os("WINDIR")
+        .map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), Into::into)
+        .join("Fonts")
+}
+
+impl FontSource {
+    /// Reads the file; nothing when it is gone or is not a font.
+    #[must_use]
+    pub fn read(&self) -> Option<FontFile> {
+        read(&self.family, &self.path, self.index)
     }
 }
 
@@ -70,11 +89,17 @@ fn first_of(candidates: &[(&str, &str)]) -> Option<FontFile> {
         .find_map(|(family, path)| read(family, Path::new(path), 0))
 }
 
-/// fontconfig's best match for a pattern (`sans-serif`, `monospace`): the
-/// file, the face index in it and the family, through `fc-match`, which
-/// every desktop with fontconfig has; nothing without it.
+/// fontconfig's best match for a pattern (`sans-serif`, `monospace`), read.
 #[cfg(target_os = "linux")]
 fn fc_match(pattern: &str) -> Option<FontFile> {
+    fc_find(pattern)?.read()
+}
+
+/// fontconfig's best match for a pattern: the file, the face index in it
+/// and the family, through `fc-match`, which every desktop with fontconfig
+/// has; nothing without it.
+#[cfg(target_os = "linux")]
+fn fc_find(pattern: &str) -> Option<FontSource> {
     let output = std::process::Command::new("fc-match")
         .arg("-f")
         .arg("%{file}\t%{index}\t%{family}")
@@ -88,7 +113,7 @@ fn fc_match(pattern: &str) -> Option<FontFile> {
     }
     let text = String::from_utf8(output.stdout).ok()?;
     let mut parts = text.trim_end().splitn(3, '\t');
-    let file = parts.next()?;
+    let file = parts.next().filter(|file| !file.is_empty())?;
     let index = parts.next()?.trim().parse().unwrap_or(0);
     // fontconfig lists every name of the family, comma-separated; the
     // first is the one the desktop shows.
@@ -99,7 +124,250 @@ fn fc_match(pattern: &str) -> Option<FontFile> {
         .next()
         .unwrap_or_default()
         .trim();
-    read(family, Path::new(file), index)
+    Some(FontSource {
+        family: family.to_owned(),
+        path: file.into(),
+        index,
+    })
+}
+
+/// The fonts to try for characters the fonts in use lack, the best first
+/// ([`SystemFonts::fallback_fonts`](crate::SystemFonts::fallback_fonts)).
+///
+/// On Linux it is the one font fontconfig finds to have the most of them;
+/// it knows the user's language from the locale. macOS and Windows ship a
+/// known set of fonts, so there it is the list of those files for the
+/// scripts of the text, less what is not installed.
+#[must_use]
+pub fn fallbacks(missing: &str, language: &str) -> Vec<FontSource> {
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = language;
+        let found = fc_find(&charset_pattern(missing)).map(|font| FontSource {
+            // The upper half names an instance of a variable font; the face
+            // is the lower one.
+            index: font.index & 0xFFFF,
+            ..font
+        });
+        found.into_iter().collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        shipped(MACOS, missing, language)
+            .into_iter()
+            .map(|(family, file)| (family, Path::new("/System/Library").join(file)))
+            .filter(|(_, path)| path.is_file())
+            .map(|(family, path)| FontSource {
+                family: family.to_owned(),
+                path,
+                index: 0,
+            })
+            .collect()
+    }
+    #[cfg(windows)]
+    {
+        let dir = windows_fonts();
+        shipped(WINDOWS, missing, language)
+            .into_iter()
+            .map(|(family, file)| (family, dir.join(file)))
+            .filter(|(_, path)| path.is_file())
+            .map(|(family, path)| FontSource {
+                family: family.to_owned(),
+                path,
+                index: 0,
+            })
+            .collect()
+    }
+}
+
+/// How many characters one question to fontconfig names: a listing in
+/// another script has a few hundred, and a command line has an end. The
+/// caller asks again for the rest.
+#[cfg(target_os = "linux")]
+const CHARSET_MAX: usize = 4096;
+
+/// The pattern of the font with the most of `missing`: fontconfig weighs
+/// the character set before the family, so `sans-serif` only decides
+/// between fonts that have as many. A bitmap or a colour font is of no use,
+/// the interface draws outlines.
+#[cfg(target_os = "linux")]
+fn charset_pattern(missing: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut pattern = "sans-serif:scalable=true:color=false:charset=".to_owned();
+    for (i, c) in missing.chars().take(CHARSET_MAX).enumerate() {
+        let gap = if i == 0 { "" } else { " " };
+        // Writing to a string does not fail.
+        let _ = write!(pattern, "{gap}{:x}", u32::from(c));
+    }
+    pattern
+}
+
+/// The scripts the shipped fonts are chosen by.
+#[cfg(any(target_os = "macos", windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    /// Hiragana and Katakana: only Japanese has them.
+    Kana,
+    /// Korean's letters and syllables.
+    Hangul,
+    /// The ideographs and the punctuation Chinese, Japanese and Korean
+    /// share.
+    Han,
+    /// Everything else.
+    Other,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+impl Script {
+    fn of(c: char) -> Self {
+        match u32::from(c) {
+            0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => Self::Kana,
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => Self::Hangul,
+            0x2E80..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x2_0000..=0x3_FFFF => Self::Han,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// A font a system ships: its family and its file, under the system's
+/// folder of fonts.
+#[cfg(any(target_os = "macos", windows, test))]
+type Shipped = (&'static str, &'static str);
+
+/// The fonts a system ships beside its UI font.
+#[cfg(any(target_os = "macos", windows, test))]
+struct ShippedFonts {
+    japanese: &'static [Shipped],
+    korean: &'static [Shipped],
+    simplified: &'static [Shipped],
+    traditional: &'static [Shipped],
+    /// The rare ideographs, tried after all of the above.
+    rare: &'static [Shipped],
+    /// The other scripts and the symbols.
+    other: &'static [Shipped],
+}
+
+/// What macOS ships, under `/System/Library`. `PingFang` moved in macOS 15,
+/// to a file whose outlines not every renderer reads, so Hiragino Sans GB
+/// follows it.
+#[cfg(any(target_os = "macos", test))]
+const MACOS: &ShippedFonts = &ShippedFonts {
+    japanese: &[
+        ("Hiragino Sans", "Fonts/ヒラギノ角ゴシック W3.ttc"),
+        ("Hiragino Sans GB", "Fonts/Hiragino Sans GB.ttc"),
+    ],
+    korean: &[
+        ("Apple SD Gothic Neo", "Fonts/AppleSDGothicNeo.ttc"),
+        ("AppleGothic", "Fonts/Supplemental/AppleGothic.ttf"),
+    ],
+    simplified: &[
+        ("PingFang", "Fonts/PingFang.ttc"),
+        ("Hiragino Sans GB", "Fonts/Hiragino Sans GB.ttc"),
+        ("Heiti", "Fonts/STHeiti Light.ttc"),
+    ],
+    traditional: &[
+        ("PingFang", "Fonts/PingFang.ttc"),
+        ("Heiti", "Fonts/STHeiti Light.ttc"),
+    ],
+    rare: &[("Songti", "Fonts/Supplemental/Songti.ttc")],
+    other: &[
+        ("Thonburi", "Fonts/ThonburiUI.ttc"),
+        ("Thonburi", "Fonts/Supplemental/Thonburi.ttc"),
+        ("Apple Symbols", "Fonts/Apple Symbols.ttf"),
+        ("Arial Unicode MS", "Fonts/Supplemental/Arial Unicode.ttf"),
+    ],
+};
+
+/// What Windows ships, under its `Fonts` folder; the fonts of a language
+/// that is not installed may be missing.
+#[cfg(any(windows, test))]
+const WINDOWS: &ShippedFonts = &ShippedFonts {
+    japanese: &[
+        ("Yu Gothic", "YuGothR.ttc"),
+        ("Meiryo", "meiryo.ttc"),
+        ("MS Gothic", "msgothic.ttc"),
+    ],
+    korean: &[("Malgun Gothic", "malgun.ttf"), ("Gulim", "gulim.ttc")],
+    simplified: &[("Microsoft YaHei", "msyh.ttc"), ("SimSun", "simsun.ttc")],
+    traditional: &[
+        ("Microsoft JhengHei", "msjh.ttc"),
+        ("MingLiU", "mingliu.ttc"),
+    ],
+    rare: &[
+        ("SimSun-ExtB", "simsunb.ttf"),
+        ("SimSun-ExtG", "SimsunExtG.ttf"),
+    ],
+    other: &[
+        ("Segoe UI Symbol", "seguisym.ttf"),
+        ("Leelawadee UI", "LeelawUI.ttf"),
+        ("Nirmala UI", "Nirmala.ttc"),
+        ("Nirmala UI", "Nirmala.ttf"),
+        ("Ebrima", "ebrima.ttf"),
+        ("Gadugi", "gadugi.ttf"),
+        ("Myanmar Text", "mmrtext.ttf"),
+        ("Microsoft Himalaya", "himalaya.ttf"),
+        ("Microsoft Yi Baiti", "msyi.ttf"),
+        ("Segoe UI Historic", "seguihis.ttf"),
+    ],
+};
+
+/// The shipped fonts to try for a text, the best first, each once. A text
+/// with Kana is Japanese and one with Hangul is Korean, whatever the user's
+/// language; ideographs alone do not say, and take the forms of the user's
+/// language, Simplified Chinese when it is none of the four.
+#[cfg(any(target_os = "macos", windows, test))]
+fn shipped(fonts: &ShippedFonts, missing: &str, language: &str) -> Vec<Shipped> {
+    let has = |script| missing.chars().any(|c| Script::of(c) == script);
+    let mut groups: Vec<&[Shipped]> = Vec::new();
+    if has(Script::Kana) {
+        groups.push(fonts.japanese);
+    }
+    if has(Script::Hangul) {
+        groups.push(fonts.korean);
+    }
+    if has(Script::Han) {
+        groups.push(own(fonts, language));
+        groups.extend([
+            fonts.simplified,
+            fonts.traditional,
+            fonts.japanese,
+            fonts.korean,
+            fonts.rare,
+        ]);
+    }
+    if has(Script::Other) {
+        groups.push(fonts.other);
+    }
+    let mut out: Vec<Shipped> = Vec::new();
+    for font in groups.into_iter().flatten() {
+        if !out.contains(font) {
+            out.push(*font);
+        }
+    }
+    out
+}
+
+/// The fonts with the ideographs as the user's language writes them.
+#[cfg(any(target_os = "macos", windows, test))]
+fn own(fonts: &ShippedFonts, language: &str) -> &'static [Shipped] {
+    let language = language.to_lowercase().replace('_', "-");
+    let mut parts = language.split(['-', '.']);
+    match parts.next() {
+        Some("ja") => fonts.japanese,
+        Some("ko") => fonts.korean,
+        Some("zh") if parts.any(|part| matches!(part, "hant" | "tw" | "hk" | "mo")) => {
+            fonts.traditional
+        }
+        _ => fonts.simplified,
+    }
 }
 
 /// Whether the bytes start as a TrueType, OpenType or collection file does;
@@ -133,6 +401,63 @@ mod tests {
         for file in [fonts.ui, fonts.mono].into_iter().flatten() {
             assert!(looks_like_font(&file.bytes), "{}", file.family);
             assert_ne!(file.family, "");
+        }
+    }
+
+    /// Every machine with fontconfig has some font, so it always answers;
+    /// that the font has the characters is the caller's to see.
+    #[test]
+    fn the_fallbacks_are_font_files() {
+        assert_eq!(fallbacks("", "en"), []);
+        for text in ["日本語", "한국어", "ไทย"] {
+            for font in fallbacks(text, "en") {
+                assert!(font.index < 0x1_0000, "a face: {font:?}");
+                assert!(font.read().is_some(), "{font:?}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fontconfig_is_asked_for_the_characters() {
+        assert_eq!(
+            charset_pattern("日本𠀋"),
+            "sans-serif:scalable=true:color=false:charset=65e5 672c 2000b"
+        );
+        let many: String = std::iter::repeat_n('日', CHARSET_MAX + 10).collect();
+        assert_eq!(charset_pattern(&many).matches("65e5").count(), CHARSET_MAX);
+    }
+
+    #[test]
+    fn the_shipped_fonts_follow_the_script_and_then_the_language() {
+        let first = |fonts, text, language| {
+            shipped(fonts, text, language)
+                .first()
+                .map(|(family, _)| *family)
+        };
+        for (text, language, windows, macos) in [
+            ("日本語ファイル", "en-US", "Yu Gothic", "Hiragino Sans"),
+            ("한국어", "en-US", "Malgun Gothic", "Apple SD Gothic Neo"),
+            ("中文文件", "en-US", "Microsoft YaHei", "PingFang"),
+            ("中文文件", "zh-CN", "Microsoft YaHei", "PingFang"),
+            ("中文文件", "zh_TW.UTF-8", "Microsoft JhengHei", "PingFang"),
+            ("中文文件", "zh-Hant-HK", "Microsoft JhengHei", "PingFang"),
+            // Ideographs alone take the forms of the user's language.
+            ("日本語", "ja-JP", "Yu Gothic", "Hiragino Sans"),
+            ("ไทย", "en-US", "Segoe UI Symbol", "Thonburi"),
+        ] {
+            assert_eq!(first(WINDOWS, text, language), Some(windows), "{text}");
+            assert_eq!(first(MACOS, text, language), Some(macos), "{text}");
+        }
+        // Each file once, the others of the ideographs behind the first.
+        for fonts in [WINDOWS, MACOS] {
+            let all = shipped(fonts, "日本語のファイル 한국어 ไทย", "ja");
+            let mut files: Vec<_> = all.iter().map(|(_, file)| *file).collect();
+            files.sort_unstable();
+            files.dedup();
+            assert_eq!(files.len(), all.len());
+            // Korean alone does not read the large Chinese fonts.
+            assert_eq!(shipped(fonts, "한국어", "en").len(), fonts.korean.len());
         }
     }
 

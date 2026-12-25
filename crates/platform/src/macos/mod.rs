@@ -3,12 +3,15 @@
 //! no public reader), `open` and Launch Services' application list for
 //! Open with, Terminal.app, Finder's Get Info window,
 //! `~/Library/Application Support/Rick`, the mounted volumes from
-//! `NSFileManager.mountedVolumeURLs` ejected through `diskutil`, the
+//! `NSFileManager.mountedVolumeURLs` ejected through `diskutil`, network
+//! shares through the system's *mount volume*, the
 //! standard directories under the home, Spotlight's last-used dates
 //! through `mdfind` for the recently-used list, and drag and drop through
 //! an `NSDraggingSession` and the mouse location.
 
+pub(crate) mod clipboard;
 mod drag;
+mod shares;
 
 use std::fs;
 use std::io;
@@ -20,7 +23,7 @@ use std::ffi::c_void;
 
 use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL, NSVolumeEnumerationOptions};
-use types::Error;
+use types::{CancelToken, Error};
 
 use crate::Native;
 use crate::time::parse_iso8601;
@@ -32,6 +35,7 @@ use crate::traits::{
     WindowRef,
 };
 use crate::trash_record::{self, TRASH_FILE};
+use crate::{AskShare, ShareAddress};
 
 /// How many recently-used items are kept, newest first.
 const RECENT_LIMIT: usize = 500;
@@ -235,22 +239,30 @@ impl Volumes for Native {
         if !volume.is_removable() {
             return Err(Error::Unsupported("only removable media can be ejected"));
         }
-        let output = Command::new("diskutil")
-            .arg("eject")
-            .arg(volume.mount_point.as_os_str())
-            .stdin(Stdio::null())
-            .output()
-            .map_err(Error::from_io)?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let said = String::from_utf8_lossy(&output.stderr);
-        let said = said.trim();
-        Err(Error::Io(io::Error::other(if said.is_empty() {
-            format!("diskutil exited with {}", output.status)
-        } else {
-            said.to_owned()
-        })))
+        diskutil("eject", &volume.mount_point)
+    }
+
+    /// Through the system's *mount volume*, which asks for the password
+    /// itself.
+    fn connect_share(
+        &self,
+        address: &ShareAddress,
+        _ask: &AskShare<'_>,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, Error> {
+        shares::connect(address, cancel, &|| {
+            self.volumes().map_or_default(|volumes| {
+                volumes
+                    .into_iter()
+                    .filter(|volume| volume.kind == VolumeKind::Network)
+                    .map(|volume| volume.mount_point)
+                    .collect()
+            })
+        })
+    }
+
+    fn disconnect_share(&self, volume: &Volume) -> Result<(), Error> {
+        shares::disconnect(volume)
     }
 
     /// Disk Utility is part of the system.
@@ -274,6 +286,27 @@ impl Volumes for Native {
     }
 }
 
+/// `diskutil` with `verb` on a mount point; what it said is the error when
+/// it fails.
+fn diskutil(verb: &str, mount_point: &Path) -> Result<(), Error> {
+    let output = Command::new("diskutil")
+        .arg(verb)
+        .arg(mount_point.as_os_str())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(Error::from_io)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let said = said.trim();
+    Err(Error::Io(io::Error::other(if said.is_empty() {
+        format!("diskutil exited with {}", output.status)
+    } else {
+        said.to_owned()
+    })))
+}
+
 /// Where Disk Utility is on every macOS Rick supports.
 const DISK_UTILITY: &str = "/System/Applications/Utilities/Disk Utility.app";
 
@@ -293,8 +326,9 @@ const NETWORK_FS: &[&str] = &[
     "nfs", "smbfs", "afpfs", "webdav", "cifs", "fuse", "osxfuse", "macfuse",
 ];
 
-/// The file system type name `statfs` reports for a mount point.
-fn fs_type_of(mount_point: &Path) -> String {
+/// The file system type name `statfs` reports for a mount point, or for
+/// anything on it.
+pub(crate) fn fs_type_of(mount_point: &Path) -> String {
     rustix::fs::statfs(mount_point).ok().map_or_default(|stat| {
         let bytes: Vec<u8> = stat
             .f_fstypename

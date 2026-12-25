@@ -251,6 +251,7 @@ action-open-containing-folder-in-new-tab = Enthaltenden Ordner in neuem Tab öff
 action-pin = An die Seitenleiste anheften
 action-unpin = Von der Seitenleiste lösen
 action-open-with = Öffnen mit…
+action-open-in-editor = Im Editor öffnen
 action-set-desktop-background = Als Desktophintergrund festlegen
 action-paste-as-link = Als Verknüpfung einfügen
 action-create-link = Verknüpfung erstellen…
@@ -473,14 +474,48 @@ footer-files-of = { $shown } von { $total } Dateien
 footer-total-size = { $size } in Dateien
 footer-listing = wird gelesen…
 footer-selected = { $count } ausgewählt · { $size }
+footer-selected-unsized = { $count } ausgewählt
 footer-filter = Filter
 footer-subtree = Unterordner einbeziehen
 footer-subtree-on = Sucht auch in den Unterordnern; Klick filtert nur diesen Ordner
 footer-subtree-off = Auch in den Unterordnern suchen
+list-name = Dateiliste
+footer-contents = In Dateien suchen
+footer-contents-on = Sucht den Text in den Dateien; Klick sucht in ihren Namen
+footer-contents-off = Den Text in den Dateien suchen, nicht in ihren Namen
+footer-contents-local-only = In Dateien suchen geht nur in den Ordnern dieses Rechners
+search-in-names = Namen
+search-in-contents = Inhalte
+search-contents-none = Keine Datei im Index enthält diesen Text
+search-contents-needs-an-index = Auf diesem Rechner wurde kein Suchindex gefunden. Um in den Dateien eines Ordners zu suchen, unten neben dem Filter „Unterordner einbeziehen“ einschalten, dann „In Dateien suchen“.
 list-column-name = Name
 list-column-size = Größe
 list-column-type = Typ
 list-column-modified = Geändert
+list-column-created = Erstellt
+list-column-accessed = Zugegriffen
+list-column-name-stays = Der Name wird immer angezeigt
+# Gruppieren nach, in den Ansichtsoptionen und über den Gruppen der Liste.
+group-by = Gruppieren nach
+group-by-none = Nichts
+group-by-name = Name
+group-by-size = Größe
+group-by-created = Erstellungsdatum
+group-by-modified = Änderungsdatum
+group-by-type = Typ
+group-details-only = Nur die Detailansicht zeigt Gruppen
+group-size-empty = Leer
+group-size-tiny = Winzig (unter 16 KiB)
+group-size-small = Klein (unter 1 MiB)
+group-size-medium = Mittel (unter 128 MiB)
+group-size-large = Groß (unter 1 GiB)
+group-size-huge = Riesig (ab 1 GiB)
+group-date-today = Heute
+group-date-yesterday = Gestern
+group-date-week = Diese Woche
+group-date-month = Diesen Monat
+group-date-earlier = Früher
+group-unknown = Unbekannt
 list-empty-title = Dieser Ordner ist leer
 list-empty-hint = Dateien hier ablegen oder { $shortcut } für einen neuen Ordner drücken.
 list-no-match = Keine Einträge entsprechen dem Filter
@@ -508,10 +543,21 @@ panel-read-only = Schreibgeschützt
 menu-copy-as = Kopieren als
 menu-select-all = Alles auswählen
 menu-refresh = Aktualisieren
+menu-calculate-size = Größe berechnen
+menu-compress = Komprimieren
+# Warum „Calculate size“ in der Befehlssuche ausgegraut ist.
+calculate-size-no-folder = Kein Ordner auf diesem Computer ist ausgewählt
 menu-folder-properties = Ordnereigenschaften
 menu-copy-as-name = Name
 menu-copy-as-path = Pfad
 menu-copy-as-path-and-name = Pfad und Name
+menu-duplicate-tab = Tab duplizieren
+menu-duplicate-tab-to-window = Tab in neues Fenster duplizieren
+menu-close-other-tabs = Andere Tabs schließen
+menu-close-tabs-left = Tabs links schließen
+menu-close-tabs-right = Tabs rechts schließen
+menu-close-all-tabs = Alle Tabs schließen
+menu-reopen-closed-tab = Geschlossenen Tab wieder öffnen
 shell-ok = OK
 dialog-choose = Auswählen…
 dialog-nothing-to-preview = Nichts zu zeigen
@@ -708,3 +754,92 @@ conflict-same-for-all-remaining = Für alle verbleibenden Konflikte ebenso verfa
 conflict-replace = Ersetzen
 conflict-merge = Zusammenführen
 conflict-keep-both = Beide behalten
+failed-copy = Dieses Element konnte nicht kopiert werden
+failed-move = Dieses Element konnte nicht verschoben werden
+failed-delete = Dieses Element konnte nicht gelöscht werden
+failed-waits = Der Vorgang wartet auf eine Antwort
+failed-skip-all = Alle überspringen
+ops-into-itself = „{ $name }“ kann nicht in sich selbst abgelegt werden
+ops-same-item = „{ $name }“ kann sich nicht selbst ersetzen: Beide Namen sind dasselbe Element
+ops-replaces-its-folder = „{ $name }“ kann nicht den Ordner ersetzen, in dem es liegt
+ops-name-taken = „{ $name }“ gibt es schon und wurde nicht ersetzt
+ops-merge-mismatch = „{ $name }“ ist in einem Ordner eine Datei und im anderen ein Ordner; es wurde ausgelassen
+ops-left-out = { $count ->
+    [one] Ein Element wurde ausgelassen: { $items }
+   *[other] { $count } Elemente wurden ausgelassen: { $items }
+}
+ops-left-out-more = { $items }; und { $count } weitere
+ops-left-out-item = { $path } ({ $reason })
+ops-reason-permission = Zugriff verweigert
+ops-reason-not-found = es ist nicht vorhanden
+ops-reason-no-space = am Ziel ist kein Platz mehr
+ops-reason-read-only = das Dateisystem ist schreibgeschützt
+ops-reason-too-large = es ist zu groß für das Dateisystem am Ziel
+ops-reason-name = das Ziel lässt diesen Namen nicht zu
+ops-reason-special = ein Socket, eine Pipe oder ein Gerät hat keinen Inhalt zum Kopieren
+ops-reason-old-kept = das ersetzte Element ließ sich nicht entfernen und ist noch da
+ops-reason-changed = es kam hinzu oder wurde geändert, während der Rest verschoben wurde, und wurde nicht entfernt
+ops-reason-copy-gone = die Kopie wurde entfernt, bevor das Verschieben fertig war, deshalb blieb es am alten Ort
+ops-undo-not-empty = „{ $name }“ ist nicht mehr leer; nichts wurde entfernt
+ops-undo-gone = „{ $name }“ ist nicht mehr dort, wohin es verschoben wurde
+ops-undo-other-item = „{ $name }“ ist nicht das Element, das dorthin verschoben wurde; es bleibt
+ops-undo-other-link = „{ $name }“ ist nicht mehr die angelegte Verknüpfung; es bleibt
+ops-undo-place-taken = „{ $name }“ wurde nicht zurückverschoben: Der alte Platz ist belegt
+ops-undo-and-more = { $count ->
+    [one] { $first } (und { $count } weiteres nicht rückgängig gemacht)
+   *[other] { $first } (und { $count } weitere nicht rückgängig gemacht)
+}
+
+# Eine Einstellungsdatei, die sich nicht lesen lässt.
+config-unread-line = { $path } lässt sich nicht lesen, Zeile { $line }: { $error }
+config-unread = { $path } lässt sich nicht lesen: { $error }
+config-unread-defaults = Rick ist mit den Vorgaben gestartet und lässt die Datei, wie sie ist. Eine Änderung in Rick ersetzt sie und legt eine Kopie daneben.
+config-unread-kept = Rick arbeitet mit dem weiter, was es hatte, und lässt die Datei, wie sie ist. Eine Änderung in Rick ersetzt sie und legt eine Kopie daneben.
+config-kept = { $name } wurde ersetzt. Was nicht lesbar war, liegt in { $copy }.
+config-not-saved = { $path } wurde nicht gespeichert: { $error }
+config-open-file = Datei öffnen
+
+# Ein Skript, das gestartet werden soll.
+run-script-title = Skript ausführen?
+run-script-edit = Bearbeiten
+run-script-run = Ausführen
+
+# Ein Programm, das wie ein Dokument heißt, und eines, das nicht startet.
+run-disguised-title = Dieses Programm ausführen?
+run-disguised-text = { $name } ist ein Programm, obwohl der Name der eines Dokuments, eines Bildes, einer Aufnahme oder eines Archivs ist. Führe es nur aus, wenn du weißt, woher es kommt.
+run-failed = { $name } ließ sich nicht starten: { $error }
+
+# Netzwerkfreigaben, die das System verbindet, und angeschlossene Laufwerke,
+# die nicht eingehängt sind.
+job-connect-share = { $name } verbinden
+job-connecting-share = Verbindung zu { $name } wird hergestellt
+job-disconnect-share = { $name } trennen
+job-disconnecting-share = { $name } wird getrennt
+job-mount-drive = { $name } einhängen
+job-mounting-drive = { $name } wird eingehängt
+notice-drive-gone = { $device } ist nicht mehr da
+share-password-title = Passwort für { $name }
+share-password-refused = Das wurde nicht akzeptiert.
+share-password-text = { $name } fragt nach einem Passwort.
+share-password-of = { $name } fragt nach dem Passwort von { $user }.
+share-password-guest = Leer lassen, um als Gast zu verbinden.
+share-password-kept-nowhere = Rick gibt es an das System weiter und behält es nicht.
+share-add-title = Netzwerkfreigabe hinzufügen
+share-address = Adresse
+share-user = Benutzername
+share-user-hint = Optional
+share-connect = Verbinden
+share-address-note = smb://server/freigabe, \\server\freigabe, nfs://server/export oder davs://server/ordner
+share-problem-empty = Die Freigabe braucht eine Adresse.
+share-problem-scheme = Die Adresse beginnt mit smb://, nfs://, dav:// oder davs:// oder lautet \\server\freigabe.
+share-problem-host = Die Adresse nennt keinen gültigen Server.
+share-problem-share = Die Adresse nennt einen Server, aber keine Freigabe darauf, wie in smb://server/freigabe.
+share-problem-password = Lass das Passwort aus der Adresse weg. Es wird abgefragt, wenn die Freigabe eines braucht.
+share-problem-path = Der Ordner in der Adresse ist nicht gültig.
+share-problem-user = Das ist kein gültiger Benutzername.
+panel-add-share = Netzwerkfreigabe hinzufügen…
+panel-not-mounted = Nicht eingehängt
+panel-mount = Einhängen
+panel-mount-hint = Klicken, um es einzuhängen und zu öffnen
+overview-column-device = Gerät
+overview-disconnect = Trennen

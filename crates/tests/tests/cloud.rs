@@ -407,9 +407,10 @@ fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_men
             model::Section::Cloud
         ]
     );
+    // Network, above it, offers a network share alone, so it reads the same.
     let add = panel_rects(&harness, "Add connection");
-    assert_eq!(add.len(), 1, "{add:?}");
-    click_at(&mut harness, add[0].center(), egui::PointerButton::Primary);
+    assert_eq!(add.len(), 2, "{add:?}");
+    click_at(&mut harness, add[1].center(), egui::PointerButton::Primary);
     harness.step();
     assert!(
         harness
@@ -692,7 +693,8 @@ fn pasting_an_r2_bucket_address_fills_the_s3_dialogue() {
         harness.query_all_by_value(value).next().is_some()
     };
     let add = panel_rects(&harness, "Add connection");
-    click_at(&mut harness, add[0].center(), egui::PointerButton::Primary);
+    // The first is Network's, for a network share.
+    click_at(&mut harness, add[1].center(), egui::PointerButton::Primary);
     harness.step();
     // An empty endpoint is AWS, and says so.
     assert!(harness.query_by_label("Amazon S3").is_some());
@@ -919,7 +921,8 @@ fn s3_dialogue(dir: &Path, buckets: &str) -> (Harness<'static, RickUi>, Arc<Fake
         .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
     settle(&mut harness);
     let add = panel_rects(&harness, "Add connection");
-    click_at(&mut harness, add[0].center(), egui::PointerButton::Primary);
+    // The first is Network's, for a network share.
+    click_at(&mut harness, add[1].center(), egui::PointerButton::Primary);
     harness.step();
     assert!(shows(&harness, "Test"), "the S3 dialogue has a Test button");
     // The name has the focus when the dialogue opens.

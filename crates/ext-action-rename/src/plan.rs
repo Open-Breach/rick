@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::SystemTime;
 
+use ext::platform::fs::{NameProblem, NameRules};
+use ext::t;
 use types::Entry;
 
 /// How the names change.
@@ -171,10 +173,23 @@ fn expand(pattern: &str, name: &str, ext: &str, n: u64, width: usize, date: &str
     out
 }
 
+/// Why the file system would refuse a name, in the user's words.
+fn refused(problem: NameProblem) -> String {
+    match problem {
+        NameProblem::TooLong => t!("rename-name-too-long"),
+        NameProblem::Character(c) => t!(
+            "rename-name-character",
+            character = c.escape_debug().to_string()
+        ),
+        NameProblem::Ending => t!("rename-name-ending"),
+        NameProblem::Reserved => t!("rename-name-reserved"),
+    }
+}
+
 /// The planned renames of `entries` under `rules`, in the entries' order,
-/// with the problems marked: an empty name, a separator, two entries
-/// landing on one name, or a name taken by an entry of `folder` that is
-/// not being renamed.
+/// with the problems marked: an empty name, a separator, a new name the
+/// file system of `folder` refuses, two entries landing on one name, or a
+/// name taken by an entry of `folder` that is not being renamed.
 ///
 /// # Errors
 ///
@@ -196,6 +211,7 @@ pub fn plan(
         .saturating_sub(1)
         .to_string()
         .len();
+    let allowed = folder.map(NameRules::of);
     let mut planned: Vec<Planned> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let replaced = if rules.find.is_empty() {
@@ -225,8 +241,12 @@ pub fn plan(
             Some("a name cannot hold a separator".to_owned())
         } else if to == "." || to == ".." {
             Some("not a name".to_owned())
-        } else {
+        } else if to == entry.name {
             None
+        } else {
+            allowed
+                .and_then(|allowed| allowed.problem(&to))
+                .map(refused)
         };
         planned.push(Planned {
             entry: entry.clone(),
@@ -407,5 +427,39 @@ mod tests {
         };
         let planned = plan(&entries[..1], &slash, None).unwrap_or_else(|e| panic!("{e}"));
         assert!(planned[0].problem.is_some());
+    }
+
+    /// What the file system would refuse is a problem in the preview, and
+    /// not an error half way through the job. A name that stays is none.
+    #[test]
+    fn names_the_file_system_refuses_are_marked() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let long = format!("{}.txt", "x".repeat(400));
+        let entries = [entry("a.txt", false), entry(&long, false)];
+        let rules = |pattern: &str| Rules {
+            pattern: pattern.to_owned(),
+            ..Rules::default()
+        };
+        let planned = plan(
+            &entries,
+            &rules(&format!("{{name}}{}", "y".repeat(300))),
+            Some(dir.path()),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(planned.iter().all(|p| p.problem.is_some()));
+        let planned = plan(&entries, &rules("{name}{ext}"), Some(dir.path()))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(planned.iter().all(|p| p.problem.is_none()));
+        // Each kind has its own words.
+        let words: BTreeSet<String> = [
+            NameProblem::TooLong,
+            NameProblem::Character('?'),
+            NameProblem::Ending,
+            NameProblem::Reserved,
+        ]
+        .into_iter()
+        .map(refused)
+        .collect();
+        assert_eq!(words.len(), 4);
     }
 }

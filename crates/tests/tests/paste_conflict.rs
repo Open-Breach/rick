@@ -6,6 +6,9 @@
 //! conflicts the title counts them and the checkbox applies the chosen
 //! button to the rest. Two folders merge or are skipped, and have no
 //! *Keep both*.
+//!
+//! Items that fail are asked about in the same frame, and the end of the
+//! job names what was left out.
 
 use std::fs;
 use std::path::Path;
@@ -297,4 +300,87 @@ fn two_folders_merge_or_are_skipped_and_cannot_be_kept_twice() {
     settle(&mut harness);
     assert!(dir.path().join("sub/photos/new.jpg").exists(), "merged in");
     assert!(dir.path().join("sub/photos/old.jpg").exists(), "kept");
+}
+
+/// Five files that are gone by the time they are pasted: the first comes
+/// back and is tried again, the second is skipped, the third with all that
+/// follow, and the job says how many were left out and which first.
+#[test]
+fn items_that_fail_are_named_and_retried_or_skipped() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap_or_else(|e| panic!("{e}"));
+    let long = format!("{}.txt", "a".repeat(180));
+    let names = [
+        long.as_str(),
+        "b.txt",
+        "c.txt",
+        "d.txt",
+        "e.txt",
+        "f.txt",
+        "g.txt",
+    ];
+    for name in names {
+        fs::write(dir.path().join(name), "new").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = harness(dir.path());
+    select(&mut harness, &names);
+    run(&mut harness, "core.copy");
+    for name in &names[..6] {
+        fs::remove_file(dir.path().join(name)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let pane = harness.state().app().model().focused;
+    let to = local(&sub);
+    command(&mut harness, app::Command::Navigate { pane, to });
+    run(&mut harness, "core.paste");
+    wait_for_dialogue(&mut harness);
+
+    let path = |name: &str| local(&dir.path().join(name)).path.to_string();
+    harness.get_by_label("This item could not be copied");
+    harness.get_by_label("it is not there");
+    let shown = harness.get_by_label(&path(&long)).rect();
+    let left = harness.get_by_label("Cancel").rect().left();
+    let right = harness.get_by_label("Retry").rect().right();
+    assert!(
+        shown.left() >= left - 1.0 && shown.right() <= right + 1.0,
+        "a long path wraps inside the dialogue: {shown:?}"
+    );
+    let width = dialogue_width(&harness, "Retry");
+    assert!((width - 520.0).abs() < 1.0, "the dialogue is {width} px");
+
+    fs::write(dir.path().join(&long), "back").unwrap_or_else(|e| panic!("{e}"));
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    wait_for_dialogue(&mut harness);
+    harness.get_by_label(&path("b.txt"));
+    harness.get_by_label("Skip").click();
+    harness.step();
+    wait_for_dialogue(&mut harness);
+    harness.get_by_label(&path("c.txt"));
+    harness.get_by_label("Skip all").click();
+    harness.step();
+    settle(&mut harness);
+
+    let model = harness.state().app().model();
+    assert!(model.conflicts.is_empty(), "the rest is not asked about");
+    let ended: Vec<&str> = model
+        .jobs
+        .values()
+        .filter_map(|job| match &job.state {
+            model::JobState::Failed(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let gone = |name: &str| format!("{} (it is not there)", path(name));
+    let expected = format!(
+        "5 items were left out: {}; {}; {}; and 2 more",
+        gone("b.txt"),
+        gone("c.txt"),
+        gone("d.txt")
+    );
+    assert_eq!(ended, [expected]);
+    let read = |name: &str| fs::read_to_string(sub.join(name)).ok();
+    assert_eq!(read(&long).as_deref(), Some("back"));
+    assert_eq!(read("g.txt").as_deref(), Some("new"));
+    assert_eq!(fs::read_dir(&sub).map(Iterator::count).ok(), Some(2));
 }

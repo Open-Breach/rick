@@ -558,6 +558,7 @@ impl SettingsWindow {
                             ui.add_space(20.0);
                         }
                     });
+                crate::focus::reveal(ui);
             });
         close
     }

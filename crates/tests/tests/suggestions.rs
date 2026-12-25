@@ -1478,10 +1478,11 @@ fn the_cloud_section_shows_add_which_lists_the_registry_s_cloud_plugin_with_its_
     escape(&mut harness);
     assert!(!listed_in_menu(&harness, &s3_entry), "the menu closed");
 
-    // Network's *Add…* lists SSH.
+    // Network's *Add…* lists SSH, after the share that needs no plugin.
     let add = add_row(&harness, "Network");
     click_at(&mut harness, add.center(), egui::PointerButton::Primary);
     assert!(listed_in_menu(&harness, "SSH, 6.1 MiB"));
+    assert!(listed_in_menu(&harness, "Add network share…"));
     assert!(!listed_in_menu(&harness, &s3_entry));
     escape(&mut harness);
 
@@ -1553,8 +1554,8 @@ fn the_cloud_section_shows_add_which_lists_the_registry_s_cloud_plugin_with_its_
 
 /// The Cloud section is absent while no cloud plugin is loaded and none
 /// is suggested: with no registry, with *Suggest plugins* off, and with
-/// every cloud plugin silenced. Network's *Add…* then says what would
-/// create connections, as it did.
+/// every cloud plugin silenced. Network then offers a network share alone,
+/// which the system connects to without a plugin.
 #[test]
 fn without_a_suggested_cloud_plugin_the_cloud_section_stays_away() {
     let dir = projects();
@@ -1589,19 +1590,13 @@ fn without_a_suggested_cloud_plugin_the_cloud_section_stays_away() {
     });
     assert!(!cloud_shown(&harness));
     assert!(harness.query_by_label("Cloud").is_none(), "no header");
-    // Network's *Add…* lists nothing: it says what would create them.
-    let add = add_row(&harness, "Network");
+    // Network has one kind, so its row opens the dialogue at once.
+    let add = harness.get_by_label("Add connection…").rect();
     click_at(&mut harness, add.center(), egui::PointerButton::Primary);
     assert!(!listed_in_menu(&harness, "SSH, 6.1 MiB"));
-    assert!(
-        harness
-            .state()
-            .toasts()
-            .iter()
-            .any(|(_, text)| text.contains("network provider plugin")),
-        "{:?}",
-        harness.state().toasts()
-    );
+    assert!(harness.state().side_panel_state().share.is_some());
+    escape(&mut harness);
+    assert!(harness.state().side_panel_state().share.is_none());
 
     // On: the section and the kinds are there; every cloud plugin
     // silenced: gone again.

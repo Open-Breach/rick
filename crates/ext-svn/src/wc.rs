@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ext::Color;
+use ext::platform::process::no_window;
 use types::Error;
 
 /// What Subversion says about one path.
@@ -163,7 +164,7 @@ pub fn to_error(error: SvnError) -> Error {
 /// `SvnError::Command` with svn's stderr when it exits non-zero, `Io` when
 /// it cannot start.
 pub fn svn(dir: &Path, args: &[String]) -> Result<String, SvnError> {
-    let output = Command::new("svn")
+    let output = no_window(&mut Command::new("svn"))
         .arg("--non-interactive")
         .args(args)
         .current_dir(dir)

@@ -441,3 +441,108 @@ fn a_failed_job_s_error_unfolds_in_the_drawer_and_stays_as_a_notice() {
     // The drawer still has the failed job until it is dismissed there.
     harness.get_by_role_and_label(Role::Button, &row);
 }
+
+/// A `rick.toml` that does not parse at the start: the notice names the
+/// file and the line, stays, and *Open file* opens it in the editor; a
+/// file repaired while Rick runs ends it.
+#[test]
+fn a_broken_settings_file_is_a_notice_that_stays_until_it_is_repaired() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let path = fake.config_dir().join(app::SETTINGS_FILE);
+    std::fs::create_dir_all(fake.config_dir()).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&path, "font_size = 16\ntheme = dark\n").unwrap_or_else(|e| panic!("{e}"));
+    let host = Arc::new(EguiHost::new());
+    let app = app(&fake, dir.path(), &host);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 800.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle(&mut harness);
+    let toasts = harness.state().toasts();
+    let [(Level::Warning, text)] = toasts.as_slice() else {
+        panic!("one notice: {toasts:?}");
+    };
+    assert!(
+        text.contains("rick.toml") && text.contains("line 2"),
+        "{text}"
+    );
+    // One that leaves by itself is gone after five seconds.
+    std::thread::sleep(Duration::from_millis(5100));
+    steps(&mut harness);
+    assert_eq!(harness.state().toasts(), toasts, "it stays");
+
+    std::fs::write(&path, "font_size = 16\ntheme = \"dark\n").unwrap_or_else(|e| panic!("{e}"));
+    let until = |harness: &mut Harness<'_, RickUi>, what: &str, done: &dyn Fn(&RickUi) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(harness.state()) {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+            harness.step();
+        }
+    };
+    until(&mut harness, "the new error is told", &|ui| {
+        ui.toasts() != toasts
+    });
+    assert_eq!(harness.state().toasts().len(), 1, "in place of the first");
+
+    std::fs::write(&path, "font_size = 16\ntheme = \"dark\"\n").unwrap_or_else(|e| panic!("{e}"));
+    until(&mut harness, "the notice ends with the repair", &|ui| {
+        ui.toasts().is_empty()
+    });
+    assert_eq!(harness.state().app().model().settings.font_size, 16);
+
+    // Broken again: the button opens the file and the notice goes.
+    std::fs::write(&path, "font_size = \n").unwrap_or_else(|e| panic!("{e}"));
+    until(&mut harness, "the notice is back", &|ui| {
+        !ui.toasts().is_empty()
+    });
+    steps(&mut harness);
+    harness
+        .get_by_role_and_label(Role::Button, "Open file")
+        .click();
+    settle(&mut harness);
+    assert_eq!(fake.edited(), [vec![path]]);
+    assert_eq!(harness.state().toasts(), Vec::new());
+}
+
+/// Two notices that stay, one above the other: the close button of each
+/// ends that one, whatever order they are closed in.
+#[test]
+fn the_upper_of_two_notices_is_closed_by_its_own_button() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    std::fs::create_dir_all(fake.config_dir()).unwrap_or_else(|e| panic!("{e}"));
+    for file in ["rick.toml", "places.toml"] {
+        std::fs::write(fake.config_dir().join(file), "x = [\n").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let host = Arc::new(EguiHost::new());
+    let app = app(&fake, dir.path(), &host);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 800.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle(&mut harness);
+    let toasts = harness.state().toasts();
+    assert_eq!(toasts.len(), 2, "{toasts:?}");
+
+    let upper = harness
+        .get_all_by_label("Dismiss")
+        .map(|node| node.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap_or_else(|| panic!("the upper notice's close button"));
+    let at = upper.center();
+    harness.event(egui::Event::PointerMoved(at));
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.step();
+    }
+    steps(&mut harness);
+    assert_eq!(harness.state().toasts(), toasts[1..], "the upper is gone");
+}

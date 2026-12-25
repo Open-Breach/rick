@@ -464,6 +464,8 @@ fn axis_input(
     }
     if response.has_focus() {
         focus(ui, cx);
+        crate::focus::shown(&response);
+        crate::focus::keeps(ui.ctx(), response.id, crate::focus::Keys::Bare(&KEYS));
     }
     let time = ui.input(|i| i.time);
     let pointer = response.interact_pointer_pos().or(response.hover_pos());

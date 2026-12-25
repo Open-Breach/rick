@@ -12,13 +12,26 @@
 //! data-control route by itself when `WAYLAND_DISPLAY` is set and the
 //! compositor has the protocol, and falls back to X11 otherwise: Rick
 //! detects nothing itself.
+//!
+//! Files go past `arboard`, which writes one kind of content at a time and
+//! has no way to add a type of its own: `set_files` offers the native list
+//! and Rick's type together (specs/system-integration.md §5), written by
+//! each system's own module with the bytes of [`formats`].
+
+pub(crate) mod formats;
 
 use std::sync::{Mutex, PoisonError};
 
 use types::Error;
 
 use crate::Native;
-use crate::traits::Clipboard;
+#[cfg(target_os = "linux")]
+use crate::linux::clipboard as system;
+#[cfg(target_os = "macos")]
+use crate::macos::clipboard as system;
+use crate::traits::{Clipboard, ClipboardFiles};
+#[cfg(windows)]
+use crate::windows::clipboard as system;
 
 /// The one clipboard of the process, made on first use and kept until the
 /// process ends. Dropped again only after an error, so that the next call
@@ -53,6 +66,22 @@ impl Clipboard for Native {
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
             Err(error) => Err(convert(error)),
         }
+    }
+
+    fn set_files(&self, files: &ClipboardFiles) -> Result<(), Error> {
+        system::set_files(files)
+    }
+
+    fn files(&self) -> Result<Option<ClipboardFiles>, Error> {
+        system::files()
+    }
+
+    fn holds_files(&self) -> bool {
+        system::holds_files()
+    }
+
+    fn clear_files(&self) -> Result<(), Error> {
+        system::clear_files()
     }
 }
 

@@ -751,11 +751,11 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
         .model()
         .preview_follows()
         .and_then(|id| app.model().tab(id));
-    let selected: Vec<&Entry> = tab.map_or_default(|t| t.selected().collect());
-    let entry = match (target, selected.as_slice()) {
-        (Some(id), [one]) if one.id == id => Some(*one),
-        _ => None,
-    };
+    let selected = tab.map_or(0, |t| t.selected_rows().rows.len());
+    let entry = tab
+        .filter(|_| selected == 1)
+        .and_then(|t| t.selected().next())
+        .filter(|one| target == Some(one.id));
     let settings = &app.model().settings;
     let slot: Option<&Slot> = pane.map(|pane| previews.sync(ui.ctx(), pane, target));
     // The card belongs to a document that is shown: a file no previewer
@@ -785,7 +785,7 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
         pane,
         target,
         entry,
-        selected: selected.len(),
+        selected,
         previewer,
         is_text: shown.is_some_and(Slot::is_text),
         is_raster: shown.is_some_and(Slot::is_raster),
@@ -862,6 +862,7 @@ fn transport_controls(
             .show_value(false)
             .trailing_fill(true),
     );
+    crate::focus::keeps(ui.ctx(), slider.id, crate::focus::Keys::SLIDER);
     if slider.changed() {
         acts.push(Act::Seek(Duration::from_secs_f64(at.max(0.0))));
     }
@@ -877,11 +878,11 @@ fn transport_controls(
         .on_hover_text(t!("preview-volume"));
     let mut volume = transport.volume.clamp(0.0, 1.0);
     ui.spacing_mut().slider_width = 56.0;
-    if ui
+    let slider = ui
         .add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false))
-        .on_hover_text(t!("preview-volume"))
-        .changed()
-    {
+        .on_hover_text(t!("preview-volume"));
+    crate::focus::keeps(ui.ctx(), slider.id, crate::focus::Keys::SLIDER);
+    if slider.changed() {
         acts.push(Act::Volume(volume));
     }
     if transport.playing {
@@ -904,7 +905,7 @@ fn status_bar(ui: &mut egui::Ui, width: f32, height: f32, view: &View<'_>, state
         .hline(status.x_range(), status.top() + 0.5, scheme.hairline());
     let text = if view.status.is_empty() {
         match (view.entry, view.selected) {
-            (Some(entry), _) => model::type_of(entry).clone(),
+            (Some(entry), _) => crate::format::type_text(entry),
             // Nothing selected: the footer is empty.
             (None, 0) => String::new(),
             (None, n) => format!("{n} items selected"),

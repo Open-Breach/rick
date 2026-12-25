@@ -168,9 +168,13 @@ fn click_at(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
     harness.step();
 }
 
+/// Clicks the button `label` of the dialogue: the toolbar behind it, drawn
+/// before, has a *Back* of its own.
 fn click_button(harness: &mut Harness<'_, RickUi>, label: &str) {
     let at = harness
-        .get_by_role_and_label(Role::Button, label)
+        .get_all_by_role_and_label(Role::Button, label)
+        .last()
+        .unwrap_or_else(|| panic!("no button {label}"))
         .rect()
         .center();
     click_at(harness, at);

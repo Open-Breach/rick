@@ -3,11 +3,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
+use std::os::fd::IntoRawFd as _;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use rustix::fs::SeekFrom;
+use rustix::io::retry_on_intr;
 use types::Attrs;
 
 use super::{RawEntry, RawKind, SpecialKind};
@@ -112,16 +114,85 @@ pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
     Ok(std::fs::symlink_metadata(path)?.blocks() * 512)
 }
 
-/// Opens the copy target according to `overwrite`.
-pub(super) fn open_target(to: &Path, overwrite: bool) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).truncate(true);
-    if overwrite {
-        options.create(true);
-    } else {
-        options.create_new(true);
+/// Creates the target of a copy, open to its owner alone; there must be
+/// nothing at `to`.
+pub(super) fn create_private(to: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)
+}
+
+/// Device and inode of what `path` leads to, following links.
+pub(super) fn identity(path: &Path) -> io::Result<u128> {
+    let meta = std::fs::metadata(path)?;
+    Ok((u128::from(meta.dev()) << 64) | u128::from(meta.ino()))
+}
+
+/// `renameat2` or `renameatx_np` with the flag that never replaces, and
+/// [`rename_unless_taken`] where the file system refuses the flag.
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags};
+    use rustix::io::Errno;
+    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::EXIST) if is_its_own_target(from, to) => std::fs::rename(from, to),
+        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {
+            rename_unless_taken(from, to)
+        }
+        Err(e) => Err(e.into()),
     }
-    options.open(to)
+}
+
+/// A rename that does not replace, without the flag: a file is linked to
+/// its new name, which fails when the name is taken, and loses the old one.
+/// A folder, and a file on a file system without hard links, is renamed
+/// after a look at the name; all a folder could still replace in between is
+/// an empty folder.
+pub(super) fn rename_unless_taken(from: &Path, to: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return if is_its_own_target(from, to) {
+            std::fs::rename(from, to)
+        } else {
+            Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        };
+    }
+    if !std::fs::symlink_metadata(from)?.is_dir() {
+        match std::fs::hard_link(from, to) {
+            Ok(()) => {
+                return std::fs::remove_file(from).inspect_err(|_| {
+                    let _ = std::fs::remove_file(to);
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
+    }
+    std::fs::rename(from, to)
+}
+
+/// Whether `to`, which exists, is `from` under a spelling of its name the
+/// file system does not tell apart (`a.txt` and `A.txt`, a composed and a
+/// decomposed `é`): the same entry, in the same folder, that the folder
+/// does not list as `to`.
+fn is_its_own_target(from: &Path, to: &Path) -> bool {
+    if from == to {
+        return true;
+    }
+    let id = |path: &Path| std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()));
+    let (Ok(source), Ok(target)) = (id(from), id(to)) else {
+        return false;
+    };
+    let (Some(from_dir), Some(to_dir)) = (from.parent(), to.parent()) else {
+        return false;
+    };
+    source == target
+        && super::same_file(from_dir, to_dir).unwrap_or(false)
+        && std::fs::read_dir(to_dir).is_ok_and(|mut names| {
+            !names.any(|e| e.is_ok_and(|e| Some(&*e.file_name()) == to.file_name()))
+        })
 }
 
 /// Copies `[offset, length)` of the source into the target, calling
@@ -184,7 +255,7 @@ pub(super) fn copy_range_buffered(
     let end = offset + len;
     while done < end {
         let want = usize::try_from((end - done).min(buffer.len() as u64)).unwrap_or(buffer.len());
-        let read = src.read_at(&mut buffer[..want], done)?;
+        let read = retry_on_intr(|| rustix::io::pread(src, &mut buffer[..want], done))?;
         if read == 0 {
             break; // the source shrank under us
         }
@@ -201,25 +272,42 @@ pub(super) fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "copy cancelled")
 }
 
-/// Finishes a copy: keeps the source's modification time, or on failure
-/// removes the partial target.
-pub(super) fn finish(
-    result: io::Result<super::CopyMethod>,
-    src: &File,
-    to: &Path,
-) -> io::Result<super::CopyMethod> {
-    match result {
-        Ok(method) => {
-            if let Ok(modified) = src.metadata().and_then(|m| m.modified())
-                && let Ok(dst) = File::options().write(true).open(to)
-            {
-                let _ = dst.set_modified(modified);
-            }
-            Ok(method)
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(to);
-            Err(e)
-        }
+/// What the file system says to `file` being closed. One that hands on what
+/// it is given (`sshfs`, NFS) says only then what it could not store, and a
+/// `File` that is dropped passes that over, so a second descriptor of it is
+/// closed here.
+pub(super) fn closed(file: &File) -> io::Result<()> {
+    let second = file.try_clone()?.into_raw_fd();
+    // SAFETY: the descriptor was given up right above, so it is open and
+    // nobody else closes it.
+    if unsafe { libc::close(second) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
+}
+
+/// Ends the copy into `dst`, which [`create_private`] made at `to`: gives it
+/// the source's metadata through `keep`, asks whether all of it was taken
+/// and, for one that is to take another file's place, waits until it is on
+/// the disk. A copy that failed is removed.
+pub(super) fn finish(
+    copied: io::Result<super::CopyMethod>,
+    (src, dst): (&File, &File),
+    to: &Path,
+    sync: bool,
+    keep: impl FnOnce(&File, &File),
+) -> io::Result<super::CopyMethod> {
+    copied
+        .and_then(|method| {
+            keep(src, dst);
+            if sync {
+                super::imp::to_disk(dst)?;
+            }
+            closed(dst)?;
+            Ok(method)
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(to);
+        })
 }
