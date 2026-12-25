@@ -7267,9 +7267,10 @@ fn screenshots_of_network_shares_and_unmounted_drives() {
             settle(&mut harness);
             shoot(&mut harness, &format!("shares-overview-{name}-{look}"));
         }
-        // Nothing but the share is offered here, so there is no menu.
-        let add = harness.get_by_label("Connect…").rect().center();
-        click_point(&mut harness, add, egui::PointerButton::Primary);
+        for step in ["Connect…", "Network share"] {
+            let at = harness.get_by_label(step).rect().center();
+            click_point(&mut harness, at, egui::PointerButton::Primary);
+        }
         hold_still(&mut harness, 8);
         shoot(&mut harness, &format!("shares-add-{look}"));
         harness.event(egui::Event::Text("smb://nas".into()));
