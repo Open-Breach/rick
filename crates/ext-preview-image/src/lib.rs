@@ -1453,7 +1453,8 @@ mod tests {
         let header = Header::read(&part).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(header.shown(), (32, 16));
         let part = avif::decode(&part).unwrap_or_else(|e| panic!("{e}"));
-        assert!(part == image::imageops::crop_imm(&whole, 12, 16, 32, 16).to_image());
+        let expected = image::imageops::crop_imm(&whole, 12, 16, 32, 16);
+        assert!(part.pixels().eq(expected.to_image().pixels()));
         for wrong in [
             [65, 1, 64, 1, 0, 1, 0, 1],
             [32, 1, 32, 1, 17, 1, 0, 1],
@@ -1577,7 +1578,7 @@ mod tests {
     #[test]
     fn an_avif_of_too_many_tiles_is_refused() {
         /// A box of the parts.
-        fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+        fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
             let body = parts.concat();
             let size = u32::try_from(8 + body.len()).unwrap_or_else(|e| panic!("{e}"));
             [&size.to_be_bytes(), kind.as_slice(), &body].concat()
@@ -1589,32 +1590,32 @@ mod tests {
             let tiles = [[0, 1], count.to_be_bytes()].concat();
             let tiles = [tiles, [0, 2].repeat(count.into())].concat();
             let grid = [&[0, 1, rows, columns], size.as_slice()].concat();
-            let item = |id, kind| boxed(b"infe", &[&[2, 0, 0, 0, 0, id, 0, 0], kind, &[0]]);
+            let item = |id, kind| boxed(*b"infe", &[&[2, 0, 0, 0, 0, id, 0, 0], kind, &[0]]);
             let meta = [
-                boxed(b"pitm", &[&full, &[0, 1]]),
+                boxed(*b"pitm", &[&full, &[0, 1]]),
                 boxed(
-                    b"iinf",
+                    *b"iinf",
                     &[&full, &[0, 2], &item(1, b"grid"), &item(2, b"av01")],
                 ),
                 boxed(
-                    b"iloc",
+                    *b"iloc",
                     &[
                         &[1, 0, 0, 0, 0x44, 0, 0, 1],
                         &[0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 12],
                     ],
                 ),
-                boxed(b"iref", &[&full, &boxed(b"dimg", &[&tiles])]),
+                boxed(*b"iref", &[&full, &boxed(*b"dimg", &[&tiles])]),
                 boxed(
-                    b"iprp",
+                    *b"iprp",
                     &[
-                        &boxed(b"ipco", &[&boxed(b"ispe", &[&full, &size])]),
-                        &boxed(b"ipma", &[&full, &[0, 0, 0, 1, 0, 1, 1, 1]]),
+                        &boxed(*b"ipco", &[&boxed(*b"ispe", &[&full, &size])]),
+                        &boxed(*b"ipma", &[&full, &[0, 0, 0, 1, 0, 1, 1, 1]]),
                     ],
                 ),
-                boxed(b"idat", &[&grid]),
+                boxed(*b"idat", &[&grid]),
             ];
-            let brand = boxed(b"ftyp", &[b"avif", &full, b"avif"]);
-            [brand, boxed(b"meta", &[&full, &meta.concat()])].concat()
+            let brand = boxed(*b"ftyp", &[b"avif", &full, b"avif"]);
+            [brand, boxed(*b"meta", &[&full, &meta.concat()])].concat()
         };
         let many = avif::decode(&file(127, 127)).err();
         assert_eq!(many.as_deref(), Some("the AVIF has too many tiles: 16384"));
