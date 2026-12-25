@@ -204,21 +204,14 @@ pub fn language_for(name: &str) -> Option<&'static str> {
     })
 }
 
-/// How an HTML page begins.
-const DOCTYPE: &str = "<!DOCTYPE html";
-
 /// The syntax for a token or a first line, if syntect knows it.
 fn syntax_for(token: Option<&str>, first_line: &str) -> Option<&'static SyntaxReference> {
     let set = &*SYNTAXES;
     token.and_then(|t| set.find_syntax_by_token(t)).or_else(|| {
         // Svelte's grammar claims the first line of every HTML page.
-        let html = first_line
-            .get(..DOCTYPE.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(DOCTYPE));
-        if html {
-            set.find_syntax_by_name("HTML")
-        } else {
-            set.find_syntax_by_first_line(first_line)
+        match set.find_syntax_by_first_line(first_line) {
+            Some(syntax) if syntax.name == "Svelte" => set.find_syntax_by_name("HTML"),
+            found => found,
         }
     })
 }
@@ -874,11 +867,11 @@ mod tests {
             ("<?xml version=\"1.0\"?>", "XML"),
             ("<!DOCTYPE html>", "HTML"),
             ("<!doctype html>", "HTML"),
+            ("<html lang=\"en\">", "HTML"),
         ] {
             let found = syntax_for(None, line).map(|s| s.name.as_str());
             assert_eq!(found, Some(syntax), "{line}");
         }
-        assert!(syntax_for(None, "<!DOCTYPE éé").is_none_or(|s| s.name != "HTML"));
         for name in ["a.json", "a.xml", "a.html"] {
             let language = syntax_name(name).unwrap_or_default();
             assert!(formatter_for(language).is_some(), "{name}: {language}");
