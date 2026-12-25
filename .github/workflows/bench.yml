@@ -91,6 +91,10 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY" hardware.md
       - name: build
         run: cargo test -p tests --release ${{ env.RICK_TESTS_FEATURES }} --no-run
+      # Issue 392: the plugins behind the C interface, each with a copy of
+      # the kernel crates of its own; the tests load them.
+      - name: build the plugins behind the C interface
+        run: cargo xtask boundary --release
       - name: measure
         shell: bash
         # The fixtures on the runner's temp disk, as full.yml puts them.

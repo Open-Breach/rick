@@ -17,7 +17,7 @@ summaries stay on the `benchmark-history` branch. A release run without
 `RICK_BENCH_RECORD` asserts the targets. Since
 issue 277 the summary of a run shows each target beside the median and the
 worst run and marks every benchmark whose median is over it; the run stays
-green. The same issue added `settings-reload`, the last table below, and
+green. The same issue added `settings-reload` and
 made `session-start` an `#[ignore]`d test like the others.
 
 **Targets.** Linux: the spec's (Decisions table, QUESTIONS.md 5, 24 and
@@ -540,3 +540,97 @@ the summary would mark.
 | Linux | 50 ms | 0.3 ms | 0.4 ms |
 | macOS | 50 ms | 12.3 ms | 12.7 ms |
 | Windows | 50 ms | 0.3 ms | 0.3 ms |
+
+## The C interface
+
+Issue 392: what a plugin behind the C interface costs, the gate of
+`specs/plugin-boundary.md` §10. The probe plugin stands in for the plugins
+that have not moved. Built with a copy of the kernel crates of its own
+(`cargo xtask boundary`) and loaded by the host, it is asked through the
+same objects Rick asks, so a number holds both adapters and the interface
+between them. The targets are the limits of §10, the same on every OS and
+not set from a measurement. Tests: `boundary_costs.rs`, each of which also
+prints what the same code takes when it is asked directly. A call that
+takes less than a few milliseconds is made 101 times, and the median is the
+sample.
+
+The module measures more that has no target. Three lines per kind of plugin
+time a start with as many probes as the default set has plugins, `old`
+sharing the kernel libraries and `new` behind the interface:
+`probes-<kind>`, loaded before the window; `probes-<kind>-late-window`,
+loaded on another thread, until the first stable frame; and
+`probes-<kind>-late-all`, until every plugin is there. The lines `MEASURED`
+of the log have the memory of an idle plugin, the processor time of an idle
+process and the size of the files.
+
+### `boundary-listing-first` — the first batch of a plugin's folder
+
+A folder of 200 000 entries that the probe makes up, from the call to the
+first batch of 1024. Test: `a_large_folder_of_a_plugin`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 100 ms | — | — |
+| macOS | 100 ms | — | — |
+| Windows | 100 ms | — | — |
+
+### `boundary-listing` — what the interface adds to a listing of 200 000 entries
+
+The whole of that listing, less the same listing without the interface.
+Test: `a_large_folder_of_a_plugin`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 100 ms | — | — |
+| macOS | 100 ms | — | — |
+| Windows | 100 ms | — | — |
+
+### `boundary-menu` — a plugin with 100 actions, 10 000 entries selected
+
+Whether each action applies, asked as the context menu asks: once for all
+actions of a plugin, with the whole selection. The selection is nearly all
+of it, so every plugin with an action in the menu costs this much. Test:
+`the_menu_of_a_plugin_for_a_large_selection`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 2 ms | — | — |
+| macOS | 2 ms | — | — |
+| Windows | 2 ms | — | — |
+
+### `boundary-decorate` — a piece of 1024 entries decorated
+
+What the UI thread waits for: the entries handed over, a badge and a number
+for each handed back. Test: `a_piece_of_entries_decorated_by_a_plugin`,
+which also prints 200 000 entries in one go, as Rick asks today for a
+listing that is sorted before it is shown.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 2 ms | — | — |
+| macOS | 2 ms | — | — |
+| Windows | 2 ms | — | — |
+
+### `boundary-console` — a terminal of 200 × 50 cells that changed
+
+The whole screen, each cell with its colours, after something was printed.
+A screen that did not change is not handed over again. Test:
+`a_terminal_of_a_plugin_redrawn`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 1 ms | — | — |
+| macOS | 1 ms | — | — |
+| Windows | 1 ms | — | — |
+
+### `boundary-video` — a frame of 1920 × 1080
+
+The frame handed over, not its decoding and not the upload to the graphics
+card. The pixels are lent and not copied. Test:
+`a_video_frame_of_a_plugin`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 2 ms | — | — |
+| macOS | 2 ms | — | — |
+| Windows | 2 ms | — | — |

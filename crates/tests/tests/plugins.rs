@@ -41,7 +41,7 @@ fn deps_dir() -> PathBuf {
 }
 
 /// The library file of the crate `stem` (`plugin_probe`, `ext_git`).
-fn library_of(stem: &str) -> PathBuf {
+pub(crate) fn library_of(stem: &str) -> PathBuf {
     let path = deps_dir().join(format!(
         "{}{stem}{}",
         std::env::consts::DLL_PREFIX,
