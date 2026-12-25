@@ -19,9 +19,12 @@
 //! - Undo asks nothing and replaces nothing: an item whose old place is
 //!   taken, or whose new place holds another item by now, stays where it
 //!   is, and the job says so once the others are back.
+//! - An item that came back from another disk, and a folder that was made
+//!   again, is a new one to the file system. [`Returned`] tells the undo of
+//!   the step before that it is the item that step moved.
 
-use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ext::{Capabilities, RemoveMode, TransferMode, UndoCommand, t};
@@ -85,6 +88,9 @@ struct Done {
     step: Step,
     /// The moved entry as it was at its new place.
     seen: Option<Seen>,
+    /// The entry that was copied and removed, or the removed folder, as it
+    /// was at its old place: what the undo puts there is another one.
+    was: Option<Seen>,
 }
 
 /// Enough of an entry to know it again.
@@ -108,6 +114,10 @@ impl Seen {
         }
     }
 
+    fn identity(&self) -> Identity {
+        (self.id, self.created)
+    }
+
     /// Whether `entry` is the same one. The id alone does not say so for a
     /// file: some providers make it from the path, and a file system gives a
     /// removed file's id to the next one. The creation time, which an edit
@@ -123,6 +133,34 @@ impl Seen {
             } else {
                 self.modified.is_some() && same_content
             }
+    }
+}
+
+/// What the undos of the application put back as a new entry, by what it was
+/// before.
+#[derive(Debug, Default)]
+pub(crate) struct Returned(Mutex<HashMap<Identity, Seen>>);
+
+/// The id and the creation time of an entry; file systems give the id of a
+/// removed file to the next one.
+type Identity = (EntryId, Option<SystemTime>);
+
+impl Returned {
+    fn put(&self, was: &Seen, now: Seen) {
+        let (was, new) = (was.identity(), now.identity());
+        let mut returned = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Where ids are made from paths it may be the old one again.
+        returned.remove(&new);
+        if was != new {
+            returned.insert(was, now);
+        }
+    }
+
+    /// What `seen` is by now, after every undo that put it back.
+    fn now(&self, seen: &Seen) -> Option<Seen> {
+        let returned = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = |seen: &Seen| returned.get(&seen.identity()).cloned();
+        std::iter::successors(next(seen), next).last()
     }
 }
 
@@ -242,37 +280,62 @@ struct At {
 }
 
 impl At {
-    /// Writes down that `note` happened to what was `moved`.
+    /// Writes down that `note` happened to what was `moved`; `was` is the
+    /// entry at its old place when it was copied from there and removed.
     ///
     /// # Errors
     ///
     /// What ended the move of the item.
-    async fn note(&self, note: Note, moved: Moved) -> Result<(), Error> {
+    async fn note(&self, note: Note, moved: Moved, was: Option<&Entry>) -> Result<(), Error> {
         match note {
             Note::Did => {
                 for (from, to) in moved.parts {
-                    let seen = match self.env.mounts.resolve(&to) {
-                        Ok(provider) => provider.stat(&to).await.ok().map(|e| Seen::of(&e)),
-                        Err(_) => None,
-                    };
-                    self.did(Step::Move { from, to }, seen);
+                    let seen = self.seen_at(&to).await;
+                    let was = was.filter(|was| was.path == from.path).map(Seen::of);
+                    self.did(Step::Move { from, to }, seen, was);
                 }
             }
             Note::Undid(_) if moved.parts.is_empty() => {}
-            Note::Undid(slot) => self.undid(slot),
+            Note::Undid(slot) => self.undid(slot, true).await,
         }
         moved.ended.map_or(Ok(()), Err)
     }
 
-    fn undid(&self, slot: usize) {
-        let mut log = self.env.track.state();
-        if let Some(done) = log.done.get_mut(slot).and_then(Option::take) {
-            log.todo.push_front(done.step);
+    /// Writes down that the thing done in `slot` was taken back, and with
+    /// `put_back` what its entry is now.
+    async fn undid(&self, slot: usize, put_back: bool) {
+        let done = {
+            let mut log = self.env.track.state();
+            let done = log.done.get_mut(slot).and_then(Option::take);
+            if let Some(done) = &done {
+                log.todo.push_front(done.step.clone());
+            }
+            done
+        };
+        if let Some(Done {
+            step,
+            was: Some(was),
+            ..
+        }) = done.filter(|_| put_back)
+        {
+            let (Step::Move { from: place, .. } | Step::Clear(place, _)) = step;
+            if let Some(now) = self.seen_at(&place).await {
+                self.env.scheduler.returned.put(&was, now);
+            }
         }
     }
 
-    fn did(&self, step: Step, seen: Option<Seen>) {
-        self.env.track.state().done.push(Some(Done { step, seen }));
+    fn did(&self, step: Step, seen: Option<Seen>, was: Option<Seen>) {
+        self.env
+            .track
+            .state()
+            .done
+            .push(Some(Done { step, seen, was }));
+    }
+
+    async fn seen_at(&self, loc: &Location) -> Option<Seen> {
+        let provider = self.env.mounts.resolve(loc).ok()?;
+        provider.stat(loc).await.ok().map(|entry| Seen::of(&entry))
     }
 
     /// Whether nothing is at `loc`.
@@ -436,7 +499,10 @@ impl Mover {
                 renamed.map_err(|e| taken(overlapping(e, &from), &to))
             };
             match attempt(&*failures, &from, rename).await? {
-                Some(true) => at.note(note, moved_whole(&from, to)).await.map(|()| true),
+                Some(true) => at
+                    .note(note, moved_whole(&from, to), None)
+                    .await
+                    .map(|()| true),
                 Some(false) => Ok(false),
                 None => Ok(true),
             }
@@ -488,7 +554,7 @@ impl Mover {
             let mut result = batch.flush(mounts, job, mode, &*failures, &mut moved).await;
             for (n, moved) in moved {
                 if let Some(note) = notes.get(n) {
-                    let written = at.note(*note, moved).await;
+                    let written = at.note(*note, moved, None).await;
                     result = result.and(written);
                 }
             }
@@ -525,7 +591,7 @@ impl Mover {
                 return Ok(());
             }
             let moved = move_alone(&*provider, mounts, job, &from, &to, &*failures).await?;
-            at.note(Note::Did, moved).await
+            at.note(Note::Did, moved, None).await
         })
         .await
     }
@@ -707,8 +773,8 @@ impl Mover {
                     left.keep(self.flush_batch().await)?;
                     let at = at.clone();
                     let restored = whole(async move {
-                        restore_folder(&at.env.mounts, &dir, mode).await?;
-                        at.undid(slot);
+                        let is_new = restore_folder(&at.env.mounts, &dir, mode).await?;
+                        at.undid(slot, is_new).await;
                         Ok(())
                     });
                     left.keep(restored.await)?;
@@ -748,6 +814,13 @@ impl At {
             && matches!(mounts.resolve(to)?.stat(to).await, Ok(e) if e.kind == EntryKind::Dir))
     }
 
+    /// Whether `entry` is what was `seen`, or what an undo has put in its
+    /// place since.
+    fn is_that(&self, seen: &Seen, entry: &Entry) -> bool {
+        let returned = || self.env.scheduler.returned.now(seen);
+        seen.is(entry) || returned().is_some_and(|now| now.is(entry))
+    }
+
     /// Whether what was moved to `to` can go back to `from`: it is there
     /// still, it is what was moved, and nothing has its old place.
     async fn can_go_back(
@@ -757,7 +830,7 @@ impl At {
         seen: Option<&Seen>,
     ) -> Result<(), Error> {
         match self.env.mounts.resolve(to)?.stat(to).await {
-            Ok(entry) if seen.is_none_or(|seen| seen.is(&entry)) => {}
+            Ok(entry) if seen.is_none_or(|seen| self.is_that(seen, &entry)) => {}
             Ok(_) => return Err(refusal(t!("ops-undo-other-item", name = name_of(to)))),
             Err(Error::NotFound) => {
                 return Err(refusal(t!("ops-undo-gone", name = name_of(to))));
@@ -899,8 +972,9 @@ impl At {
             if to_its_end {
                 last.cancel = CancelToken::new();
             }
+            let was = arrived.source().cloned();
             let moved = last.let_go(*arrived).await;
-            errors.extend(self.note(note, moved).await.err());
+            errors.extend(self.note(note, moved, was.as_ref()).await.err());
         }
     }
 
@@ -914,17 +988,18 @@ impl At {
                 .unwrap_or_default(),
             None => None,
         };
+        let was = self.seen_at(&dir).await;
         match remove_empty(&self.env.mounts, &dir, EntryKind::Dir).await {
             // An object store's folder goes with the last object in it.
-            Ok(()) | Err(Error::NotFound) => self.did(Step::Clear(dir, mode), None),
+            Ok(()) | Err(Error::NotFound) => self.did(Step::Clear(dir, mode), None, was),
             Err(error) => tracing::debug!(%error, %dir, "the merged folder stays"),
         }
     }
 }
 
 /// Makes the folder a merge had emptied and removed again, as open to others
-/// as it was; one that is there by now serves as well.
-async fn restore_folder(mounts: &Mounts, dir: &Location, mode: Option<u32>) -> Result<(), Error> {
+/// as it was; `false` when one is there by now, which serves as well.
+async fn restore_folder(mounts: &Mounts, dir: &Location, mode: Option<u32>) -> Result<bool, Error> {
     let provider = mounts.resolve(dir)?;
     match provider.create_dir(dir).await {
         Ok(_) => {
@@ -935,10 +1010,10 @@ async fn restore_folder(mounts: &Mounts, dir: &Location, mode: Option<u32>) -> R
                     tracing::warn!(?set, %dir, "the folder has other permissions than before");
                 }
             }
-            Ok(())
+            Ok(true)
         }
         Err(error) => match provider.stat(dir).await {
-            Ok(entry) if entry.kind == EntryKind::Dir => Ok(()),
+            Ok(entry) if entry.kind == EntryKind::Dir => Ok(false),
             _ => Err(error),
         },
     }

@@ -193,6 +193,12 @@ impl Arrived {
         self.copied.plan.items().count()
     }
 
+    /// The entry as it was in the source; `None` when it was left out.
+    #[must_use]
+    pub fn source(&self) -> Option<&Entry> {
+        self.copied.plan.items().next().map(|item| &item.entry)
+    }
+
     /// Whether `there`, at the place of the copy of `planned`, can be that
     /// copy. Only between files of this machine does the size tell, and only
     /// that something is missing: what was written to since is still there.

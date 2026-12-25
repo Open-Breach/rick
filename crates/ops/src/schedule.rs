@@ -20,6 +20,8 @@ use tracing::debug;
 use types::{JobId, Location, ProviderId};
 use vfs::Mounts;
 
+use crate::moving::Returned;
+
 /// Called whenever a job starts waiting or stops, so the application can
 /// show the *Waiting* state.
 pub type ScheduleWaker = Arc<dyn Fn() + Send + Sync>;
@@ -87,6 +89,8 @@ impl Inner {
 pub struct Scheduler {
     inner: Mutex<Inner>,
     waker: Mutex<Option<ScheduleWaker>>,
+    /// Kept here since every move of the application has the scheduler.
+    pub(crate) returned: Returned,
 }
 
 impl std::fmt::Debug for Scheduler {
