@@ -573,6 +573,24 @@ fn a_broken_places_file_is_kept_and_a_repaired_one_is_read() {
     assert!(text.contains("local:/srv/work"), "{text}");
 }
 
+/// An editor that empties the file and then writes it is read in between:
+/// the empty file is not the repaired one, and what follows still counts.
+#[test]
+fn a_places_file_read_while_it_is_written_is_not_the_repaired_one() {
+    let mut h = harness();
+    h.settle();
+    let path = h.app.settings_path().with_file_name(super::PLACES_FILE);
+    read_until(&path, |t| t.contains("Downloads"));
+    fs::write(&path, "[[place]]\ntitle = \n").unwrap_or_else(|e| panic!("{e}"));
+    restart(&mut h);
+    let work = model::Place::new("Work", local(Path::new("/srv/work")));
+    for read in [Vec::new(), vec![work.clone()]] {
+        h.app
+            .on_msg(super::Msg::Places(Ok(Some(read))), &mut h.events);
+    }
+    assert_eq!(h.app.model().places.rows().len(), 1, "the repaired list");
+}
+
 #[test]
 fn actions_run_through_the_registry_and_refresh_the_pane() {
     let mut h = harness();
