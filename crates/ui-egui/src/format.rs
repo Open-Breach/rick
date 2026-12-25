@@ -97,6 +97,38 @@ impl Dates {
     }
 }
 
+/// The largest sizes [`size`] writes, one for every unit: four digits, a
+/// unit's last value before the next unit takes over.
+pub(crate) fn longest_sizes() -> impl Iterator<Item = String> {
+    (0..6).map(|power| size(Some(1000 << (10 * power))))
+}
+
+/// Every form a date takes in `format`: today, yesterday and the weekdays
+/// before them, and in another year every month with each day of the week,
+/// before and after noon. The longest of them is the longest date there
+/// is, but for the widths of its digits.
+pub(crate) fn date_forms(now: SystemTime, format: DateFormat) -> Vec<String> {
+    local(now).map_or_default(|now| forms(&now, format, system_locale()))
+}
+
+fn forms(now: &Zoned, format: DateFormat, locale: Locale) -> Vec<String> {
+    let today = now.date();
+    let recent = (0..=6).filter_map(|days| {
+        let span = jiff::Span::new().days(days);
+        today.checked_sub(span).ok()
+    });
+    let year = today.year().saturating_sub(1);
+    let months = (1..=12).flat_map(|month| {
+        (22..=28).filter_map(move |day| jiff::civil::Date::new(year, month, day).ok())
+    });
+    recent
+        .chain(months)
+        .flat_map(|date| [10, 22].map(|hour| date.at(hour, 28, 0, 0)))
+        .filter_map(|time| time.to_zoned(now.time_zone().clone()).ok())
+        .map(|time| written(&time, now, format, locale))
+        .collect()
+}
+
 /// A time exactly, `YYYY-MM-DD HH:MM:SS` in local time, whatever the
 /// setting.
 #[must_use]
@@ -449,6 +481,33 @@ mod tests {
         );
         assert_eq!(binary_type_name(&file, "clip.mkv", false), "MKV video");
         assert_eq!(binary_type_name(&file, "rider", true), "Executable file");
+    }
+
+    /// Every date of the last two years has one of the forms the date
+    /// columns are sized by, digits aside, and so has every size.
+    #[test]
+    fn every_date_and_size_has_one_of_the_forms_measured() {
+        crate::english();
+        let plain = |text: String| text.replace(|c: char| c.is_ascii_digit(), "0");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        let zoned = Zoned::try_from(now).unwrap_or_else(|e| panic!("{e}"));
+        for locale in [Locale::POSIX, Locale::en_US, Locale::de_CH, Locale::ja_JP] {
+            for format in DateFormat::ALL {
+                let forms: Vec<String> = forms(&zoned, format, locale)
+                    .into_iter()
+                    .map(plain)
+                    .collect();
+                let longest = forms.iter().map(|form| form.chars().count()).max();
+                for hours in (0..730 * 24).step_by(7) {
+                    let time = Zoned::try_from(now - Duration::from_secs(hours * 3600))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    let date = written(&time, &zoned, format, locale);
+                    assert!(Some(date.chars().count()) <= longest, "{date} {locale:?}");
+                }
+            }
+        }
+        let sizes: Vec<String> = longest_sizes().map(plain).collect();
+        assert_eq!(sizes[..3], ["0000 B", "0000 KiB", "0000 MiB"]);
     }
 
     #[test]

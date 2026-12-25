@@ -200,6 +200,210 @@ fn separators_in(harness: &Harness<'_, RickUi>, band: egui::Rect) -> Vec<(f32, e
     xs
 }
 
+/// The text painted in the last frame: what it says, where, and the
+/// colour and the font of its first character.
+fn painted(harness: &Harness<'_, RickUi>) -> Vec<(String, egui::Rect, egui::Color32, String)> {
+    fn walk(shape: &egui::Shape, found: &mut Vec<(String, egui::Rect, egui::Color32, String)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let Some(section) = text.galley.job.sections.first() else {
+                    return;
+                };
+                let own = section.format.color;
+                let colour = match text.override_text_color {
+                    Some(colour) => colour,
+                    None if own == egui::Color32::PLACEHOLDER => text.fallback_color,
+                    None => own,
+                };
+                found.push((
+                    text.galley.text().to_owned(),
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                    colour,
+                    section.format.font_id.family.to_string(),
+                ));
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, &mut found);
+    }
+    found
+}
+
+/// The painted text that `which` picks, of which there is exactly one in
+/// the first rows of the list: under the header band and in its width.
+fn painted_in_list(
+    harness: &Harness<'_, RickUi>,
+    which: impl Fn(&str) -> bool,
+) -> (String, egui::Rect, egui::Color32, String) {
+    let (_, band, _) = header(harness);
+    let mut found: Vec<_> = painted(harness)
+        .into_iter()
+        .filter(|(text, at, ..)| {
+            (band.bottom()..band.bottom() + 90.0).contains(&at.top())
+                && band.x_range().contains(at.left())
+                && which(text)
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
+/// specs/gui-main-area.md *Widths*: the columns are as wide as their usual
+/// content, so nothing of it is cut and at least 14 px stand between the
+/// text of one and the next, in every date format and font size; the
+/// titles stand over the text; and a longer type is cut with an ellipsis.
+#[test]
+fn the_columns_fit_their_content_with_room_between_them() {
+    use model::{DateFormat, SettingsChange};
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let file = fs::File::create(dir.path().join("a.txt")).unwrap_or_else(|e| panic!("{e}"));
+    file.set_len(1023 * 1024).unwrap_or_else(|e| panic!("{e}"));
+    let long = "b.averyveryverylongextension";
+    fs::write(dir.path().join(long), "b").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    for size in [12, 16] {
+        for format in DateFormat::ALL {
+            command(
+                &mut harness,
+                app::Command::Settings(SettingsChange::FontSize(size)),
+            );
+            command(
+                &mut harness,
+                app::Command::Settings(SettingsChange::DateFormat(format)),
+            );
+            let (tab, band, _) = header(&harness);
+            let bounds = harness.state().column_boundaries(tab);
+            let kib = painted_in_list(&harness, |text| text == "1023 KiB").1;
+            let kind = painted_in_list(&harness, |text| text == "TXT").1;
+            assert!(kib.left() > bounds[0], "{kib:?} after {bounds:?}");
+            let gap = kind.left() - kib.right();
+            assert!((14.0..16.5).contains(&gap), "{gap} px in {size} {format:?}");
+            // The titles over the text of their columns.
+            let title = |name: &str| {
+                painted(&harness)
+                    .into_iter()
+                    .find(|(text, at, ..)| band.contains(at.center()) && text == name)
+                    .map_or_else(|| panic!("no title {name}"), |found| found.1)
+            };
+            assert!((title("Size").right() - kib.right()).abs() < 1.0);
+            assert!((title("Type").left() - kind.left()).abs() < 1.0);
+            // The date is whole, and ends before the pane does.
+            let row = kib.y_range();
+            let date = painted(&harness)
+                .into_iter()
+                .find(|(_, at, ..)| at.left() > bounds[2] && row.contains(at.center().y))
+                .unwrap_or_else(|| panic!("no date"));
+            assert!((title("Modified").left() - date.1.left()).abs() < 1.0);
+            assert!(!date.0.is_empty() && date.1.right() < band.right() - 12.0);
+        }
+    }
+    let label = "AVERYVERYVERYLONGEXTENSION";
+    let kind = harness.get_by_label(label).rect();
+    let (tab, ..) = header(&harness);
+    let bounds = harness.state().column_boundaries(tab);
+    assert!(kind.right() <= bounds[2], "{kind:?} before {bounds:?}");
+}
+
+/// specs/gui-main-area.md *Long names*: in the details, the Tree and the
+/// List view a name longer than its column loses its middle, the extension
+/// and the characters before it stay, and the whole name is the accessible
+/// name and the tooltip.
+#[test]
+fn a_long_name_is_shortened_in_its_middle_in_every_list() {
+    use model::ViewMode;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let name = format!("Camera white {} GMT2.jpg", "appartment ".repeat(12));
+    for name in [&name, "notes.md"] {
+        fs::write(dir.path().join(name), "x").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let model = harness.state().app().model();
+    let pane = model.focused;
+    for view in [ViewMode::Details, ViewMode::Tree, ViewMode::List] {
+        command(&mut harness, app::Command::SetView { pane, mode: view });
+        settle(&mut harness);
+        let short = painted(&harness)
+            .into_iter()
+            .find(|(text, ..)| text.ends_with("… GMT2.jpg"))
+            .unwrap_or_else(|| panic!("no shortened name in {view:?}"));
+        assert!(short.0.starts_with("Camera white app"), "{short:?}");
+        harness.get_by_label(&name);
+        harness.hover_at(short.1.center());
+        for _ in 0..8 {
+            harness.step();
+        }
+        let whole = painted(&harness);
+        assert!(
+            whole.iter().any(|(text, ..)| *text == name),
+            "the tooltip in {view:?}"
+        );
+        harness.hover_at(egui::pos2(1190.0, 690.0));
+        harness.step();
+    }
+}
+
+/// specs/gui-look.md *Icons*: a folder in the list is filled and in
+/// `accent/usage`, on a selected row too; a file is an outline in
+/// `icon/default`, `text/on-selected` where it is selected.
+#[test]
+fn a_folder_is_filled_and_blue_and_a_file_is_an_outline() {
+    use model::{SettingsChange, Theme, ViewMode};
+    use ui_egui::icons;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir(dir.path().join("sub")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("a.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    command(
+        &mut harness,
+        app::Command::Settings(SettingsChange::Theme(Theme::Light)),
+    );
+    let scheme = ui_egui::theme::Scheme::LIGHT;
+    let (_, list, _) = header(&harness);
+    let pane = harness.state().app().model().focused;
+    let file = icons::by_extension("a.txt");
+    for selected in [false, true] {
+        if selected {
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        }
+        for view in [ViewMode::Details, ViewMode::Tree, ViewMode::List] {
+            command(&mut harness, app::Command::SetView { pane, mode: view });
+            settle(&mut harness);
+            // Right of the side panel, whose places are outlines, and under
+            // the breadcrumb.
+            let icon = |glyph: &str| {
+                painted(&harness)
+                    .into_iter()
+                    .find(|(text, at, ..)| {
+                        text == glyph && at.left() > list.left() && at.top() > list.top()
+                    })
+                    .map_or_else(|| panic!("no icon in {view:?}"), |icon| (icon.2, icon.3))
+            };
+            let (colour, family) = icon(icons::FOLDER);
+            assert_eq!(colour, scheme.accent_usage, "{view:?} {selected}");
+            assert_eq!(family, icons::FILL_FAMILY, "{view:?} {selected}");
+            let outline = if selected {
+                scheme.text_on_selected
+            } else {
+                scheme.icon_default
+            };
+            let (colour, family) = icon(file);
+            assert_eq!(colour, outline, "{view:?} {selected}");
+            assert_ne!(family, icons::FILL_FAMILY, "{view:?} {selected}");
+        }
+    }
+}
+
 /// Presses at `from`, moves to `to` in steps and releases.
 fn drag(harness: &mut Harness<'_, RickUi>, from: egui::Pos2, to: egui::Pos2) {
     harness.event(egui::Event::PointerMoved(from));
@@ -254,9 +458,9 @@ fn double_click(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
     harness.step();
 }
 
-/// Issue 79 item 9 (SPEC.md *File list*), with the dividers that always
-/// show: between every two headers a 1 px divider across the band in
-/// `border/default`, so that the place to grab is seen; under the pointer
+/// Issue 79 item 9 (SPEC.md *File list*): while the pointer is over the
+/// header a 1 px divider in `border/default` stands between every two
+/// titles, so that the place to grab is seen; under the pointer
 /// it is `border/strong` with the column-resize cursor; dragging resizes
 /// the column before it, Name included, and the last column takes what is
 /// left; a double-click fits the column to its content; no column goes
@@ -264,7 +468,7 @@ fn double_click(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
 #[test]
 // One scenario, boundary by boundary.
 #[allow(clippy::too_many_lines)]
-fn column_boundaries_always_show_resize_fit_and_survive_a_restart() {
+fn column_boundaries_show_on_hover_resize_fit_and_survive_a_restart() {
     use model::{SettingsChange, Theme};
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     for name in ["a.txt", "b.svg", "a-rather-long-file-name-to-fit.txt"] {
@@ -290,12 +494,17 @@ fn column_boundaries_always_show_resize_fit_and_survive_a_restart() {
         3,
         "Name|Size, Size|Type, Type|Modified: {boundaries:?}"
     );
-    // With the pointer nowhere near, every boundary has its divider, in
-    // border/default.
+    // With the pointer nowhere near there is none; over the header every
+    // boundary has its divider, in border/default.
     let (resting, strong) = {
         let scheme = ui_egui::theme::Scheme::LIGHT;
         (scheme.border_default, scheme.border_strong)
     };
+    let lines = separators_in(&harness, band);
+    assert_eq!(lines, [], "no divider without the pointer");
+    harness.hover_at(egui::pos2(band.left() + 30.0, band.center().y));
+    harness.step();
+    harness.step();
     let lines = separators_in(&harness, band);
     assert_eq!(lines.len(), 3, "a divider at every boundary: {lines:?}");
     for (line, boundary) in lines.iter().zip(&boundaries) {
@@ -323,11 +532,7 @@ fn column_boundaries_always_show_resize_fit_and_survive_a_restart() {
     harness.step();
     harness.step();
     let lines = separators_in(&harness, band);
-    let colours: Vec<_> = lines.iter().map(|line| line.1).collect();
-    assert_eq!(
-        colours, [resting; 3],
-        "all three stay when the pointer leaves, at rest again: {lines:?}"
-    );
+    assert_eq!(lines, [], "they go when the pointer leaves");
 
     // Name grows by 60 px: Size, Type and Modified move right together.
     let from = egui::pos2(boundaries[0], band.center().y);

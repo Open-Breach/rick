@@ -97,6 +97,9 @@ pub struct TabUi {
     /// the one width of its columns, for Left and Right and for tests.
     /// `None` before the List view was drawn.
     pub list: Option<crate::views::ListGrid>,
+    /// The width of the longest date, which the date columns are sized by,
+    /// with what it was measured for.
+    pub(crate) date_width: Option<crate::views::DateWidth>,
     /// The average width of the names the List view's columns are sized
     /// by, with what it was measured for.
     pub list_names: Option<crate::views::NameWidths>,
@@ -935,12 +938,19 @@ fn workspace_tab(
         (band.icon, band.title, band.hover)
     };
     let icon_font = egui::FontId::proportional(ICON);
+    // The folder the active tab shows is content; on the other tabs it is
+    // a place.
+    let (label_font, label_colour) = if active {
+        icons::content(label.icon, ICON, scheme, icon)
+    } else {
+        (icon_font.clone(), icon)
+    };
     painter.text(
         egui::pos2(rect.left() + TAB_INSET, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label.icon,
-        icon_font.clone(),
-        icon,
+        label_font,
+        label_colour,
     );
     let title_left = rect.left() + 38.0;
     // Up to the close button; without one, up to the inset the icon has
