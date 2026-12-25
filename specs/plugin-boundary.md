@@ -127,7 +127,7 @@ In `ext` itself:
 
 ## 9. Services and loading
 
-**Host services.** A plugin gets a short list and not `platform`. From what the plugins use today: the trash, secrets, the config and home folders, the volumes, running a program detached and as administrator, the terminal, and permissions. Prompts, settings, jobs, logging, the language in use and notifications are there as today. A service the host lacks answers *not supported*. What is pure computation or a plain file system call — `platform::paths`, `platform::fs`, the 7-Zip binding, the SSH agent's socket — moves to where the SDK can link it, without the desktop's libraries behind it.
+**Host services.** A plugin gets a short list and not `platform`. From what the plugins use today: the trash, secrets, the config and home folders, the volumes, running a program detached and as administrator, the terminal, and permissions. Prompts, settings, jobs, logging, the language in use and notifications are there as today. A service the host lacks answers *not supported*. What is pure computation or a plain file system call — `platform::paths`, `platform::fs`, `platform::process`, the 7-Zip binding, the SSH agent's socket — moves to where the SDK can link it, without the desktop's libraries behind it.
 
 **Loading.**
 
