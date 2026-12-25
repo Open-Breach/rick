@@ -30,10 +30,10 @@ against the target (`tests::bench::runs`, QUESTIONS.md 80): one run on
 those shared runners swings too much for a 1.5 × budget. The tables below
 keep the single-run medians and worsts of the measurement run. Startup,
 cancel and session start have no spec number, so their targets on every OS
-come from the measurements: median × 2 for startup and session start, with a
-5 ms floor, median × 1.5 for cancel. The first run of `pdf-first` on a
-runner pays the cold start (the library and the file in no cache yet); it
-shows in the Worst column where it did.
+come from the measurements: median × 2 for the two startups and session
+start, with a 5 ms floor, median × 1.5 for cancel. The first run of
+`pdf-first` on a runner pays the cold start (the library and the file in no
+cache yet); it shows in the Worst column where it did.
 
 Measured: bench run
 [42488206033](https://github.com/Open-Breach/rick/actions/runs/42488206033),
@@ -52,7 +52,8 @@ raw logs, the hardware line and the summary of each runner.
 the repository's `RUNNER_*` variables name today, which are not the ones
 under *Runners*: Linux on an AMD EPYC 9R45, 8 vCPU, 31 GB; macOS on an
 Apple M4 (Virtual), 9 vCPU, 17 GB; Windows on an AMD EPYC 9R45, 16 vCPU,
-63 GB. Every other table still holds the run of 2026-11-08.
+63 GB. Every other table still holds the run of 2026-11-08, but for
+`startup-plugins` (issue 391), which no bench run has measured yet.
 
 **What changed on macOS since 0.1.** 0.1 shipped four macOS targets set to
 what the runner did rather than the spec: the listing's first batch (400 ms)
@@ -289,6 +290,39 @@ moved with their runs.
 | Linux | 25 ms | 10.4 ms | 10.9 ms |
 | macOS | 25 ms | 12.2 ms | 20.7 ms |
 | Windows | 25 ms | 10.6 ms | 11.6 ms |
+
+### `startup-plugins` — startup with the default set loaded from `plugins/`
+
+Issue 391, item 2: the start a user has, the baseline for what a lasting
+plugin boundary may cost (`specs/plugin-boundary.md` §10). As `startup`,
+but only the four previewers of the binary are compiled in, and the default
+set of the platform (`specs/plugin-distribution.md` §4) is found, checked
+and loaded from a plugins directory first. Every start is a process of its
+own that holds no plugin and none of the libraries they bring: the test
+binary has them all, GStreamer too, and would not pay for them. Test:
+`startup_with_the_default_set_to_the_first_frame` in `startup.rs`, which
+also prints how a start divides into loading, building the application and
+the frames, what a start without plugins takes, and the first start after
+the files were written, which is not counted.
+
+Not in it: the window and the GPU surface, as in `startup`; a start whose
+files are not in the system's cache, as the first one after a reboot; and
+reading the About dialogue's `third-party.json`, which a release does at
+every start (the 7 MB of 0.6.2 took about 10 ms on the machine below).
+
+The targets are provisional until a bench run has measured the three
+runners. They are the rule's 2 × the median of five runs on another
+machine, on 2026-12-25: Linux x64, Intel Xeon at 2.30 GHz, 4 vCPU, the media
+plugin built with GStreamer. A start took 29.9 ms there, worst 32.7 ms, with
+15 plugins. Loading them was 7.8 ms of it, building the application 1.3 ms
+and the frames 20.7 ms; without plugins a start took 22.7 ms. `startup` took
+24.8 ms, against 10.4 ms on the runner its table is from.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 60 ms | — | — |
+| macOS | 60 ms | — | — |
+| Windows | 60 ms | — | — |
 
 ### `plugin-load` — loading the Git plugin at start
 

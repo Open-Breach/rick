@@ -235,6 +235,8 @@ A named call with eight arguments (§6), four of them texts that the receiver co
 
 Today a batch is moved and not copied, so the whole 16 ms is new. The table covers the handing over and nothing else. Not measured: loading, memory, the size of the plugins, many small calls through the whole adapter, video.
 
+What a start costs today, the baseline: the benchmark `startup-plugins` (`BENCHMARKS.md`) starts Rick with the default set loaded from `plugins/`. On one Linux x64 machine on 2026-12-25 a start took 29.9 ms to the first stable frame, and loading the 15 plugins was 7.8 ms of it. macOS and Windows are not measured yet.
+
 **The gate after phase 2.** No plugin a user depends on is moved before these hold on Linux, macOS and Windows (*all proposed*):
 
 | Measured | Limit |

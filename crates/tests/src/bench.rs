@@ -133,6 +133,12 @@ pub const BENCHMARKS: &[Benchmark] = &[
         windows: ms(25),
     },
     Benchmark {
+        key: "startup-plugins",
+        linux: ms(60),
+        macos: ms(60),
+        windows: ms(60),
+    },
+    Benchmark {
         key: "plugin-load",
         linux: ms(50),
         macos: ms(50),

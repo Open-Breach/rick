@@ -55,7 +55,11 @@ fn library_of(stem: &str) -> PathBuf {
 /// with the manifest the bundler would write, after `edit` had its say.
 /// The manifest is read from the probe plugin when `stem` is a library that
 /// cannot describe itself (the panicking fixture).
-fn install(plugins_dir: &Path, stem: &str, edit: impl FnOnce(&mut PluginToml)) -> PathBuf {
+pub(crate) fn install(
+    plugins_dir: &Path,
+    stem: &str,
+    edit: impl FnOnce(&mut PluginToml),
+) -> PathBuf {
     let library = library_of(stem);
     let mut toml = plugins_native::describe(&library)
         .or_else(|_| plugins_native::describe(&library_of("plugin_probe")))
@@ -97,7 +101,7 @@ fn install_every_plugin(plugins_dir: &Path) -> Vec<String> {
 }
 
 /// The crate stems of every plugin library built beside this binary.
-fn plugin_stems() -> Vec<String> {
+pub(crate) fn plugin_stems() -> Vec<String> {
     let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
     let mut stems: Vec<String> = fs::read_dir(deps_dir())
         .unwrap_or_else(|e| panic!("{e}"))
