@@ -14,6 +14,6 @@ its names: `localsearch`, as GNOME calls it since 2024, whose endpoint is
 `org.freedesktop.LocalSearch3` and whose SPARQL goes through `tinysparql
 query`, and `tracker3`. With neither the connector disables itself and tells
 the host why through `ext::attention`, so the Extensions dialogue marks it
-and the search box shows nothing. Linux only. It depends on `ext` and `types`
-only; `rick` (behind `search-tracker`) and `tests` link it, and the plugin
-host loads it.
+and the search box shows nothing. Linux only. It depends on `ext`, `types` and
+`sys` only; `rick` (behind `search-tracker`) and `tests` link it, and the
+plugin host loads it.

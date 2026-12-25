@@ -9,9 +9,9 @@
 //! The [`Registry`] collects the contributions and refuses a manifest whose
 //! `api_version` is not [`API_VERSION`], so a plugin built against another
 //! contract is reported instead of misbehaving. It is also the extension
-//! context: the host builds it with [`Registry::with_platform`], and an
-//! extension that needs the platform services (the trash, the config
-//! directory, the dialogues) takes them from [`Registry::platform`] while it
+//! context: the host builds it with [`Registry::with_host`], and an
+//! extension that needs the desktop's services (the trash, the config
+//! directory, the secrets) takes them from [`Registry::host`] while it
 //! registers. A provider can serve a virtual location, `rick://<name>`,
 //! through [`Registry::view`]; the kernel's `rick` provider routes the
 //! location's subtree to it.
@@ -106,7 +106,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use platform::Platform;
 use runtime::Prompts;
 use semver::Version;
 use types::{Error, ExtId};
@@ -116,6 +115,7 @@ use crate::cli::{CliCommand, CommandSpec};
 use crate::connection::Connector;
 use crate::decorator::Decorator;
 use crate::field::{Field, Value};
+use crate::host::Host;
 use crate::preview::Previewer;
 use crate::provider::{Capabilities, Provider};
 use crate::search::SearchIndex;
@@ -228,16 +228,15 @@ use crate::search::SearchIndex;
 /// submenu's label and icon; `plugin.toml` lists everything a plugin
 /// contributes, by the [`CONTRIBUTION_KINDS`]; and one [`Field`] describes
 /// a setting, a connection's field and a form's, in place of a type for
-/// each, with [`Value`] in place of the settings' own. 27 also
-/// has files on the system's clipboard, network shares and an item that
-/// fails (#396):
-/// `platform::Clipboard` gained `set_files`, `files`, `holds_files` and
-/// `clear_files`, `platform::Volumes` gained `unmounted_volumes`,
-/// `mount_volume`, `connect_share` and `disconnect_share`,
-/// `platform::SystemFonts` gained `fallback_fonts`, and `types::Conflict`
-/// gained `failure`, what a job asks about an item it could not copy, move
-/// or delete; and [`Provider::rename`] has to refuse a target that is taken
-/// with an `AlreadyExists` I/O error.
+/// each, with [`Value`] in place of the settings' own; and [`Host`], the
+/// short list of what an extension may ask of the desktop, took the place
+/// of the whole of `platform`, which `ext` no longer re-exports:
+/// [`Registry::with_host`] and [`Registry::host`] lend it, and the plain
+/// system calls (paths, `fs`, `process`, the 7-Zip binding, the SSH
+/// agent's socket) are the crate `sys`. 27 also has items that fail
+/// (#396): `types::Conflict` gained `failure`, what a job asks about an
+/// item it could not copy, move or delete; and [`Provider::rename`] has to
+/// refuse a target that is taken with an `AlreadyExists` I/O error.
 pub const API_VERSION: u32 = 27;
 
 bitflags::bitflags! {
@@ -440,7 +439,7 @@ pub struct Manifest {
 /// the host keeps them in each extension's own TOML file: how an extension
 /// reads and writes its own settings while it runs (issue 50: a previewer
 /// stores the path of the third-party library it found). The registry
-/// lends it like the platform services ([`Registry::settings_store`]); an
+/// lends it like its other services ([`Registry::settings_store`]); an
 /// extension keeps the handle from `register` and asks lazily, since the
 /// values are read after every extension has declared its schema.
 pub trait SettingsStore: Send + Sync {
@@ -496,13 +495,13 @@ pub(crate) fn kernel_id() -> usize {
     std::ptr::from_ref(&KERNEL) as usize
 }
 
-/// Collects contributions from extensions, and carries the platform
-/// services the host lends them.
+/// Collects contributions from extensions, and carries the services the
+/// host lends them.
 pub struct Registry {
     /// The kernel the registry was created in, as [`kernel_id`] gives it.
     kernel: usize,
-    /// The platform services of the host, when it lent them.
-    platform: Option<Arc<dyn Platform>>,
+    /// The services of the host, when it lent them.
+    host: Option<Arc<dyn Host>>,
     /// The question queue of the host, when it lent one.
     prompts: Option<Arc<Prompts>>,
     /// The settings values of the host, when it lent them.
@@ -529,7 +528,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             kernel: kernel_id(),
-            platform: None,
+            host: None,
             prompts: None,
             settings_store: None,
             extensions: Vec::new(),
@@ -550,18 +549,18 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// An empty registry without platform services: for tests and for
+    /// An empty registry without the host's services: for tests and for
     /// extensions that need none.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// An empty registry lending `platform` to the extensions it loads.
+    /// An empty registry lending `host` to the extensions it loads.
     #[must_use]
-    pub fn with_platform(platform: Arc<dyn Platform>) -> Self {
+    pub fn with_host(host: Arc<dyn Host>) -> Self {
         Self {
-            platform: Some(platform),
+            host: Some(host),
             ..Self::default()
         }
     }
@@ -592,14 +591,14 @@ impl Registry {
         self.settings_store.as_ref()
     }
 
-    /// The platform services the host lent, for an extension's `register`:
-    /// the trash, open-with, the config directory, the native dialogues.
+    /// The services the host lent, for an extension's `register`: the
+    /// trash, the secrets, the config directory and the rest of [`Host`].
     /// `None` in a registry built with [`new`](Self::new); an extension
     /// that cannot do without them fails its registration with
     /// `Error::Unsupported` and says so.
     #[must_use]
-    pub fn platform(&self) -> Option<&Arc<dyn Platform>> {
-        self.platform.as_ref()
+    pub fn host(&self) -> Option<&Arc<dyn Host>> {
+        self.host.as_ref()
     }
 
     /// The question queue the host lent, for an extension's `register`.
@@ -650,7 +649,7 @@ impl Registry {
             return Err(Error::Unsupported("extension id already loaded"));
         }
         let mut staging = Registry {
-            platform: self.platform.clone(),
+            host: self.host.clone(),
             prompts: self.prompts.clone(),
             settings_store: self.settings_store.clone(),
             ..Registry::default()
@@ -910,7 +909,7 @@ impl std::fmt::Debug for Registry {
         f.debug_struct("Registry")
             .field("extensions", &self.extensions)
             .field("manifests", &self.manifests.len())
-            .field("platform", &self.platform.is_some())
+            .field("host", &self.host.is_some())
             .field("prompts", &self.prompts.is_some())
             .field("providers", &self.providers.len())
             .field(

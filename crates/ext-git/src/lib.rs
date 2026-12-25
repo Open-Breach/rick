@@ -117,7 +117,7 @@ impl Extension for GitExtension {
         reg.decorator(Arc::new(GitDecorator::new(Arc::clone(&self.repos))));
         let shared = Arc::new(actions::Shared {
             repos: Arc::clone(&self.repos),
-            platform: reg.platform().cloned(),
+            host: reg.host().cloned(),
         });
         for action in actions::all(&shared) {
             reg.action(action);

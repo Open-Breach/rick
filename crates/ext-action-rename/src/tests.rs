@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::platform::Fake;
 use ext::{
     ActionCtx, ActionOutcome, Availability, Invocation, Level, PaneId, Provider, Registry, UiHost,
 };
+use platform::Fake;
 use runtime::JobRunner;
 use types::{Entry, Location};
 
@@ -44,10 +44,7 @@ impl UiHost for Scripted {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(
-        vfs_local::PROVIDER_ID,
-        ext::platform::paths::from_path(path),
-    )
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[PathBuf]) -> Vec<Entry> {

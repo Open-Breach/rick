@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ext::platform::ConfigDir;
+use ext::Host;
 use serde::{Deserialize, Serialize};
 use types::Error;
 
@@ -255,24 +255,30 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The user-space layout under the platform's home directory.
-    #[must_use]
-    pub fn user(dirs: &dyn ConfigDir) -> Self {
-        Self {
+    /// The user-space layout under the home directory the host names.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` when the host lends no folders.
+    pub fn user(host: &dyn Host) -> Result<Self, Error> {
+        Ok(Self {
             scope: Scope::User,
-            home: dirs.home_dir(),
-            config: dirs.config_dir(),
-        }
+            home: host.home_dir()?,
+            config: host.config_dir()?,
+        })
     }
 
     /// The system-wide layout.
-    #[must_use]
-    pub fn system(dirs: &dyn ConfigDir) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// As [`user`](Self::user).
+    pub fn system(host: &dyn Host) -> Result<Self, Error> {
+        Ok(Self {
             scope: Scope::System,
-            home: dirs.home_dir(),
-            config: dirs.config_dir(),
-        }
+            home: host.home_dir()?,
+            config: host.config_dir()?,
+        })
     }
 
     /// `~/.local/opt` or `/opt`.

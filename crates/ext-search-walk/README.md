@@ -11,5 +11,5 @@ with the pane's hidden-files toggle and the `[search] ignore` list of
 filter bar's *Search in subdirectories* goes through it; the title-row
 search box, which queries the platform indexes, leaves it alone
 (QUESTIONS.md 118). In 0.1 the same walk lived in `vfs-local`. It depends
-on `ext` and `types` only; `rick` (behind `search-walk`) and `tests` link
+on `ext`, `types` and `sys` only; `rick` (behind `search-walk`) and `tests` link
 it, and the plugin host loads it.

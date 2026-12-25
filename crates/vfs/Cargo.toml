@@ -10,6 +10,7 @@ repository.workspace = true
 types = { workspace = true }
 runtime = { workspace = true }
 ext = { workspace = true }
+platform = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true, features = ["io-util"] }
 tracing = { workspace = true }

@@ -310,7 +310,7 @@ fn an_appimage_of_another_machine_shows_why_and_installs_anyway_on_a_click() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let (file, name, id) = other_machines_appimage(dir.path());
     let (mut harness, fake) = harness_on(dir.path());
-    let layout = Layout::user(&*fake);
+    let layout = Layout::user(&*platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}"));
     open_dialog(&mut harness, file, &name);
 
     // The row: one line of the card, its name the whole text.
@@ -455,7 +455,7 @@ fn a_hard_problem_says_why_install_is_disabled_and_offers_no_way_round() {
             .clone()
     };
     let (mut harness, fake) = harness_on(dir.path());
-    let layout = Layout::user(&*fake);
+    let layout = Layout::user(&*platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}"));
 
     let archive = Fixture::Source.file_name();
     open_dialog(&mut harness, archive, &name_of(Fixture::Source));

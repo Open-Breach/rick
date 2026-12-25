@@ -129,11 +129,11 @@ impl Extension for ZfsExtension {
         );
         let shared = Arc::new(actions::Shared {
             datasets: Arc::clone(&self.datasets),
-            platform: reg.platform().cloned(),
+            host: reg.host().cloned(),
             elevate: reg
-                .platform()
+                .host()
                 .filter(|_| zfs::find_program("pkexec").is_some())
-                .map(|p| Arc::clone(p) as Arc<dyn ext::platform::Elevate>),
+                .cloned(),
             helper: helper::path(),
         });
         for action in actions::all(&shared) {

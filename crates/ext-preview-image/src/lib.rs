@@ -1084,7 +1084,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let doc = runtime::block_on(ImagePreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(

@@ -13,6 +13,7 @@ encoding_rs = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+sys = { workspace = true }
 runtime = { workspace = true }
 vfs-local = { workspace = true }
 platform = { workspace = true }

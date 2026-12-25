@@ -15,7 +15,7 @@ object (and a delete for a move) through `transfer()` under
 made from the Cloud section's *Add connection…* dialogue, whose fields the
 plugin's `Connector` declares (endpoint, region, access key, the optional
 bucket names and the addressing style in `rick.toml`; the secret key in the
-platform keychain through `platform::Secrets`). A connection that names its
+platform keychain through `Host::get_secret`). A connection that names its
 buckets shows those names at its root without asking the service, which is
 how a key that may not list buckets gets in. The dialogue recognises the
 provider from the endpoint's host (a small table in `recognition.rs`, one

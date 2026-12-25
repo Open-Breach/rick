@@ -153,7 +153,7 @@ fn the_schema_and_the_extension_register() {
         Err(types::Error::Unsupported(_))
     ));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake);
+    let mut registry = Registry::with_host(platform::lend(fake));
     registry.load(&ext).unwrap_or_else(|e| panic!("{e}"));
     let provider = &registry.providers()[0];
     assert_eq!(provider.id(), PROVIDER_ID);
@@ -173,7 +173,7 @@ fn the_schema_and_the_extension_register() {
 fn the_root_lists_the_projects_without_a_request() {
     use futures::StreamExt as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(GcsConnections::new(fake));
+    let conns = Arc::new(GcsConnections::new(platform::lend(fake)));
     let provider = GcsProvider::new(Arc::clone(&conns));
     conns.update(vec![ext::Connection {
         name: "proj".into(),
@@ -222,7 +222,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
         return;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(GcsConnections::new(fake));
+    let conns = Arc::new(GcsConnections::new(platform::lend(fake)));
     let provider = GcsProvider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -427,7 +427,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
 fn capabilities_say_what_each_place_offers() {
     ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = GcsProvider::new(Arc::new(GcsConnections::new(fake)));
+    let provider = GcsProvider::new(Arc::new(GcsConnections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     let creating = Capabilities::CREATE_DIR | Capabilities::CREATE_FILE;
 
@@ -781,7 +781,7 @@ fn the_connector_tests_with_the_typed_key_or_the_keychain_s() {
         _ => (401, UNAUTHENTICATED),
     });
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = GcsConnections::new(fake.clone());
+    let conns = GcsConnections::new(platform::lend(fake.clone()));
     fake.store_secret(
         &ext::secret_key(PROVIDER_ID, "saved", "key"),
         &test_key(&endpoint),

@@ -19,13 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ext::platform::fs::{DirReader, RawEntry, RawKind};
-use ext::platform::paths;
 use ext::{
     Capabilities, ChangeStream, CopyOptions, Depth, EntryStream, LinkKind, ListOptions,
     ProgressSink, Provider, ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait,
 };
 use futures::{StreamExt, stream};
+use sys::fs::{DirReader, RawEntry, RawKind};
+use sys::paths;
 use tokio::sync::mpsc;
 use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Error, Location, ProviderId, VPath};
 
@@ -237,7 +237,7 @@ pub(crate) fn entry_from_raw(dir: &Path, vpath: VPath, raw: RawEntry) -> Entry {
 
 /// The entry at `path` inside a snapshot, as the provider names it.
 fn stat_path(path: &Path, vpath: VPath) -> Result<Entry, Error> {
-    let raw = ext::platform::fs::stat(path).map_err(Error::from_io)?;
+    let raw = sys::fs::stat(path).map_err(Error::from_io)?;
     let dir = path.parent().unwrap_or(path).to_path_buf();
     Ok(entry_from_raw(&dir, vpath, raw))
 }

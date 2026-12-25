@@ -1100,9 +1100,10 @@ impl App {
         } = config;
         let mut pending = Vec::new();
 
-        let mut registry = Registry::with_platform(Arc::clone(&platform) as Arc<dyn Platform>)
-            .with_prompts(Arc::clone(&prompts))
-            .with_settings_store(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>);
+        let mut registry =
+            Registry::with_host(platform::lend(Arc::clone(&platform) as Arc<dyn Platform>))
+                .with_prompts(Arc::clone(&prompts))
+                .with_settings_store(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>);
         let mounts = Arc::new(Mounts::new());
         let trash: Arc<dyn platform::Trash> = Arc::clone(&platform) as Arc<dyn platform::Trash>;
         mounts.mount(Arc::new(LocalProvider::new(trash)));

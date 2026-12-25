@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 
 use ext::{
     Capabilities, ChangeStream, CopyOptions, EntryStream, LinkKind, ListOptions, Provider,
-    ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait, platform,
+    ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait,
 };
 use futures::{StreamExt, stream};
 use runtime::{PauseGate, ProgressSink};

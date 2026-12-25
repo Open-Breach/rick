@@ -12,7 +12,7 @@ of the current folder and goes back to the live one, opens a file's
 versions, restores entries from a snapshot (a live item it replaces goes
 to the trash first), and creates, renames and destroys snapshots as jobs,
 offering to run a command once more as administrator when ZFS refuses it
-for lack of permission: through the platform's elevation prompt, as one
+for lack of permission: through the host's elevation prompt, as one
 call of the privileged helper `rick-zfs` (module `helper`, binary in
 `rick`), which accepts only a snapshot's `snapshot`, `rename` or
 `destroy` (and the property editor's `set` and `inherit`) and runs the
@@ -23,6 +23,6 @@ section with the dataset, its snapshots and its main properties to the
 info panel. Every call to ZFS goes through the `Zfs` runner trait, which
 tests replace with a scripted fake. Specified in `specs/ext-zfs.md`. It
 is a plugin (`plugins/zfs/`, manifest platform Linux) that depends on
-`ext` and `types` only; `rick` (which builds the helper from it and
+`ext`, `types` and `sys` only; `rick` (which builds the helper from it and
 compiles the plugin in behind `zfs`) and `tests` link it, and the plugin
 host loads it.

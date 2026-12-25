@@ -21,6 +21,7 @@ fixtures = ["zip/aes-crypto", "sevenz-rust2/compress", "sevenz-rust2/aes256", "l
 [dependencies]
 types = { workspace = true }
 ext = { workspace = true }
+sys = { workspace = true }
 # The disk images: the archive provider's reader over the 7-Zip library
 # and its resolver, so the library is one setting for both plugins.
 ext-vfs-archive = { workspace = true }

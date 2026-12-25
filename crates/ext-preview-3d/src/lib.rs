@@ -111,7 +111,7 @@ impl Extension for Preview3d {
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
         reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
-        let config_dir = reg.platform().map(|platform| platform.config_dir());
+        let config_dir = reg.host().and_then(|host| host.config_dir().ok());
         reg.previewer(Arc::new(Previewer3d::new(config_dir)));
         reg.settings(settings::schema());
         Ok(())

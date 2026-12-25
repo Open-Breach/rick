@@ -14,5 +14,5 @@ and a cancelled compression leaves no archive behind. The archives are
 written and read through `ext-vfs-archive`'s `create` and `extract`, so
 the zip, tar and 7z code exists once; the actions work on local files
 only. It is a plugin (`plugins/action-compress/`) that depends on `ext`,
-`types` and `ext-vfs-archive`; `rick` (behind `action-compress`) and
+`types`, `sys` and `ext-vfs-archive`; `rick` (behind `action-compress`) and
 `tests` link it, and the plugin host loads it.

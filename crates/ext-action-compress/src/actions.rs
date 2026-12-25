@@ -48,7 +48,7 @@ fn local_path(loc: &Location) -> Result<PathBuf, Error> {
             "archives are made and unpacked on the local disk",
         ));
     }
-    ext::platform::paths::to_path(&loc.path)
+    sys::paths::to_path(&loc.path)
 }
 
 fn location_of(entry: &Entry) -> Location {
@@ -380,10 +380,7 @@ impl Policy {
             archive_root.provider,
             archive_root.path.join(entry.path.clone()),
         );
-        let target_loc = Location::new(
-            ProviderId("local"),
-            ext::platform::paths::from_path(&target),
-        );
+        let target_loc = Location::new(ProviderId("local"), sys::paths::from_path(&target));
         let resolution = if let Some(standing) = &self.all {
             standing.clone()
         } else {
@@ -510,10 +507,7 @@ fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -
                         .map(|i| i.items().len() as u64)
                 };
                 std::fs::create_dir_all(into).map_err(Error::from_io)?;
-                let root = Location::new(
-                    ProviderId::ARCHIVE,
-                    ext::platform::paths::from_path(archive),
-                );
+                let root = Location::new(ProviderId::ARCHIVE, sys::paths::from_path(archive));
                 let mut done_bytes = 0u64;
                 let mut done_items = 0u64;
                 job.progress.report(Progress::Bytes { done: 0, total });

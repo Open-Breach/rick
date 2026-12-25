@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ext::platform::{Fake, Trash as _};
 use ext::{Action, ActionOutcome, Availability, JobRunner};
+use platform::{Fake, Trash as _, lend};
 use runtime::JobEvent;
 use types::{CancelToken, Error, Location};
 
@@ -26,7 +26,7 @@ fn bench() -> Bench {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let shared = Arc::new(Shared {
         datasets: Arc::clone(&fx.datasets),
-        platform: Some(fake.clone()),
+        host: Some(lend(fake.clone())),
         elevate: None,
         helper: None,
     });
@@ -193,11 +193,9 @@ fn a_folder_comes_back_with_its_files_and_links() {
     let proj = b.fx.snapshot_dir("b").join("ann/proj");
     write(&proj.join("a.txt"), "a");
     write(&proj.join("sub/b.txt"), "b");
-    ext::platform::fs::symlink(Path::new("a.txt"), &proj.join("ln"))
-        .unwrap_or_else(|e| panic!("{e}"));
-    if let Ok(Some(_)) = ext::platform::fs::unix_mode(&proj.join("a.txt")) {
-        ext::platform::fs::set_unix_mode(&proj.join("a.txt"), 0o640)
-            .unwrap_or_else(|e| panic!("{e}"));
+    sys::fs::symlink(Path::new("a.txt"), &proj.join("ln")).unwrap_or_else(|e| panic!("{e}"));
+    if let Ok(Some(_)) = sys::fs::unix_mode(&proj.join("a.txt")) {
+        sys::fs::set_unix_mode(&proj.join("a.txt"), 0o640).unwrap_or_else(|e| panic!("{e}"));
     }
     let result = b.run(
         ann(&b, "b"),
@@ -218,7 +216,7 @@ fn a_folder_comes_back_with_its_files_and_links() {
         fs::read_link(live.join("ln")).ok(),
         Some(std::path::PathBuf::from("a.txt"))
     );
-    if let Ok(Some(mode)) = ext::platform::fs::unix_mode(&live.join("a.txt")) {
+    if let Ok(Some(mode)) = sys::fs::unix_mode(&live.join("a.txt")) {
         assert_eq!(mode & 0o777, 0o640);
     }
 }
@@ -241,15 +239,15 @@ fn a_version_from_the_versions_view_is_restored() {
 fn an_item_whose_live_version_cannot_be_trashed_is_skipped() {
     let b = bench();
     let docs = b.fx.home().join("ann/docs");
-    let Ok(Some(mode)) = ext::platform::fs::unix_mode(&docs) else {
+    let Ok(Some(mode)) = sys::fs::unix_mode(&docs) else {
         return; // No permission bits to take away here.
     };
-    ext::platform::fs::set_unix_mode(&docs, 0o555).unwrap_or_else(|e| panic!("{e}"));
+    sys::fs::set_unix_mode(&docs, 0o555).unwrap_or_else(|e| panic!("{e}"));
     let writable = fs::write(docs.join("probe"), "x").is_ok();
     let _ = fs::remove_file(docs.join("probe"));
     if writable {
         // Running as root: permissions do not stop anything.
-        ext::platform::fs::set_unix_mode(&docs, mode).unwrap_or_else(|e| panic!("{e}"));
+        sys::fs::set_unix_mode(&docs, mode).unwrap_or_else(|e| panic!("{e}"));
         return;
     }
     let restore_items = items(
@@ -260,8 +258,13 @@ fn an_item_whose_live_version_cannot_be_trashed_is_skipped() {
         ],
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let result = restore(&restore_items, &*b.fake, &CancelToken::new(), &mut |_| {});
-    ext::platform::fs::set_unix_mode(&docs, mode).unwrap_or_else(|e| panic!("{e}"));
+    let result = restore(
+        &restore_items,
+        &*lend(b.fake.clone()),
+        &CancelToken::new(),
+        &mut |_| {},
+    );
+    sys::fs::set_unix_mode(&docs, mode).unwrap_or_else(|e| panic!("{e}"));
     let message = result.err().map(|e| e.to_string()).unwrap_or_default();
     assert!(message.contains("report.txt"), "{message}");
     assert_eq!(
@@ -284,11 +287,10 @@ fn a_folder_whose_copy_fails_leaves_the_live_folder_alone() {
     let proj = b.fx.snapshot_dir("b").join("ann/proj");
     write(&proj.join("a.txt"), "a");
     write(&proj.join("z-unreadable.txt"), "z");
-    let Ok(Some(_)) = ext::platform::fs::unix_mode(&proj.join("z-unreadable.txt")) else {
+    let Ok(Some(_)) = sys::fs::unix_mode(&proj.join("z-unreadable.txt")) else {
         return; // No permission bits to take away here.
     };
-    ext::platform::fs::set_unix_mode(&proj.join("z-unreadable.txt"), 0o000)
-        .unwrap_or_else(|e| panic!("{e}"));
+    sys::fs::set_unix_mode(&proj.join("z-unreadable.txt"), 0o000).unwrap_or_else(|e| panic!("{e}"));
     if fs::read(proj.join("z-unreadable.txt")).is_ok() {
         return; // Running as root: permissions do not stop anything.
     }
@@ -300,8 +302,13 @@ fn a_folder_whose_copy_fails_leaves_the_live_folder_alone() {
         &[snapshot_location("tank/home", "b", Path::new("ann/proj"))],
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let result = restore(&restore_items, &*b.fake, &CancelToken::new(), &mut |_| {});
-    let _ = ext::platform::fs::set_unix_mode(&proj.join("z-unreadable.txt"), 0o644);
+    let result = restore(
+        &restore_items,
+        &*lend(b.fake.clone()),
+        &CancelToken::new(),
+        &mut |_| {},
+    );
+    let _ = sys::fs::set_unix_mode(&proj.join("z-unreadable.txt"), 0o644);
 
     let message = result.err().map(|e| e.to_string()).unwrap_or_default();
     assert!(
@@ -347,7 +354,12 @@ fn an_item_with_a_name_at_the_limit_is_restored() {
         )],
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let result = restore(&restore_items, &*b.fake, &CancelToken::new(), &mut |_| {});
+    let result = restore(
+        &restore_items,
+        &*lend(b.fake.clone()),
+        &CancelToken::new(),
+        &mut |_| {},
+    );
     assert!(result.is_ok(), "{result:?}");
     let live = b.fx.home().join("ann").join(&name);
     assert_eq!(fs::read_to_string(&live).ok().as_deref(), Some("as it was"));
@@ -374,7 +386,7 @@ fn a_cancelled_restore_stops_before_copying() {
     .unwrap_or_else(|e| panic!("{e}"));
     let cancel = CancelToken::new();
     cancel.cancel();
-    let result = restore(&restore_items, &*b.fake, &cancel, &mut |_| {});
+    let result = restore(&restore_items, &*lend(b.fake.clone()), &cancel, &mut |_| {});
     assert!(matches!(result, Err(Error::Cancelled)));
     assert!(!b.fx.home().join("ann/old.txt").exists());
 }
@@ -408,14 +420,14 @@ fn restore_is_offered_inside_snapshots_and_versions_only() {
         )),
         Availability::Hidden
     );
-    let without_platform = Restore(Arc::new(Shared {
+    let without_host = Restore(Arc::new(Shared {
         datasets: Arc::clone(&b.fx.datasets),
-        platform: None,
+        host: None,
         elevate: None,
         helper: None,
     }));
     assert_eq!(
-        without_platform.availability(&ctx(ann(&b, "b"), selected)),
+        without_host.availability(&ctx(ann(&b, "b"), selected)),
         Availability::Hidden
     );
     // A whole snapshot is never restored over its dataset.

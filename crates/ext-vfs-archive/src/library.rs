@@ -18,9 +18,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use ext::platform::DialogFilter;
-use ext::platform::sevenzip::{self, SevenZip, SevenZipError};
+use ext::DialogFilter;
 use ext::{Field, SettingsSchema, SettingsStore, Text, Value};
+use sys::sevenzip::{self, SevenZip, SevenZipError};
 use types::Error;
 
 use crate::ID;

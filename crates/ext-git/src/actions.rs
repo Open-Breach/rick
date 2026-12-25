@@ -2,11 +2,11 @@
 //! work tree as a job, then drops the cached status so the badges follow.
 //! *Git clone…* ([`crate::clone`]) is the one that needs no work tree.
 
-use ext::platform::process::no_window;
 use ext::t;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use sys::process::no_window;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
@@ -25,9 +25,9 @@ pub const GROUP: ActionGroup = ActionGroup::Extension {
 /// What every Git action shares.
 pub struct Shared {
     pub repos: Arc<Repos>,
-    /// The platform services the host lent, when it lent any: the
+    /// The services the host lent, when it lent any: the
     /// clipboard *Git clone…* prefills its URL from.
-    pub platform: Option<Arc<dyn ext::platform::Platform>>,
+    pub host: Option<Arc<dyn ext::Host>>,
 }
 
 /// The work tree of the context's location, if it is in one.

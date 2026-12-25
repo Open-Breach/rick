@@ -730,7 +730,7 @@ mod tests {
         std::fs::write(&path, "name\tage\nAda\t36\nAlan\t41\n").unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let doc = runtime::block_on(CsvPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(doc.status(), ["2 rows × 2 columns", "tab", "UTF-8"]);

@@ -10,13 +10,13 @@
 //! whether the configuration is read at all, how long an idle connection
 //! stays open and the preview size cap.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ext::Text;
-use ext::platform::Platform;
 use ext::{Connection, ConnectionSchema, Field};
+use types::Error;
 
 use crate::config::{self, ConfigHost, Env, Hop, IdentityAgent};
 
@@ -301,7 +301,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The host list: the configuration's hosts and Rick's, with the settings.
 pub struct Hosts {
-    platform: Arc<dyn Platform>,
+    /// What Rick lends the plugin: the keychain, the terminal, the folders.
+    services: Arc<dyn ext::Host>,
+    /// The user's home directory.
+    home: PathBuf,
+    /// Rick's config directory.
+    config_dir: PathBuf,
     rick: Mutex<Vec<Connection>>,
     config: Mutex<ConfigCache>,
     settings: Mutex<(Option<SystemTime>, Settings)>,
@@ -317,29 +322,40 @@ impl std::fmt::Debug for Hosts {
 }
 
 impl Hosts {
-    /// An empty list over `platform`, whose home holds `~/.ssh/config` and
+    /// An empty list over `services`, whose home holds `~/.ssh/config` and
     /// whose config directory holds `ssh.toml`.
-    #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
-        Self {
-            platform,
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` when Rick lends no folders.
+    pub fn new(services: Arc<dyn ext::Host>) -> Result<Self, Error> {
+        Ok(Self {
+            home: services.home_dir()?,
+            config_dir: services.config_dir()?,
+            services,
             rick: Mutex::new(Vec::new()),
             config: Mutex::new(ConfigCache::default()),
             settings: Mutex::new((None, Settings::default())),
-        }
+        })
     }
 
-    /// The platform the hosts were read from.
+    /// What Rick lends the plugin: the keychain, the terminal.
     #[must_use]
-    pub fn platform(&self) -> &Arc<dyn Platform> {
-        &self.platform
+    pub fn services(&self) -> &Arc<dyn ext::Host> {
+        &self.services
+    }
+
+    /// The user's home directory.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     /// The token environment: the home directory and the local user.
     #[must_use]
     pub fn env(&self) -> Env {
         Env {
-            home: self.platform.home_dir(),
+            home: self.home.clone(),
             user: local_user(),
         }
     }
@@ -347,22 +363,19 @@ impl Hosts {
     /// `~/.ssh/config`.
     #[must_use]
     pub fn config_path(&self) -> PathBuf {
-        self.platform.home_dir().join(".ssh").join("config")
+        self.home.join(".ssh").join("config")
     }
 
     /// `~/.ssh/known_hosts`.
     #[must_use]
     pub fn known_hosts_path(&self) -> PathBuf {
-        self.platform.home_dir().join(".ssh").join("known_hosts")
+        self.home.join(".ssh").join("known_hosts")
     }
 
     /// The settings, re-read when `ssh.toml` changed on disk.
     #[must_use]
     pub fn settings(&self) -> Settings {
-        let path = self
-            .platform
-            .config_dir()
-            .join(format!("{}.toml", crate::ID.0));
+        let path = self.config_dir.join(format!("{}.toml", crate::ID.0));
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let mut cached = lock(&self.settings);
         if cached.0 != modified || cached.0.is_none() {
@@ -499,7 +512,7 @@ impl Hosts {
 mod tests {
     use std::collections::BTreeMap;
 
-    use ext::platform::{ConfigDir as _, Fake};
+    use platform::{ConfigDir as _, Fake};
 
     use super::*;
 
@@ -523,7 +536,7 @@ mod tests {
             "Host nas\n  HostName 10.0.0.2\n  User serge\nHost bastion\n  Port 2200\n",
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        let hosts = Hosts::new(fake.clone());
+        let hosts = Hosts::new(platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             hosts.all().iter().map(|h| &h.alias).collect::<Vec<_>>(),
             ["nas", "bastion"]
@@ -622,7 +635,7 @@ mod tests {
     #[test]
     fn settings_read_from_the_plugin_file_with_defaults() {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        let hosts = Hosts::new(fake.clone());
+        let hosts = Hosts::new(platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(hosts.settings(), Settings::default());
         std::fs::create_dir_all(fake.config_dir()).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(

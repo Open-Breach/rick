@@ -101,9 +101,13 @@ the pull request that brought the change.
   what the plugin contributes, with its translation files in `locales/`
   beside it, and one with a key or a kind of contribution this Rick does
   not know can be read.
-- The extension API 27 also covers files on the system's clipboard, network
-  shares and items that fail (#410). Plugins built for 0.6.2 are refused
-  with the reason and have to be rebuilt.
+- A plugin asks the desktop through the short list `ext::Host`
+  (`Registry::host`), which takes the place of the whole of `platform`;
+  paths, file system calls, helper processes, the 7-Zip binding and the SSH
+  agent's socket are the crate `sys`, which a plugin links. Part of the
+  extension API 27 (#391).
+- The extension API 27 also covers items that fail (#410). Plugins built for
+  0.6.2 are refused with the reason and have to be rebuilt.
 
 ### Fixed
 

@@ -103,7 +103,7 @@ enum Sides {
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId("local"))
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 

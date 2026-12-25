@@ -523,7 +523,7 @@ fn a_refused_change_runs_the_rest_through_the_helper() {
         ),
     );
     let platform = fake();
-    let edit = EditProperties(shared(&fx, Some(platform.clone())));
+    let edit = EditProperties(shared(&fx, Some(platform::lend(platform.clone()))));
     let mut applied = apply(&fx, &edit, |form| Some(zstd(form)));
     let (result, question) = applied.finish();
     assert!(result.is_ok(), "{result:?}");

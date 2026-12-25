@@ -633,7 +633,7 @@ fn open_local(previewer: &Previewer3d, dir: &std::path::Path, name: &str) -> Box
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
     let loc = Location::new(
         vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&dir.join(name)),
+        sys::paths::from_path(&dir.join(name)),
     );
     runtime::block_on(previewer.open(&loc, provider, CancelToken::new()))
         .unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -679,7 +679,7 @@ fn files_open_through_the_provider_with_their_material_libraries() {
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
     let loc = Location::new(
         vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&dir.path().join("notes.stl")),
+        sys::paths::from_path(&dir.path().join("notes.stl")),
     );
     let error = runtime::block_on(previewer.open(&loc, provider, CancelToken::new()))
         .err()
@@ -694,7 +694,7 @@ fn files_open_through_the_provider_with_their_material_libraries() {
 fn the_extension_registers_a_previewer_and_the_setting() {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let _ = fake.config_dir();
-    let mut registry = ext::Registry::with_platform(fake);
+    let mut registry = ext::Registry::with_host(platform::lend(fake));
     registry
         .load(&Preview3d::new())
         .unwrap_or_else(|e| panic!("{e}"));

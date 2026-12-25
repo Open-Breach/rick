@@ -113,7 +113,7 @@ pub struct Installer {
     /// on every frame, and a file's header is read once.
     appimages: Mutex<HashMap<PathBuf, (Listed, bool)>>,
     /// Whether the files asked about are inside the mount of a running
-    /// AppImage: asked of the platform's volumes once for a file, where a
+    /// AppImage: asked of the host's volumes once for a file, where a
     /// menu asks on every frame.
     mounted: Mutex<HashMap<PathBuf, bool>>,
     /// The libraries a test puts in the place of the machine's; `None`
@@ -188,7 +188,7 @@ impl Installer {
     }
 
     /// Whether the file at `path` is inside the mount of a running
-    /// AppImage, by the platform's volumes. The mount is there only while
+    /// AppImage, by the host's volumes. The mount is there only while
     /// that application runs, so *Run* is not offered on anything in it
     /// (specs/gui-windows.md, *Executables and scripts*). A file's answer
     /// is kept: a mount point is a folder of its own, made for the one
@@ -199,10 +199,10 @@ impl Installer {
         if let Some(answer) = kept.get(path) {
             return *answer;
         }
-        let answer = self.provider.platform().volumes().is_ok_and(|volumes| {
+        let answer = self.provider.host().volumes().is_ok_and(|volumes| {
             volumes
                 .iter()
-                .any(|volume| volume.is_app_image() && path.starts_with(&volume.mount_point))
+                .any(|volume| volume.app_image && path.starts_with(&volume.mount_point))
         });
         if kept.len() >= APPIMAGES_KEPT {
             kept.clear();
@@ -301,7 +301,7 @@ pub fn all(installer: &Arc<Installer>) -> Vec<Arc<dyn Action>> {
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId::LOCAL)
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 
@@ -1256,14 +1256,14 @@ fn spawn_install(
     };
     let staging = plan.layout.staging(&plan.id, &plan.version);
     installer.provider.set_busy(&staging, true);
-    let platform = Arc::clone(installer.provider.platform());
+    let host = Arc::clone(installer.provider.host());
     let installer = Arc::clone(installer);
     let handle = jobs.spawn_named(name, move |job| async move {
         let progress = job.progress.clone();
         let cancel = job.cancel.clone();
         let libraries = installer.libraries();
         let result = ext::blocking(move || {
-            install::install(&plan, &scan, &*platform, &libraries, &progress, &cancel).map(drop)
+            install::install(&plan, &scan, &*host, &libraries, &progress, &cancel).map(drop)
         })
         .await;
         installer.provider.set_busy(&staging, false);
@@ -1472,7 +1472,7 @@ impl CliCommand for InstallRickCommand {
         let layout = installer.provider.user_layout();
         let staging = layout.staging(install::RICK_ID, &version);
         installer.provider.set_busy(&staging, true);
-        let platform = Arc::clone(installer.provider.platform());
+        let host = Arc::clone(installer.provider.host());
         let name = format!("Install Rick {version}");
         let handle = jobs.spawn_named(name, move |job| async move {
             let progress = job.progress.clone();
@@ -1497,7 +1497,7 @@ impl CliCommand for InstallRickCommand {
                     .map(|app| app.record.clone());
                 let plan =
                     install::rick_plan(layout, &folder, &version, Arc::new(index), update_of);
-                install::install(&plan, &scan, &*platform, &libraries, &progress, &cancel).map(drop)
+                install::install(&plan, &scan, &*host, &libraries, &progress, &cancel).map(drop)
             })
             .await;
             installer.provider.set_busy(&staging, false);
@@ -1600,8 +1600,8 @@ impl Action for Run {
         let path = self
             .runnable(&ctx)
             .ok_or(Error::Unsupported("select one AppImage on the local disk"))?;
-        let platform = self.0.provider.platform();
-        match appimage::run(&**platform, &self.0.libraries(), &path)? {
+        let host = self.0.provider.host();
+        match appimage::run(&**host, &self.0.libraries(), &path)? {
             appimage::Ran::Started => {}
             appimage::Ran::NeedsFuse2 => ui.show(
                 &t!("installer-fuse2-title"),
@@ -1693,7 +1693,7 @@ impl Action for OpenFolder {
         let installed = selected_app(&self.0, &ctx).ok_or(Error::NotFound)?;
         Ok(ActionOutcome::Navigate(Location::new(
             ProviderId::LOCAL,
-            ext::platform::paths::from_path(&installed.dir),
+            sys::paths::from_path(&installed.dir),
         )))
     }
 }

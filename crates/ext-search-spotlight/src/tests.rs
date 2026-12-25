@@ -13,7 +13,7 @@ use super::*;
 fn query(text: &str, root: Option<&Path>) -> Query {
     Query {
         text: text.into(),
-        root: root.map(|r| Location::new(hits::PROVIDER_ID, ext::platform::paths::from_path(r))),
+        root: root.map(|r| Location::new(hits::PROVIDER_ID, sys::paths::from_path(r))),
         kind: QueryKind::Name,
         filters: Vec::new(),
     }
@@ -138,7 +138,7 @@ fn a_query_runs_the_tool_and_streams_the_hits_that_are_on_disk() {
         .unwrap_or_else(|| panic!("deep"));
     assert_eq!(
         deep.entry.path,
-        ext::platform::paths::from_path(&root.join("sub/foo-deep.md"))
+        sys::paths::from_path(&root.join("sub/foo-deep.md"))
     );
     assert_eq!(deep.entry.id.provider, hits::PROVIDER_ID);
     assert_eq!(deep.entry.size, Some(5));

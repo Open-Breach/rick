@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use ext::{DialogFilter, ElevatedOutput, TrashedItem};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use sys::ImageFormat;
 use types::{CancelToken, Error, VPath};
@@ -14,17 +15,6 @@ use crate::instance::Endpoint;
 use crate::integration::Integration;
 use crate::perms::Permissions;
 use crate::shares::{AskShare, ShareAddress};
-
-/// An entry in the trash, with enough to put it back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrashedItem {
-    /// Where the entry was before it was trashed.
-    pub original: PathBuf,
-    /// Where the trash keeps it now.
-    pub trashed: PathBuf,
-    /// When it was trashed.
-    pub deleted_at: SystemTime,
-}
 
 /// The platform trash: move to trash, restore, list.
 pub trait Trash: Send + Sync {
@@ -601,25 +591,6 @@ pub trait Terminal: Send + Sync {
     fn open_terminal(&self, dir: &Path, command: Option<&[String]>) -> Result<(), Error>;
 }
 
-/// What a command run elevated produced.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ElevatedOutput {
-    /// The exit code, when the process ended by itself.
-    pub code: Option<i32>,
-    /// What it wrote to standard output.
-    pub stdout: Vec<u8>,
-    /// What it wrote to standard error.
-    pub stderr: Vec<u8>,
-}
-
-impl ElevatedOutput {
-    /// Whether the command ended with exit code 0.
-    #[must_use]
-    pub fn success(&self) -> bool {
-        self.code == Some(0)
-    }
-}
-
 /// Running one command as the administrator through the platform's own
 /// prompt, for the few steps that need it (the privileged helper of a
 /// system-wide install): `pkexec` and its polkit prompt on Linux. Rick
@@ -676,15 +647,6 @@ pub trait ConfigDir: Send + Sync {
     /// directory (`%USERPROFILE%`) on Windows; the current directory when
     /// neither is set.
     fn home_dir(&self) -> PathBuf;
-}
-
-/// A file-type filter for a file dialogue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DialogFilter {
-    /// What the user sees, e.g. `"Images"`.
-    pub name: &'static str,
-    /// Extensions without the dot, e.g. `&["png", "jpg"]`.
-    pub extensions: &'static [&'static str],
 }
 
 /// The platform's own file dialogues. Async because the UI thread never

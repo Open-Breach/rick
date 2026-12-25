@@ -12,5 +12,5 @@ name, or a name another entry of the folder already has. The form cannot be
 confirmed while a problem remains. The renames run as one undoable job,
 through temporary names so swaps and case-only changes on a
 case-insensitive file system work, on local folders. It is a plugin
-(`plugins/action-rename/`) that depends on `ext` and `types` only; `rick`
+(`plugins/action-rename/`) that depends on `ext`, `types` and `sys` only; `rick`
 (behind `action-rename`) and `tests` link it, and the plugin host loads it.

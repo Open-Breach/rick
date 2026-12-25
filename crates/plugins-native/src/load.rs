@@ -5,9 +5,9 @@ use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::Platform;
 use ext::plugin::{EntryPoint, Status, entry_point};
 use ext::{Extension, Manifest, Registry};
+use platform::Platform;
 use tracing::{debug, warn};
 use types::Error;
 
@@ -137,7 +137,7 @@ pub fn load_library(
     // has checked the manifest that says it is one.
     let library = unsafe { libloading::Library::new(path) }.map_err(LoadError::Open)?;
     let symbol = entry_point(&crate_stem(path));
-    let mut registry = Registry::with_platform(platform);
+    let mut registry = Registry::with_host(platform::lend(platform));
     if let Some(prompts) = prompts {
         registry = registry.with_prompts(prompts);
     }

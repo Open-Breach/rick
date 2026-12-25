@@ -10,12 +10,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ext::platform::ImageFormat;
 use ext::{
     Content, ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc,
     RenderRequest, Text, TextBlock, TextLayer, Transport,
 };
 use ext_vfs_archive::{MissingLibrary, Resolver, diskimage};
+use sys::ImageFormat;
 use types::{EntryKind, Error};
 
 use crate::{Facts, Format, Limit, Listed, RawEntry, format_size};

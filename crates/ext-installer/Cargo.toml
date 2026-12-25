@@ -21,6 +21,7 @@ fixtures = []
 [dependencies]
 types = { workspace = true }
 ext = { workspace = true }
+sys = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 tracing = { workspace = true }

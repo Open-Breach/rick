@@ -11,6 +11,8 @@ types = { workspace = true }
 runtime = { workspace = true }
 # The part of the OS layer a plugin links too, re-exported for the kernel.
 sys = { workspace = true }
+# The services an extension is lent, which `lend` answers from here.
+ext = { workspace = true }
 arboard = { workspace = true }
 async-trait = { workspace = true }
 # The settings portal's change signals (`appearance`).

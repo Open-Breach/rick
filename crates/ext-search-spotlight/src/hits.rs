@@ -3,8 +3,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use ext::platform::fs::{RawEntry, RawKind};
 use ext::{Filter, Query, SearchHit};
+use sys::fs::{RawEntry, RawKind};
 use types::{Attrs, Entry, EntryId, EntryKind, ProviderId};
 
 /// The provider every hit belongs to: the local filesystem.
@@ -32,7 +32,7 @@ pub fn for_lines(
 #[must_use]
 pub fn hit_for(path: &Path, query: &Query) -> Option<SearchHit> {
     let root = match &query.root {
-        Some(root) => Some(ext::platform::paths::to_path(&root.path).ok()?),
+        Some(root) => Some(sys::paths::to_path(&root.path).ok()?),
         None => None,
     };
     let below = match &root {
@@ -68,21 +68,21 @@ pub fn entry_at(path: &Path) -> std::io::Result<Entry> {
         modified,
         accessed,
         attrs,
-    } = ext::platform::fs::stat(path)?;
+    } = sys::fs::stat(path)?;
     let kind = match kind {
         RawKind::File => EntryKind::File,
         RawKind::Dir => EntryKind::Dir,
         RawKind::Other => EntryKind::Other,
         RawKind::Symlink => EntryKind::Symlink {
             target: std::fs::read_link(path)
-                .map_or_default(|target| ext::platform::paths::from_path(&target)),
+                .map_or_default(|target| sys::paths::from_path(&target)),
             broken: std::fs::metadata(path).is_err(),
         },
     };
     Ok(Entry {
         id: EntryId::new(PROVIDER_ID, id),
         name: name.to_string_lossy().into_owned(),
-        path: ext::platform::paths::from_path(path),
+        path: sys::paths::from_path(path),
         kind,
         size,
         created,

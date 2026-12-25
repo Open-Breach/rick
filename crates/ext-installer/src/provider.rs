@@ -7,8 +7,8 @@ use ext::t;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ext::Host;
 use ext::Text;
-use ext::platform::Platform;
 use ext::{
     Capabilities, CellValue, ChangeStream, ColumnDef, ColumnId, CopyOptions, DecorateCtx,
     Decoration, Decorator, EntryStream, LinkKind, ListOptions, PanelSection, ProgressSink,
@@ -189,7 +189,9 @@ fn lock(cache: &Cache) -> MutexGuard<'_, Scan> {
 
 /// The view: the installed apps as entries.
 pub struct AppsProvider {
-    platform: Arc<dyn Platform>,
+    host: Arc<dyn Host>,
+    /// The user-space and the system-wide layout, on the host's folders.
+    layouts: [Layout; 2],
     cache: Cache,
     /// The staging folders jobs are extracting into right now, which the
     /// scan does not list as orphans.
@@ -205,35 +207,36 @@ impl std::fmt::Debug for AppsProvider {
 }
 
 impl AppsProvider {
-    /// A view over the records under the platform's home and `/opt`.
-    #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
-        Self {
-            platform,
+    /// A view over the records under the user's home and `/opt`.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` when the host lends no folders.
+    pub fn new(host: Arc<dyn Host>) -> Result<Self, Error> {
+        Ok(Self {
+            layouts: [Layout::user(&*host)?, Layout::system(&*host)?],
+            host,
             cache: Arc::default(),
             busy: Arc::default(),
-        }
+        })
     }
 
-    /// The platform the view and the actions use.
+    /// The host the view and the actions use.
     #[must_use]
-    pub fn platform(&self) -> &Arc<dyn Platform> {
-        &self.platform
+    pub fn host(&self) -> &Arc<dyn Host> {
+        &self.host
     }
 
     /// The user-space and system-wide layouts.
     #[must_use]
     pub fn layouts(&self) -> [Layout; 2] {
-        [
-            Layout::user(&*self.platform),
-            Layout::system(&*self.platform),
-        ]
+        self.layouts.clone()
     }
 
     /// The user-space layout.
     #[must_use]
     pub fn user_layout(&self) -> Layout {
-        Layout::user(&*self.platform)
+        self.layouts[0].clone()
     }
 
     /// The last scan.

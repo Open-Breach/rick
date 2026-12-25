@@ -716,9 +716,9 @@ fn every_action_declares_the_look_and_the_place_it_had() {
     };
     let mut seen = 0;
     for (name, extension) in tests::readme::extensions() {
-        let mut registry = ext::Registry::with_platform(Arc::new(
+        let mut registry = ext::Registry::with_host(platform::lend(Arc::new(
             platform::Fake::new().unwrap_or_else(|e| panic!("{e}")),
-        ));
+        )));
         registry
             .load(extension.as_ref())
             .unwrap_or_else(|e| panic!("{name}: {e}"));

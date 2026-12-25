@@ -5,11 +5,11 @@
 use ext::t;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ext::platform::{Trash, TrashedItem};
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
     Text, UiHost, UndoCommand,
 };
+use ext::{Host, TrashedItem};
 use types::{Error, Progress};
 
 use crate::TrashProvider;
@@ -57,10 +57,10 @@ fn describe(items: &[TrashedItem]) -> String {
     }
 }
 
-/// Runs a platform call on the blocking pool.
-async fn on_platform<T: Send + 'static>(
-    trash: &Arc<dyn Trash>,
-    call: impl FnOnce(&dyn Trash) -> Result<T, Error> + Send + 'static,
+/// Runs a call to the host on the blocking pool.
+async fn on_host<T: Send + 'static>(
+    trash: &Arc<dyn Host>,
+    call: impl FnOnce(&dyn Host) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     let trash = Arc::clone(trash);
     ext::blocking(move || call(&*trash)).await
@@ -69,7 +69,7 @@ async fn on_platform<T: Send + 'static>(
 /// Puts trashed items back; undo trashes them again. One command serves
 /// Restore and Restore trash items.
 struct RestoreCommand {
-    trash: Arc<dyn Trash>,
+    trash: Arc<dyn Host>,
     /// The items as they are in the trash now; an undo that trashes them
     /// anew writes their new trash paths back here for the next redo.
     items: Arc<Mutex<Vec<TrashedItem>>>,
@@ -100,7 +100,7 @@ impl UndoCommand for RestoreCommand {
                     total: Some(total),
                 });
                 let original = item.original.clone();
-                again.push(on_platform(&trash, move |t| t.trash(&original)).await?);
+                again.push(on_host(&trash, move |t| t.trash(&original)).await?);
             }
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = again;
             Ok(())
@@ -122,7 +122,7 @@ impl UndoCommand for RestoreCommand {
                     return Err(Error::Cancelled);
                 }
                 let item = item.clone();
-                on_platform(&trash, move |t| t.restore(&item)).await?;
+                on_host(&trash, move |t| t.restore_trashed(&item)).await?;
             }
             job.progress.report(Progress::Items {
                 done: total,
@@ -270,7 +270,7 @@ impl Action for Empty {
         let handle = jobs.spawn_named("Empty trash", move |job| async move {
             job.progress
                 .report(Progress::Message("Emptying the trash".into()));
-            on_platform(&trash, |t| t.empty()).await
+            on_host(&trash, |t| t.empty_trash()).await
         });
         Ok(ActionOutcome::Started(handle.id))
     }

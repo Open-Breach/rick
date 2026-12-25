@@ -15,5 +15,5 @@ previewer's `library` setting and the same places. Without LibreOffice or
 pdfium the preview pane shows the metadata, the install command for this
 platform, *Browse…* and *Retry*; LibreOffice is never bundled. It is a plugin (`cdylib`, loaded from `plugins/preview-office/`)
 and an `rlib` for the binary's opt-in `preview-office` feature. It depends
-on `ext` and `types` only; `rick` (behind the feature) and `tests` link it,
+on `ext`, `types` and `sys` only; `rick` (behind the feature) and `tests` link it,
 and the plugin host loads it.

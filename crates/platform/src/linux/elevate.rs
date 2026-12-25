@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use types::Error;
 
 use super::apps::on_path;
-use crate::traits::ElevatedOutput;
+use crate::ElevatedOutput;
 
 /// Runs `program` with `args` under `pkexec` and waits for it.
 pub(crate) fn run(program: &Path, args: &[OsString]) -> Result<ElevatedOutput, Error> {

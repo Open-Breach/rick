@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ext::platform::{ConfigDir as _, Fake};
 use ext::{
     ActionCtx, ActionOutcome, Availability, Invocation, Level, PaneId, Registry, UiHost, View,
 };
+use platform::{ConfigDir as _, Fake};
 use runtime::JobRunner;
 use types::Location;
 
@@ -29,10 +29,7 @@ impl UiHost for Headless {
 fn ctx(dir: &std::path::Path) -> ActionCtx {
     ActionCtx {
         pane: PaneId(1),
-        location: Location::new(
-            types::ProviderId("local"),
-            ext::platform::paths::from_path(dir),
-        ),
+        location: Location::new(types::ProviderId("local"), sys::paths::from_path(dir)),
         selection: Vec::new(),
         invoked_from: Invocation::Shortcut,
         other: None,
@@ -65,7 +62,7 @@ fn the_console_opens_at_the_location_and_runs_pwd() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let dir = std::fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake.clone());
+    let mut registry = Registry::with_host(platform::lend(fake.clone()));
     registry
         .load(&TerminalExtension::new())
         .unwrap_or_else(|e| panic!("{e}"));
@@ -133,7 +130,7 @@ fn osc_7_from_the_shell_is_the_consoles_working_directory() {
     }
     // Into the folder, then the report a shell without vte.sh would not
     // send by itself; a shell that does sends the same at its prompt.
-    let uri = ext::platform::paths::file_uri(&sub);
+    let uri = sys::paths::file_uri(&sub);
     let encoded = &uri["file://".len()..];
     console.write(format!("cd '{}'\r", sub.display()).as_bytes());
     // `%s` takes the path, so printf never reads its percent escapes.
@@ -158,7 +155,7 @@ fn the_setting_sends_the_console_to_the_system_terminal() {
         "console = \"system\"\n",
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let mut registry = Registry::with_platform(fake.clone());
+    let mut registry = Registry::with_host(platform::lend(fake.clone()));
     registry
         .load(&TerminalExtension::new())
         .unwrap_or_else(|e| panic!("{e}"));

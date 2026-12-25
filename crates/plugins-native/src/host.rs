@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::{Platform, loader};
 use ext::{API_VERSION, Extension, Platforms, Points};
+use platform::{Platform, loader};
 use tracing::{debug, info, info_span, warn};
 
 use crate::load::{LoadError, Loaded, load_library};
@@ -97,9 +97,8 @@ pub struct Options {
     /// Ids of the extensions compiled into the binary, which a plugin of the
     /// same id cannot replace.
     pub compiled_in: Vec<String>,
-    /// The platform services lent to every plugin while it registers
-    /// (`ext::Registry::platform`); the platform the binary runs on when
-    /// `None`.
+    /// The platform whose services every plugin is lent while it registers
+    /// (`ext::Registry::host`); the one the binary runs on when `None`.
     pub platform: Option<Arc<dyn Platform>>,
     /// The question queue lent to every plugin while it registers
     /// (`ext::Registry::prompts`); none when `None`, so a plugin that must
@@ -131,7 +130,7 @@ impl Options {
     pub fn platform(&self) -> Arc<dyn Platform> {
         self.platform
             .clone()
-            .unwrap_or_else(|| Arc::new(ext::platform::Native::new()))
+            .unwrap_or_else(|| Arc::new(platform::Native::new()))
     }
 
     /// The two plugins directories: beside the binary `exe` and in the

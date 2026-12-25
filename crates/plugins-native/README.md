@@ -7,17 +7,18 @@ into the binary. At start it scans `<binary dir>/plugins/` and
 `platforms` do not fit this host, skips the ids `rick.toml` disables, loads
 the rest with `libloading`, calls the one exported entry point, named
 after the crate (`rick_plugin_register_ext_git`), with a registry of its
-own that lends the platform services, and hands each plugin to the
+own that lends the services of the host, and hands each plugin to the
 application as an extension it registers like a built-in. A plugin that
 fails or panics while registering is reported in the plugins table and left
 alone, its library kept mapped since code that ran may have registered
 itself with the runtime (QUESTIONS.md 85); it never takes the host down. A plugin shares the kernel crates
 `types`, `runtime` and `ext` with the binary as Rust dylibs (QUESTIONS.md
 81), so its jobs, tracing and contributions land in the host's one runtime,
-subscriber and registry. This is the one crate besides `platform` that uses
-`unsafe`, for the loader calls, each with a `// SAFETY:` comment
-(QUESTIONS.md 82). It depends on `types` and `ext`; `rick`, `tests` and the
-bundler's helper `rick-plugin-manifest` (a binary of this crate) use it.
+subscriber and registry. This is the one crate besides `platform` and `sys` that
+uses `unsafe`, for the loader calls, each with a `// SAFETY:` comment
+(QUESTIONS.md 82). It depends on `types`, `ext` and `platform`; `rick`, `tests`
+and the bundler's helper `rick-plugin-manifest` (a binary of this crate) use
+it.
 
 ## How to make a plugin
 
@@ -54,9 +55,10 @@ built-in does: a `Manifest` with the id, the name, the crate's version, the
 `API_VERSION`, the points it fills and the platforms it runs on, and
 `register`, which contributes to the registry it is given. A provider that
 serves a virtual location registers it with `reg.view("name", provider)`
-(`rick://name`); an extension that needs the platform services (the trash,
-the config directory, the dialogues) takes `reg.platform()`, which the host
-lends and the tests fill with a `Fake`. Then one line declares the entry
+(`rick://name`); an extension that needs the desktop (the trash, the config
+directory, the keychain) takes `reg.host()`, the services of `ext::Host`, which
+the tests fill with `platform::lend` over a `Fake`; plain system calls and
+paths it links itself, from the crate `sys`. Then one line declares the entry
 point; the macro carries the `#[export_name]` allowance, so the crate keeps
 `#![deny(unsafe_code)]` (QUESTIONS.md 82, 99):
 

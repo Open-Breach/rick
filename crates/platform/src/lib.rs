@@ -68,6 +68,7 @@ mod fake;
 pub mod file_manager;
 pub mod instance;
 pub mod integration;
+mod lend;
 pub mod loader;
 pub mod perms;
 pub mod secrets;
@@ -92,8 +93,10 @@ mod windows;
 compile_error!("Rick supports Linux, macOS and Windows");
 
 pub use async_trait::async_trait;
+pub use ext::{DialogFilter, ElevatedOutput, TrashedItem};
 pub use fake::{FAKE_APPLICATIONS, FAKE_STANDARD_FOLDERS, Fake, FakeShareHost};
 pub use integration::{FakeIntegration, Integration};
+pub use lend::lend;
 /// The Linux integration items on an environment of the caller's choosing:
 /// what [`Native`] runs on the process's own, and what a test runs on a
 /// temporary home.
@@ -111,14 +114,14 @@ pub use sys::{ImageFormat, agent, fs, paths, process, sevenzip};
 pub use time::iso8601;
 pub use traits::{
     AccentChanged, Activation, Appearance, Application, Chrome, Clipboard, ClipboardEntry,
-    ClipboardFiles, ColorScheme, ConfigDir, ControlsSide, DesktopBackground, DialogFilter,
-    DragSource, DropTarget, Elevate, ElevatedOutput, FontFile, FontSource, Fonts, IncomingFiles,
-    Monitor, Motion, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Platform, Point,
-    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, SchemeChanged, Secrets,
-    SingleInstance, StandardFolder, StandardFolders, SystemFonts, Terminal, ThemeChanged,
-    ThemeColours, Trash, TrashedItem, UnmountedVolume, Volume, VolumeKind, Volumes, WindowChrome,
-    WindowRef,
+    ClipboardFiles, ColorScheme, ConfigDir, ControlsSide, DesktopBackground, DragSource,
+    DropTarget, Elevate, FontFile, FontSource, Fonts, IncomingFiles, Monitor, Motion, Mount,
+    MountWatch, MountsChanged, NativeDialogs, OpenWith, Platform, Point, Properties,
+    PropertiesOutcome, RecentItem, RecentlyUsed, SchemeChanged, Secrets, SingleInstance,
+    StandardFolder, StandardFolders, SystemFonts, Terminal, ThemeChanged, ThemeColours, Trash,
+    UnmountedVolume, Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
+
 pub use trash_record::TRASH_FILE;
 use types::Error;
 

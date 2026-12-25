@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ext::Host;
 use ext::Text;
-use ext::platform::Platform;
 use ext::{
     Connection, ConnectionForm, ConnectionReaction, ConnectionSchema, ConnectionTest,
     ConnectionTestForm, Connector, Field, async_trait, secret_key, t,
@@ -170,7 +170,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The connector: the connections the application handed over and their
 /// clients.
 pub struct S3Connections {
-    platform: Arc<dyn Platform>,
+    host: Arc<dyn Host>,
     schema: ConnectionSchema,
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
 }
@@ -187,9 +187,9 @@ impl S3Connections {
     /// No connections yet; the application hands them over through
     /// [`Connector::update`].
     #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
+    pub fn new(host: Arc<dyn Host>) -> Self {
         Self {
-            platform,
+            host,
             schema: schema(),
             conns: Mutex::new(BTreeMap::new()),
         }
@@ -236,10 +236,10 @@ impl S3Connections {
 
     /// The secret key of the connection `name`, from the keychain.
     async fn secret_of(&self, name: &str) -> Result<String, Error> {
-        let platform = Arc::clone(&self.platform);
+        let host = Arc::clone(&self.host);
         let key = secret_key(PROVIDER_ID, name, field::SECRET_KEY);
         ext::runtime::handle()
-            .spawn_blocking(move || platform.get_secret(&key))
+            .spawn_blocking(move || host.get_secret(&key))
             .await
             .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?
             .ok_or_else(|| {

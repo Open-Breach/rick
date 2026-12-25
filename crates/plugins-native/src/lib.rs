@@ -86,7 +86,7 @@ pub struct Inspected {
 pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
     let loaded = load_library(
         path,
-        std::sync::Arc::new(ext::platform::Native::new()),
+        std::sync::Arc::new(platform::Native::new()),
         None,
         None,
     )?;

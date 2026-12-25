@@ -42,12 +42,12 @@ use crate::Native;
 use crate::time::iso8601;
 use crate::traits::{
     Activation, Application, Chrome, ConfigDir, ControlsSide, DesktopBackground, DragSource,
-    DropTarget, Elevate, ElevatedOutput, IncomingFiles, Monitor, Mount, MountWatch, MountsChanged,
-    OpenWith, Point, Properties, PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder,
-    StandardFolders, Terminal, Trash, TrashedItem, UnmountedVolume, Volume, Volumes, WindowChrome,
-    WindowRef,
+    DropTarget, Elevate, IncomingFiles, Monitor, Mount, MountWatch, MountsChanged, OpenWith, Point,
+    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder, StandardFolders,
+    Terminal, Trash, UnmountedVolume, Volume, Volumes, WindowChrome, WindowRef,
 };
 use crate::{AskShare, ShareAddress};
+use crate::{ElevatedOutput, TrashedItem};
 
 /// The distribution and the desktop: `PRETTY_NAME` of `/etc/os-release`
 /// (`NAME` and `VERSION_ID` when it has none, `Linux` when the file is

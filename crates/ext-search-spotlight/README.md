@@ -8,6 +8,6 @@ is available while indexing is enabled on the root volume; a query runs
 contents, a `kMDItemTextContent` query for contents alone, `-onlyin` the
 root when the query has one), stops at 500 paths, and the absolute paths
 it prints are looked up on disk and narrowed by the query's filters
-(QUESTIONS.md 120). macOS only. It depends on `ext` and `types` only;
+(QUESTIONS.md 120). macOS only. It depends on `ext`, `types` and `sys` only;
 `rick` (behind `search-spotlight`) and `tests` link it, and the plugin
 host loads it.

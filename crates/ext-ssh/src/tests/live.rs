@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ext::platform::{ConfigDir as _, Fake, Secrets as _};
 use ext::{
     Connection, Connector as _, ListOptions, Prompts, Provider as _, RemoveMode, TransferMode,
     WriteOptions,
 };
 use futures::StreamExt as _;
+use platform::{ConfigDir as _, Fake, Secrets as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use types::{Answer, EntryKind, Error, Location, Question, QuestionKind};
 
@@ -66,7 +66,8 @@ impl World {
     fn new(answer_with: impl Fn(&Question) -> Answer + Send + Sync + 'static) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
         std::fs::create_dir_all(fake.home_dir().join(".ssh")).unwrap_or_else(|e| panic!("{e}"));
-        let hosts = Arc::new(Hosts::new(fake.clone()));
+        let hosts =
+            Arc::new(Hosts::new(platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}")));
         let prompts = Prompts::new();
         let asked: Arc<std::sync::Mutex<Vec<Question>>> = Arc::default();
         {
@@ -733,7 +734,8 @@ fn host_keys_are_never_trusted_silently() {
         .unwrap_or_else(|e| panic!("{e}"));
         // Nobody to ask: refused.
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        let hosts = Arc::new(Hosts::new(fake.clone()));
+        let hosts =
+            Arc::new(Hosts::new(platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}")));
         let pool = Pool::new(Arc::clone(&hosts), None);
         hosts.update(vec![World::host("box", server.port, &[])]);
         fake.store_secret(&ext::secret_key(PROVIDER_ID, "box", "password"), "rickpass")

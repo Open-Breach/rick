@@ -30,12 +30,13 @@ use crate::Native;
 use crate::time::parse_iso8601;
 use crate::traits::{
     Activation, Application, Chrome, ConfigDir, ControlsSide, DesktopBackground, DragSource,
-    DropTarget, Elevate, ElevatedOutput, IncomingFiles, Monitor, Mount, OpenWith, Point,
-    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder, StandardFolders,
-    Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
+    DropTarget, Elevate, IncomingFiles, Monitor, Mount, OpenWith, Point, Properties,
+    PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder, StandardFolders, Terminal, Trash,
+    Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
 use crate::trash_record::{self, TRASH_FILE};
 use crate::{AskShare, ShareAddress};
+use crate::{ElevatedOutput, TrashedItem};
 
 /// How many recently-used items are kept, newest first.
 const RECENT_LIMIT: usize = 500;

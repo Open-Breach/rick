@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::platform::Fake;
 use ext::{
     Action, ActionCtx, ActionId, ActionOutcome, Availability, Invocation, Level, PaneId, Provider,
     Registry, UiHost,
 };
 use ext_vfs_archive::{Format, create};
+use platform::Fake;
 use runtime::JobRunner;
 use types::{ConflictAnswer, Entry, Location, Resolution};
 
@@ -66,10 +66,7 @@ fn harness() -> Harness {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(
-        vfs_local::PROVIDER_ID,
-        ext::platform::paths::from_path(path),
-    )
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[PathBuf]) -> Vec<Entry> {
@@ -367,7 +364,7 @@ fn what_a_link_would_carry_out_of_the_folder_is_left_out_and_named() {
     for folder in [&root, &outside] {
         fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
     }
-    if ext::platform::fs::symlink(&outside, &root.join("probe")).is_err() {
+    if sys::fs::symlink(&outside, &root.join("probe")).is_err() {
         // Not every Windows user may make links.
         return;
     }

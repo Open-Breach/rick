@@ -41,7 +41,7 @@ An AppImage, told by a name ending in `.AppImage` or by the magic in its
 ELF header and never taken for an archive, has two actions. *Run* starts
 it as it is: the file's machine type is compared with the running
 machine, the execute bit is set for the owner when it is missing, and the
-file is started detached in its folder through the platform; Enter and a
+file is started detached in its folder through the host; Enter and a
 double-click on an AppImage run the same action. *Install as application…*
 installs it on the same model as an archive (`Format::AppImage`, an
 archive whose only entry is the file): the job *Reading AppImage…* reads
@@ -62,6 +62,6 @@ stops with the warning and its install lines, and an install works and
 carries the warning in its summary.
 The plugin loads on every platform, and its actions are hidden and its view
 answers "unsupported on this platform" anywhere but Linux. It depends on
-`ext` and `types` only (the tar and zip crates and the SquashFS reader are
+`ext`, `types` and `sys` only (the tar and zip crates and the SquashFS reader are
 its own); `rick` (behind `installer`) and `tests` link it, and the plugin
 host loads it.

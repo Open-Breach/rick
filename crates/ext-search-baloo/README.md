@@ -9,5 +9,5 @@ indexer runs, and remembers which generation answered; a query runs
 and the text itself for contents, under the root with `-d`, capped at 500
 results, and the absolute paths it prints are looked up on disk and
 narrowed by the query's filters (QUESTIONS.md 120). Linux only. It depends
-on `ext` and `types` only; `rick` (behind `search-baloo`) and `tests` link
+on `ext`, `types` and `sys` only; `rick` (behind `search-baloo`) and `tests` link
 it, and the plugin host loads it.

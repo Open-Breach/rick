@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ext::platform::fs::{Below, resolve_below};
+use sys::fs::{Below, resolve_below};
 use types::{CancelToken, Error};
 
 use crate::error::{InstallError, err, io_read, io_write};
@@ -479,7 +479,7 @@ fn visit_folder(root: &Path, f: &mut CountingVisitor<'_>) -> Result<(), Error> {
                 .map(|target| target.to_string_lossy().into_owned());
             let mode = match kind {
                 ItemKind::Symlink => 0o777,
-                _ => ext::platform::fs::unix_mode(&entry.path())
+                _ => sys::fs::unix_mode(&entry.path())
                     .ok()
                     .flatten()
                     .unwrap_or(if kind == ItemKind::Dir { 0o755 } else { 0o644 }),
@@ -851,7 +851,7 @@ pub fn extract(
                     return skip(BEHIND.to_owned());
                 };
                 std::fs::create_dir_all(&place).map_err(io_write)?;
-                let _ = ext::platform::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o700);
+                let _ = sys::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o700);
             }
             ItemKind::File => {
                 let place = match dest.fresh(rel)? {
@@ -885,7 +885,7 @@ pub fn extract(
                 }
                 drop(file);
                 progress(written_bytes);
-                let _ = ext::platform::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o600);
+                let _ = sys::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o600);
             }
             ItemKind::Symlink => {
                 let Some(link) = item.link.as_deref() else {
@@ -898,7 +898,7 @@ pub fn extract(
                     Ok(place) => place,
                     Err(why) => return skip(why.to_owned()),
                 };
-                ext::platform::fs::symlink(Path::new(link), &place).map_err(io_write)?;
+                sys::fs::symlink(Path::new(link), &place).map_err(io_write)?;
                 dest.made_link(&item.path, place);
             }
             ItemKind::HardLink => {

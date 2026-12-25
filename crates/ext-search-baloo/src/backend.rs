@@ -45,7 +45,7 @@ pub fn probe(service: &dyn Service) -> Option<Tools> {
 pub fn query_command(q: &Query, tools: &Tools) -> Result<Command, Error> {
     let mut args = vec!["-l".to_owned(), MAX_HITS.to_string()];
     if let Some(root) = &q.root {
-        let path = ext::platform::paths::to_path(&root.path)?;
+        let path = sys::paths::to_path(&root.path)?;
         args.push("-d".to_owned());
         args.push(path.to_string_lossy().into_owned());
     }

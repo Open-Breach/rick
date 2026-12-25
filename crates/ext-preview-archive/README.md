@@ -20,7 +20,6 @@ this platform and the archive provider's setting; *Browse…* stores the
 chosen library into that setting, shared by both plugins, and *Retry*
 lists the image (QUESTIONS.md 204). It is a plugin (`cdylib`,
 loaded from `plugins/preview-archive/`) and an `rlib` for the binary's
-opt-in `preview-archive` feature. It depends on `ext`, `types` and
-`ext-vfs-archive` (the disk-image reader and the library resolver);
-`rick` (behind the feature) and `tests` link it, and the plugin host loads
-it.
+opt-in `preview-archive` feature. It depends on `ext`, `types`, `sys` and
+`ext-vfs-archive` (the disk-image reader and the library resolver); `rick`
+(behind the feature) and `tests` link it, and the plugin host loads it.

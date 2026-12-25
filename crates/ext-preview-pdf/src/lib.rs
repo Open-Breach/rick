@@ -23,8 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ext::DialogFilter;
 use ext::Text;
-use ext::platform::DialogFilter;
 
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
@@ -103,7 +103,7 @@ impl Extension for PdfPreview {
         reg.settings(settings_schema());
         let library = Library::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|platform| platform.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         )
         .with_search(self.search);
         reg.previewer(Arc::new(PdfPreviewer::new(Arc::new(library))));

@@ -17,8 +17,8 @@
 //! [`Registry`]. Built-ins register exactly like plugins. The contract is
 //! versioned by [`API_VERSION`]; the registry refuses a manifest of another
 //! version. The registry is also the extension context: it lends the
-//! host's [`platform`] services ([`Registry::platform`]) to an extension
-//! while it registers, and takes a provider for a virtual location,
+//! host's services ([`Host`], [`Registry::host`]) to an extension while it
+//! registers, and takes a provider for a virtual location,
 //! `rick://<name>`, through [`Registry::view`]. A provider reached over a
 //! network registers a [`Connector`] beside itself ([`Registry::connector`]):
 //! the fields of its *Add connection…* dialogue and the calls behind
@@ -54,6 +54,7 @@ pub mod decorator;
 pub mod field;
 pub mod form;
 pub mod hash;
+pub mod host;
 pub mod i18n;
 pub mod plugin;
 pub mod preview;
@@ -83,6 +84,7 @@ pub use field::{Field, FieldKind, Label, Value};
 pub use form::{ANYWAY, Form, Header, HeaderIcon, Preview, PreviewRow, Values};
 pub use futures::stream::BoxStream;
 pub use hash::{Algorithm, Digests, Hashes};
+pub use host::{DialogFilter, ElevatedOutput, Host, TrashedItem};
 pub use i18n::Text;
 pub use preview::{
     Block, Content, ControlId, ControlValue, Document, FALLBACK_SCORE, Frame, Gesture, Grid, Icon,
@@ -106,12 +108,7 @@ pub use view::{
     RowStatus, Screen, Side, TermColor, TextDiff, View,
 };
 
-/// The platform services an extension programs against (`Trash`,
-/// `OpenWith`, `ConfigDir`, `NativeDialogs`, …), re-exported so an
-/// extension depends on `ext` and `types` only; the host lends an instance
-/// through [`Registry::platform`].
-pub use platform;
-/// The job system, re-exported for the same reason: an extension that
-/// bridges a synchronous library to a stream spawns on the one runtime's
+/// The job system, re-exported so an extension depends on `ext`, `types`
+/// and, for plain system calls, `sys` only: an extension that bridges a synchronous library to a stream spawns on the one runtime's
 /// blocking pool through `runtime::handle()`.
 pub use runtime;

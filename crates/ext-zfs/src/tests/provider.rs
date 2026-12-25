@@ -161,8 +161,8 @@ fn a_snapshot_lists_its_files_as_they_were() {
         Some("/tank/home/@b/ann/docs".to_owned())
     );
     // Entry ids come from the snapshot file's device and inode.
-    let raw = ext::platform::fs::stat(&fx.snapshot_dir("b").join("ann/docs"))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let raw =
+        sys::fs::stat(&fx.snapshot_dir("b").join("ann/docs")).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(docs.map(|e| e.id.key), Some(raw.id));
 
     let deep = list_with(

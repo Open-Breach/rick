@@ -7,7 +7,7 @@
 //! session as an [`ext::View::Console`], and the application opens the tab.
 //! The setting `console` of `action-terminal.toml` (`embedded` or
 //! `system`) picks the system terminal instead, through
-//! [`platform::Terminal`](ext::platform::Terminal).
+//! [`Host::open_terminal`].
 //!
 //! The crate builds as a `cdylib` the plugin host loads from
 //! `plugins/action-terminal/` and as an `rlib` for the binary's opt-in
@@ -22,7 +22,7 @@ pub mod session;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ext::platform::Platform;
+use ext::Host;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
     Capabilities, Extension, Field, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms,
@@ -92,7 +92,7 @@ impl Extension for TerminalExtension {
             ("de", include_str!("../locales/de.ftl")),
         ]);
         reg.action(Arc::new(OpenConsole {
-            platform: reg.platform().cloned(),
+            host: reg.host().cloned(),
         }));
         reg.settings(SettingsSchema {
             ext: ID,
@@ -111,23 +111,23 @@ ext::plugin!(|| Arc::new(TerminalExtension::new()) as Arc<dyn Extension>);
 
 /// Opens a terminal at the pane's location.
 pub struct OpenConsole {
-    platform: Option<Arc<dyn Platform>>,
+    host: Option<Arc<dyn Host>>,
 }
 
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId("local"))
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 
 /// Whether the setting sends the console to the system terminal: the
 /// `console` key of `action-terminal.toml` in the config directory.
-fn wants_system_terminal(platform: Option<&Arc<dyn Platform>>) -> bool {
-    let Some(platform) = platform else {
+fn wants_system_terminal(host: Option<&Arc<dyn Host>>) -> bool {
+    let Some(dir) = host.and_then(|host| host.config_dir().ok()) else {
         return false;
     };
-    let file = platform.config_dir().join(format!("{}.toml", ID.0));
+    let file = dir.join(format!("{}.toml", ID.0));
     std::fs::read_to_string(file)
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
@@ -186,12 +186,12 @@ impl Action for OpenConsole {
         let dir = local_path(&folder).ok_or(Error::Unsupported(
             "the console opens in a folder on the local disk",
         ))?;
-        if wants_system_terminal(self.platform.as_ref()) {
-            let platform = self
-                .platform
+        if wants_system_terminal(self.host.as_ref()) {
+            let host = self
+                .host
                 .as_ref()
-                .ok_or(Error::Unsupported("no platform to open a terminal with"))?;
-            platform.open_terminal(&dir, None)?;
+                .ok_or(Error::Unsupported("no host to open a terminal with"))?;
+            host.open_terminal(&dir, None)?;
             return Ok(ActionOutcome::Done);
         }
         let session = Session::spawn(&dir, 80, 24)?;

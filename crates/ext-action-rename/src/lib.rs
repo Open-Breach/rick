@@ -26,12 +26,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use ext::platform::fs::rename_no_replace;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
     Capabilities, Extension, Field, Form, JobRunner, Key, Manifest, MenuPlace, Modifiers,
     Platforms, Points, PreviewRow, Registry, Shortcut, Text, UiHost, UndoCommand, Values, Version,
 };
+use sys::fs::rename_no_replace;
 use types::{Entry, Error, ExtId, Location, Progress, ProviderId};
 
 pub use plan::{Case, Planned, Rules, plan};
@@ -99,7 +99,7 @@ ext::plugin!(|| Arc::new(RenameExtension::new()) as Arc<dyn Extension>);
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId("local"))
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 

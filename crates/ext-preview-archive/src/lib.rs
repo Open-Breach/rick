@@ -36,7 +36,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use ext::Text;
-use ext::platform::ImageFormat;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
     InfoSection, Listing, ListingEntry, Manifest, Platforms, Points, PreviewControl, PreviewDoc,
@@ -44,6 +43,7 @@ use ext::{
     async_trait,
 };
 pub use ext_vfs_archive::Resolver;
+use sys::ImageFormat;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
 /// The extension id.
@@ -120,7 +120,7 @@ impl Extension for ArchivePreview {
         reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
         reg.previewer(Arc::new(ArchivePreviewer::new(Arc::new(Resolver::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|p| p.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         )))));
         Ok(())
     }

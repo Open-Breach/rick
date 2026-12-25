@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ext::BoxStream;
-use ext::platform::process::no_window;
 use futures::StreamExt;
 use futures::stream;
+use sys::process::no_window;
 use types::{CancelToken, Error};
 
 /// One invocation of a tool.

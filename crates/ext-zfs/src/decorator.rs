@@ -137,7 +137,7 @@ impl Decorator for ZfsDecorator {
     }
 
     fn panel(&self, entry: &Entry) -> Option<PanelSection> {
-        let path: PathBuf = ext::platform::paths::to_path(&entry.path).ok()?;
+        let path: PathBuf = sys::paths::to_path(&entry.path).ok()?;
         if entry.id.provider.0 != "local" {
             return None;
         }

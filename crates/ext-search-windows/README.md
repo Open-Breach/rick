@@ -10,5 +10,5 @@ script read from its standard input runs through an ADODB connection to
 the `Search.CollatorDSO` OLE DB provider, and the paths it prints are
 looked up on disk and narrowed by the query's filters; the COM interfaces
 themselves are `unsafe` calls a plugin may not make (QUESTIONS.md 120).
-Windows only. It depends on `ext` and `types` only; `rick` (behind
+Windows only. It depends on `ext`, `types` and `sys` only; `rick` (behind
 `search-windows`) and `tests` link it, and the plugin host loads it.

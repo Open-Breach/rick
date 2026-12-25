@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::SystemTime;
 
-use ext::platform::fs::{NameProblem, NameRules};
 use ext::t;
+use sys::fs::{NameProblem, NameRules};
 use types::Entry;
 
 /// How the names change.

@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use ext::platform::Platform;
 use ext::{Connection, ConnectionSchema, Connector, Prompts, Text, async_trait, secret_key};
 use futures::future::BoxFuture;
 use russh::client::{self, KeyboardInteractiveAuthResponse, Msg};
@@ -500,12 +499,6 @@ impl Pool {
         &self.hosts
     }
 
-    /// The platform: the keychain, the home directory.
-    #[must_use]
-    pub fn platform(&self) -> &Arc<dyn Platform> {
-        self.hosts.platform()
-    }
-
     /// The queue the pool asks the user through, when it has one.
     #[must_use]
     pub fn prompts(&self) -> Option<&Arc<Prompts>> {
@@ -689,10 +682,10 @@ impl Pool {
 
     /// A secret of the host from the keychain, on the blocking pool.
     async fn secret(&self, alias: &str, field: &'static str) -> Option<String> {
-        let platform = Arc::clone(self.platform());
+        let services = Arc::clone(self.hosts.services());
         let key = secret_key(PROVIDER_ID, alias, field);
         ext::runtime::handle()
-            .spawn_blocking(move || platform.get_secret(&key))
+            .spawn_blocking(move || services.get_secret(&key))
             .await
             .ok()
             .and_then(Result::ok)
@@ -702,10 +695,10 @@ impl Pool {
 
     /// Stores a secret of the host in the keychain, on the blocking pool.
     async fn remember(&self, alias: &str, field: &'static str, secret: String) {
-        let platform = Arc::clone(self.platform());
+        let services = Arc::clone(self.hosts.services());
         let key = secret_key(PROVIDER_ID, alias, field);
         let stored = ext::runtime::handle()
-            .spawn_blocking(move || platform.store_secret(&key, &secret))
+            .spawn_blocking(move || services.store_secret(&key, &secret))
             .await;
         match stored {
             Ok(Ok(())) => debug!(alias, field, "secret remembered"),
@@ -766,7 +759,7 @@ impl Pool {
             Some(IdentityAgent::Socket(path)) => Some(path.clone()),
             None => None,
         };
-        let stream = match ext::platform::agent::connect(endpoint.as_deref()).await {
+        let stream = match sys::agent::connect(endpoint.as_deref()).await {
             Ok(stream) => stream,
             Err(error) => {
                 debug!(%error, "no agent");

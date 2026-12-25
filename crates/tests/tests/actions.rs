@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event};
-use ext::platform::OpenWith as _;
 use ext::{
     ActionId, Diff, Form, HunkKind, Invocation, Level, RowStatus, UiHost, Value, Values, View,
 };
 use model::{SelectionChange, SplitDir, TabKind};
+use platform::OpenWith as _;
 use platform::{ConfigDir, Fake};
 use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
 use tests::local;

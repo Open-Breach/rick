@@ -20,13 +20,13 @@ use crate::perms::{
 };
 use crate::traits::{
     Activation, Application, Chrome, Clipboard, ClipboardFiles, ConfigDir, ControlsSide,
-    DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput,
-    IncomingFiles, Monitor, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Point,
-    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, Secrets, SingleInstance,
-    StandardFolder, StandardFolders, Terminal, Trash, TrashedItem, UnmountedVolume, Volume,
-    VolumeKind, Volumes, WindowChrome, WindowRef,
+    DesktopBackground, DragSource, DropTarget, Elevate, IncomingFiles, Monitor, Mount, MountWatch,
+    MountsChanged, NativeDialogs, OpenWith, Point, Properties, PropertiesOutcome, RecentItem,
+    RecentlyUsed, Secrets, SingleInstance, StandardFolder, StandardFolders, Terminal, Trash,
+    UnmountedVolume, Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
 use crate::{AskShare, ShareAddress, ShareAnswer, ShareQuestion};
+use crate::{DialogFilter, ElevatedOutput, TrashedItem};
 
 /// The applications the fake offers for every file, the default first.
 pub const FAKE_APPLICATIONS: [(&str, &str); 2] = [

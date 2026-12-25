@@ -452,7 +452,7 @@ fn open_reads_the_images_of_the_folder_and_nothing_else() {
     .unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&md));
+    let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&md));
     let doc = runtime::block_on(MarkdownPreviewer.open(&loc, provider, CancelToken::new()))
         .unwrap_or_else(|e| panic!("{e}"));
     let Some(Content::Document(document)) = doc.content() else {
@@ -487,9 +487,8 @@ fn open_refuses_a_name_that_is_no_markup_and_html_opens_too() {
     std::fs::write(&other, "plain").unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let at = |path: &std::path::Path| {
-        Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path))
-    };
+    let at =
+        |path: &std::path::Path| Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path));
     let doc = runtime::block_on(HtmlPreviewer.open(
         &at(&html),
         Arc::clone(&provider),

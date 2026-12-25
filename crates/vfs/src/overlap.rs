@@ -1,6 +1,6 @@
 //! When the source and the target of a copy or move are not two things.
 
-use ext::{Provider, platform};
+use ext::Provider;
 use std::path::PathBuf;
 use std::sync::Arc;
 

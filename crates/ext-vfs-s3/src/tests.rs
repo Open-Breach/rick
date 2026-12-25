@@ -188,7 +188,7 @@ fn the_extension_registers_a_provider_and_a_connector_with_the_platform() {
         Err(types::Error::Unsupported(_))
     ));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake);
+    let mut registry = Registry::with_host(platform::lend(fake));
     registry.load(&ext).unwrap_or_else(|e| panic!("{e}"));
     let provider = &registry.providers()[0];
     assert_eq!(provider.id(), PROVIDER_ID);
@@ -219,7 +219,7 @@ fn the_extension_registers_a_provider_and_a_connector_with_the_platform() {
 fn the_root_lists_the_accounts_without_a_request() {
     use futures::StreamExt as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake)));
     let provider = S3Provider::new(Arc::clone(&conns));
     conns.update(vec![
         ext::Connection {
@@ -282,7 +282,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
         return;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake.clone()));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake.clone())));
     let provider = S3Provider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -528,7 +528,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
 fn capabilities_say_what_each_place_offers() {
     ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = S3Provider::new(Arc::new(S3Connections::new(fake)));
+    let provider = S3Provider::new(Arc::new(S3Connections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     let creating = Capabilities::CREATE_DIR | Capabilities::CREATE_FILE;
 
@@ -706,7 +706,7 @@ pub(crate) fn listing_body(key: &str) -> String {
 pub(crate) fn connected(endpoint: &str, buckets: &str) -> (Arc<S3Connections>, S3Provider) {
     use platform::Secrets as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake.clone()));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake.clone())));
     let provider = S3Provider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -1320,7 +1320,7 @@ fn against_a_store_named_buckets_show_without_listing_and_refusals_keep_their_co
         .map_or(0, |d| d.as_millis());
     let bucket = format!("rick-named-{stamp}");
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake.clone()));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake.clone())));
     let provider = S3Provider::new(Arc::clone(&conns));
     // admin: lists; named: the same key with the bucket and a mistyped one
     // named; pasted: the bucket's address as the endpoint; badkey and

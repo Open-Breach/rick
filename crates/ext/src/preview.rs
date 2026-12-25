@@ -439,7 +439,7 @@ pub struct MissingLibrary {
     /// extension declared ([`FieldKind::Text`](crate::FieldKind::Text)).
     pub setting: (ExtId, &'static str),
     /// What *Browse…* looks for: the library file's type.
-    pub filters: Vec<platform::DialogFilter>,
+    pub filters: Vec<crate::DialogFilter>,
     /// Where the previewer looked, for the curious.
     pub detail: String,
 }

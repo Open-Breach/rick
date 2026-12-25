@@ -91,22 +91,23 @@ macOS; `SystemParametersInfoW` on Windows), the
 session bus and hands each call (`ShowItems`, `ShowFolders`,
 `ShowItemProperties`) to the caller's closure, waiting in the queue when
 another file manager owns the name (Linux, through `zbus`; `Unsupported`
-elsewhere), and the `loader` module that tells the system's loader where to look for the
-libraries a library links, for the plugin host: on Windows the search of
-the process is limited to the binary's folder, the folders named to it and
-the system's (`SetDefaultDllDirectories`), and a plugin's folder is named
-(`AddDllDirectory`), so that Rick's `PATH` stays as it was; Linux and
+elsewhere), and the `loader` module that tells the system's loader where to
+look for the libraries a library links, for the plugin host: on Windows the
+search of the process is limited to the binary's folder, the folders named to
+it and the system's (`SetDefaultDllDirectories`), and a plugin's folder is
+named (`AddDllDirectory`), so that Rick's `PATH` stays as it was; Linux and
 macOS, where a library says itself where its libraries are, need neither,
-implemented for Linux (XDG trash, `xdg-open`), macOS
-(`NSFileManager`, `open`) and Windows (`IFileOperation`, `ShellExecute`), plus
-a `Fake` for tests. It re-exports `sys`, the plain system calls and pure
-helpers a plugin links too (`fs`, `paths`, `process`, `sevenzip`, `agent`),
-so the kernel has one door to the operating system, and `cache_dir` is where
-Rick keeps what it fetched and can fetch again (`$XDG_CACHE_HOME/rick`,
-`~/Library/Caches/Rick`, `%LOCALAPPDATA%\Rick\Cache`). It and `sys` are the
-only crates allowed `unsafe` and `cfg(target_os)`, but for the plugin host's
-loader. It depends on `types`, `runtime` and `sys`;
-`vfs`, `vfs-local` and the crates above them may depend on it. It also uses
-`raw-window-handle`, `wayland-client` and `x11rb` on Linux, `objc2-app-kit`
-on macOS and the `windows` crate on Windows for the drag and drop halves the
-backend leaves to it, and `zbus` on Linux for the session bus.
+implemented for Linux (XDG trash, `xdg-open`), macOS (`NSFileManager`, `open`)
+and Windows (`IFileOperation`, `ShellExecute`), plus a `Fake` for tests. It
+re-exports `sys`, the plain system calls and pure helpers a plugin links too
+(`fs`, `paths`, `process`, `sevenzip`, `agent`), so the kernel has one door to
+the operating system, and `cache_dir` is where Rick keeps what it fetched and
+can fetch again (`$XDG_CACHE_HOME/rick`, `~/Library/Caches/Rick`,
+`%LOCALAPPDATA%\Rick\Cache`). It and `sys` are the only crates allowed `unsafe`
+and `cfg(target_os)`, but for the plugin host's loader. `lend` answers the
+services an extension may ask for (`ext::Host`) from a platform. It depends on
+`types`, `runtime`, `sys` and `ext`; `vfs`, `vfs-local` and the crates above
+them may depend on it. It also uses `raw-window-handle`, `wayland-client` and
+`x11rb` on Linux, `objc2-app-kit` on macOS and the `windows` crate on Windows
+for the drag and drop halves the backend leaves to it, and `zbus` on Linux for
+the session bus.
