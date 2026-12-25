@@ -274,6 +274,10 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn to_disk(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 /// The whole file system at once: the kernel knows better than a walk what
 /// of it is not written yet.
 pub(super) fn sync_tree(path: &Path) -> io::Result<()> {

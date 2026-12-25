@@ -9,7 +9,8 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{Mode, OFlags, fcntl_fullfsync, fsync};
+use rustix::io::{Errno, retry_on_intr};
 use types::Attrs;
 
 use super::names::{Longest, NameRules};
@@ -302,7 +303,7 @@ pub(super) fn copy_new(
             .and_then(|method| {
                 strip_set_id(&meta, to)?;
                 if sync {
-                    File::open(to)?.sync_all()?;
+                    to_disk(&File::open(to)?)?;
                 }
                 Ok(method)
             })
@@ -383,7 +384,43 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
-    super::sync_each(path, &|path| File::open(path)?.sync_all())
+    super::sync_each(path, &|path| hand_over(&File::open(path)?))?;
+    // Once for all of it: this empties the drive's cache.
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    if kind.is_dir() || kind.is_file() {
+        to_disk(&File::open(path)?)?;
+    }
+    Ok(())
+}
+
+/// Waits until the file is on the disk. `File::sync_all` is `F_FULLFSYNC`
+/// alone here, which only the file systems of local disks know: a network
+/// share refuses it, and there `fsync` hands the bytes to the server.
+pub(super) fn to_disk(file: &File) -> io::Result<()> {
+    match retry_on_intr(|| fcntl_fullfsync(file)) {
+        Err(e) if is_unsupported(e) => hand_over(file),
+        result => Ok(result?),
+    }
+}
+
+/// Hands what is written to the drive or the server, as far as the file
+/// system has a call for that.
+fn hand_over(file: &File) -> io::Result<()> {
+    match retry_on_intr(|| fsync(file)) {
+        Err(e) if is_unsupported(e) => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+fn is_unsupported(error: Errno) -> bool {
+    [
+        Errno::NOTSUP,
+        Errno::OPNOTSUPP,
+        Errno::INVAL,
+        Errno::NOTTY,
+        Errno::NODEV,
+    ]
+    .contains(&error)
 }
 
 pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {

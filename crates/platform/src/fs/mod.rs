@@ -505,7 +505,7 @@ impl NewFile {
     /// as it was.
     pub fn place(mut self, file: File) -> io::Result<()> {
         if let Some(to) = &self.replaces {
-            file.sync_all()?;
+            imp::to_disk(&file)?;
             drop(file);
             rename_over(&self.at, to)?;
         }
