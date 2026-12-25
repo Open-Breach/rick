@@ -1244,8 +1244,8 @@ fn the_plugin_loads_through_the_host_and_without_it_network_is_empty() {
     let names = d.network_names();
     assert!(names.is_empty(), "{names:?}");
     assert!(
-        ui_egui::side_panel::sections_shown(&d.app).contains(&model::Section::Network),
-        "the section stays, with its Add… row"
+        !ui_egui::side_panel::sections_shown(&d.app).contains(&model::Section::Network),
+        "with nothing in it the section is not there"
     );
 }
 
@@ -1439,7 +1439,7 @@ fn host_rows_offer_the_ssh_actions_and_the_host_key_dialogue_asks_before_connect
         "Open in external terminal",
     ] {
         assert!(
-            harness.query_by_label_contains(label).is_some(),
+            harness.query_by_label(label).is_some(),
             "{label} in the host row's menu"
         );
     }

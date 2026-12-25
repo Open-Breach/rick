@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use model::{Density, SettingsChange};
 use platform::{ConfigDir, Fake, Trash as _};
 use tests::local;
@@ -146,9 +146,8 @@ fn rows_headers_and_drive_cards_take_the_densitys_sizes() {
     let home = panel_rect(&harness, "Home");
     assert!((home.height() - 34.0).abs() < 0.5, "{}", home.height());
     // The header is named after its section, the caret after what it does.
-    panel_rect(&harness, "This Machine");
-    panel_rect(&harness, "Fold This Machine");
-    panel_rect(&harness, "Fold Network");
+    panel_rect(&harness, "This machine");
+    panel_rect(&harness, "Fold This machine");
     // The drive card: 44 px with the name and the percentage.
     let card = panel_rect(&harness, "System · 40%");
     assert!((card.height() - 44.0).abs() < 0.5, "{}", card.height());
@@ -158,10 +157,10 @@ fn rows_headers_and_drive_cards_take_the_densitys_sizes() {
     let card = panel_rect(&harness, "System · 40%");
     assert!((card.height() - 26.0).abs() < 0.5, "{}", card.height());
     // The caret folds the section: its name flips and the card goes.
-    harness.get_by_label("Fold This Machine").click();
+    harness.get_by_label("Fold This machine").click();
     harness.step();
     settle(&mut harness);
-    panel_rect(&harness, "Unfold This Machine");
+    panel_rect(&harness, "Unfold This machine");
     assert!(harness.query_by_label_contains("System · 40%").is_none());
 }
 
@@ -182,6 +181,16 @@ fn the_trash_row_carries_the_trashs_size_in_a_pill() {
     let harness = self::harness(dir.path(), &fake);
     assert_eq!(harness.state().app().model().trash.size, 1500);
     panel_rect(&harness, "Trash · 1.5 KiB");
+}
+
+/// How many running jobs show their detail line: what is done of the 2000,
+/// or, where the panel is too narrow for that beside it, the time left.
+fn detail_lines(harness: &Harness<'_, RickUi>) -> usize {
+    let labels = harness.query_all_by_label_contains("");
+    labels
+        .filter_map(|node| node.accesskit_node().value())
+        .filter(|text| text.contains("of 2000") || text.ends_with(" left"))
+        .count()
 }
 
 #[test]
@@ -219,17 +228,16 @@ fn the_operations_summary_collapses_to_its_line_and_expands_again() {
         });
     }
     assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
-        h.state().app().model().jobs.len() == 2
-            && h.query_all_by_label_contains("of 2000").count() == 2
+        h.state().app().model().jobs.len() == 2 && detail_lines(h) == 2
     }));
     // The summary (the title row has a job chip of the same words, so the
     // panel's one), then collapsed: the blocks go, the summary stays.
     let summary = panel_rect(&harness, "2 running").center();
     click_at(&mut harness, summary);
-    assert_eq!(harness.query_all_by_label_contains("of 2000").count(), 0);
+    assert_eq!(detail_lines(&harness), 0);
     let summary = panel_rect(&harness, "2 running").center();
     click_at(&mut harness, summary);
-    assert_eq!(harness.query_all_by_label_contains("of 2000").count(), 2);
+    assert_eq!(detail_lines(&harness), 2);
     let _ = go_tx.send(true);
     assert!(step_until(&mut harness, Duration::from_secs(20), |h| {
         h.state().app().model().jobs.is_empty()

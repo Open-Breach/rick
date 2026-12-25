@@ -486,7 +486,7 @@ fn drops_onto_a_breadcrumb_a_tab_header_and_another_panes_space_move_the_file() 
 }
 
 /// The side panel is never a file-operation target: a folder dropped on
-/// the Places list becomes a place at the insertion line and is neither
+/// the Places list becomes a place in the gap it opens and is neither
 /// moved nor copied; a file is refused there and everywhere else in the
 /// panel, with the not-allowed indicator.
 #[test]
@@ -530,9 +530,10 @@ fn a_folder_dropped_on_places_becomes_a_place_and_files_are_refused() {
         "a place is not a file operation: nothing to undo"
     );
 
-    // The lower half of the last row: appended.
+    // Past the middle of the last row, which has made way for the gap by
+    // then and stands one place lower: appended.
     let trash = centre_in_panel(&harness, "Trash");
-    let below = egui::pos2(trash.x, trash.y + 5.0);
+    let below = egui::pos2(trash.x, trash.y + 34.0 + 5.0);
     drag(&mut harness, "other", below, egui::Modifiers::NONE);
     let after = titles(&harness);
     assert_eq!(after.last().map(String::as_str), Some("other"), "{after:?}");
@@ -546,7 +547,7 @@ fn a_folder_dropped_on_places_becomes_a_place_and_files_are_refused() {
     );
     assert_eq!(titles(&harness), after, "the list is unchanged");
     assert!(dir.path().join("a.txt").exists());
-    let machine = centre_in_panel(&harness, "This Machine");
+    let machine = centre_in_panel(&harness, "This machine");
     let view = drag(&mut harness, "a.txt", machine, egui::Modifiers::NONE);
     assert_eq!(
         view.as_ref().and_then(|v| v.indicator),
@@ -556,7 +557,10 @@ fn a_folder_dropped_on_places_becomes_a_place_and_files_are_refused() {
     // now too, so the row is the one inside the pane.
     let pane = harness.state().app().model().focused;
     let from = centre_in(&harness, pane, "sub");
-    let view = drag_from(&mut harness, from, machine, egui::Modifiers::NONE);
+    // The way there leads over the list, whose gap has moved the header
+    // down.
+    let under = machine + egui::vec2(0.0, 34.0);
+    let view = drag_from(&mut harness, from, under, egui::Modifiers::NONE);
     assert_eq!(
         view.as_ref().and_then(|v| v.indicator),
         Some(Indicator::Refused)

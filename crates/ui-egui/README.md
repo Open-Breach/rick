@@ -67,23 +67,24 @@ the marker of a plugin that is not there, one to a pane; after **Install**
 or **Enable** the bar that offered the plugin reads *Git is installed.
 Restart Rick to use it.* with **Restart now** until the pane leaves the
 file or the folder, the card has **Restart now** in the button's place,
-and a kind chosen in *Add…* is followed by a notice; on a Rick a package
-manager installed, **Install** opens the Extensions dialogue on the
+and a kind chosen in the menu of *Connect…* is followed by a notice; on a
+Rick a package manager installed, **Install** opens the Extensions dialogue on the
 plugin; the Portal
 burst while a preview loads and a glyph with *No file selected* when
 there is none), the side panel (rows
 `sidebar/item-height` tall inset from the panel's edges; the editable
-Places list with its drag reorder, Edit… dialogue and keyboard, Favorites,
+Places list, whose rows lift out and slide apart while one is dragged, its
+Edit… dialogue and keyboard, Favorites,
 Recent and the Trash view among the places, the Trash row's pill with the
-trash's size tinted by its disk share; the This Machine, Network and Cloud
-sections under small-capitals headers with a folding caret, This Machine
-as drive cards with a usage bar, Eject, a card for a drive that is not mounted yet, the *Add network share* dialogue of `share_dialog.rs`, and Add… rows, nothing indented;
-*Add…* and the menu of a section's header listing, after the kinds of
-connection the loaded plugins add, the kinds of the suggested plugins —
-the title with `DOWNLOAD_SIMPLE` and the size of the plugin's package,
-which choosing it installs, or *Enable* for a plugin that is on the disk
-and disabled — and the Cloud section shown while a cloud plugin is loaded
-or suggested;
+trash's size tinted by its disk share; the row the focused pane is in
+marked; the This Machine section, and Network and Cloud while they hold
+something, under headers with a folding caret, the drives with a usage bar
+and Eject, or *Not mounted* for one that is not mounted yet, nothing
+indented; and the *Connect…* row, whose menu lists the network share with
+the dialogue of `share_dialog.rs`, the kinds of connection the loaded
+plugins add and the kinds of the suggested plugins — the title with
+`DOWNLOAD_SIMPLE` and the size of the plugin's package, which choosing it
+installs, or *Enable* for a plugin that is on the disk and disabled;
 the section overviews drawn as drive tables in the pane) with the
 operations drawer floating over its foot — along the window's foot while
 the panel is hidden — (a `bg/card` card with its summary *2 running ·

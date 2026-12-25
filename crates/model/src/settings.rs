@@ -685,7 +685,7 @@ impl Section {
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
-            Self::Machine => "This Machine",
+            Self::Machine => "This machine",
             Self::Network => "Network",
             Self::Cloud => "Cloud",
         }

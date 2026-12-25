@@ -214,7 +214,7 @@ pub enum Request {
     /// again with its session.
     Restart,
     /// A suggestion was answered (specs/plugin-distribution.md §8): on
-    /// the bar, on the *No previewer* card or in a list of *Add…*.
+    /// the bar, on the *No previewer* card or in the menu of *Connect…*.
     Suggestion {
         /// The plugin's id.
         id: String,
@@ -1038,8 +1038,8 @@ pub struct RickUi {
     settings: settings_ui::SettingsWindow,
     shortcuts: ShortcutsScreen,
     extensions: ExtensionsDialog,
-    /// The plugins whose install was chosen in a list of *Add…*: when
-    /// one is installed, a notice says so with **Restart now**.
+    /// The plugins whose install was chosen in the menu of *Connect…*:
+    /// when one is installed, a notice says so with **Restart now**.
     installs_from_lists: std::collections::BTreeSet<String>,
     /// The About dialog (specs/about-dialog.md), with the binary's build
     /// details once it says them.
@@ -2195,8 +2195,8 @@ impl RickUi {
     /// A suggestion was answered (specs/plugin-distribution.md §8).
     /// **Install** on a Rick a package manager installed opens the
     /// Extensions dialogue on the plugin, where the command stands; such
-    /// a Rick downloads nothing. An answer given in a list of *Add…*,
-    /// which is gone with the choice, has what came of it said in a
+    /// a Rick downloads nothing. An answer given in the menu of
+    /// *Connect…*, which is gone with the choice, has what came of it said in a
     /// notice with **Restart now**; a bar and a card say it themselves.
     fn answer_suggestion(
         &mut self,
@@ -2232,7 +2232,7 @@ impl RickUi {
     }
 
     /// A plugin was unpacked into `path`: when its install was chosen in
-    /// a list of *Add…*, the notice says that it is installed.
+    /// the menu of *Connect…*, the notice says that it is installed.
     fn say_installed(&mut self, path: &std::path::Path) {
         let id = self
             .app
@@ -2497,7 +2497,8 @@ impl RickUi {
 
     /// What Escape calls off before the key clears a filter or the
     /// selection: Properties that is on its way, its entry still being
-    /// read (issue 178), a column on its way to another place, and a
+    /// read (issue 178), a column or a row of the side panel's places on its
+    /// way to another place, and a
     /// download for the preview (SPEC.md *Remote
     /// sources*). Returns whether the key was taken for one of them.
     fn escape_calls_off(&mut self, ctx: &egui::Context) -> bool {
@@ -2512,6 +2513,13 @@ impl RickUi {
         if self.tabs.values().any(|tab| tab.column_drag.is_some()) && escape(ctx) {
             for tab in self.tabs.values_mut() {
                 tab.column_drag = None;
+            }
+            ctx.stop_dragging();
+            return true;
+        }
+        if self.windows.values().any(|w| w.panel_rows.dragging()) && escape(ctx) {
+            for w in self.windows.values_mut() {
+                w.panel_rows.cancel_drag();
             }
             ctx.stop_dragging();
             return true;
@@ -5096,6 +5104,7 @@ impl RickUi {
                     &mut self.requests,
                     &mut w.dnd,
                     height,
+                    still,
                 );
                 if jobs {
                     // Drawn after the lists, so it floats over their end.
