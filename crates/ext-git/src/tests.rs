@@ -877,7 +877,7 @@ fn the_dialogue_names_the_target_and_the_folder_the_clone_creates() {
             .iter()
             .find(|f| f.key == "options")
             .unwrap_or_else(|| panic!("no options"));
-        assert_eq!(options.label, "Options");
+        assert_eq!(options.label.get(), "Options");
         assert_eq!(
             options.kind,
             ext::FieldKind::Disclosure {
@@ -930,7 +930,7 @@ fn the_dialogue_names_the_target_and_the_folder_the_clone_creates() {
         assert!(creates(&values).iter().all(|row| row.problem.is_none()));
         let url = &form.fields[0];
         assert_eq!((url.key, url.mono), ("url", true));
-        assert!(url.required.is_some());
+        assert!(url.required && url.warning.is_some());
     }
 }
 

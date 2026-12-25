@@ -334,7 +334,8 @@ fn cloud() -> (Arc<MemProvider>, Arc<dyn Extension>) {
     s3.dir("/bucket-a");
     s3.dir("/bucket-b");
     s3.file("/bucket-a/report.pdf", b"pdf");
-    let ext: Arc<dyn Extension> = Arc::new(MemExtension::new(Arc::clone(&s3)));
+    let ext: Arc<dyn Extension> =
+        Arc::new(MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud));
     (s3, ext)
 }
 
@@ -1140,8 +1141,10 @@ fn copies_on_one_volume_run_in_turn_and_on_disjoint_volumes_together() {
         &fake.config_dir(),
         fake,
         vec![
-            Arc::new(MemExtension::new(Arc::clone(&s3))),
-            Arc::new(MemExtension::new(Arc::clone(&azure))),
+            Arc::new(MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud)),
+            Arc::new(
+                MemExtension::new(Arc::clone(&azure)).in_section(ext::ConnectionSection::Cloud),
+            ),
         ],
     );
     let receive = |harness: &mut Harness<'_, RickUi>, provider: &str, name: &str, to: &str| {
@@ -1239,7 +1242,9 @@ fn cancelling_the_running_copy_starts_the_waiting_one() {
         dir.path(),
         &fake.config_dir(),
         fake,
-        vec![Arc::new(MemExtension::new(Arc::clone(&s3)))],
+        vec![Arc::new(
+            MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud),
+        )],
     );
     for (name, to) in [("slow.bin", "/dst"), ("next.bin", "/other")] {
         command(

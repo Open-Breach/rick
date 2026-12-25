@@ -533,7 +533,7 @@ fn category_icon(category: Category) -> &'static str {
         Category::Panes | Category::List => icons::COLUMNS,
         Category::Search => icons::SEARCH,
         Category::Preview => icons::PREVIEW,
-        Category::Plugin { id, .. } => icons::for_plugin(id.0),
+        Category::Plugin { icon, .. } => icons::declared(icon),
     }
 }
 

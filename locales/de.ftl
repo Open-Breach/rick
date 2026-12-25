@@ -142,6 +142,7 @@ extensions-action = Aktion
 extensions-decorator = Dekorator
 extensions-plugin = Plugin
 extensions-point-of = { $point }  ·  { $of }
+extensions-point-unknown = { $kind } (diesem Rick unbekannt)
 extensions-built-in = Mitgeliefertes Plugin
 extensions-user = Benutzer-Plugin
 extensions-restart = Neustart
@@ -544,7 +545,6 @@ menu-copy-as = Kopieren als
 menu-select-all = Alles auswählen
 menu-refresh = Aktualisieren
 menu-calculate-size = Größe berechnen
-menu-compress = Komprimieren
 # Warum „Calculate size“ in der Befehlssuche ausgegraut ist.
 calculate-size-no-folder = Kein Ordner auf diesem Computer ist ausgewählt
 menu-folder-properties = Ordnereigenschaften

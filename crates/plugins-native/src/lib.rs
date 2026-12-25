@@ -21,15 +21,17 @@
 //! mapped (QUESTIONS.md 85); it never takes the host down. One tracing span
 //! per plugin carries the outcome.
 //!
-//! [`describe`] is the other direction: `cargo xtask bundle` loads a freshly
+//! [`inspect`] is the other direction: `cargo xtask bundle` loads a freshly
 //! built library through it to write the plugin's manifest file
-//! (QUESTIONS.md 83).
+//! (QUESTIONS.md 83), with the list of what it contributes, and its
+//! translation files.
 
 // Loading a native library and calling into it is unsafe by nature, and
 // this crate is where Rick does it; every block carries a `// SAFETY:`
 // comment (QUESTIONS.md 82).
 #![allow(unsafe_code)]
 
+pub mod contributions;
 mod host;
 mod load;
 mod manifest;
@@ -39,7 +41,8 @@ use std::path::Path;
 pub use host::{Host, Options, PLUGINS_DIR, Plugin, PluginStatus, Source};
 pub use load::{LoadError, Loaded, crate_stem, load_library};
 pub use manifest::{
-    CommandToml, ConnectionToml, Library, MANIFEST_FILE, ManifestError, PluginToml,
+    CommandToml, ConnectionToml, LOCALES_DIR, Library, MANIFEST_FILE, ManifestError, PluginToml,
+    write_translations,
 };
 
 /// The toolchain this host was built with, as `rustc -V` prints it. A
@@ -61,6 +64,26 @@ pub const HOST_RICK: &str = env!("CARGO_PKG_VERSION");
 ///
 /// [`LoadError`] when the library is not a plugin of this build.
 pub fn describe(path: &Path) -> Result<PluginToml, LoadError> {
+    inspect(path).map(|inspected| inspected.manifest)
+}
+
+/// What the bundler places beside a plugin's library, as [`inspect`] reads
+/// it from the library.
+#[derive(Debug, Clone)]
+pub struct Inspected {
+    /// The `plugin.toml`.
+    pub manifest: PluginToml,
+    /// The translation files, `(language tag, Fluent source)`, for
+    /// [`write_translations`].
+    pub translations: Vec<(&'static str, &'static str)>,
+}
+
+/// [`describe`], with the plugin's translation files.
+///
+/// # Errors
+///
+/// [`LoadError`] when the library is not a plugin of this build.
+pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
     let loaded = load_library(
         path,
         std::sync::Arc::new(ext::platform::Native::new()),
@@ -68,10 +91,14 @@ pub fn describe(path: &Path) -> Result<PluginToml, LoadError> {
         None,
     )?;
     let stem = crate_stem(path);
-    Ok(PluginToml::describe(
-        loaded.manifest(),
-        &stem,
-        HOST_RICK,
-        HOST_TOOLCHAIN,
-    ))
+    Ok(Inspected {
+        manifest: PluginToml::describe(
+            loaded.manifest(),
+            loaded.contributions(),
+            &stem,
+            HOST_RICK,
+            HOST_TOOLCHAIN,
+        ),
+        translations: loaded.contributions().translation_files().to_vec(),
+    })
 }

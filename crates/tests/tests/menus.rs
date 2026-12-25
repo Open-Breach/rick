@@ -1,7 +1,8 @@
 //! Acceptance (issue 60, context menu): the file menu's groups in the
 //! spec's order with Open, Edit, Change and Info, the *Copy as* submenu,
 //! the empty area's menu with Select all, Refresh and Folder properties,
-//! and the 260 px card.
+//! and the 260 px card. And (issue 391) the entries of a plugin Rick has
+//! never heard of, where its actions ask to stand.
 
 use std::fs;
 use std::path::Path;
@@ -15,12 +16,19 @@ use tests::local;
 use ui_egui::{EguiHost, RickUi};
 
 fn harness(start: &Path) -> Harness<'static, RickUi> {
+    harness_with(start, Vec::new())
+}
+
+fn harness_with(
+    start: &Path,
+    extensions: Vec<Arc<dyn ext::Extension>>,
+) -> Harness<'static, RickUi> {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
         platform: fake.clone(),
         ui: host.clone(),
-        extensions: Vec::new(),
+        extensions,
         config_dir: Some(fake.config_dir()),
         start: Some(local(start)),
     });
@@ -199,6 +207,220 @@ fn the_empty_areas_menu_selects_all_refreshes_and_opens_the_folders_properties()
         }),
         "the folder's Properties dialogue"
     );
+}
+
+/// An action that is always there and does nothing.
+struct Declared {
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    group: ext::ActionGroup,
+    place: Option<ext::MenuPlace>,
+}
+
+impl ext::Action for Declared {
+    fn id(&self) -> ext::ActionId {
+        ext::ActionId(self.id)
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text(self.label)
+    }
+    fn group(&self) -> ext::ActionGroup {
+        self.group
+    }
+    fn icon(&self) -> &'static str {
+        self.icon
+    }
+    fn menu_place(&self) -> Option<ext::MenuPlace> {
+        self.place
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _ctx: &ext::ActionCtx) -> ext::Availability {
+        ext::Availability::Enabled
+    }
+    fn run(
+        &self,
+        _ctx: ext::ActionCtx,
+        _jobs: &ext::JobRunner,
+        _ui: &dyn ext::UiHost,
+    ) -> Result<ext::ActionOutcome, types::Error> {
+        Ok(ext::ActionOutcome::Done)
+    }
+}
+
+/// A plugin nobody knows, with an action for each place and two submenus.
+struct Stranger(ext::Manifest);
+
+impl Stranger {
+    fn new() -> Self {
+        Self(ext::Manifest {
+            id: types::ExtId("stranger"),
+            name: "Stranger",
+            description: "",
+            icon: "",
+            version: ext::Version::new(0, 1, 0),
+            api_version: ext::API_VERSION,
+            requires: ext::Capabilities::empty(),
+            points: ext::Points::ACTION,
+            platforms: ext::Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[],
+            commands: &[],
+        })
+    }
+}
+
+impl ext::Extension for Stranger {
+    fn manifest(&self) -> &ext::Manifest {
+        &self.0
+    }
+    fn register(&self, reg: &mut ext::Registry) -> Result<(), types::Error> {
+        use ext::{ActionGroup, MenuPlace, Text};
+        let tools = ActionGroup::Extension {
+            label: Text("Tools"),
+            icon: "WRENCH",
+        };
+        let alone = ActionGroup::Extension {
+            label: Text("Alone"),
+            icon: "ROCKET",
+        };
+        for (id, label, icon, group, place) in [
+            ("s.unplaced", "Unplaced", "STAR", ActionGroup::Core, None),
+            (
+                "s.change",
+                "Shuffle",
+                "STAR",
+                ActionGroup::Core,
+                Some(MenuPlace::Change),
+            ),
+            (
+                "s.open",
+                "Look at",
+                "STAR",
+                ActionGroup::Core,
+                Some(MenuPlace::Open),
+            ),
+            (
+                "s.folder",
+                "Go in",
+                "STAR",
+                ActionGroup::Core,
+                Some(MenuPlace::Folder),
+            ),
+            ("s.one", "First tool", "", tools, None),
+            // A place is not asked of an action with a submenu.
+            ("s.two", "Second tool", "", tools, Some(MenuPlace::Open)),
+            ("s.alone", "Lift off", "", alone, None),
+        ] {
+            reg.action(Arc::new(Declared {
+                id,
+                label,
+                icon,
+                group,
+                place,
+            }));
+        }
+        Ok(())
+    }
+}
+
+/// The text of the row the entry named `label` is painted as, icon first.
+fn painted(harness: &Harness<'_, RickUi>, label: &str) -> String {
+    fn walk(shape: &egui::Shape, at: egui::Rect, label: &str, found: &mut Option<String>) {
+        match shape {
+            egui::Shape::Text(text)
+                if at.contains(text.pos + egui::vec2(1.0, 1.0))
+                    && text.galley.job.text.ends_with(label) =>
+            {
+                *found = Some(text.galley.job.text.clone());
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, at, label, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let at = harness.get_by_label_contains(label).rect();
+    let mut found = None;
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, at, label, &mut found);
+    }
+    found.unwrap_or_else(|| panic!("{label} is not painted"))
+}
+
+/// Issue 391: what an extension's actions declare is all Rick needs to list
+/// them. The plugin here is known to no table of Rick's.
+#[test]
+fn a_plugin_nobody_knows_has_its_entries_where_it_asks_for_them() {
+    use ui_egui::icons;
+    let dir = tree();
+    let mut harness = harness_with(dir.path(), vec![Arc::new(Stranger::new())]);
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Secondary);
+    let order = [
+        "Open",
+        "Go in",
+        "Look at",
+        "Open in system file manager",
+        "Cut",
+        "Rename",
+        "Shuffle",
+        "Move to trash",
+        "Lift off",
+        "Tools ⏵",
+        "Properties",
+    ];
+    let ys: Vec<f32> = order.iter().map(|l| y_of(&harness, l)).collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    // The icon each declares; a group of one shows the group's.
+    let glyph = icons::declared;
+    assert_eq!(
+        painted(&harness, "Go in"),
+        format!("{}Go in", glyph("STAR"))
+    );
+    assert_eq!(
+        painted(&harness, "Lift off"),
+        format!("{}Lift off", glyph("ROCKET"))
+    );
+    assert_eq!(
+        painted(&harness, "Tools"),
+        format!("{}Tools", glyph("WRENCH"))
+    );
+    assert!(harness.query_by_label("Unplaced").is_none());
+    assert!(harness.query_by_label("Second tool").is_none());
+    harness.get_by_label("Tools ⏵").hover();
+    harness.step();
+    harness.step();
+    assert!(y_of(&harness, "First tool") < y_of(&harness, "Second tool"));
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(harness.query_by_label("Go in").is_none(), "closed");
+
+    // The empty area: only what opens the folder, and the submenus.
+    let below = harness.get_by_label("sub").rect().center() + egui::vec2(0.0, 120.0);
+    click_at(&mut harness, below, egui::PointerButton::Secondary);
+    let order = [
+        "Select all",
+        "Go in",
+        "Open in system file manager",
+        "Refresh",
+        "Lift off",
+        "Tools ⏵",
+        "Folder properties",
+    ];
+    let ys: Vec<f32> = order.iter().map(|l| y_of(&harness, l)).collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    for label in ["Look at", "Shuffle"] {
+        assert!(harness.query_by_label(label).is_none(), "{label}");
+    }
 }
 
 /// A shell with the Git extension on `start`, in a window of `size`.

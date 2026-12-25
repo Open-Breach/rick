@@ -215,16 +215,22 @@ fn the_root_lists_the_hosts_without_connecting() {
     });
     assert!(!connector.is_connected("nas"));
     assert_eq!(
-        provider.remote_preview_cap(&Location::new(PROVIDER_ID, "/box/x")),
+        provider
+            .source_properties(&Location::new(PROVIDER_ID, "/box/x"))
+            .preview_cap,
         Some(2 * 1024 * 1024)
     );
     assert_eq!(
-        provider.remote_preview_cap(&Location::new(PROVIDER_ID, "/nas/x")),
+        provider
+            .source_properties(&Location::new(PROVIDER_ID, "/nas/x"))
+            .preview_cap,
         Some(4 * 1024 * 1024),
         "the setting's default"
     );
     assert_eq!(
-        provider.remote_preview_cap(&Location::new(PROVIDER_ID, "/")),
+        provider
+            .source_properties(&Location::new(PROVIDER_ID, "/"))
+            .preview_cap,
         None
     );
     // The actions know an SSH folder from the rest.

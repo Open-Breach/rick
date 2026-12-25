@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use ext::{
     Capabilities, ChangeStream, CopyOptions, EntryStream, LinkKind, ListOptions, ProgressSink,
-    Provider, ReadHandle, RemoveMode, TransferMode, WriteHandle, WriteOptions, async_trait,
+    Provider, ReadHandle, RemoveMode, SourceProperties, TransferMode, WriteHandle, WriteOptions,
+    async_trait,
 };
 use futures::future::BoxFuture;
 use futures::{StreamExt, stream};
@@ -1080,19 +1081,17 @@ impl Provider for SshProvider {
         Ok(())
     }
 
-    fn remote_preview_cap(&self, loc: &Location) -> Option<u64> {
-        let (alias, _) = split(loc)?;
-        let host = self.pool.hosts().get(&alias)?;
-        Some(
-            host.preview_cap
-                .unwrap_or_else(|| self.pool.hosts().settings().preview_cap),
-        )
-    }
-
-    fn remote_preview_always(&self, loc: &Location) -> bool {
-        split(loc)
-            .and_then(|(alias, _)| self.pool.hosts().get(&alias))
-            .is_some_and(|host| host.preview_always)
+    fn source_properties(&self, loc: &Location) -> SourceProperties {
+        let Some(host) = split(loc).and_then(|(alias, _)| self.pool.hosts().get(&alias)) else {
+            return SourceProperties::default();
+        };
+        SourceProperties {
+            preview_cap: Some(
+                host.preview_cap
+                    .unwrap_or_else(|| self.pool.hosts().settings().preview_cap),
+            ),
+            preview_always: host.preview_always,
+        }
     }
 
     fn watch(&self, _loc: &Location) -> Result<ChangeStream, Error> {

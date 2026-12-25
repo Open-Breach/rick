@@ -338,7 +338,7 @@ fn config_hosts_appear_in_network_and_rick_hosts_are_added_edited_and_removed() 
     let schema = connector.schema();
     assert!(matches!(
         schema.field("jump").map(|f| &f.kind),
-        Some(ext::ConnectionFieldKind::Choice { options, .. }) if options == &["", "box", "nas"]
+        Some(ext::FieldKind::Choice { options, .. }) if options == &["", "box", "nas"]
     ));
 
     // Browsing the host: the row's location is its default directory.
@@ -512,11 +512,8 @@ impl Provider for Counting {
     ) -> Result<(), Error> {
         self.inner.transfer(items, to, mode, progress, cancel).await
     }
-    fn remote_preview_cap(&self, loc: &Location) -> Option<u64> {
-        self.inner.remote_preview_cap(loc)
-    }
-    fn remote_preview_always(&self, loc: &Location) -> bool {
-        self.inner.remote_preview_always(loc)
+    fn source_properties(&self, loc: &Location) -> ext::SourceProperties {
+        self.inner.source_properties(loc)
     }
     fn watch(&self, loc: &Location) -> Result<ext::ChangeStream, Error> {
         self.inner.watch(loc)
@@ -557,6 +554,7 @@ fn counted_ssh() -> (Arc<AtomicU64>, Arc<dyn Extension>) {
             id: ext_ssh::ID,
             name: "SSH",
             description: "",
+            icon: "",
             version: ext::Version::new(0, 0, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),

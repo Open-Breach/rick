@@ -6,12 +6,11 @@
 //! the live volume watch, and that row's *Eject* unmounts it, so there is
 //! no Unmount action.
 
-use ext::t;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, UiHost,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, Text, UiHost,
 };
 use platform::ImageFormat;
 use runtime::JobRunner;
@@ -41,8 +40,8 @@ impl Action for MountImage {
     fn id(&self) -> ActionId {
         ActionId("core.mount")
     }
-    fn label(&self) -> String {
-        t!("action-mount")
+    fn label(&self) -> Text {
+        Text("action-mount")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

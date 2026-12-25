@@ -41,7 +41,12 @@ from a remote source for a preview is counted as it arrives
 and brings the size-limit card back. For the Extensions dialogue it keeps the
 plugins' rows with what their manifests say, which schemes a plugin's
 providers serve, where its settings file is and whether its previewer
-reported a third-party library missing; `Command::InstallPlugin` unpacks a
+reported a third-party library missing. An extension can be registered
+after the start (`App::extension_arrived`, the module `late`): its
+contributions are there at once, and a tab at a place of a plugin that is
+still being loaded (`Awaited`) keeps its location and its loading state
+until the plugin is there, or opens at Home when it fails
+(`App::extension_failed`). `Command::InstallPlugin` unpacks a
 plugin package — an `.rkp` file, a zip archive of a plugin's folder — into
 the per-user plugins folder and `Command::RemovePlugin` deletes a user's
 plugin there (`plugins`), each as a job, checking and asking nothing and

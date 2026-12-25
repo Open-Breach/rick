@@ -1,5 +1,6 @@
 # ext-action-compress — Deutsch: die Aktionen der Kontextmenüs; was fehlt, erscheint auf Englisch.
 
+compress-menu = Komprimieren
 compress-compress = Komprimieren
 compress-compress-to = Komprimieren nach…
 compress-extract-here = Hier entpacken

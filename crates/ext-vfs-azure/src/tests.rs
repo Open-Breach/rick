@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ext::{Capabilities, ConnectionFieldKind, Registry};
+use ext::{Capabilities, FieldKind, Registry};
 use platform::Fake;
 use types::{EntryKind, Location};
 
@@ -142,7 +142,7 @@ fn the_schema_and_the_extension_register() {
     assert!(schema.field("account").is_some_and(|f| f.required));
     assert!(matches!(
         schema.field("endpoint").map(|f| &f.kind),
-        Some(ConnectionFieldKind::Text { .. })
+        Some(FieldKind::Text { .. })
     ));
     let ext = AzureExtension::new();
     assert_eq!(ext.manifest().id, ID);

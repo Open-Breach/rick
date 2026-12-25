@@ -76,6 +76,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::field::{Field, Value};
+
 /// Computes the preview rows for the values typed so far.
 pub type Preview = Arc<dyn Fn(&Values) -> Vec<PreviewRow> + Send + Sync>;
 
@@ -261,301 +263,6 @@ pub enum HeaderIcon {
     },
 }
 
-/// One field of a form.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Field {
-    /// The key the value is read back by.
-    pub key: &'static str,
-    /// The label beside the field.
-    pub label: String,
-    /// What kind of field, with its initial value.
-    pub kind: FieldKind,
-    /// The value is set in the monospace font: a path, an id, a hash.
-    pub mono: bool,
-    /// The field must not be empty: while it is, this warning shows under
-    /// it in `status/warning` and the confirming button is disabled.
-    pub required: Option<String>,
-    /// The clipboard rule, if the field has one: a regular expression
-    /// ([`from_clipboard`](Self::from_clipboard)).
-    pub clipboard: Option<String>,
-}
-
-impl Field {
-    /// Sets the value in the monospace font.
-    #[must_use]
-    pub fn mono(mut self) -> Self {
-        self.mono = true;
-        self
-    }
-
-    /// Requires a value, with the warning shown while there is none.
-    #[must_use]
-    pub fn required(mut self, warning: impl Into<String>) -> Self {
-        self.required = Some(warning.into());
-        self
-    }
-
-    /// Lets the field take its value from the clipboard (SPEC.md *A form
-    /// field can take its value from the clipboard*). `rule` is a regular
-    /// expression. When the form opens, the UI reads the clipboard's text
-    /// once and searches the trimmed text for the rule: where it matches,
-    /// the field opens with the match — the first capture group where the
-    /// rule has one, the whole match otherwise — in place of its written
-    /// value. A rule that is to take the whole text anchors itself
-    /// (`^…$`). Without a match, without text on the clipboard or without
-    /// a clipboard the field opens as written, and so it does where the
-    /// rule is no regular expression. One rule per field; it fills this
-    /// field and no other, and only a field whose value is text — a line
-    /// of text, a folder, a file.
-    ///
-    /// ```
-    /// use ext::Field;
-    ///
-    /// // An issue's number, from "#123" or from a whole link to it.
-    /// let field = Field::text("issue", "Issue", "", "A number")
-    ///     .from_clipboard(r"(?:#|/issues/)(\d+)$");
-    /// assert_eq!(field.clipboard.as_deref(), Some(r"(?:#|/issues/)(\d+)$"));
-    /// ```
-    #[must_use]
-    pub fn from_clipboard(mut self, rule: impl Into<String>) -> Self {
-        self.clipboard = Some(rule.into());
-        self
-    }
-
-    /// A section of the fields that follow, up to the next section: with a
-    /// title in small capitals over it, and as a `bg/card` card when
-    /// `card`. `key` is unused and the field holds no value.
-    #[must_use]
-    pub fn section(title: Option<String>, card: bool) -> Self {
-        Self::of("", String::new(), FieldKind::Section { title, card })
-    }
-
-    /// A disclosure card: `label` in medium weight with `summary` under it
-    /// while collapsed, the fields up to the next section inside it when
-    /// expanded. Its value is whether it is open.
-    #[must_use]
-    pub fn disclosure(
-        key: &'static str,
-        label: impl Into<String>,
-        summary: impl Into<String>,
-        open: bool,
-    ) -> Self {
-        Self::of(
-            key,
-            label,
-            FieldKind::Disclosure {
-                summary: summary.into(),
-                open,
-                counted: false,
-            },
-        )
-    }
-
-    /// A disclosure that counts the ticked checkboxes inside it in a pill
-    /// (*3 of 7*) and offers *Select all*.
-    #[must_use]
-    pub fn counted(mut self) -> Self {
-        if let FieldKind::Disclosure { counted, .. } = &mut self.kind {
-            *counted = true;
-        }
-        self
-    }
-
-    /// Where the preview's card sits among the fields.
-    #[must_use]
-    pub fn preview_here() -> Self {
-        Self::of("", String::new(), FieldKind::Preview)
-    }
-
-    /// One of a few options as a segmented control.
-    #[must_use]
-    pub fn segmented(
-        key: &'static str,
-        label: impl Into<String>,
-        options: Vec<String>,
-        selected: usize,
-    ) -> Self {
-        Self::of(key, label, FieldKind::Segmented { options, selected })
-    }
-
-    /// A file path, typed or picked with the platform's dialogue, limited
-    /// to `filters`: each a name and its extensions.
-    #[must_use]
-    pub fn file(
-        key: &'static str,
-        label: impl Into<String>,
-        value: impl Into<String>,
-        filters: Vec<(&'static str, &'static [&'static str])>,
-    ) -> Self {
-        Self::of(
-            key,
-            label,
-            FieldKind::File {
-                value: value.into(),
-                filters,
-            },
-        )
-    }
-
-    fn of(key: &'static str, label: impl Into<String>, kind: FieldKind) -> Self {
-        Self {
-            key,
-            label: label.into(),
-            kind,
-            mono: false,
-            required: None,
-            clipboard: None,
-        }
-    }
-}
-
-impl Field {
-    /// A line of text with a placeholder shown while it is empty.
-    #[must_use]
-    pub fn text(
-        key: &'static str,
-        label: impl Into<String>,
-        value: impl Into<String>,
-        hint: impl Into<String>,
-    ) -> Self {
-        Self::of(
-            key,
-            label,
-            FieldKind::Text {
-                value: value.into(),
-                hint: hint.into(),
-            },
-        )
-    }
-
-    /// A checkbox.
-    #[must_use]
-    pub fn check(key: &'static str, label: impl Into<String>, on: bool) -> Self {
-        Self::of(key, label, FieldKind::Check { on })
-    }
-
-    /// One of a list.
-    #[must_use]
-    pub fn choice(
-        key: &'static str,
-        label: impl Into<String>,
-        options: Vec<String>,
-        selected: usize,
-    ) -> Self {
-        Self::of(key, label, FieldKind::Choice { options, selected })
-    }
-
-    /// A folder path, typed or picked with the platform's dialogue.
-    #[must_use]
-    pub fn folder(key: &'static str, label: impl Into<String>, value: impl Into<String>) -> Self {
-        Self::of(
-            key,
-            label,
-            FieldKind::Folder {
-                value: value.into(),
-            },
-        )
-    }
-}
-
-/// What kind of field, with its initial value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FieldKind {
-    /// A line of text.
-    Text {
-        /// The initial text.
-        value: String,
-        /// Shown greyed while the field is empty.
-        hint: String,
-    },
-    /// A checkbox.
-    Check {
-        /// The initial state.
-        on: bool,
-    },
-    /// One of a list.
-    Choice {
-        /// The options, in display order.
-        options: Vec<String>,
-        /// The index selected at first.
-        selected: usize,
-    },
-    /// A folder path, with a button that opens the platform's folder
-    /// dialogue beside the text.
-    Folder {
-        /// The initial path.
-        value: String,
-    },
-    /// A file path, with a *Choose…* button that opens the platform's file
-    /// dialogue limited to `filters`.
-    File {
-        /// The initial path.
-        value: String,
-        /// The file dialogue's filters: a name and its extensions.
-        filters: Vec<(&'static str, &'static [&'static str])>,
-    },
-    /// A section of the fields that follow (SPEC.md *Dialogues*): a caps
-    /// title over them, a `bg/card` card around them when `card`. Holds no
-    /// value.
-    Section {
-        /// The title in small capitals, if any.
-        title: Option<String>,
-        /// Whether the fields sit in a card with hairlines between rows.
-        card: bool,
-    },
-    /// A disclosure card holding the fields up to the next section: the
-    /// label with `summary` under it while collapsed. Its value is whether
-    /// it is open.
-    Disclosure {
-        /// One line of what the card holds, shown while collapsed.
-        summary: String,
-        /// Whether it opens expanded.
-        open: bool,
-        /// Whether a pill counts the ticked checkboxes inside (*3 of 7*)
-        /// with a *Select all* link.
-        counted: bool,
-    },
-    /// One of a few options as a segmented control.
-    Segmented {
-        /// The options, in display order.
-        options: Vec<String>,
-        /// The index selected at first.
-        selected: usize,
-    },
-    /// Where the preview's card is drawn among the fields; without this
-    /// marker it follows the last field. Holds no value.
-    Preview,
-}
-
-impl FieldKind {
-    /// The value the field opens with.
-    #[must_use]
-    pub fn default(&self) -> Value {
-        match self {
-            Self::Text { value, .. } | Self::Folder { value } | Self::File { value, .. } => {
-                Value::Text(value.clone())
-            }
-            Self::Check { on } => Value::Check(*on),
-            Self::Choice { selected, .. } | Self::Segmented { selected, .. } => {
-                Value::Choice(*selected)
-            }
-            Self::Section { .. } | Self::Preview => Value::Check(false),
-            Self::Disclosure { open, .. } => Value::Check(*open),
-        }
-    }
-}
-
-/// The value of one field.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Value {
-    /// A text or folder field.
-    Text(String),
-    /// A checkbox.
-    Check(bool),
-    /// The index of the chosen option.
-    Choice(usize),
-}
-
 /// The key under which a form's values say that the user confirmed with
 /// the caution button *… anyway*, in spite of problems that can be
 /// overridden ([`PreviewRow::overridable`]). No field carries it: the UI
@@ -581,7 +288,9 @@ impl Values {
         }
     }
 
-    /// The text of a text or folder field; empty for any other.
+    /// The text of a line of text, a secret, a folder or a file, and what
+    /// is typed for a number while it is none within its bounds; empty for
+    /// any other.
     #[must_use]
     pub fn text(&self, key: &str) -> &str {
         match self.get(key) {
@@ -601,6 +310,17 @@ impl Values {
     pub fn choice(&self, key: &str) -> usize {
         match self.get(key) {
             Some(Value::Choice(index)) => *index,
+            _ => 0,
+        }
+    }
+
+    /// The number of a number field; 0 for any other, and while what is
+    /// typed is no number within the field's bounds, which holds the
+    /// confirming button back.
+    #[must_use]
+    pub fn integer(&self, key: &str) -> i64 {
+        match self.get(key) {
+            Some(Value::Integer(number)) => *number,
             _ => 0,
         }
     }

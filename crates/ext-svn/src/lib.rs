@@ -79,6 +79,7 @@ impl SvnExtension {
                 id: ID,
                 name: "SVN",
                 description: "Shows Subversion status badges and the revision, and adds the SVN actions: update, commit, revert, log and add.",
+                icon: "GIT_BRANCH",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,

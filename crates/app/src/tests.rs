@@ -1272,6 +1272,7 @@ impl IndexExtension {
                 id: ExtId(id),
                 name: "Fake index",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -2095,6 +2096,7 @@ mod held_folder {
                 id: ExtId("held"),
                 name: "Held folder",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -3064,10 +3066,10 @@ mod net {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use ext::{
-        API_VERSION, Capabilities, ChangeStream, Connection, ConnectionField, ConnectionFieldKind,
-        ConnectionSchema, Connector, CopyOptions, EntryStream, Extension, LinkKind, ListOptions,
-        Manifest, Platforms, Points, Provider, ReadHandle, Registry, RemoveMode, Version,
-        WriteHandle, WriteOptions, async_trait,
+        API_VERSION, Capabilities, ChangeStream, Connection, ConnectionSchema, Connector,
+        CopyOptions, EntryStream, Extension, Field, LinkKind, ListOptions, Manifest, Platforms,
+        Points, Provider, ReadHandle, Registry, RemoveMode, Version, WriteHandle, WriteOptions,
+        async_trait,
     };
     use futures::StreamExt as _;
     use futures::stream;
@@ -3097,30 +3099,9 @@ mod net {
                 schema: Some(ConnectionSchema {
                     title: Text("Stub"),
                     fields: vec![
-                        ConnectionField {
-                            key: "host",
-                            label: Text("Host"),
-                            kind: ConnectionFieldKind::Text {
-                                default: String::new(),
-                            },
-                            required: true,
-                        },
-                        ConnectionField {
-                            key: "port",
-                            label: Text("Port"),
-                            kind: ConnectionFieldKind::Integer {
-                                default: 22,
-                                min: 1,
-                                max: 65535,
-                            },
-                            required: false,
-                        },
-                        ConnectionField {
-                            key: "password",
-                            label: Text("Password"),
-                            kind: ConnectionFieldKind::Secret,
-                            required: false,
-                        },
+                        Field::text("host", Text("Host"), "", "").required(),
+                        Field::integer("port", Text("Port"), 22, 1, 65535),
+                        Field::secret("password", Text("Password")),
                     ],
                 }),
                 ..Self::default()
@@ -3292,6 +3273,7 @@ mod net {
                     id: ExtId("stub-net"),
                     name: "Stub network provider",
                     description: "",
+                    icon: "",
                     version: Version::new(0, 1, 0),
                     api_version: API_VERSION,
                     requires: Capabilities::empty(),
@@ -3299,7 +3281,11 @@ mod net {
                     platforms: Platforms::ALL,
                     previews: &[],
                     markers: &[],
-                    connections: &[],
+                    connections: &[ext::ConnectionSpec {
+                        provider: ID,
+                        section: ext::ConnectionSection::Network,
+                        title: "SSH",
+                    }],
                     commands: &[],
                 },
                 stub,
@@ -3455,6 +3441,18 @@ fn a_connection_test_runs_the_connector_s_checks_and_saves_nothing() {
         },
     };
     assert!(!format!("{:?}", crate::command::Logged(&answer)).contains("hunter2"));
+    // And a form's answer, where a field of the form may be a secret.
+    let form = Command::Continue {
+        pane: model::PaneId(1),
+        then: ext::Continuation::new("Sign in", |_| Ok(ext::ActionOutcome::Done)),
+        values: Some(ext::Values(vec![(
+            "pass",
+            ext::Value::Text("hunter2".into()),
+        )])),
+    };
+    let logged = format!("{:?}", crate::command::Logged(&form));
+    assert!(!logged.contains("hunter2"), "{logged}");
+    assert!(logged.contains("pass"), "{logged}");
 }
 
 /// Every file beneath `dir`.
@@ -4421,8 +4419,8 @@ impl ext::Action for OpenFakeConsole {
     fn id(&self) -> ActionId {
         self.1
     }
-    fn label(&self) -> String {
-        "Fake console".to_owned()
+    fn label(&self) -> ext::Text {
+        ext::Text("Fake console")
     }
     fn group(&self) -> ext::ActionGroup {
         ext::ActionGroup::Core
@@ -4831,11 +4829,14 @@ impl ext::Action for FakeAppImageRun {
     fn id(&self) -> ActionId {
         ActionId("installer.run")
     }
-    fn label(&self) -> String {
-        "Run".to_owned()
+    fn label(&self) -> ext::Text {
+        ext::Text("Run")
     }
     fn group(&self) -> ext::ActionGroup {
-        ext::ActionGroup::Extension("Installer")
+        ext::ActionGroup::Extension {
+            label: ext::Text("installer-menu"),
+            icon: "DOWNLOAD_SIMPLE",
+        }
     }
     fn default_shortcut(&self) -> Option<ext::Shortcut> {
         None
@@ -4879,6 +4880,7 @@ fn app_image_runner(ran: &Arc<Mutex<Vec<String>>>) -> Arc<dyn Extension> {
             id: ExtId("fake-installer"),
             name: "Fake installer",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -5150,7 +5152,7 @@ fn open_in_editor_uses_the_systems_editor_or_the_command_the_setting_names() {
         action.default_shortcut().map(|s| s.to_string()),
         Some("F4".to_owned())
     );
-    assert_eq!(action.label(), "Open in editor");
+    assert_eq!(action.label().get(), "Open in editor");
 }
 
 /// The extension whose action, known as `action`, opens `console`.
@@ -5160,6 +5162,7 @@ fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Exten
             id: ExtId("fake-console"),
             name: "Fake console",
             description: "",
+            icon: "",
             version: Version::new(0, 1, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),
@@ -5827,6 +5830,7 @@ mod integration {
                 id: ExtId("installer"),
                 name: "Installer",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -6135,8 +6139,8 @@ mod timeline {
         fn id(&self) -> ActionId {
             ActionId("sources.snapshot")
         }
-        fn label(&self) -> String {
-            "Take snapshot".to_owned()
+        fn label(&self) -> ext::Text {
+            ext::Text("Take snapshot")
         }
         fn group(&self) -> ext::ActionGroup {
             ext::ActionGroup::Core
@@ -6186,6 +6190,7 @@ mod timeline {
                 id: ExtId("sources"),
                 name: "Timeline sources",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -6407,6 +6412,7 @@ mod timeline {
                 id: ExtId("sources"),
                 name: "Timeline sources",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -7864,12 +7870,14 @@ mod install {
             id: "hello".to_owned(),
             name: "Hello".to_owned(),
             description: String::new(),
+            icon: String::new(),
             version: version.to_owned(),
             points: Points::ACTION,
             previews: Vec::new(),
             markers: Vec::new(),
             connections: Vec::new(),
             status,
+            unknown_kinds: Vec::new(),
             path: folder.to_owned(),
             built_in: false,
             removed: false,
@@ -8382,12 +8390,14 @@ mod suggest {
             id: id.to_owned(),
             name: name.to_owned(),
             description: format!("The {name} on the disk."),
+            icon: String::new(),
             version: "0.6.0".to_owned(),
             points: Points::ACTION,
             previews: Vec::new(),
             markers: Vec::new(),
             connections: Vec::new(),
             status,
+            unknown_kinds: Vec::new(),
             path: std::path::PathBuf::from("/plugins").join(id),
             built_in: false,
             removed: false,
@@ -8649,6 +8659,7 @@ mod suggest {
                 id: ExtId(id),
                 name: "Compiled in",
                 description: "",
+                icon: "",
                 version: Version::new(0, 6, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),

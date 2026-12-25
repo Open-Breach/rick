@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use ext::ActionOutcome;
-use runtime::JobRunner;
+use runtime::{JobKind, JobRunner};
 use types::{Error, Location};
 use vfs::Mounts;
 
@@ -123,6 +123,7 @@ pub fn transfer(
                 conflicts,
                 scheduler,
                 format!("Copy {what} to {folder}"),
+                JobKind::Copy,
                 pairs,
             );
             Ok(ActionOutcome::Started(handle.id))

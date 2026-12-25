@@ -89,8 +89,8 @@ pub struct Plugin {
     pub description: String,
     /// Who publishes it.
     pub publisher: String,
-    /// What Rick keeps about its own plugins: the extension points and
-    /// the triggers.
+    /// What Rick keeps about its own plugins: the extension points, the
+    /// icon and the triggers.
     pub meta: Meta,
     /// Every file the registry has of the plugin.
     pub builds: Vec<Build>,
@@ -103,6 +103,9 @@ pub struct Meta {
     /// The extension points the plugin fills, as `plugin.toml` names
     /// them: `provider`, `previewer`, `action`.
     pub points: Vec<String>,
+    /// The name of the plugin's icon; empty when the entry names none, as
+    /// one published before Rick wrote it does.
+    pub icon: String,
     /// What the plugin is for (specs/plugin-distribution.md §5).
     pub triggers: Triggers,
 }

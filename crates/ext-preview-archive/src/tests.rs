@@ -809,7 +809,7 @@ fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_list
         .set(
             ext_vfs_archive::ID,
             ext_vfs_archive::LIBRARY_SETTING,
-            ext::SettingValue::Text(library.display().to_string()),
+            ext::Value::Text(library.display().to_string()),
         )
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(resolver.setting().as_deref(), Some(library.as_path()));
@@ -821,10 +821,10 @@ fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_list
 /// A store of one extension's values in memory: the registry's
 /// `SettingsStore` for a test without the application.
 #[derive(Default)]
-struct Memory(std::sync::Mutex<Vec<(String, ext::SettingValue)>>);
+struct Memory(std::sync::Mutex<Vec<(String, ext::Value)>>);
 
 impl SettingsStore for Memory {
-    fn get(&self, ext: ExtId, key: &str) -> Option<ext::SettingValue> {
+    fn get(&self, ext: ExtId, key: &str) -> Option<ext::Value> {
         assert_eq!(ext, ext_vfs_archive::ID);
         self.0
             .lock()
@@ -834,7 +834,7 @@ impl SettingsStore for Memory {
             .map(|(_, v)| v.clone())
     }
 
-    fn set(&self, ext: ExtId, key: &str, value: ext::SettingValue) -> Result<(), Error> {
+    fn set(&self, ext: ExtId, key: &str, value: ext::Value) -> Result<(), Error> {
         assert_eq!(ext, ext_vfs_archive::ID);
         let mut values = self
             .0

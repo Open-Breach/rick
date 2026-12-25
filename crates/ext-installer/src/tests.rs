@@ -1069,7 +1069,7 @@ fn the_form_defaults_follow_the_kind() {
         .collect();
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(
-        commands[0].label,
+        commands[0].label.get(),
         "Link command vendor-app → current/bin/app"
     );
     // What was written: one link named after the id, the desktop entry
@@ -1788,7 +1788,7 @@ fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
             .iter()
             .find(|f| f.key == "cmd0")
             .unwrap_or_else(|| panic!("no command box"));
-        assert_eq!(gossip.label, "Link command gossip → current/gossip");
+        assert_eq!(gossip.label.get(), "Link command gossip → current/gossip");
     }
 }
 
@@ -3308,7 +3308,7 @@ fn an_appimage_installs_as_one_file_and_the_download_is_left_as_it_was() {
         .collect();
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(
-        commands[0].label,
+        commands[0].label.get(),
         "Link command fixapp → current/fixapp.AppImage"
     );
     assert!(
@@ -3496,7 +3496,7 @@ fn an_appimage_without_a_version_waits_for_the_user_to_type_one() {
         ext::FieldKind::Text { value, .. } if value.is_empty()
     ));
     assert_eq!(
-        version.required.as_deref(),
+        version.warning.as_deref(),
         Some("Couldn't read the version from the AppImage — please enter it.")
     );
     assert!(

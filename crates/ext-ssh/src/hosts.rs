@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 use ext::Text;
 use ext::platform::Platform;
-use ext::{Connection, ConnectionField, ConnectionFieldKind, ConnectionSchema};
+use ext::{Connection, ConnectionSchema, Field};
 
 use crate::config::{self, ConfigHost, Env, Hop, IdentityAgent};
 
@@ -465,83 +465,31 @@ impl Hosts {
         ConnectionSchema {
             title: Text("ssh-ssh"),
             fields: vec![
-                ConnectionField {
-                    key: field::HOST,
-                    label: Text("ssh-host-name"),
-                    kind: ConnectionFieldKind::Text {
-                        default: String::new(),
-                    },
-                    required: true,
-                },
-                ConnectionField {
-                    key: field::PORT,
-                    label: Text("ssh-port"),
-                    kind: ConnectionFieldKind::Integer {
-                        default: 22,
-                        min: 1,
-                        max: 65535,
-                    },
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::USER,
-                    label: Text("ssh-user"),
-                    kind: ConnectionFieldKind::Text {
-                        default: String::new(),
-                    },
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::DEFAULT_DIR,
-                    label: Text("ssh-default-directory"),
-                    kind: ConnectionFieldKind::Text {
-                        default: String::new(),
-                    },
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::IDENTITY_FILE,
-                    label: Text("ssh-identity-file"),
-                    kind: ConnectionFieldKind::Path,
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::JUMP,
-                    label: Text("ssh-jump-host"),
-                    kind: ConnectionFieldKind::Choice {
-                        options: jumps,
-                        default: 0,
-                    },
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::PASSWORD,
-                    label: Text("ssh-password"),
-                    kind: ConnectionFieldKind::Secret,
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::REMEMBER_PASSWORD,
-                    label: Text("ssh-remember-password-in-the-os-keychain"),
-                    kind: ConnectionFieldKind::Bool { default: false },
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::PREVIEW_CAP,
-                    label: Text("ssh-preview-size-cap-mib-0-for"),
-                    kind: ConnectionFieldKind::Integer {
-                        default: 0,
-                        min: 0,
-                        max: 1_000_000,
-                    },
-                    required: false,
-                },
-                ConnectionField {
-                    key: field::PREVIEW_ALWAYS,
-                    label: Text("ssh-always-preview"),
-                    kind: ConnectionFieldKind::Bool { default: false },
-                    required: false,
-                },
+                Field::text(field::HOST, Text("ssh-host-name"), "", "").required(),
+                Field::integer(field::PORT, Text("ssh-port"), 22, 1, 65535),
+                Field::text(field::USER, Text("ssh-user"), "", ""),
+                Field::text(field::DEFAULT_DIR, Text("ssh-default-directory"), "", ""),
+                Field::file(
+                    field::IDENTITY_FILE,
+                    Text("ssh-identity-file"),
+                    "",
+                    Vec::new(),
+                ),
+                Field::choice(field::JUMP, Text("ssh-jump-host"), jumps, 0),
+                Field::secret(field::PASSWORD, Text("ssh-password")),
+                Field::check(
+                    field::REMEMBER_PASSWORD,
+                    Text("ssh-remember-password-in-the-os-keychain"),
+                    false,
+                ),
+                Field::integer(
+                    field::PREVIEW_CAP,
+                    Text("ssh-preview-size-cap-mib-0-for"),
+                    0,
+                    0,
+                    1_000_000,
+                ),
+                Field::check(field::PREVIEW_ALWAYS, Text("ssh-always-preview"), false),
             ],
         }
     }
@@ -652,7 +600,7 @@ mod tests {
         assert_eq!(schema.title.key(), "ssh-ssh");
         assert!(matches!(
             schema.field("jump").map(|f| &f.kind),
-            Some(ConnectionFieldKind::Choice { options, .. })
+            Some(ext::FieldKind::Choice { options, .. })
                 if options == &["", "prod-db", "nas", "bastion"]
         ));
         assert_eq!(schema.secret_fields().collect::<Vec<_>>(), ["password"]);

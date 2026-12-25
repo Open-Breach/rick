@@ -984,6 +984,7 @@ fn a_vhdx_without_the_library_shows_the_instructions_and_browsing_to_it_lists() 
             id: types::ExtId("test-preview-archive"),
             name: "Archive preview over a chosen resolver",
             description: "",
+            icon: "",
             version: ext::Version::new(0, 1, 0),
             api_version: ext::API_VERSION,
             requires: ext::Capabilities::empty(),
@@ -1046,7 +1047,7 @@ fn a_vhdx_without_the_library_shows_the_instructions_and_browsing_to_it_lists() 
     d.step(Command::ExtSetting {
         ext: ext.0.to_owned(),
         key: key.to_owned(),
-        value: ext::SettingValue::Text(library.display().to_string()),
+        value: ext::Value::Text(library.display().to_string()),
     });
     let settings = fs::read_to_string(fake.config_dir().join("vfs-archive.toml"))
         .unwrap_or_else(|e| panic!("{e}"));

@@ -50,6 +50,7 @@ impl ProbeExtension {
                 id: ID,
                 name: "Probe",
                 description: "The test plugin of the plugin host.",
+                icon: "",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -193,12 +194,15 @@ impl Action for Wait {
         WAIT
     }
 
-    fn label(&self) -> String {
-        "Wait until cancelled".to_owned()
+    fn label(&self) -> Text {
+        Text("Wait until cancelled")
     }
 
     fn group(&self) -> ActionGroup {
-        ActionGroup::Extension("Probe")
+        ActionGroup::Extension {
+            label: Text("Probe"),
+            icon: "",
+        }
     }
 
     fn default_shortcut(&self) -> Option<Shortcut> {

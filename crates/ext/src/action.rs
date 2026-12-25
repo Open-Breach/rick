@@ -1,8 +1,10 @@
 //! The Action extension point: a command the user can invoke.
 //!
 //! An action has an id, a label, a group that decides where it appears
-//! (core menus or an extension's submenu), an optional default shortcut, an
-//! availability check against the current selection, and `run`. `run` is
+//! (core menus or an extension's submenu), an icon, an optional place in the
+//! context menu and default shortcut, an availability check against the
+//! current selection, and `run`. All but the last two can be read before the
+//! extension's code is loaded: `plugin.toml` lists them. `run` is
 //! called on the app thread and must return quickly: anything long is spawned
 //! as a job through the [`JobRunner`] it receives, and it reports
 //! [`ActionOutcome::Started`] with the job's id. An action whose form needs
@@ -19,7 +21,7 @@
 //! ```
 //! use ext::{
 //!     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Form, Invocation,
-//!     Key, Level, Modifiers, PaneId, Shortcut, UiHost, Values, t,
+//!     Key, Level, Modifiers, PaneId, Shortcut, Text, UiHost, Values, t,
 //! };
 //! use runtime::JobRunner;
 //! use std::sync::Mutex;
@@ -32,12 +34,17 @@
 //!         ActionId("demo.count")
 //!     }
 //!
-//!     fn label(&self) -> String {
-//!         t!("count-selection")
+//!     fn label(&self) -> Text {
+//!         Text("count-selection")
 //!     }
 //!
 //!     fn group(&self) -> ActionGroup {
-//!         ActionGroup::Extension("Demo")
+//!         // The submenu's label, a key like the action's, and its icon.
+//!         ActionGroup::Extension { label: Text("demo-menu"), icon: "STAR" }
+//!     }
+//!
+//!     fn icon(&self) -> &'static str {
+//!         "FILES"
 //!     }
 //!
 //!     fn default_shortcut(&self) -> Option<Shortcut> {
@@ -103,6 +110,7 @@ use types::{Entry, Error, JobId, Location};
 
 use crate::form::{Form, Values};
 use crate::hash::Hashes;
+use crate::i18n::Text;
 use crate::view::View;
 
 /// Identity of a pane in a window; `app` assigns them.
@@ -116,11 +124,54 @@ pub struct ActionId(pub &'static str);
 /// Where an action appears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionGroup {
-    /// The core menus and the top of the context menu.
+    /// The core menus and the top of the context menu, where the action's
+    /// [`MenuPlace`] says.
     Core,
-    /// A submenu of the given name in the Extensions part of the context menu
-    /// and the command palette.
-    Extension(&'static str),
+    /// A submenu of its own in the extensions' part of the context menu and
+    /// of the application menu. In the context menu a group with one entry
+    /// to show is that entry and no submenu.
+    Extension {
+        /// What the submenu reads: a Fluent key, read live. The key is also
+        /// what the group is known by. Actions with the same one share the
+        /// submenu, and the submenus stand in the order of their keys, so
+        /// they keep their places when the language changes.
+        label: Text,
+        /// The submenu's icon, by its name in the Phosphor set as
+        /// [`Manifest::icon`](crate::Manifest::icon) takes it; empty for
+        /// none, which is the puzzle piece in the application menu.
+        icon: &'static str,
+    },
+}
+
+/// The places among Rick's own entries of the context menu that an action
+/// of [`ActionGroup::Core`] can ask for. Actions that ask for the same one
+/// stand there in the order they were registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuPlace {
+    /// It opens the folder in something else, as a console does: with the
+    /// ways to open an entry, after *Open containing folder*, and on the
+    /// empty area before *Open in system file manager*.
+    Folder,
+    /// It opens the selection in a view of Rick's own, as a comparison does:
+    /// with the ways to open an entry, before *Open in system file manager*.
+    /// Not on the empty area.
+    Open,
+    /// It changes the selection, as a bulk rename does: after *Rename*. Not
+    /// on the empty area.
+    Change,
+}
+
+impl MenuPlace {
+    /// The place's name, as `plugin.toml` spells it: `folder`, `open` or
+    /// `change`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Open => "open",
+            Self::Change => "change",
+        }
+    }
 }
 
 /// Whether an action can run for the current context.
@@ -584,12 +635,25 @@ pub trait Action: Send + Sync + 'static {
     /// Unique id.
     fn id(&self) -> ActionId;
 
-    /// Text shown in menus and the palette, in the language in use:
-    /// `t!("count-selection")`.
-    fn label(&self) -> String;
+    /// The text shown in menus and the palette: a Fluent key, read live.
+    fn label(&self) -> Text;
 
     /// Where the action appears.
     fn group(&self) -> ActionGroup;
+
+    /// The icon of its entry in the menus, by its name in the Phosphor set
+    /// as [`Manifest::icon`](crate::Manifest::icon) takes it; empty for
+    /// none.
+    fn icon(&self) -> &'static str {
+        ""
+    }
+
+    /// Its place among Rick's own entries of the context menu, for an action
+    /// of [`ActionGroup::Core`]; `None` leaves it to the palette and its
+    /// shortcut. Not asked of an action with a submenu of its own.
+    fn menu_place(&self) -> Option<MenuPlace> {
+        None
+    }
 
     /// Whether the action belongs in the application menu (the burger
     /// menu) too, under its extension's submenu: an action that opens a

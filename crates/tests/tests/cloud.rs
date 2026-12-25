@@ -127,7 +127,8 @@ fn store() -> (Arc<MemProvider>, Arc<dyn Extension>) {
     s3.file("/bucket-a/notes.txt", b"hello");
     s3.dir("/bucket-a/archive");
     s3.dir("/bucket-b");
-    let ext: Arc<dyn Extension> = Arc::new(MemExtension::new(Arc::clone(&s3)));
+    let ext: Arc<dyn Extension> =
+        Arc::new(MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud));
     (s3, ext)
 }
 

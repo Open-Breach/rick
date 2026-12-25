@@ -74,6 +74,7 @@ impl WindowsSearchExtension {
                 id: ID,
                 name: "Windows Search",
                 description: "Searches the Windows Search index from the search box.",
+                icon: "MAGNIFYING_GLASS",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,

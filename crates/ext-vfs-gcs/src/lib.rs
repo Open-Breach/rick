@@ -163,6 +163,7 @@ impl GcsExtension {
                 id: ID,
                 name: "Google Cloud Storage",
                 description: "Browse Google Cloud Storage projects as folders. Buckets appear at the root; copy and move inside one project run server-side.",
+                icon: "CLOUD",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -172,6 +173,7 @@ impl GcsExtension {
                 previews: &[],
                 markers: &[],
                 connections: &[ConnectionSpec {
+                    provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,
                     title: "Google Cloud Storage",
                 }],

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use app::{App, Command};
 use ext::t;
-use ext::{Action, ActionCtx, ActionGroup, Availability, Invocation};
+use ext::{Action, ActionCtx, ActionGroup, Availability, Invocation, MenuPlace, Text};
 use types::{Entry, EntryId};
 
 use egui::Align;
@@ -429,13 +429,12 @@ pub fn check_item(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
 /// An entry of a [`card`] for `action`, with the icon, the label and the
 /// tone the file list's menu gives it.
 pub fn item_of(ui: &mut egui::Ui, action: &dyn ext::Action) -> egui::Response {
-    let id = action.id().0;
     entry(
         ui,
-        action_icon(id),
+        action_icon(action),
         &menu_label(action),
         None,
-        is_destructive(id),
+        is_destructive(action.id().0),
     )
 }
 
@@ -829,8 +828,8 @@ pub fn burger(
 }
 
 /// One group of the application menu's extension actions: the core ones
-/// (`None`) or an extension's, by its name.
-type AppMenuGroup = (Option<&'static str>, Vec<Arc<dyn Action>>);
+/// (`None`) or an extension's, by its label and the name of its icon.
+type AppMenuGroup = (Option<(Text, &'static str)>, Vec<Arc<dyn Action>>);
 /// The extension actions of the application menu with the context they
 /// run on, as [`app_menu_actions`] gives them.
 type AppMenuActions = (ActionCtx, Vec<AppMenuGroup>);
@@ -945,7 +944,12 @@ fn fit_app_menu(
         .into_iter()
         .flatten()
         .filter(|(group, _)| group.is_none())
-        .flat_map(|(_, members)| members.iter().map(|action| action.label()))
+        .flat_map(|(_, members)| members.iter().map(|action| action.label().get()))
+        .collect();
+    let submenus: Vec<String> = groups
+        .into_iter()
+        .flatten()
+        .filter_map(|(group, _)| group.map(|(label, _)| label.get()))
         .collect();
     let entries = own
         .iter()
@@ -956,12 +960,7 @@ fn fit_app_menu(
         ])
         .chain(update.map(|update| (newer.as_str(), Trailing::Hint(update))))
         .chain(actions.iter().map(|l| (l.as_str(), Trailing::None)))
-        .chain(
-            groups
-                .into_iter()
-                .flatten()
-                .filter_map(|(group, _)| group.map(|name| (name, Trailing::Caret))),
-        );
+        .chain(submenus.iter().map(|l| (l.as_str(), Trailing::Caret)));
     fit_width(ui, APP_MENU_WIDTH - 2.0 * (APP_MENU_PAD + 1.0), entries);
 }
 
@@ -970,15 +969,14 @@ fn fit_app_menu(
 fn extension_items(ui: &mut egui::Ui, requests: &mut Vec<Request>, extensions: AppMenuActions) {
     let (ctx, groups) = extensions;
     for (group, members) in groups {
-        let Some(name) = group else {
+        let Some((label, icon)) = group else {
             for action in members {
                 action_item(ui, requests, action.as_ref(), &ctx);
             }
             continue;
         };
-        let icon = group_icon(name).unwrap_or(icons::PLUGIN);
-        submenu_in(ui, Some(icon), name, APP, |ui| {
-            let labels: Vec<String> = members.iter().map(|a| a.label()).collect();
+        submenu_in(ui, Some(icons::declared(icon)), &label.get(), APP, |ui| {
+            let labels: Vec<String> = members.iter().map(|a| a.label().get()).collect();
             fit_width(
                 ui,
                 SUBMENU_WIDTH,
@@ -1030,14 +1028,18 @@ fn app_menu_actions(app: &App, pane: model::PaneId) -> Option<AppMenuActions> {
         }
         let group = match action.group() {
             ActionGroup::Core => None,
-            ActionGroup::Extension(name) => Some(name),
+            ActionGroup::Extension { label, icon } => Some((label, icon)),
         };
-        match groups.iter_mut().find(|(g, _)| *g == group) {
+        let key = group.map(|(label, _)| label);
+        match groups
+            .iter_mut()
+            .find(|(g, _)| g.map(|(label, _)| label) == key)
+        {
             Some((_, members)) => members.push(Arc::clone(action)),
             None => groups.push((group, vec![Arc::clone(action)])),
         }
     }
-    groups.sort_by_key(|(group, _)| *group);
+    groups.sort_by_key(|(group, _)| group.map(|(label, _)| label.key()));
     (!groups.is_empty()).then_some((ctx, groups))
 }
 
@@ -1048,10 +1050,10 @@ fn action_item(
     action: &dyn Action,
     ctx: &ActionCtx,
 ) {
-    let label = action.label();
+    let label = action.label().get();
     let row = entry_button(
         ui,
-        action_icon(action.id().0),
+        action_icon(action),
         &label,
         None,
         Tone::Plain,
@@ -1363,9 +1365,10 @@ fn card_width(ui: &mut egui::Ui) {
     ui.set_max_width(CONTEXT_MENU_WIDTH - 2.0 * MENU_PAD);
 }
 
-/// The icon of an action's entry, by its id; `None` leaves the slot empty.
-fn action_icon(id: &str) -> Option<&'static str> {
-    Some(match id {
+/// The icon of an action's entry: the one Rick gives its own, by id, else the
+/// one the action declares; `None` leaves the slot empty.
+fn action_icon(action: &dyn ext::Action) -> Option<&'static str> {
+    Some(match action.id().0 {
         "core.open_default" => icons::FOLDER_OPEN,
         "core.open_with" => icons::OPEN_WITH,
         "core.open_in_editor" => icons::EDIT,
@@ -1375,23 +1378,20 @@ fn action_icon(id: &str) -> Option<&'static str> {
         "core.reveal" => icons::REVEAL,
         "core.pin" => icons::STAR,
         "core.unpin" => icons::UNPIN,
-        "terminal.console" => icons::TERMINAL,
-        "compare.compare" => icons::COMPARE,
         "core.cut" => icons::CUT,
         "core.copy" => icons::COPY,
         "core.paste" => icons::PASTE,
         "core.paste_link" | "core.create_link" => icons::LINK,
         "core.duplicate" => icons::DUPLICATE,
-        "core.rename" | "rename.bulk" => icons::RENAME,
+        "core.rename" => icons::RENAME,
         "core.trash" => icons::TRASH,
         "core.delete" => icons::CLOSE,
         "core.new_folder" => icons::NEW_FOLDER,
         "core.new_file" => icons::NEW_FILE,
         "core.hash" => icons::HASH,
         // `DOWNLOAD_SIMPLE`: what comes down to the machine.
-        "core.download" | "installer.install" => icons::INSTALL,
-        "installer.run" => icons::PLAY,
-        _ => return None,
+        "core.download" => icons::INSTALL,
+        _ => return icons::in_menu(action.icon()),
     })
 }
 
@@ -1400,20 +1400,38 @@ fn is_destructive(id: &str) -> bool {
     matches!(id, "core.trash" | "core.delete")
 }
 
-/// The icon of an extension group's submenu.
-fn group_icon(name: &str) -> Option<&'static str> {
-    match name {
-        "Git" | "SVN" => Some(icons::BRANCH),
-        "Compress" => Some(icons::ARCHIVE),
-        "Installer" => Some(icons::INSTALL),
-        "Trash" => Some(icons::TRASH),
-        _ => None,
+/// The places in the menu that an extension's action can declare, as
+/// [`FILE_GROUPS`] and [`EMPTY_GROUPS`] list them among the ids of Rick's own
+/// actions.
+const PLACES: &[(&str, MenuPlace)] = &[
+    ("menu.place_folder", MenuPlace::Folder),
+    ("menu.place_open", MenuPlace::Open),
+    ("menu.place_change", MenuPlace::Change),
+];
+
+/// The actions an entry of the groups' lists stands for: the one of that id,
+/// or every one that declares the place.
+fn listed<'a>(actions: &'a [Arc<dyn ext::Action>], id: &str) -> Vec<&'a Arc<dyn ext::Action>> {
+    let place = PLACES
+        .iter()
+        .find(|(name, _)| *name == id)
+        .map(|(_, place)| *place);
+    match place {
+        Some(place) => actions
+            .iter()
+            .filter(|a| a.group() == ActionGroup::Core && a.menu_place() == Some(place))
+            .collect(),
+        None => actions
+            .iter()
+            .find(|a| a.id().0 == id)
+            .into_iter()
+            .collect(),
     }
 }
 
 /// The spec's groups of a file's menu, as action ids in order: Open, Edit
-/// and Change. The *Copy as* submenu sits in Edit after *Paste as link*;
-/// the extension groups and Info follow.
+/// and Change, with the [`PLACES`] extensions fill. The *Copy as* submenu
+/// sits in Edit after *Paste as link*; the extension groups and Info follow.
 const FILE_GROUPS: &[&[&str]] = &[
     &[
         "core.open_default",
@@ -1422,9 +1440,9 @@ const FILE_GROUPS: &[&[&str]] = &[
         "core.download",
         "core.open_containing",
         "core.open_containing_tab",
-        "terminal.console",
+        "menu.place_folder",
         "core.mount",
-        "compare.compare",
+        "menu.place_open",
         "core.reveal",
         "core.pin",
         "core.unpin",
@@ -1440,7 +1458,12 @@ const FILE_GROUPS: &[&[&str]] = &[
         "core.duplicate",
         "core.select_pattern",
     ],
-    &["core.rename", "rename.bulk", "core.trash", "core.delete"],
+    &[
+        "core.rename",
+        "menu.place_change",
+        "core.trash",
+        "core.delete",
+    ],
 ];
 
 /// The *Copy as* submenu: the three copy actions.
@@ -1450,25 +1473,15 @@ const COPY_AS: &[&str] = &[
     "core.copy_path_and_name",
 ];
 
-/// The compress plugin's actions, a *Compress* submenu in the extension
-/// group although the plugin registers them as core actions.
-const COMPRESS: &[&str] = &[
-    "compress.compress",
-    "compress.compress_as",
-    "compress.extract_here",
-    "compress.extract_folder",
-    "compress.extract_to",
-];
-
 /// The empty area's groups (SPEC.md *Context menu*, *Entries on empty
 /// space*): New folder and New file; Paste, Paste as link and Select all;
-/// Open terminal here, Open in system file manager and Refresh; Folder
-/// properties. Select all, Refresh and Folder properties are intents, not
-/// actions.
+/// what opens the folder elsewhere (the console), Open in system file manager
+/// and Refresh; Folder properties. Select all, Refresh and Folder properties
+/// are intents, not actions.
 const EMPTY_GROUPS: &[&[&str]] = &[
     &["core.new_folder", "core.new_file"],
     &["core.paste", "core.paste_link", "menu.select_all"],
-    &["terminal.console", "core.reveal", "menu.refresh"],
+    &["menu.place_folder", "core.reveal", "menu.refresh"],
 ];
 
 /// The entries a location's capabilities can rule out (SPEC.md *Context
@@ -1708,7 +1721,7 @@ fn menu_label(action: &dyn ext::Action) -> String {
         "core.copy_name" => t!("menu-copy-as-name"),
         "core.copy_path" => t!("menu-copy-as-path"),
         "core.copy_path_and_name" => t!("menu-copy-as-path-and-name"),
-        _ => action.label(),
+        _ => action.label().get(),
     }
 }
 
@@ -1731,7 +1744,7 @@ fn listed_entry(
         }
         Availability::Disabled(reason) if CAPABILITY_ENTRIES.contains(&action.id().0) => {
             before(ui);
-            let icon = action_icon(action.id().0);
+            let icon = action_icon(action);
             greyed_entry(ui, icon, &menu_label(action), None, &reason);
             true
         }
@@ -1755,7 +1768,7 @@ fn action_entry(
     };
     if entry(
         ui,
-        action_icon(id.0),
+        action_icon(action),
         &menu_label(action),
         shortcut,
         is_destructive(id.0),
@@ -1843,16 +1856,49 @@ fn paste_entry(
         Availability::Disabled(why) if action.id().0 == "core.paste" => {
             start(ui);
             let shortcut = cx.keys.text_for(Intent::Action(action.id()));
-            greyed_entry(
-                ui,
-                action_icon(action.id().0),
-                &menu_label(action),
-                shortcut,
-                &why,
-            );
+            greyed_entry(ui, action_icon(action), &menu_label(action), shortcut, &why);
         }
         Availability::Disabled(_) | Availability::Hidden => {}
     }
+}
+
+/// A submenu of an extension's own, with the actions it has to show.
+pub struct ExtensionGroup<'a> {
+    /// What it reads.
+    pub label: Text,
+    /// The name of its icon; empty for none.
+    pub icon: &'static str,
+    /// Its actions that are enabled, in the order they were registered;
+    /// never empty.
+    pub members: Vec<&'a Arc<dyn ext::Action>>,
+}
+
+/// The extensions' groups with an action that is enabled for `ctx`, in the
+/// order of their keys.
+#[must_use]
+pub fn extension_groups<'a>(
+    actions: &'a [Arc<dyn ext::Action>],
+    ctx: &ActionCtx,
+) -> Vec<ExtensionGroup<'a>> {
+    let mut groups: Vec<ExtensionGroup<'a>> = Vec::new();
+    for action in actions {
+        let ActionGroup::Extension { label, icon } = action.group() else {
+            continue;
+        };
+        if action.availability(ctx) != Availability::Enabled {
+            continue;
+        }
+        match groups.iter_mut().find(|group| group.label == label) {
+            Some(group) => group.members.push(action),
+            None => groups.push(ExtensionGroup {
+                label,
+                icon,
+                members: vec![action],
+            }),
+        }
+    }
+    groups.sort_by_key(|group| group.label.key());
+    groups
 }
 
 /// The context menu (SPEC.md *Context menu*): a 260 px card of groups
@@ -1936,19 +1982,18 @@ fn context_entries(
                     });
                     continue;
                 }
-                let Some(action) = actions.iter().find(|a| a.id().0 == *id) else {
-                    continue;
-                };
-                if matches!(*id, "core.paste" | "core.paste_link") {
-                    let into = paste_ctx(cx, action_ctx, entry_of);
-                    paste_entry(ui, cx, &into, &**action, |ui| {
+                for action in listed(actions, id) {
+                    if matches!(*id, "core.paste" | "core.paste_link") {
+                        let into = paste_ctx(cx, action_ctx, entry_of);
+                        paste_entry(ui, cx, &into, &**action, |ui| {
+                            group_start(ui, &mut any, &mut shown);
+                        });
+                        continue;
+                    }
+                    listed_entry(ui, cx, action_ctx, &**action, |ui| {
                         group_start(ui, &mut any, &mut shown);
                     });
-                    continue;
                 }
-                listed_entry(ui, cx, action_ctx, &**action, |ui| {
-                    group_start(ui, &mut any, &mut shown);
-                });
             }
         }
     } else {
@@ -1977,77 +2022,45 @@ fn context_entries(
                         );
                     }
                     id => {
-                        let Some(action) = actions.iter().find(|a| a.id().0 == id) else {
-                            continue;
-                        };
-                        if id == "core.paste" {
-                            paste_entry(ui, cx, action_ctx, &**action, |ui| {
+                        for action in listed(actions, id) {
+                            if id == "core.paste" {
+                                paste_entry(ui, cx, action_ctx, &**action, |ui| {
+                                    group_start(ui, &mut any, &mut shown);
+                                });
+                                continue;
+                            }
+                            listed_entry(ui, cx, action_ctx, &**action, |ui| {
                                 group_start(ui, &mut any, &mut shown);
                             });
-                            continue;
                         }
-                        listed_entry(ui, cx, action_ctx, &**action, |ui| {
-                            group_start(ui, &mut any, &mut shown);
-                        });
                     }
                 }
             }
         }
     }
 
-    // Extensions: Compress, the plugin groups (a submenu, or the one entry
-    // of a group with one), Install as application, Compute hash….
+    // Extensions: a submenu for each group, or the one entry of a group with
+    // one; then Compute hash….
     let mut shown = false;
-    let compress = available(actions, COMPRESS, action_ctx);
-    if !compress.is_empty() {
+    for group in extension_groups(actions, action_ctx) {
         group_start(ui, &mut any, &mut shown);
-        submenu(ui, group_icon("Compress"), &t!("menu-compress"), |ui| {
-            for action in compress {
+        if let [one] = group.members.as_slice() {
+            let icon = action_icon(&***one).or_else(|| icons::in_menu(group.icon));
+            let shortcut = cx.keys.text_for(Intent::Action(one.id()));
+            if entry(ui, icon, &one.label().get(), shortcut, false).clicked() {
+                cx.requests.push(Request::RunAction {
+                    action: one.id(),
+                    ctx: action_ctx.clone(),
+                });
+                ui.close();
+            }
+            continue;
+        }
+        submenu(ui, icons::in_menu(group.icon), &group.label.get(), |ui| {
+            for action in group.members {
                 action_entry(ui, cx, action_ctx, &**action);
             }
         });
-    }
-    let mut extension_groups: Vec<&'static str> = actions
-        .iter()
-        .filter_map(|a| match a.group() {
-            ActionGroup::Extension(name) => Some(name),
-            ActionGroup::Core => None,
-        })
-        .collect();
-    extension_groups.sort_unstable();
-    extension_groups.dedup();
-    for name in extension_groups {
-        let members: Vec<&Arc<dyn ext::Action>> = actions
-            .iter()
-            .filter(|a| {
-                a.group() == ActionGroup::Extension(name)
-                    && a.availability(action_ctx) == Availability::Enabled
-            })
-            .collect();
-        match members.as_slice() {
-            [] => {}
-            [one] => {
-                group_start(ui, &mut any, &mut shown);
-                let one: &dyn ext::Action = &***one;
-                let icon = action_icon(one.id().0).or_else(|| group_icon(name));
-                let shortcut = cx.keys.text_for(Intent::Action(one.id()));
-                if entry(ui, icon, &one.label(), shortcut, false).clicked() {
-                    cx.requests.push(Request::RunAction {
-                        action: one.id(),
-                        ctx: action_ctx.clone(),
-                    });
-                    ui.close();
-                }
-            }
-            _ => {
-                group_start(ui, &mut any, &mut shown);
-                submenu(ui, group_icon(name), name, |ui| {
-                    for action in members {
-                        action_entry(ui, cx, action_ctx, &**action);
-                    }
-                });
-            }
-        }
     }
     if let Some(hash) = available(actions, &["core.hash"], action_ctx).first() {
         group_start(ui, &mut any, &mut shown);

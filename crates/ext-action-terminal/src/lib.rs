@@ -19,15 +19,14 @@
 
 pub mod session;
 
-use ext::t;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::platform::Platform;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Extension, JobRunner, Key, Manifest, Modifiers, Platforms, Points, Registry,
-    SettingField, SettingKind, SettingsSchema, Shortcut, Text, UiHost, Version, View,
+    Capabilities, Extension, Field, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms,
+    Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -66,6 +65,7 @@ impl TerminalExtension {
                 id: ID,
                 name: "Console",
                 description: "Opens a console at the folder: an embedded terminal tab, or the system terminal when the setting says so.",
+                icon: "TERMINAL_WINDOW",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -96,14 +96,12 @@ impl Extension for TerminalExtension {
         }));
         reg.settings(SettingsSchema {
             ext: ID,
-            fields: vec![SettingField {
-                key: CONSOLE_SETTING,
-                label: Text("terminal-open-console-in"),
-                kind: SettingKind::Choice {
-                    options: CONSOLE_OPTIONS.to_vec(),
-                    default: 0,
-                },
-            }],
+            fields: vec![Field::choice(
+                CONSOLE_SETTING,
+                Text("terminal-open-console-in"),
+                CONSOLE_OPTIONS.map(str::to_owned).to_vec(),
+                0,
+            )],
         });
         Ok(())
     }
@@ -141,11 +139,17 @@ impl Action for OpenConsole {
     fn id(&self) -> ActionId {
         CONSOLE
     }
-    fn label(&self) -> String {
-        t!("terminal-open-console")
+    fn label(&self) -> Text {
+        Text("terminal-open-console")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
+    }
+    fn icon(&self) -> &'static str {
+        "TERMINAL_WINDOW"
+    }
+    fn menu_place(&self) -> Option<MenuPlace> {
+        Some(MenuPlace::Folder)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         Some(Shortcut {

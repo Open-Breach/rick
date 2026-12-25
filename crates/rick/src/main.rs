@@ -367,6 +367,8 @@ fn run() -> anyhow::Result<ExitCode> {
         },
         prompts,
         ext_settings,
+        // Every plugin is loaded by now, or refused.
+        Vec::new(),
     );
     app.set_plugins(rows);
     // The plugin registry of this build, with the key compiled into it:
@@ -573,6 +575,7 @@ fn row(plugin: &plugins_native::Plugin) -> app::Plugin {
         id: plugin.id.clone(),
         name: plugin.name.clone(),
         description: plugin.description.clone(),
+        icon: plugin.icon.clone(),
         version: plugin.version.clone(),
         points: plugin.points,
         previews: plugin.previews.clone(),
@@ -587,6 +590,7 @@ fn row(plugin: &plugins_native::Plugin) -> app::Plugin {
                 })
             })
             .collect(),
+        unknown_kinds: plugin.unknown_kinds.clone(),
         status: match &plugin.status {
             PluginStatus::Loaded => app::PluginStatus::Loaded,
             PluginStatus::Disabled => app::PluginStatus::Disabled,

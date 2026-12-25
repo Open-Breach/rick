@@ -294,7 +294,7 @@ fn restore_undo_and_empty_work_in_the_view_only() {
             Availability::Hidden,
             "{id}"
         );
-        assert_eq!(h.action(id).group(), ext::ActionGroup::Extension("Trash"));
+        assert_eq!(h.action(id).group(), actions::GROUP);
     }
     assert_eq!(
         h.action("trash.restore")

@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use ext::{SettingField, SettingKind, SettingsSchema, Text};
+use ext::{Field, SettingsSchema, Text};
 
 /// The extension's settings file, in the config directory.
 pub const FILE: &str = "preview-3d.toml";
@@ -24,15 +24,13 @@ pub const MAX_BUDGET: i64 = 20_000_000;
 pub fn schema() -> SettingsSchema {
     SettingsSchema {
         ext: crate::ID,
-        fields: vec![SettingField {
-            key: KEY,
-            label: Text("preview-3d-triangle-budget-for-previews"),
-            kind: SettingKind::Integer {
-                default: i64::try_from(DEFAULT_BUDGET).unwrap_or(i64::MAX),
-                min: MIN_BUDGET,
-                max: MAX_BUDGET,
-            },
-        }],
+        fields: vec![Field::integer(
+            KEY,
+            Text("preview-3d-triangle-budget-for-previews"),
+            i64::try_from(DEFAULT_BUDGET).unwrap_or(i64::MAX),
+            MIN_BUDGET,
+            MAX_BUDGET,
+        )],
     }
 }
 

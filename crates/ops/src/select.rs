@@ -1,12 +1,11 @@
 //! Select by pattern: the entries whose name matches a glob or a regular
 //! expression, added to or replacing the selection (Mod+Shift+S).
 
-use ext::t;
 use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, Key,
-    Modifiers, Selector, Shortcut, UiHost,
+    Modifiers, Selector, Shortcut, Text, UiHost,
 };
 use runtime::JobRunner;
 use types::{Entry, Error, ExtId};
@@ -55,8 +54,8 @@ impl Action for SelectByPattern {
     fn id(&self) -> ActionId {
         ActionId("core.select_pattern")
     }
-    fn label(&self) -> String {
-        t!("action-select-by-pattern")
+    fn label(&self) -> Text {
+        Text("action-select-by-pattern")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

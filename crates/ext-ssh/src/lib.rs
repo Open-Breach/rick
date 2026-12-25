@@ -44,9 +44,8 @@ pub mod shell;
 use std::sync::Arc;
 
 use ext::{
-    API_VERSION, Capabilities, ConnectionSection, ConnectionSpec, Connector, Extension, Manifest,
-    Platforms, Points, Provider, Registry, SettingField, SettingKind, SettingsSchema, Text,
-    Version,
+    API_VERSION, Capabilities, ConnectionSection, ConnectionSpec, Connector, Extension, Field,
+    Manifest, Platforms, Points, Provider, Registry, SettingsSchema, Text, Version,
 };
 use types::{Error, ExtId, Location, ProviderId, VPath};
 
@@ -154,6 +153,7 @@ impl SshExtension {
                 id: ID,
                 name: "SSH",
                 description: "Browses remote hosts over SSH as folders: the hosts of ~/.ssh/config and your own in the Network section, with a console on the host.",
+                icon: "NETWORK",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -163,6 +163,7 @@ impl SshExtension {
                 previews: &[],
                 markers: &[],
                 connections: &[ConnectionSpec {
+                    provider: PROVIDER_ID,
                     section: ConnectionSection::Network,
                     title: "SSH",
                 }],
@@ -177,29 +178,25 @@ impl SshExtension {
         SettingsSchema {
             ext: ID,
             fields: vec![
-                SettingField {
-                    key: hosts::setting::READ_OPENSSH_CONFIG,
-                    label: Text("ssh-hosts-from-ssh-config"),
-                    kind: SettingKind::Bool { default: true },
-                },
-                SettingField {
-                    key: hosts::setting::IDLE_TIMEOUT_MINUTES,
-                    label: Text("ssh-close-idle-connections-after-minutes"),
-                    kind: SettingKind::Integer {
-                        default: 10,
-                        min: 1,
-                        max: 24 * 60,
-                    },
-                },
-                SettingField {
-                    key: hosts::setting::PREVIEW_CAP_MIB,
-                    label: Text("ssh-preview-size-cap-for-whole-file"),
-                    kind: SettingKind::Integer {
-                        default: 4,
-                        min: 1,
-                        max: 1_000_000,
-                    },
-                },
+                Field::check(
+                    hosts::setting::READ_OPENSSH_CONFIG,
+                    Text("ssh-hosts-from-ssh-config"),
+                    true,
+                ),
+                Field::integer(
+                    hosts::setting::IDLE_TIMEOUT_MINUTES,
+                    Text("ssh-close-idle-connections-after-minutes"),
+                    10,
+                    1,
+                    24 * 60,
+                ),
+                Field::integer(
+                    hosts::setting::PREVIEW_CAP_MIB,
+                    Text("ssh-preview-size-cap-for-whole-file"),
+                    4,
+                    1,
+                    1_000_000,
+                ),
             ],
         }
     }

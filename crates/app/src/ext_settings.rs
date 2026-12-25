@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use ext::{SettingKind, SettingValue, SettingsSchema, SettingsStore};
+use ext::{FieldKind, SettingsSchema, SettingsStore, Value};
 use tracing::warn;
 use types::{Error, ExtId};
 
@@ -19,7 +19,17 @@ use types::{Error, ExtId};
 #[derive(Debug, Default)]
 pub struct ExtSettings {
     dir: PathBuf,
-    values: Mutex<BTreeMap<String, BTreeMap<String, SettingValue>>>,
+    held: Mutex<Held>,
+}
+
+/// What the store holds, by extension id and key.
+#[derive(Debug, Default)]
+struct Held {
+    values: BTreeMap<String, BTreeMap<String, Value>>,
+    /// The options of the choices: a file holds the text of the chosen one,
+    /// so that it keeps its meaning when the options are put in another
+    /// order.
+    options: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 /// The file of an extension's settings.
@@ -29,28 +39,29 @@ pub fn file_of(dir: &Path, ext: &str) -> PathBuf {
 }
 
 /// The value of `kind` that a TOML value holds, if it fits.
-fn value_of(kind: &SettingKind, value: &toml::Value) -> Option<SettingValue> {
+fn value_of(kind: &FieldKind, value: &toml::Value) -> Option<Value> {
     match (kind, value) {
-        (SettingKind::Bool { .. }, toml::Value::Boolean(b)) => Some(SettingValue::Bool(*b)),
-        (SettingKind::Text { .. }, toml::Value::String(s)) => Some(SettingValue::Text(s.clone())),
-        (SettingKind::Integer { min, max, .. }, toml::Value::Integer(i)) => {
-            Some(SettingValue::Integer((*i).clamp(*min, *max)))
+        (FieldKind::Check { .. }, toml::Value::Boolean(b)) => Some(Value::Check(*b)),
+        (FieldKind::Text { .. }, toml::Value::String(s)) => Some(Value::Text(s.clone())),
+        (FieldKind::Integer { min, max, .. }, toml::Value::Integer(i)) => {
+            Some(Value::Integer((*i).clamp(*min, *max)))
         }
-        (SettingKind::Choice { options, .. }, toml::Value::String(s)) => options
-            .iter()
-            .any(|o| *o == s)
-            .then(|| SettingValue::Choice(s.clone())),
+        (FieldKind::Choice { options, .. }, toml::Value::String(s)) => {
+            options.iter().position(|o| o == s).map(Value::Choice)
+        }
         _ => None,
     }
 }
 
-/// A setting's value as TOML writes it.
-fn toml_of(value: &SettingValue) -> toml::Value {
-    match value {
-        SettingValue::Bool(b) => toml::Value::Boolean(*b),
-        SettingValue::Text(s) | SettingValue::Choice(s) => toml::Value::String(s.clone()),
-        SettingValue::Integer(i) => toml::Value::Integer(*i),
-    }
+/// A setting's value as TOML writes it; `None` for a choice that is none
+/// of `options`.
+fn toml_of(value: &Value, options: &[String]) -> Option<toml::Value> {
+    Some(match value {
+        Value::Check(b) => toml::Value::Boolean(*b),
+        Value::Text(s) => toml::Value::String(s.clone()),
+        Value::Integer(i) => toml::Value::Integer(*i),
+        Value::Choice(index) => toml::Value::String(options.get(*index)?.clone()),
+    })
 }
 
 fn read_table(path: &Path) -> Result<toml::Table, Error> {
@@ -75,12 +86,12 @@ impl ExtSettings {
     pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
-            values: Mutex::new(BTreeMap::new()),
+            held: Mutex::new(Held::default()),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, BTreeMap<String, SettingValue>>> {
-        self.values.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads every schema's file under the store's directory; a missing
@@ -88,7 +99,8 @@ impl ExtSettings {
     /// default. Values set before the load are kept.
     pub fn load(&self, schemas: &[SettingsSchema]) {
         let dir = self.dir.clone();
-        let mut values = self.lock();
+        let mut held = self.lock();
+        let Held { values, options } = &mut *held;
         for schema in schemas {
             let path = file_of(&dir, schema.ext.0);
             let table = match read_table(&path) {
@@ -99,14 +111,18 @@ impl ExtSettings {
                 }
             };
             let fields = values.entry(schema.ext.0.to_owned()).or_default();
+            let choices = options.entry(schema.ext.0.to_owned()).or_default();
             for field in &schema.fields {
+                if let FieldKind::Choice { options, .. } = &field.kind {
+                    choices.insert(field.key.to_owned(), options.clone());
+                }
                 if fields.contains_key(field.key) {
                     continue;
                 }
                 let value = table
                     .get(field.key)
                     .and_then(|v| value_of(&field.kind, v))
-                    .unwrap_or_else(|| field.kind.default_value());
+                    .unwrap_or_else(|| field.kind.default());
                 fields.insert(field.key.to_owned(), value);
             }
         }
@@ -114,8 +130,8 @@ impl ExtSettings {
 
     /// The value of a setting; `None` when no schema declares it.
     #[must_use]
-    pub fn get(&self, ext: &str, key: &str) -> Option<SettingValue> {
-        self.lock().get(ext)?.get(key).cloned()
+    pub fn get(&self, ext: &str, key: &str) -> Option<Value> {
+        self.lock().values.get(ext)?.get(key).cloned()
     }
 
     /// Stores a value and writes the extension's file, keeping the keys the
@@ -123,15 +139,24 @@ impl ExtSettings {
     ///
     /// # Errors
     ///
-    /// The I/O error from reading or writing the file.
-    pub fn set(&self, ext: &str, key: &str, value: SettingValue) -> Result<(), Error> {
+    /// The I/O error from reading or writing the file;
+    /// `Error::Unsupported` for a choice that is none of the options the
+    /// schema gives `key`, and before that schema is loaded.
+    pub fn set(&self, ext: &str, key: &str, value: Value) -> Result<(), Error> {
+        let written = {
+            let held = self.lock();
+            let options = held.options.get(ext).and_then(|keys| keys.get(key));
+            toml_of(&value, options.map_or(&[], Vec::as_slice))
+        }
+        .ok_or(Error::Unsupported("a choice the setting does not offer"))?;
         let path = file_of(&self.dir, ext);
         let mut table = read_table(&path)?;
-        table.insert(key.to_owned(), toml_of(&value));
+        table.insert(key.to_owned(), written);
         let text = toml::to_string_pretty(&table)
             .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
         crate::session::write_atomically(&path, &text)?;
         self.lock()
+            .values
             .entry(ext.to_owned())
             .or_default()
             .insert(key.to_owned(), value);
@@ -140,11 +165,11 @@ impl ExtSettings {
 }
 
 impl SettingsStore for ExtSettings {
-    fn get(&self, ext: ExtId, key: &str) -> Option<SettingValue> {
+    fn get(&self, ext: ExtId, key: &str) -> Option<Value> {
         Self::get(self, ext.0, key)
     }
 
-    fn set(&self, ext: ExtId, key: &str, value: SettingValue) -> Result<(), Error> {
+    fn set(&self, ext: ExtId, key: &str, value: Value) -> Result<(), Error> {
         Self::set(self, ext.0, key, value)
     }
 }
@@ -152,31 +177,20 @@ impl SettingsStore for ExtSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ext::SettingField;
-    use ext::Text;
+    use ext::{Field, Text};
     use types::ExtId;
 
     fn schema() -> SettingsSchema {
         SettingsSchema {
             ext: ExtId("demo"),
             fields: vec![
-                SettingField {
-                    key: "console",
-                    label: Text("Console"),
-                    kind: SettingKind::Choice {
-                        options: vec!["embedded", "system"],
-                        default: 0,
-                    },
-                },
-                SettingField {
-                    key: "limit",
-                    label: Text("Limit"),
-                    kind: SettingKind::Integer {
-                        default: 5,
-                        min: 1,
-                        max: 10,
-                    },
-                },
+                Field::choice(
+                    "console",
+                    Text("Console"),
+                    vec!["embedded".into(), "system".into()],
+                    0,
+                ),
+                Field::integer("limit", Text("Limit"), 5, 1, 10),
             ],
         }
     }
@@ -186,17 +200,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let settings = ExtSettings::new(dir.path());
         settings.load(&[schema()]);
-        assert_eq!(
-            settings.get("demo", "console"),
-            Some(SettingValue::Choice("embedded".into()))
-        );
-        assert_eq!(
-            settings.get("demo", "limit"),
-            Some(SettingValue::Integer(5))
-        );
+        assert_eq!(settings.get("demo", "console"), Some(Value::Choice(0)));
+        assert_eq!(settings.get("demo", "limit"), Some(Value::Integer(5)));
         assert_eq!(settings.get("demo", "missing"), None);
         settings
-            .set("demo", "console", SettingValue::Choice("system".into()))
+            .set("demo", "console", Value::Choice(1))
             .unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(
             file_of(dir.path(), "demo"),
@@ -208,13 +216,42 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let again = ExtSettings::new(dir.path());
         again.load(&[schema()]);
-        assert_eq!(
-            again.get("demo", "console"),
-            Some(SettingValue::Choice("system".into()))
-        );
+        assert_eq!(again.get("demo", "console"), Some(Value::Choice(1)));
         // Out of range clamps; an unknown choice falls back to the default.
-        assert_eq!(again.get("demo", "limit"), Some(SettingValue::Integer(10)));
+        assert_eq!(again.get("demo", "limit"), Some(Value::Integer(10)));
         let text = std::fs::read_to_string(file_of(dir.path(), "demo")).unwrap_or_default();
         assert!(text.contains("extra = \"kept\""));
+    }
+
+    #[test]
+    fn a_choice_is_kept_by_its_text() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let file = file_of(dir.path(), "demo");
+        let settings = ExtSettings::new(dir.path());
+        // Before the schema is known there is no text to write.
+        assert!(settings.set("demo", "console", Value::Choice(1)).is_err());
+        settings.load(&[schema()]);
+        assert!(settings.set("demo", "console", Value::Choice(2)).is_err());
+        assert!(settings.set("demo", "limit", Value::Choice(0)).is_err());
+        assert_eq!(settings.get("demo", "console"), Some(Value::Choice(0)));
+        assert!(!file.exists());
+        settings
+            .set("demo", "console", Value::Choice(1))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        assert_eq!(text, "console = \"system\"\n");
+        // The options in another order: the same one is chosen.
+        let mut turned = schema();
+        if let FieldKind::Choice { options, .. } = &mut turned.fields[0].kind {
+            options.reverse();
+        }
+        let again = ExtSettings::new(dir.path());
+        again.load(&[turned]);
+        assert_eq!(again.get("demo", "console"), Some(Value::Choice(0)));
+        // An option that is gone falls back to the default.
+        std::fs::write(&file, "console = \"gone\"\n").unwrap_or_else(|e| panic!("{e}"));
+        let fallen = ExtSettings::new(dir.path());
+        fallen.load(&[schema()]);
+        assert_eq!(fallen.get("demo", "console"), Some(Value::Choice(0)));
     }
 }

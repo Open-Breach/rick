@@ -18,10 +18,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use ext::t;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Algorithm, Availability, Digests,
-    Hashes, Provider, Shortcut, UiHost,
+    Hashes, Provider, Shortcut, Text, UiHost,
 };
 use md5::Md5;
 use platform::Platform;
@@ -332,8 +331,8 @@ impl Action for Hash {
     fn id(&self) -> ActionId {
         ActionId("core.hash")
     }
-    fn label(&self) -> String {
-        t!("action-compute-hash")
+    fn label(&self) -> Text {
+        Text("action-compute-hash")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

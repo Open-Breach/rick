@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ext::platform::{Elevate, Platform, paths};
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost, t,
+    Text, UiHost, t,
 };
 use types::{Entry, EntryKind, Error, Location, ProviderId};
 
@@ -16,7 +16,10 @@ use crate::parse::FileSystem;
 use crate::provider::{PROVIDER_ID, Target, snapshot_location, target, versions_location};
 
 /// The group every action belongs to.
-pub const GROUP: ActionGroup = ActionGroup::Extension("ZFS");
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("zfs-menu"),
+    icon: "",
+};
 
 /// *Browse snapshots*.
 pub const BROWSE: ActionId = ActionId("zfs.browse");
@@ -142,8 +145,8 @@ impl Action for Browse {
         BROWSE
     }
 
-    fn label(&self) -> String {
-        t!("zfs-browse-snapshots")
+    fn label(&self) -> Text {
+        Text("zfs-browse-snapshots")
     }
 
     fn group(&self) -> ActionGroup {
@@ -195,8 +198,8 @@ impl Action for Live {
         LIVE
     }
 
-    fn label(&self) -> String {
-        t!("zfs-back-to-live-folder")
+    fn label(&self) -> Text {
+        Text("zfs-back-to-live-folder")
     }
 
     fn group(&self) -> ActionGroup {
@@ -264,8 +267,8 @@ impl Action for Versions {
         VERSIONS
     }
 
-    fn label(&self) -> String {
-        t!("zfs-versions")
+    fn label(&self) -> Text {
+        Text("zfs-versions")
     }
 
     fn group(&self) -> ActionGroup {

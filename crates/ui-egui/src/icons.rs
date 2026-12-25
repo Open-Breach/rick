@@ -321,15 +321,6 @@ pub fn for_icon(icon: ext::Icon) -> &'static str {
     }
 }
 
-/// The badge glyph for a decorator's panel section, by the extension's id.
-#[must_use]
-pub fn for_decorator(id: &str) -> &'static str {
-    match id {
-        "git" => BRANCH,
-        _ => TAG,
-    }
-}
-
 /// The font family of the Phosphor fill weight; `fonts::install` registers
 /// it beside the regular weight.
 pub const FILL_FAMILY: &str = "phosphor-fill";
@@ -384,51 +375,40 @@ pub const LIST_CHECKS: &str = ph::LIST_CHECKS;
 /// The Panes & tabs category of the Keyboard shortcuts dialogue.
 pub const COLUMNS: &str = ph::COLUMNS;
 
-/// A plugin's icon, by what its id says it is for: the glyph beside the
-/// plugin's name in the settings' category list, in the Keyboard
-/// shortcuts dialogue and in the Extensions dialogue. A plugin the table
-/// does not know gets the puzzle piece.
+/// The icons a plugin can name beside those of [`PICKABLE`], by the names
+/// the Phosphor set gives them: the kinds of file and the tools.
+const DECLARABLE: &[(&str, &str)] = &[
+    ("ARROWS_LEFT_RIGHT", ph::ARROWS_LEFT_RIGHT),
+    ("CUBE", ph::CUBE),
+    ("FILE_ARCHIVE", ph::FILE_ARCHIVE),
+    ("FILE_DOC", ph::FILE_DOC),
+    ("FILE_PDF", ph::FILE_PDF),
+    ("GIT_BRANCH", ph::GIT_BRANCH),
+    ("MAGNIFYING_GLASS", ph::MAGNIFYING_GLASS),
+    ("PENCIL_SIMPLE", ph::PENCIL_SIMPLE),
+    ("PLAY", ph::PLAY),
+    ("PUZZLE_PIECE", ph::PUZZLE_PIECE),
+    ("TERMINAL_WINDOW", ph::TERMINAL_WINDOW),
+];
+
+/// A plugin's icon, by the name its manifest declares: the glyph beside
+/// the plugin's name in the settings' category list, in the Keyboard
+/// shortcuts dialogue and in the Extensions dialogue. A plugin that names
+/// none, or one this Rick does not know, gets the puzzle piece.
 #[must_use]
-pub fn for_plugin(id: &str) -> &'static str {
-    let id = id.to_lowercase();
-    let has = |part: &str| id.contains(part);
-    if has("pdf") {
-        FILE_PDF
-    } else if has("office") {
-        FILE_DOC
-    } else if has("3d") {
-        CUBE
-    } else if has("console") || has("terminal") {
-        TERMINAL
-    } else if has("ssh") || has("network") {
-        NETWORK
-    } else if has("archive") || has("compress") {
-        ARCHIVE
-    } else if has("git") || has("svn") {
-        BRANCH
-    } else if has("rename") {
-        RENAME
-    } else if has("compare") {
-        COMPARE
-    } else if has("installer") {
-        INSTALL
-    } else if has("trash") {
-        TRASH
-    } else if has("azure") || has("s3") || has("gcs") || has("cloud") {
-        CLOUD
-    } else if has("search") {
-        SEARCH
-    } else if has("image") || has("icons") {
-        PREVIEW
-    } else if has("media") {
-        FILM
-    } else if has("hex") || has("code") {
-        CODE
-    } else if has("text") || has("markup") {
-        DOCUMENT
-    } else {
-        PLUGIN
-    }
+pub fn declared(name: &str) -> &'static str {
+    PICKABLE
+        .iter()
+        .chain(DECLARABLE)
+        .find(|(known, _)| *known == name)
+        .map_or(PLUGIN, |(_, glyph)| glyph)
+}
+
+/// The icon a menu entry or a submenu declares, by the same names; `None`
+/// for one that names none, whose slot stays empty.
+#[must_use]
+pub fn in_menu(name: &str) -> Option<&'static str> {
+    (!name.is_empty()).then(|| declared(name))
 }
 
 #[cfg(test)]
@@ -549,7 +529,7 @@ mod tests {
         let text: String = ALL
             .iter()
             .copied()
-            .chain(PICKABLE.iter().map(|(_, glyph)| *glyph))
+            .chain(PICKABLE.iter().chain(DECLARABLE).map(|(_, glyph)| *glyph))
             .chain(
                 ["a.png", "b.pdf", "c.zip", "d.rs", "e.unknownext", "f"]
                     .iter()
@@ -558,6 +538,10 @@ mod tests {
             .collect();
         assert_eq!(named("STAR"), STAR);
         assert_eq!(named("nope"), FOLDER);
+        assert_eq!(declared("GIT_BRANCH"), BRANCH);
+        assert_eq!(declared("CLOUD"), CLOUD);
+        assert_eq!(declared("nope"), PLUGIN);
+        assert_eq!(declared(""), PLUGIN);
         let mut harness = egui_kittest::Harness::new_ui(|ui| {
             ui.label(&text);
         });

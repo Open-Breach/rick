@@ -86,9 +86,24 @@ the pull request that brought the change.
   GB (#396).
 - The empty Network section now offers a network share even when no
   network plugin is installed (#396).
-- The extension API is 27 (#410): files on the system's clipboard, network
-  shares and items that fail. Plugins built for 0.6.2 are refused with the
-  reason and have to be rebuilt.
+- The extension API is 27 (#397): a plugin says itself how it is shown. A
+  plugin declares its icon (`ext::Manifest::icon`) and the provider behind
+  each kind of connection (`ConnectionSpec::provider`), which says whether
+  it is listed under Network or Cloud; a job declares its `JobKind`; an
+  action declares its icon and its place in the context menu
+  (`Action::icon`, `Action::menu_place`), its label is a translation key
+  (`ext::Text`), and `ActionGroup::Extension` carries the submenu's label
+  and icon; and `Provider::source_properties` takes the place of
+  `remote_preview_cap` and `remote_preview_always`. One `ext::Field`
+  describes a setting, a field of a connection's dialogue and a field of an
+  action's form, in place of `SettingField` and `ConnectionField`, and
+  `ext::Value` is the value of each. `plugin.toml` lists
+  what the plugin contributes, with its translation files in `locales/`
+  beside it, and one with a key or a kind of contribution this Rick does
+  not know can be read.
+- The extension API 27 also covers files on the system's clipboard, network
+  shares and items that fail (#410). Plugins built for 0.6.2 are refused
+  with the reason and have to be rebuilt.
 
 ### Fixed
 

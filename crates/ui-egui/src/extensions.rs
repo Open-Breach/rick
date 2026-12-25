@@ -214,7 +214,8 @@ fn waits_for_restart(app: &App, plugin: &Plugin) -> bool {
 
 /// What the plugin fills its points with: the points in the order of the
 /// kinds, a provider with the schemes of its locations and a previewer
-/// with its file types — *Provider · azure://*.
+/// with its file types — *Provider · azure://* — and after them the kinds
+/// this Rick does not know.
 fn contributes(app: &App, plugin: &Plugin) -> String {
     let mut parts = Vec::new();
     let detail = |name: String, of: String| {
@@ -244,6 +245,9 @@ fn contributes(app: &App, plugin: &Plugin) -> String {
     }
     if plugin.points.contains(Points::DECORATOR) {
         parts.push(t!("extensions-decorator"));
+    }
+    for kind in &plugin.unknown_kinds {
+        parts.push(t!("extensions-point-unknown", kind = kind.as_str()));
     }
     parts.join("; ")
 }
@@ -1117,7 +1121,7 @@ fn row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         icon,
     );
@@ -1243,7 +1247,7 @@ fn available_row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         scheme.icon_default,
     );
@@ -1421,7 +1425,7 @@ fn available_head(ui: &mut egui::Ui, plugin: &Available, install: bool, asked: &
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );
@@ -1542,7 +1546,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );

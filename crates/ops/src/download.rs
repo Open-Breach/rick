@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Shortcut,
-    UiHost,
+    Text, UiHost,
 };
 use platform::{Platform, StandardFolder};
-use runtime::JobRunner;
+use runtime::{JobKind, JobRunner};
 use types::{Entry, Error, Location};
 
 use crate::edit::spawn_copies;
@@ -60,6 +60,7 @@ pub(crate) fn start(
         Arc::clone(&state.conflicts),
         Arc::clone(&state.scheduler),
         format!("Download {} to {folder}", describe(entries)),
+        JobKind::Download,
         pairs,
     );
     ActionOutcome::Started(handle.id)
@@ -73,8 +74,8 @@ impl Action for Download {
     fn id(&self) -> ActionId {
         ActionId("core.download")
     }
-    fn label(&self) -> String {
-        t!("action-download")
+    fn label(&self) -> Text {
+        Text("action-download")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

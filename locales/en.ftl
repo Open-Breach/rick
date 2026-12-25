@@ -441,6 +441,7 @@ extensions-action = Action
 extensions-decorator = Decorator
 extensions-plugin = Plugin
 extensions-point-of = { $point }  ·  { $of }
+extensions-point-unknown = { $kind } (unknown to this Rick)
 extensions-built-in = Built-in plugin
 extensions-user = User plugin
 extensions-restart = restart
@@ -735,7 +736,6 @@ menu-copy-as = Copy as
 menu-select-all = Select all
 menu-refresh = Refresh
 menu-calculate-size = Calculate size
-menu-compress = Compress
 # Why "Calculate size" is grey in the command box.
 calculate-size-no-folder = No folder on this computer is selected
 menu-folder-properties = Folder properties

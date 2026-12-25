@@ -67,6 +67,7 @@ impl Probe {
                 id: ExtId("thumbnail-probe"),
                 name: "Thumbnail probe",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),

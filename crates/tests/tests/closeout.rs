@@ -263,15 +263,6 @@ fn a_1gib_sparse_copy_shows_progress_pauses_and_cancels() {
     }
     let (mut harness, _) = harness(dir.path());
     let pane = pane(&harness);
-    let running = |h: &Harness<'_, RickUi>| {
-        h.state()
-            .app()
-            .model()
-            .jobs
-            .iter()
-            .find(|(_, j)| matches!(j.state, JobState::Running(_)))
-            .map(|(id, _)| *id)
-    };
     let row_shown = |h: &Harness<'_, RickUi>| {
         assert!(
             h.query_all_by_label_contains("Copy sparse.bin").count() >= 1,
@@ -300,14 +291,29 @@ fn a_1gib_sparse_copy_shows_progress_pauses_and_cancels() {
                 to: local(&dst),
             },
         );
+        let before: Vec<_> = harness.state().app().model().jobs.keys().copied().collect();
         run(&mut harness, "core.paste");
-        let Some(id) = running(&harness) else {
-            // The fast path finished within a frame; the row is still there
-            // and there is nothing left to cancel.
-            row_shown(&harness);
-            continue;
+        // Paste reads the clipboard on a job of its own and starts the copy
+        // when that has answered, some frames later. No sleep between the
+        // frames: the copy may take a few milliseconds only.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let id = loop {
+            let jobs = &harness.state().app().model().jobs;
+            if let Some(id) = jobs.keys().find(|id| !before.contains(id)) {
+                break *id;
+            }
+            assert!(Instant::now() < deadline, "the paste starts a copy");
+            harness.step();
         };
         row_shown(&harness);
+        if !matches!(
+            harness.state().app().model().jobs[&id].state,
+            JobState::Running(_)
+        ) {
+            // The fast path finished within a frame: there is nothing left
+            // to cancel.
+            continue;
+        }
         assert!(harness.state().app().model().jobs[&id].pausable);
         // Pause holds the job at its next gate; a single file through the
         // fast path may finish before one comes, so the flag is checked only

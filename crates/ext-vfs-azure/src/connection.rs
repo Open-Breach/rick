@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ext::Text;
 use ext::platform::Platform;
 use ext::{
-    Connection, ConnectionField, ConnectionFieldKind, ConnectionForm, ConnectionReaction,
-    ConnectionSchema, ConnectionTest, ConnectionTestForm, Connector, async_trait, secret_key,
+    Connection, ConnectionForm, ConnectionReaction, ConnectionSchema, ConnectionTest,
+    ConnectionTestForm, Connector, Field, async_trait, secret_key,
 };
 use types::{CancelToken, Error, ProviderId};
 
@@ -32,28 +32,14 @@ pub fn schema() -> ConnectionSchema {
     ConnectionSchema {
         title: Text("azure-azure-blob"),
         fields: vec![
-            ConnectionField {
-                key: field::ACCOUNT,
-                label: Text("azure-storage-account"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: true,
-            },
-            ConnectionField {
-                key: field::KEY,
-                label: Text("azure-account-key"),
-                kind: ConnectionFieldKind::Secret,
-                required: true,
-            },
-            ConnectionField {
-                key: field::ENDPOINT,
-                label: Text("azure-endpoint-empty-for-azure"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: false,
-            },
+            Field::text(field::ACCOUNT, Text("azure-storage-account"), "", "").required(),
+            Field::secret(field::KEY, Text("azure-account-key")).required(),
+            Field::text(
+                field::ENDPOINT,
+                Text("azure-endpoint-empty-for-azure"),
+                "",
+                "",
+            ),
         ],
     }
 }

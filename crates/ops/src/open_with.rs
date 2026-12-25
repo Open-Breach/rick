@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, Key,
-    Modifiers, Shortcut, UiHost,
+    Modifiers, Shortcut, Text, UiHost,
 };
 use platform::Application;
 use runtime::JobRunner;
@@ -58,8 +58,8 @@ impl Action for OpenWith {
     fn id(&self) -> ActionId {
         ActionId("core.open_with")
     }
-    fn label(&self) -> String {
-        t!("action-open-with")
+    fn label(&self) -> Text {
+        Text("action-open-with")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

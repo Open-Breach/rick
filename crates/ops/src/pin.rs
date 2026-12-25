@@ -9,7 +9,7 @@ use ext::t;
 use std::sync::Arc;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, UiHost,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, Text, UiHost,
     UndoCommand,
 };
 use runtime::JobRunner;
@@ -148,8 +148,8 @@ impl Action for Pin {
     fn id(&self) -> ActionId {
         ActionId("core.pin")
     }
-    fn label(&self) -> String {
-        t!("action-pin")
+    fn label(&self) -> Text {
+        Text("action-pin")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -190,8 +190,8 @@ impl Action for Unpin {
     fn id(&self) -> ActionId {
         ActionId("core.unpin")
     }
-    fn label(&self) -> String {
-        t!("action-unpin")
+    fn label(&self) -> Text {
+        Text("action-unpin")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

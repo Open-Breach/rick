@@ -84,6 +84,7 @@ impl Snapshots {
                 id: ExtId("test-snapshots"),
                 name: "Test snapshots",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),

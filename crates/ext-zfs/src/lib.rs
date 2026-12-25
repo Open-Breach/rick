@@ -87,6 +87,7 @@ impl ZfsExtension {
                 id: ID,
                 name: "ZFS",
                 description: "Shows the snapshots of OpenZFS datasets as read-only folders, lists the versions of a file, restores from a snapshot, manages snapshots and edits a dataset's safe properties.",
+                icon: "",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,

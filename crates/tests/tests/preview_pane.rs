@@ -1434,11 +1434,13 @@ fn a_file_no_previewer_claims_shows_the_centred_card_with_open_with_alone() {
     harness.state_mut().app_mut().set_plugins(vec![app::Plugin {
         id: "preview-abc".to_owned(),
         name: "ABC preview".to_owned(),
+        icon: String::new(),
         version: "0.2.0".to_owned(),
         points: ext::Points::PREVIEWER,
         previews: vec!["abc".to_owned()],
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: app::PluginStatus::Disabled,
         path: dir.path().join("plugins").join("preview-abc"),
         description: String::new(),
@@ -2113,7 +2115,7 @@ fn a_missing_pdfium_shows_the_message_and_browsing_to_it_stores_the_setting() {
         app::Command::ExtSetting {
             ext: ext_preview_pdf::ID.0.to_owned(),
             key: ext_preview_pdf::LIBRARY_SETTING.to_owned(),
-            value: ext::SettingValue::Text(library.display().to_string()),
+            value: ext::Value::Text(library.display().to_string()),
         },
         &mut Vec::new(),
     );
