@@ -15,7 +15,7 @@ Out of scope: a WASM host, plugins in a process of their own, permissions that a
 ## 2. Where it stands
 
 - A plugin shares `types`, `runtime` and `ext` with the binary as Rust dynamic libraries. Rust has no stable binary layout, so the host refuses a plugin whose `rick`, `toolchain` or `api_version` is not its own. In practice a build of a plugin loads in one build of Rick.
-- `API_VERSION` does not cover all of the contract. `ext` re-exports the whole of `platform`, and on 2026-12-02 the method `watch_accent` of a platform trait was replaced (`32175d8`) while the API version stayed at 25. The check on `rick` is what protects a release today.
+- `API_VERSION` does not cover all of the contract. Until 2026-12-25 `ext` re-exported the whole of `platform`, and on 2026-12-02 the method `watch_accent` of a platform trait was replaced (`32175d8`) while the API version stayed at 25. The check on `rick` is what protects a release today.
 - The contract holds types that exist only inside one Rust build: ids and labels as `&'static str`, closures (`Form.preview`, `Selector.matches`, `Continuation`), borrowed returns (`text_layer`, `columns`), trait objects, and types of `tokio`, `futures` and `smallvec`.
 - On 2026-11-18 a C ABI was put aside, because it rewrites the `ext` boundary and every plugin while the API still moves. Since then versions 23 to 26 only added to the contract, as 22 had three days earlier. Version 27, the first part of phase 1, replaced two methods, and what follows of phase 1 changes more; the traits settle when it is done. §4 answers the first objection: the traits stay.
 - Release 0.6.2 carries 36 plugin packages, about 276 MB.
@@ -206,7 +206,7 @@ In `ext` itself:
 
 ## 9. Services and loading
 
-**Host services.** A plugin gets a short list and not `platform`. From what the plugins use today: the trash, secrets, the config and home folders, the volumes, running a program detached and as administrator, the terminal, and reading the clipboard. Prompts, name conflicts, settings, jobs, logging, translations, notifications and notices in the Extensions dialogue are there as today. A service the host lacks answers *not supported*. What is pure computation or a plain file system call — `platform::paths`, `platform::fs`, `platform::process`, the 7-Zip binding, the SSH agent's socket — moves to where the SDK can link it, without the desktop's libraries behind it.
+**Host services** *(done)*. A plugin gets a short list, `ext::Host`, and not `platform`. From what the plugins use today: the trash, secrets, the config and home folders, the volumes, running a program detached and as administrator, the terminal, and reading the clipboard. Prompts, name conflicts, settings, jobs, logging, translations, notifications and notices in the Extensions dialogue are there as today. A service the host lacks answers *not supported*. What is pure computation or a plain file system call — paths, the file system, helper processes, the 7-Zip binding, the SSH agent's socket — is the crate `sys`, which the SDK can link without the desktop's libraries behind it. `platform` re-exports it for the kernel, answers the services (`platform::lend`) and so lies above `ext`.
 
 **Loading.**
 
@@ -258,7 +258,7 @@ If they do not hold, the work stops there, phase 1 is kept, and the boundary sta
 - **A native plugin can still take Rick down.** A crash in a plugin is a crash of the process. The boundary does not change that, nor what a plugin may touch.
 - **A plugin gets larger**, since it carries what it shared before. The three kernel libraries and the shared standard library go in exchange, once the last plugin has moved.
 - **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs.
-- **Unsafe code** is allowed in `platform` and, for the loader, in `plugins-native`; the host adapter there uses the wrappers of `plugin-abi`. The C interface needs it in `plugin-abi` and in the thin layer of the SDK too (§12, decision 4); `specs/engineering.md` follows when this draft is accepted.
+- **Unsafe code** is allowed in `platform`, in `sys`, which was cut out of it, and, for the loader, in `plugins-native`; the host adapter there uses the wrappers of `plugin-abi`. The C interface needs it in `plugin-abi` and in the thin layer of the SDK too (§12, decision 4); `specs/engineering.md` follows when this draft is accepted.
 - **Two copies of one library.** `pdfium-render` guards pdfium with a lock of its own. The binary (PDF) and the Office plugin each carry a copy, so two locks guard one loaded pdfium. That is so today and stays so; it needs a lock the host lends, or one user of pdfium.
 - **An action that asks a question runs twice**, once to ask and once with the answer. That is so today; the SDK's documentation has to say it, since a plugin author elsewhere will not expect it.
 - **WASM and a plugin in its own process** cannot follow a pointer into Rick's memory. The names, arguments and rules stay the same for them, but the values would have to be copied over, which needs an encoding after all. Nothing is built for them now.
