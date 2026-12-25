@@ -183,6 +183,12 @@ impl Scheduler {
                 }
             }
         };
+        // Before the wait: a job may be given its keys and be cancelled before
+        // it hears of it, and then nobody else would release them.
+        let lease = Lease {
+            scheduler: Arc::clone(self),
+            id: job.id,
+        };
         if let Some(rx) = rx {
             self.wake();
             // A dropped receiver (the job was cancelled) is noticed by the
@@ -191,10 +197,7 @@ impl Scheduler {
             let _ = rx.await;
             self.wake();
         }
-        Lease {
-            scheduler: Arc::clone(self),
-            id: job.id,
-        }
+        lease
     }
 
     /// Releases a job's keys and starts what can start.
@@ -393,6 +396,29 @@ mod tests {
             assert_eq!(scheduler.running(), Vec::<JobId>::new());
             assert_eq!(scheduler.waiting(), Vec::<(JobId, String)>::new());
         });
+    }
+
+    /// A waiting job that is cancelled after the one before it has handed it
+    /// the volume, and before it has heard of that, does not keep the volume.
+    #[test]
+    fn a_job_cancelled_as_its_turn_comes_keeps_nothing() {
+        let scheduler = Scheduler::new();
+        let s = Arc::clone(&scheduler);
+        let done = JobRunner::new().spawn_named("both", move |first| async move {
+            let second = JobCtx {
+                id: JobId(first.id.0 + 1),
+                ..first.clone()
+            };
+            let lease = s.acquire(&first, "first", vec![key(1)]).await;
+            let mut waits = Box::pin(s.acquire(&second, "second", vec![key(1)]));
+            assert!(futures::poll!(waits.as_mut()).is_pending());
+            drop(lease);
+            assert_eq!(s.running(), [second.id]);
+            drop(waits);
+            Ok::<(), Error>(())
+        });
+        assert!(matches!(runtime::block_on(done.result), Ok(Ok(()))));
+        assert_eq!(scheduler.running(), Vec::<JobId>::new());
     }
 
     #[test]
