@@ -398,7 +398,7 @@ fn named_type(kind: &EntryKind, name: &str, executable: bool, binary: bool) -> S
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico" | "heic"
         | "avif" | "svg" => t!("type-image", format = format),
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" => t!("type-video", format = format),
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => {
+        "mp3" | "flac" | "wav" | "ogg" | "oga" | "m4a" | "aac" | "opus" => {
             t!("type-audio", format = format)
         }
         "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => {
