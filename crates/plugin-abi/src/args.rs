@@ -71,7 +71,8 @@ impl std::fmt::Display for Fault {
     }
 }
 
-pub(crate) fn bad(what: impl Into<String>) -> Fault {
+/// The fault of a side that does not keep to the contract.
+pub fn bad(what: impl Into<String>) -> Fault {
     Fault::Bad(what.into())
 }
 
@@ -685,6 +686,13 @@ impl<'a> Args<'a> {
     #[must_use]
     pub fn mentions(&self, name: &str) -> bool {
         self.find(name).is_some()
+    }
+
+    /// Whether there is a value.
+    #[must_use]
+    pub fn given(&self, name: &str) -> bool {
+        self.find(name)
+            .is_some_and(|value| !matches!(value, Value::Nothing))
     }
 
     /// The key that is there, of a record that holds one of many.

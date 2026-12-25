@@ -216,7 +216,9 @@ impl Proxy {
     }
 }
 
-fn capabilities_of(bits: Option<u64>) -> Capabilities {
+/// The capabilities behind `bits`, as they cross.
+#[must_use]
+pub fn capabilities_of(bits: Option<u64>) -> Capabilities {
     // Those of a newer side say nothing here.
     let bits = bits.unwrap_or(0) & u64::from(u32::MAX);
     Capabilities::from_bits_truncate(u32::try_from(bits).unwrap_or(0))

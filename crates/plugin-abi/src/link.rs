@@ -70,6 +70,11 @@ pub trait Object: Send + Sync {
 
 /// What a side does besides answering for its objects.
 pub trait Side: Send + Sync {
+    /// The oldest protocol of the other side this one works with.
+    fn protocol_min(&self) -> u32 {
+        PROTOCOL_MIN
+    }
+
     /// The other side panicked in the call `name`, with this message.
     fn panicked(&self, name: &str, message: &str) {
         let _ = (name, message);
@@ -220,6 +225,7 @@ impl Link {
     /// A side that answers for itself with `root`, its object 0. It is never
     /// freed: the other side has a pointer to it for good.
     pub fn new(side: Box<dyn Side>, root: impl FnOnce(&Arc<Self>) -> Arc<dyn Object>) -> Arc<Self> {
+        let protocol_min = side.protocol_min();
         let link = Arc::new(Self {
             mine: OnceLock::new(),
             theirs: OnceLock::new(),
@@ -236,7 +242,7 @@ impl Link {
         let _ = link.mine.set(Mine(RickPeer {
             size: size_field::<RickPeer>(),
             protocol: PROTOCOL,
-            protocol_min: PROTOCOL_MIN,
+            protocol_min,
             reserved: 0,
             state,
             call: Some(on_call),
