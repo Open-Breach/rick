@@ -2766,3 +2766,38 @@ fn connect_offers_every_kind_and_takes_the_keyboard() {
     harness.step();
     assert_eq!(title(&harness).as_deref(), Some("SSH"));
 }
+
+/// The menu of *Connect…* stays with its row when a drive appears above it
+/// meanwhile, and the keyboard is not lost to a menu nobody sees.
+#[test]
+fn the_menu_of_connect_stays_open_when_a_drive_appears() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let stick = |name: &str| platform::UnmountedVolume {
+        name: name.into(),
+        device: format!("/dev/{name}"),
+        kind: platform::VolumeKind::Removable,
+        fs_type: "vfat".into(),
+        size: Some(32 << 30),
+    };
+    fake.set_unmounted(vec![stick("ONE")]);
+    let extensions: Vec<Arc<dyn Extension>> = vec![Arc::new(ext_vfs_s3::S3Extension::new())];
+    let mut harness = harness_with(dir.path(), &fake.config_dir(), fake.clone(), extensions);
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        !panel_rects(h, "ONE").is_empty()
+    }));
+    click_row(&mut harness, "Connect…", egui::PointerButton::Primary);
+    harness.step();
+    harness.get_by_label("Amazon S3");
+    fake.set_unmounted(vec![stick("ONE"), stick("TWO")]);
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        !panel_rects(h, "TWO").is_empty()
+    }));
+    harness.step();
+    harness.get_by_label("Amazon S3");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(harness.query_by_label("Amazon S3").is_none());
+    assert!(!egui::Popup::is_any_open(&harness.ctx), "nothing is open");
+}

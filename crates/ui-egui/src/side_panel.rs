@@ -1625,13 +1625,16 @@ fn connect_row(ui: &mut egui::Ui, app: &App, state: &mut PanelRows, requests: &m
     let mut suggested = app.suggested_connections(ConnectionSection::Network);
     suggested.extend(app.suggested_connections(ConnectionSection::Cloud));
     ui.add_space(CONNECT_AIR);
-    let (outer, response) = ui.allocate_exact_size(
+    let (outer, _) = ui.allocate_exact_size(
         egui::vec2(
             ui.available_width(),
             theme::metrics(ui.ctx()).sidebar_item_height,
         ),
-        egui::Sense::click(),
+        egui::Sense::hover(),
     );
+    // An id of its own: one by position would go to the row above, its open
+    // menu with it, when a drive appears.
+    let response = ui.interact(outer, ui.id().with(id), egui::Sense::click());
     let pressed = std::mem::take(&mut state.connect);
     let menu = egui::Popup::default_response_id(&response);
     let label = t!("panel-connect-row");
