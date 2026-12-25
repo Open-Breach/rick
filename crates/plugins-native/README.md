@@ -14,9 +14,12 @@ alone, its library kept mapped since code that ran may have registered
 itself with the runtime (QUESTIONS.md 85); it never takes the host down. A plugin shares the kernel crates
 `types`, `runtime` and `ext` with the binary as Rust dylibs (QUESTIONS.md
 81), so its jobs, tracing and contributions land in the host's one runtime,
-subscriber and registry. This is the one crate besides `platform` and `sys` that
+subscriber and registry. A plugin behind the C interface
+(specs/plugin-boundary.md) shares nothing with the binary: the module
+`boundary` puts an adapter in front of each of its contributions, so the
+rest of Rick sees the same extension either way. This is one of the few crates besides `platform` and `sys` that
 uses `unsafe`, for the loader calls, each with a `// SAFETY:` comment
-(QUESTIONS.md 82). It depends on `types`, `ext` and `platform`; `rick`, `tests`
+(QUESTIONS.md 82). It depends on `types`, `ext`, `plugin-abi` and `platform`; `rick`, `tests`
 and the bundler's helper `rick-plugin-manifest` (a binary of this crate) use
 it.
 
@@ -165,6 +168,13 @@ bundle` leaves out a plugin whose `platforms` name other operating systems
 only, so a bundle carries the plugins of its own platform (QUESTIONS.md
 121). Add the crate to `deny.toml` (`wrappers = ["rick", "tests"]`) like
 `ext-git`.
+
+A plugin behind the C interface (`crates/plugin-sdk/README.md`) has two more
+keys, `protocol`, the newest protocol it speaks, and `protocol_min`, the
+oldest, where that is another. They decide for it, and `rick`, `api_version`
+and `toolchain` do not: it is refused with *Needs a newer Rick* or *Built for
+an older Rick*, and a point or a platform the host does not know is passed
+over.
 
 **What the plugin contributes.** The `[[contributions]]` say what Rick shows
 for the plugin before its library is loaded (specs/plugin-boundary.md §7).

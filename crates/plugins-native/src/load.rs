@@ -51,11 +51,39 @@ pub struct Loaded {
     /// `Drop` implementations live in is still mapped.
     contributions: Registry,
     path: PathBuf,
+    /// What a plugin behind the C interface speaks, and the oldest it works
+    /// with; `None` for one that shares the kernel libraries.
+    protocols: Option<(u32, u32)>,
     /// Never dropped: see the type's documentation.
     _library: ManuallyDrop<libloading::Library>,
 }
 
 impl Loaded {
+    /// A plugin of [`crate::boundary`].
+    pub(crate) fn behind_the_boundary(
+        manifest: Manifest,
+        contributions: Registry,
+        path: &Path,
+        protocols: Option<(u32, u32)>,
+        library: ManuallyDrop<libloading::Library>,
+    ) -> Self {
+        Self {
+            manifest,
+            contributions,
+            path: path.to_owned(),
+            protocols,
+            _library: library,
+        }
+    }
+
+    /// The protocol a plugin behind the C interface was built with and the
+    /// oldest it works with; `None` for one that shares the kernel
+    /// libraries.
+    #[must_use]
+    pub fn protocols(&self) -> Option<(u32, u32)> {
+        self.protocols
+    }
+
     /// The plugin's manifest.
     #[must_use]
     pub fn manifest(&self) -> &Manifest {
@@ -172,6 +200,7 @@ pub fn load_library(
             manifest,
             contributions: registry,
             path: path.to_owned(),
+            protocols: None,
             _library: library,
         }),
         Err(error) => {

@@ -12,9 +12,11 @@ build = "build.rs"
 types = { workspace = true }
 ext = { workspace = true }
 platform = { workspace = true }
+plugin-abi = { workspace = true }
 libloading = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 

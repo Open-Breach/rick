@@ -55,6 +55,11 @@
 //! triggers stay beside them, since a plugin list of the registry carries
 //! them for plugins nobody has yet.
 //!
+//! A plugin behind the C interface (specs/plugin-boundary.md) carries two
+//! more numbers after `api_version`, which decide in place of `rick`,
+//! `api_version` and `toolchain`: `protocol`, the one it was built with, and
+//! `protocol_min`, the oldest it works with.
+//!
 //! A key this host does not know is passed over, so the file of a newer
 //! plugin can be read and its row say why it does not load
 //! (specs/plugin-boundary.md §7).
@@ -65,6 +70,7 @@ use std::path::{Path, PathBuf};
 use ext::{CommandSpec, ConnectionSpec, Manifest, Platforms, Points, Registry};
 use serde::{Deserialize, Serialize};
 
+use crate::HOST_RICK;
 use crate::contributions::{self, Contribution};
 
 /// The file's name inside a plugin's directory.
@@ -203,8 +209,17 @@ pub struct PluginToml {
     pub icon: String,
     /// The crate's version, from its `Cargo.toml`.
     pub version: String,
-    /// The extension API version the library was built against.
+    /// The extension API version the library was built against. Information
+    /// for a plugin with a `protocol`, which decides for that kind.
     pub api_version: u32,
+    /// The protocol of the C interface the plugin was built with
+    /// (specs/plugin-boundary.md §8). Absent for a plugin that shares the
+    /// kernel libraries, which loads in the Rick it was built with alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
+    /// The oldest protocol it can work with; `protocol` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_min: Option<u32>,
     /// The extension points it fills, by name.
     pub points: Vec<String>,
     /// The platforms it runs on, by name.
@@ -266,6 +281,8 @@ impl PluginToml {
             icon: manifest.icon.to_owned(),
             version: manifest.version.to_string(),
             api_version: manifest.api_version,
+            protocol: None,
+            protocol_min: None,
             points: manifest
                 .points
                 .names()
@@ -291,6 +308,21 @@ impl PluginToml {
             commands: manifest.commands.iter().map(CommandToml::from).collect(),
             contributions: contributions::of(registry),
         }
+    }
+
+    /// The same for a plugin behind the C interface, which speaks
+    /// `protocols`, the newest and the oldest.
+    #[must_use]
+    pub fn speaking(mut self, protocols: Option<(u32, u32)>) -> Self {
+        (self.protocol, self.protocol_min) = protocols.unzip();
+        self
+    }
+
+    /// The protocol the plugin was built with and the oldest it works with;
+    /// `None` for one that shares the kernel libraries.
+    #[must_use]
+    pub fn protocols(&self) -> Option<(u32, u32)> {
+        range(self.protocol, self.protocol_min)
     }
 
     /// Reads `path`.
@@ -375,6 +407,22 @@ impl PluginToml {
                     .ok_or_else(|| ManifestError::UnknownPlatform(name.clone()))
             })
     }
+
+    /// The points this host knows.
+    #[must_use]
+    pub fn known_points(&self) -> Points {
+        self.points
+            .iter()
+            .filter_map(|n| Points::named(n))
+            .collect()
+    }
+
+    /// The platforms this host knows.
+    #[must_use]
+    pub fn known_platforms(&self) -> Platforms {
+        let known = self.platforms.iter();
+        known.filter_map(|n| Platforms::named(n)).collect()
+    }
 }
 
 /// Writes a plugin's translation files into `<dir>/locales`, one
@@ -430,6 +478,10 @@ pub(crate) struct Head {
     /// does not say.
     #[serde(default)]
     pub rick: String,
+    /// As in the whole file.
+    pub protocol: Option<u32>,
+    /// As in the whole file.
+    pub protocol_min: Option<u32>,
     /// The extension id.
     pub id: Option<String>,
     /// The human-readable name.
@@ -451,6 +503,39 @@ impl Head {
     /// the keys read here is not text.
     pub fn parse(text: &str) -> Option<Self> {
         toml::from_str(text).ok()
+    }
+
+    /// As [`PluginToml::protocols`].
+    pub fn protocols(&self) -> Option<(u32, u32)> {
+        range(self.protocol, self.protocol_min)
+    }
+}
+
+/// The newest protocol a plugin speaks and the oldest it works with; only
+/// the newest when the file names no other.
+fn range(protocol: Option<u32>, protocol_min: Option<u32>) -> Option<(u32, u32)> {
+    let protocol = protocol?;
+    Some((protocol, protocol_min.unwrap_or(protocol)))
+}
+
+/// Why a plugin does not load in this Rick, whatever else its file says:
+/// one that shares the kernel libraries is of another release than this,
+/// one behind the C interface speaks no protocol this Rick does.
+pub(crate) fn misfit(rick: &str, protocols: Option<(u32, u32)>) -> Option<String> {
+    match protocols {
+        Some((protocol, oldest)) => crate::boundary::misfit(protocol, oldest).map(str::to_owned),
+        None => (rick != HOST_RICK).then(|| built_for(rick)),
+    }
+}
+
+/// The reason a plugin of another Rick release is refused with, as the
+/// plugins table and the Extensions dialogue show it; `rick` is what its
+/// manifest names, empty when it names none.
+fn built_for(rick: &str) -> String {
+    if rick.is_empty() {
+        "Built for an unknown Rick".to_owned()
+    } else {
+        format!("Built for Rick {rick}")
     }
 }
 
