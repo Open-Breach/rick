@@ -556,7 +556,7 @@ fn row_interaction(cx: &mut PaneCx<'_>, entry: &Entry, response: &egui::Response
             }));
             ui.close();
         }
-        if crate::menus::item(ui, None, &t!("open-in-new-tab")).clicked() {
+        if crate::menus::item(ui, Some(icons::TAB), &t!("open-in-new-tab")).clicked() {
             cx.requests.push(Request::NewTabAt(location.clone()));
             ui.close();
         }

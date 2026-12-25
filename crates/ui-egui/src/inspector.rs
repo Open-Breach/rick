@@ -1261,7 +1261,7 @@ fn choice(
     let mut picked = None;
     crate::menus::card_under(&response, |ui| {
         for (index, name) in names.iter().enumerate() {
-            let entry = crate::menus::check_item(ui, name, index == current);
+            let entry = crate::menus::check_item(ui, crate::menus::outside(name), index == current);
             if entry.clicked() {
                 picked = Some((index, entry.has_focus()));
                 ui.close();

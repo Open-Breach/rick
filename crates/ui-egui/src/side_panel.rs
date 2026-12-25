@@ -1607,7 +1607,7 @@ fn header_menu(
     overview: &Location,
 ) {
     menus::card(title, |ui| {
-        if menus::item(ui, None, &t!("open-in-new-tab")).clicked() {
+        if menus::item(ui, Some(icons::TAB), &t!("open-in-new-tab")).clicked() {
             open(requests, pane, overview.clone(), true);
             ui.close();
         }
@@ -1673,7 +1673,7 @@ fn connect_row(ui: &mut egui::Ui, app: &App, state: &mut PanelRows, requests: &m
                 menus::divider(ui);
             }
             for kind in kinds {
-                if menus::item(ui, Some(glyph), &kind.title(app)).clicked() {
+                if menus::item(ui, Some(glyph), menus::outside(&kind.title(app))).clicked() {
                     requests.push(kind.request());
                     ui.close();
                 }
@@ -1703,7 +1703,13 @@ fn suggested_items(
                 installing: true, ..
             } => {
                 let waiting = t!("extensions-installing");
-                menus::greyed_item_with(ui, Some(icons::INSTALL), &kind.title, &waiting, &waiting);
+                menus::greyed_item_with(
+                    ui,
+                    Some(icons::INSTALL),
+                    menus::outside(&kind.title),
+                    &waiting,
+                    &waiting,
+                );
                 continue;
             }
             Remedy::Install { size, .. } => (
@@ -1713,7 +1719,7 @@ fn suggested_items(
             ),
             Remedy::Enable => (icons::PLUGIN, t!("suggest-enable"), Answer::Enable),
         };
-        let entry = menus::item_with(ui, Some(glyph), &kind.title, &right);
+        let entry = menus::item_with(ui, Some(glyph), menus::outside(&kind.title), &right);
         // What choosing it does, in the plugin's own words.
         let entry = entry.on_hover_text(crate::suggestion::text(&kind.plugin));
         if entry.clicked() {
@@ -1938,7 +1944,7 @@ fn location_row(
     // The menu card of the file list (SPEC.md *Context menu*): *Open in
     // new tab*, then what the row adds, each group under a hairline.
     menus::card(&response, |ui| {
-        if menus::item(ui, None, &t!("open-in-new-tab")).clicked() {
+        if menus::item(ui, Some(icons::TAB), &t!("open-in-new-tab")).clicked() {
             open(requests, pane, location.clone(), true);
             ui.close();
         }
@@ -2056,7 +2062,7 @@ fn places(
                 state_edit_start(requests, index, place);
                 ui.close();
             }
-            if menus::item(ui, None, &t!("remove")).clicked() {
+            if menus::item(ui, Some(icons::TRASH), &t!("remove")).clicked() {
                 requests.push(Request::Command(Command::PlaceRemove(index)));
                 ui.close();
             }
@@ -2747,7 +2753,7 @@ fn drive_card(
     }
     let response = response.on_hover_text(volume_hint(volume));
     menus::card(&response, |ui| {
-        if menus::item(ui, None, &t!("open-in-new-tab")).clicked() {
+        if menus::item(ui, Some(icons::TAB), &t!("open-in-new-tab")).clicked() {
             open(requests, pane, location.clone(), true);
             ui.close();
         }
@@ -2849,7 +2855,7 @@ fn unmounted_card(
         t!("panel-mount-hint")
     ));
     menus::card(&response, |ui| {
-        if menus::item(ui, None, &t!("panel-mount")).clicked() {
+        if menus::item(ui, Some(icons::MOUNT), &t!("panel-mount")).clicked() {
             mount(requests, pane, drive.device.clone());
             ui.close();
         }
