@@ -535,6 +535,47 @@ fn layouts_save_switch_start_rename_and_delete() {
     );
 }
 
+/// A layout replaces the windows and nothing else: today is still today for
+/// a list grouped by date, and the places are still there.
+#[test]
+fn a_layout_leaves_what_belongs_to_no_window() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    tree(&root);
+    let mut d = Driver::new(&dir.path().join("config"), Some(&root));
+    // Seen from a week ahead, what was written just now is of an earlier day.
+    let day = Duration::from_hours(24);
+    let today = std::time::SystemTime::now() + 7 * day;
+    let days = model::Days {
+        today,
+        yesterday: today - day,
+        week: today - 6 * day,
+        month: today - 6 * day,
+    };
+    d.step(Command::Days(days));
+    let place = model::Place::new("b", local(&root.join("b")));
+    d.step(Command::PlaceAdd { place, at: None });
+    let places = d.app.model().places.rows().to_vec();
+    assert_ne!(places, [] as [model::Place; 0]);
+    let pane = d.app.model().focused;
+    d.step(Command::GroupBy {
+        pane,
+        by: Some(Column::Modified),
+    });
+    let groups = |d: &Driver| -> Vec<model::GroupKey> {
+        let tab = d.tab(d.app.model().focused);
+        let grouping = tab.grouping().unwrap_or_else(|| panic!("not grouped"));
+        grouping.groups().iter().map(|g| g.key.clone()).collect()
+    };
+    let earlier = [model::GroupKey::Date(model::DateBand::Earlier)];
+    assert_eq!(groups(&d), earlier);
+
+    d.step(Command::SaveLayout("Dated".into()));
+    d.step(Command::SwitchLayout(Some("Dated".into())));
+    assert_eq!(groups(&d), earlier);
+    assert_eq!(d.app.model().places.rows(), places);
+}
+
 #[test]
 fn a_second_window_shares_the_jobs_and_the_undo_log() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));

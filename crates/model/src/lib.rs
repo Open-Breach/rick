@@ -1956,20 +1956,36 @@ impl Model {
     #[must_use]
     pub fn from_session(settings: Settings, session: &Session, fallback: &Location) -> Self {
         let mut model = Self::empty(settings);
+        model.open_session(session, fallback);
+        model
+    }
+
+    /// Replaces the windows, their panes and their tabs with those of
+    /// `session`, numbered from one again, as [`Model::from_session`] has
+    /// them. What belongs to no window stays: the jobs, the places, the
+    /// drives, the days, the tabs that can be reopened.
+    pub fn open_session(&mut self, session: &Session, fallback: &Location) {
+        self.windows.clear();
+        self.panes.clear();
+        self.tabs.clear();
+        self.preview_follows = None;
+        self.next_pane = 1;
+        self.next_tab = 1;
+        self.next_window = 1;
+        self.next_workspace = 1;
         let mut windows = Vec::new();
         for saved in &session.windows {
-            windows.push(model.add_window(saved, fallback));
+            windows.push(self.add_window(saved, fallback));
         }
         if windows.is_empty() {
-            model.new_window(fallback.clone());
-            return model;
+            self.new_window(fallback.clone());
+            return;
         }
         let focused = windows
             .get(session.focused_window)
             .copied()
             .unwrap_or(windows[0]);
-        model.focus_window(focused);
-        model
+        self.focus_window(focused);
     }
 
     /// The session this model is: what `session.toml` and a saved layout

@@ -1685,16 +1685,10 @@ impl App {
     /// Replaces every window and tab with `session`.
     fn switch_to(&mut self, mut session: Session) {
         repair(&self.mounts, &self.home, &mut session);
-        let settings = self.model.settings.clone();
-        let jobs = std::mem::take(&mut self.model.jobs);
-        let closed = std::mem::take(&mut self.model.closed);
-        let mut model = Model::from_session(settings, &session, &self.home);
-        model.jobs = jobs;
-        model.closed = closed;
-        self.model = model;
-        // The new model numbers its panes and tabs from one again: a
-        // listing of the old model under the same numbers would pass for
-        // the new pane's and leave it empty, so every pane lists afresh.
+        self.model.open_session(&session, &self.home);
+        // The panes and tabs are numbered from one again: a listing of the
+        // old ones under the same numbers would pass for the new pane's and
+        // leave it empty, so every pane lists afresh.
         for (_, live) in std::mem::take(&mut self.live) {
             live.cancel.cancel();
             for child in live.children.values() {
