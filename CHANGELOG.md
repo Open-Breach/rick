@@ -66,6 +66,11 @@ the pull request that brought the change.
   picture or the waveform, the tags and the cover. They are known by their
   content, whatever their name, and without GStreamer the preview still
   shows length, codec and tags (#417).
+- TypeScript, TOML and F# files are coloured as what they are, and so are
+  Kotlin, Swift, SCSS, Less, INI, Terraform, CMake, Vue, Svelte, Dart, Zig,
+  Nix, GraphQL, Protocol Buffers, Julia, Elixir, Lua, R, Scala, Groovy,
+  Haskell, LaTeX, batch files and diffs. `Dockerfile`, `Containerfile`,
+  `Makefile` and `CMakeLists.txt` are known by their name.
 
 ### Changed
 
