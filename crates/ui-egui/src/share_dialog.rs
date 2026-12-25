@@ -15,8 +15,15 @@ use vfs_rick::Virtual;
 use crate::shell::Request;
 use crate::{dialog, icons, theme, widgets};
 
+/// A field of the dialogue.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Address,
+    User,
+}
+
 /// The state of the dialogue while it is open.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ShareDialog {
     /// The address, as typed.
     pub address: String,
@@ -24,8 +31,9 @@ pub struct ShareDialog {
     pub user: String,
     /// Why the address was refused, until it is edited.
     error: Option<String>,
-    /// The address has the keyboard from the start.
-    opened: bool,
+    /// The field that gets the keyboard: the address from the start, and
+    /// the one that was refused, which Enter took the keyboard from.
+    focus: Option<Field>,
 }
 
 impl std::fmt::Debug for ShareDialog {
@@ -36,13 +44,24 @@ impl std::fmt::Debug for ShareDialog {
     }
 }
 
+impl Default for ShareDialog {
+    fn default() -> Self {
+        Self {
+            address: String::new(),
+            user: String::new(),
+            error: None,
+            focus: Some(Field::Address),
+        }
+    }
+}
+
 impl ShareDialog {
-    /// The address the fields give, or what is wrong with them.
-    fn checked(&self) -> Result<ShareAddress, String> {
+    /// The address the fields give, or the field that is wrong and why.
+    fn checked(&self) -> Result<ShareAddress, (Field, String)> {
         ShareAddress::parse(&self.address)
-            .map_err(problem)?
+            .map_err(|why| (Field::Address, problem(why)))?
             .with_user(&self.user)
-            .map_err(|_| t!("share-problem-user"))
+            .map_err(|_| (Field::User, t!("share-problem-user")))
     }
 }
 
@@ -81,17 +100,19 @@ pub fn show(
             Virtual::Network.title(),
         );
         dialog::body(ui, |ui| {
-            let focus = !std::mem::replace(&mut state.opened, true);
+            let focus = state.focus.take();
+            let on_address = focus == Some(Field::Address);
+            let on_user = focus == Some(Field::User);
             let address = format!("{} *", t!("share-address"));
             let edited = dialog::labelled_row(ui, &address, dialog::FIELD_HEIGHT, |ui| {
-                dialog::text_field(ui, &mut state.address, "", false, None, focus).changed()
+                dialog::text_field(ui, &mut state.address, "", false, None, on_address).changed()
             });
             dialog::field_note(ui, &t!("share-address-note"));
             let user = t!("share-user");
             let hint = t!("share-user-hint");
             let edited = edited
                 | dialog::labelled_row(ui, &user, dialog::FIELD_HEIGHT, |ui| {
-                    dialog::text_field(ui, &mut state.user, &hint, false, None, false).changed()
+                    dialog::text_field(ui, &mut state.user, &hint, false, None, on_user).changed()
                 });
             if edited {
                 state.error = None;
@@ -127,8 +148,9 @@ pub fn show(
                 requests.push(Request::Command(Command::ConnectShare { pane, address }));
                 *open = None;
             }
-            Err(error) => {
+            Err((field, error)) => {
                 state.error = Some(error);
+                state.focus = Some(field);
                 ctx.request_repaint();
             }
         }
