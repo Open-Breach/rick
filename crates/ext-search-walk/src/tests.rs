@@ -135,7 +135,7 @@ fn a_query_without_a_root_or_elsewhere_is_refused() {
 #[test]
 fn a_contents_query_finds_the_text_in_text_files_and_each_file_once() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let deep = dir.path().join("contracts/2026");
+    let deep = dir.path().join("contracts").join("2026");
     fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
     fs::create_dir_all(dir.path().join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
     let write = |name: &str, bytes: &[u8]| {

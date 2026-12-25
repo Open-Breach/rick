@@ -94,8 +94,8 @@ fn panes(harness: &Harness<'_, RickUi>, ws: &model::Workspace) -> String {
     let model = model(harness);
     let name = |pane: &model::PaneId| {
         let (_, tab) = model.active_tab(*pane).unwrap_or_else(|| panic!("no tab"));
-        let path = tab.location.path.to_string();
-        let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+        let name = tab.location.path.file_name().unwrap_or_default();
+        let name = String::from_utf8_lossy(name).into_owned();
         if *pane == ws.focused {
             format!("[{name}]")
         } else {
