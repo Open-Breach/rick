@@ -10,7 +10,7 @@
 //! - identities: [`ProviderId`], [`ExtId`], [`EntryId`], [`JobId`]
 //! - places: [`VPath`], [`Location`]
 //! - directory entries: [`Entry`], [`EntryKind`], [`Attrs`], [`Mime`]
-//! - long operations: [`CancelToken`], [`Progress`]
+//! - long operations: [`CancelToken`], [`Progress`], [`JobKind`]
 //! - name conflicts a job asks about: [`Conflict`], [`ConflictAnswer`], and
 //!   items that fail: [`Failure`], [`FailedAnswer`]
 //! - questions an extension asks the user: [`Question`], [`Answer`]
@@ -23,6 +23,7 @@ mod conflict;
 mod entry;
 mod error;
 mod id;
+mod job;
 mod path;
 mod progress;
 mod question;
@@ -35,6 +36,7 @@ pub use conflict::{
 pub use entry::{Attrs, Entry, EntryKind, Mime};
 pub use error::Error;
 pub use id::{EntryId, ExtId, JobId, ProviderId};
+pub use job::JobKind;
 pub use path::{Location, VPath};
 pub use progress::Progress;
 pub use question::{Answer, Question, QuestionId, QuestionKind};
@@ -51,6 +53,7 @@ mod assertions {
         assert_send_sync::<ExtId>();
         assert_send_sync::<EntryId>();
         assert_send_sync::<JobId>();
+        assert_send_sync::<JobKind>();
         assert_send_sync::<VPath>();
         assert_send_sync::<Location>();
         assert_send_sync::<Entry>();

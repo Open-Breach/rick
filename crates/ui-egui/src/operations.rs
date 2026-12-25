@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use app::Command;
 use egui::{Align, Align2, CornerRadius, FontId, Rect, Sense, pos2, vec2};
 use model::{JobInfo, JobState, Model};
-use types::{JobId, Progress};
+use types::{JobId, JobKind, Progress};
 
 use crate::shell::Request;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
@@ -178,15 +178,10 @@ fn summary_text(running: usize, waiting: usize) -> String {
     text
 }
 
-/// The glyph of a job that is not a copy or a move, by its title: the
-/// archive glyph for an archive job. A copy or a move gets the portal
-/// spinner instead.
-fn job_glyph(name: &str) -> Option<&'static str> {
-    let lower = name.to_lowercase();
-    ["extract", "compress", "archive", "zip", "unzip"]
-        .iter()
-        .any(|word| lower.starts_with(word))
-        .then_some(icons::ARCHIVE)
+/// The glyph of a job, by the kind it declares: the archive glyph for an
+/// archive job. Every other job gets the portal spinner instead.
+fn kind_glyph(kind: JobKind) -> Option<&'static str> {
+    (kind == JobKind::Archive).then_some(icons::ARCHIVE)
 }
 
 /// A 4 px bar in `rect`: `accent/focus` over `bg/subtle`.
@@ -500,7 +495,7 @@ impl Operations {
             .hline(outer.x_range(), outer.top() + 0.5, scheme.hairline());
         let line_y = rect.top() + 18.0;
         let icon_at = pos2(rect.left() + ICON / 2.0, line_y);
-        if let Some(glyph) = job_glyph(&info.name) {
+        if let Some(glyph) = kind_glyph(info.kind) {
             ui.painter().text(
                 icon_at,
                 Align2::CENTER_CENTER,
@@ -823,7 +818,7 @@ mod tests {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
         assert!(close(summary, PAD + SUMMARY + PAD), "the summary alone");
         for i in 0..3 {
-            model.job_started(JobId(i), format!("job {i}"), false);
+            model.job_started(JobId(i), format!("job {i}"), JobKind::Other, false);
         }
         assert!(
             close(
@@ -837,7 +832,7 @@ mod tests {
             "collapsed to the summary"
         );
         for i in 3..20 {
-            model.job_started(JobId(i), format!("job {i}"), false);
+            model.job_started(JobId(i), format!("job {i}"), JobKind::Other, false);
         }
         assert!(
             close(
@@ -864,7 +859,7 @@ mod tests {
         // The summary's words come from the locale files, which the unit
         // tests do not load; the acceptance tests read them.
         assert!(summary_text(2, 0).len() < summary_text(2, 2).len());
-        assert_eq!(job_glyph("Extract archive.tar.gz"), Some(icons::ARCHIVE));
-        assert_eq!(job_glyph("Copy IMG_1200.png to raw"), None);
+        assert_eq!(kind_glyph(JobKind::Archive), Some(icons::ARCHIVE));
+        assert_eq!(kind_glyph(JobKind::Copy), None);
     }
 }

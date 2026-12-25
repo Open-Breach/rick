@@ -18,7 +18,7 @@ use ext::{
     UiHost,
 };
 use platform::{Platform, StandardFolder};
-use runtime::JobRunner;
+use runtime::{JobKind, JobRunner};
 use types::{Entry, Error, Location};
 
 use crate::edit::spawn_copies;
@@ -58,6 +58,7 @@ pub(crate) fn start(
         Arc::clone(&state.conflicts),
         Arc::clone(&state.scheduler),
         format!("Download {} to {folder}", describe(entries)),
+        JobKind::Download,
         pairs,
     );
     ActionOutcome::Started(handle.id)

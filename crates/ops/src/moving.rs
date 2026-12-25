@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ext::{Capabilities, RemoveMode, TransferMode, UndoCommand, t};
-use runtime::{JobCtx, JobRunner};
+use runtime::{JobCtx, JobKind, JobRunner, JobTitle};
 use tokio::sync::OwnedMutexGuard;
 use types::{CancelToken, Entry, EntryId, EntryKind, Error, FailedStep, Location, Progress, VPath};
 use vfs::{Arrived, Failures, LeftOut, Mounts, Moved, Stop};
@@ -215,7 +215,8 @@ impl MoveCommand {
     {
         let env = self.env.clone();
         let pairs = Arc::clone(&self.pairs);
-        jobs.spawn_pausable(name.clone(), move |job| async move {
+        let title = JobTitle::new(name.clone(), JobKind::Move);
+        jobs.spawn_pausable(title, move |job| async move {
             let keys = schedule::volume_keys(&env.mounts, &pairs).await;
             let _lease = env.scheduler.acquire(&job, &name, keys).await;
             let turn = Arc::new(env.track.turn().await);

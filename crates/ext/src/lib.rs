@@ -96,7 +96,7 @@ pub use registry::{
     API_VERSION, Extension, Manifest, Platforms, Points, Registry, SettingField, SettingKind,
     SettingValue, SettingsSchema, SettingsStore,
 };
-pub use runtime::{Conflicts, JobCtx, JobRunner, ProgressSink, Prompts};
+pub use runtime::{Conflicts, JobCtx, JobKind, JobRunner, JobTitle, ProgressSink, Prompts};
 pub use search::{Filter, Query, QueryKind, SearchHit, SearchIndex, SearchScope};
 pub use semver::Version;
 pub use view::{

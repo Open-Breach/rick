@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, JobCtx,
-    JobRunner, PreviewRow, Shortcut, UiHost, Values,
+    JobKind, JobRunner, JobTitle, PreviewRow, Shortcut, UiHost, Values,
 };
 use ext_vfs_archive::create::{self, CREATABLE, Source};
 use ext_vfs_archive::extract::{self, Extracting, Skipped, Target, Why};
@@ -138,7 +138,7 @@ fn spawn_compress(
     out: PathBuf,
     sources: Vec<Source>,
 ) -> ActionOutcome {
-    let name = format!("Compress {what}");
+    let name = JobTitle::new(format!("Compress {what}"), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
         let total: u64 = sources.iter().map(Source::size).sum();
         let progress = job.progress.clone();
@@ -475,7 +475,7 @@ impl LeftOut {
 
 /// Spawns the job that unpacks every (archive, folder) pair.
 fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -> ActionOutcome {
-    let name = format!("Extract {what}");
+    let name = JobTitle::new(format!("Extract {what}"), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
         let job = Arc::new(job);
         let worker = Arc::clone(&job);
@@ -630,6 +630,34 @@ impl Action for Extract {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    /// A job says it works on an archive, so the operations area needs no
+    /// word of its title to know.
+    #[test]
+    fn packing_and_unpacking_are_declared_as_archive_jobs() {
+        let (jobs, mut events) = JobRunner::with_events();
+        for title in ["Compress", "Extract"] {
+            let outcome = match title {
+                "Compress" => spawn_compress(
+                    &jobs,
+                    "notes",
+                    Format::Zip,
+                    PathBuf::from("/nowhere/notes.zip"),
+                    Vec::new(),
+                ),
+                _ => spawn_extract(&jobs, "notes.zip", Vec::new()),
+            };
+            assert!(matches!(outcome, ActionOutcome::Started(_)));
+            let started =
+                std::iter::from_fn(|| events.blocking_recv()).find_map(|event| match event {
+                    ext::runtime::JobEvent::Started { name, kind, .. } => Some((name, kind)),
+                    _ => None,
+                });
+            let (name, kind) = started.unwrap_or_else(|| panic!("no job"));
+            assert!(name.starts_with(title), "{name}");
+            assert_eq!(kind, ext::JobKind::Archive);
+        }
+    }
 
     #[test]
     fn archive_stems_drop_the_archive_extension_only() {

@@ -6674,9 +6674,14 @@ impl App {
 
     fn on_job_event(&mut self, event: JobEvent, events: &mut Vec<Event>) {
         match event {
-            JobEvent::Started { id, name, pausable } => {
+            JobEvent::Started {
+                id,
+                name,
+                kind,
+                pausable,
+            } => {
                 if !self.internal.contains(&id) {
-                    self.model.job_started(id, name, pausable);
+                    self.model.job_started(id, name, kind, pausable);
                 }
             }
             JobEvent::Progress { id, progress } => {
