@@ -140,6 +140,18 @@ where
         .map_err(Error::from_io)
 }
 
+/// What `platform::fs::copy_file` ended with. The kinds it uses itself mean
+/// something else from the system: a call that a signal interrupted, and a
+/// name the target's file system does not take for one.
+fn copy_error(error: io::Error) -> Error {
+    match error.kind() {
+        _ if error.raw_os_error().is_some() => Error::from_io(error),
+        io::ErrorKind::Interrupted => Error::Cancelled,
+        io::ErrorKind::InvalidInput => Error::Unsupported("copy directories through vfs::copy"),
+        _ => Error::from_io(error),
+    }
+}
+
 #[async_trait]
 impl Provider for LocalProvider {
     fn id(&self) -> ProviderId {
@@ -272,13 +284,7 @@ impl Provider for LocalProvider {
                 tracing::debug!(?method, "copied");
                 Ok(())
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(Error::Cancelled),
-            // The same kind from the system is about something else, a name
-            // the target's file system does not take for one.
-            Err(e) if e.kind() == io::ErrorKind::InvalidInput && e.raw_os_error().is_none() => {
-                Err(Error::Unsupported("copy directories through vfs::copy"))
-            }
-            Err(e) => Err(Error::from_io(e)),
+            Err(e) => Err(copy_error(e)),
         }
     }
 

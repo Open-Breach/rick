@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Statx, StatxFlags, Uid, XattrFlags};
+use rustix::io::retry_on_intr;
 use types::Attrs;
 
 use super::names::{Longest, NameRules};
@@ -149,7 +150,7 @@ pub(super) fn copy_new(
     let dst = unix::create_private(to)?;
 
     let result = (|| {
-        match rustix::fs::ioctl_ficlone(&dst, &src) {
+        match retry_on_intr(|| rustix::fs::ioctl_ficlone(&dst, &src)) {
             Ok(()) => {
                 if !progress(total, total) {
                     return Err(unix::cancelled());
@@ -377,7 +378,10 @@ fn copy_range(
     while done < end {
         let (mut off_in, mut off_out) = (done, done);
         let want = usize::try_from(end - done).unwrap_or(usize::MAX);
-        match rustix::fs::copy_file_range(src, Some(&mut off_in), dst, Some(&mut off_out), want) {
+        let copied = retry_on_intr(|| {
+            rustix::fs::copy_file_range(src, Some(&mut off_in), dst, Some(&mut off_out), want)
+        });
+        match copied {
             Ok(0) => break, // the source shrank under us
             Ok(n) => {
                 done += n as u64;

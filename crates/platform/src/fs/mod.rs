@@ -393,7 +393,8 @@ pub enum CopyMethod {
 /// `AlreadyExists` when `to` exists and `overwrite` is `false`, and when
 /// `to` is `from` itself, under whatever name, which is left as it is;
 /// `IsADirectory` when `to` is a folder; `InvalidInput` when `from` is not a
-/// regular file; `Interrupted` when cancelled; otherwise the I/O error.
+/// regular file; `Interrupted` without an error of the system behind it when
+/// cancelled; otherwise the I/O error.
 pub fn copy_file(
     from: &Path,
     to: &Path,

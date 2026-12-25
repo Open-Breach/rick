@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use rustix::fs::SeekFrom;
+use rustix::io::retry_on_intr;
 use types::Attrs;
 
 use super::{RawEntry, RawKind, SpecialKind};
@@ -254,7 +255,7 @@ pub(super) fn copy_range_buffered(
     let end = offset + len;
     while done < end {
         let want = usize::try_from((end - done).min(buffer.len() as u64)).unwrap_or(buffer.len());
-        let read = src.read_at(&mut buffer[..want], done)?;
+        let read = retry_on_intr(|| rustix::io::pread(src, &mut buffer[..want], done))?;
         if read == 0 {
             break; // the source shrank under us
         }

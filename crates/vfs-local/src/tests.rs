@@ -404,3 +404,17 @@ fn rename_replaces_nothing() {
     let entry = runtime::block_on(provider.rename(&loc(&a), &loc(&b)));
     assert_eq!(entry.map(|e| e.name).ok().as_deref(), Some("b"));
 }
+
+/// A call of the system that a signal interrupted is an error like others,
+/// not somebody's cancel.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_call_is_no_cancel() {
+    // `EINTR` on Linux and macOS.
+    let error = std::io::Error::from_raw_os_error(4);
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    let error = super::copy_error(error);
+    assert!(matches!(error, Error::Io(_)), "{error:?}");
+    let error = super::copy_error(std::io::ErrorKind::Interrupted.into());
+    assert!(matches!(error, Error::Cancelled), "{error:?}");
+}
