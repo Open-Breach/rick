@@ -397,6 +397,27 @@ fn a_drag_from_empty_space_selects_what_its_rectangle_touches() {
     assert_eq!(selected(&harness), ["c.txt"]);
 }
 
+/// With Ctrl/Cmd or Shift held the rectangle keeps what a filter hides, as
+/// a click with Ctrl/Cmd does.
+#[test]
+fn the_rectangle_keeps_what_was_selected_out_of_sight() {
+    let dir = folder(&["a.txt", "b.md", "c.md"]);
+    let mut harness = window(dir.path());
+    for held in [Modifiers::COMMAND, Modifiers::SHIFT] {
+        let a = row(&harness, "a.txt").center();
+        click(&mut harness, a, PointerButton::Primary, Modifiers::NONE);
+        typed(&mut harness, "md");
+        assert_eq!(selected(&harness), Vec::<String>::new());
+        let c = row(&harness, "c.md").center();
+        sweep(&mut harness, egui::pos2(900.0, 500.0), c, held);
+        assert_eq!(selected(&harness), ["c.md"]);
+        press(&mut harness, Key::Escape);
+        settle(&mut harness);
+        assert_eq!(tab(&harness).filter, "");
+        assert_eq!(selected(&harness), ["a.txt", "c.md"], "{held:?}");
+    }
+}
+
 /// A rectangle pulled past the list's edge scrolls the list, and what has
 /// scrolled out of view stays selected.
 #[test]
