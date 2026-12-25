@@ -3178,6 +3178,11 @@ impl Model {
     pub fn evacuate(&mut self, gone: &dyn Fn(&Location) -> bool, home: &Location) -> usize {
         let mut moved = 0;
         for tab in self.tabs.values_mut() {
+            if tab.kind == TabKind::Preview && gone(&tab.location) {
+                // It shows nothing of it, but a window opened from the
+                // preview starts there.
+                tab.location = home.clone();
+            }
             if !tab.kind.lists() {
                 continue;
             }
