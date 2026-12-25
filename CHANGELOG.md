@@ -101,6 +101,9 @@ the pull request that brought the change.
   what the plugin contributes, with its translation files in `locales/`
   beside it, and one with a key or a kind of contribution this Rick does
   not know can be read.
+- The extension API 27 also covers files on the system's clipboard, network
+  shares and items that fail (#410). Plugins built for 0.6.2 are refused
+  with the reason and have to be rebuilt.
 
 ### Fixed
 
@@ -232,6 +235,9 @@ the pull request that brought the change.
   links (#396).
 - A copy or move that is cancelled while it waits no longer blocks the
   later ones on the same disk (#396).
+- The arrow keys reach the entries of the *Group by* menu and of the
+  column header's menu (#410).
+- A folder and something in it, both selected, are downloaded once (#410).
 
 ### Security
 

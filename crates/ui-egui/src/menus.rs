@@ -418,6 +418,7 @@ pub fn check_item(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
         CONTEXT,
     );
     let response = ui.add(row);
+    line(ui, &response);
     let spoken = label.to_owned();
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, spoken.clone())
