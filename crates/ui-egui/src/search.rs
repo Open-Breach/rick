@@ -21,13 +21,8 @@ use crate::widgets;
 /// What the user picked from the dropdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// An entry of the current location, by row index and id.
-    Entry {
-        /// Its row in the listing.
-        index: usize,
-        /// Its id.
-        id: EntryId,
-    },
+    /// An entry of the current location, by its id.
+    Entry(EntryId),
     /// A hit of a search index, anywhere on the machine: the pane goes to
     /// its folder and selects it there.
     Hit(Entry),
@@ -495,15 +490,14 @@ impl SearchBox {
         let mut rows: Vec<Row> = tab
             .listing
             .rows()
-            .enumerate()
-            .filter(|(_, e)| !self.contents && e.name.to_lowercase().contains(&needle))
+            .filter(|e| !self.contents && e.name.to_lowercase().contains(&needle))
             .take(MAX_ROWS + 1)
-            .map(|(index, e)| Row {
+            .map(|e| Row {
                 icon: Some(crate::icons::for_entry(e)),
                 label: e.name.clone(),
                 hint: Some(Hint::Text(model::type_of(e))),
                 disabled: None,
-                pick: Some(Pick::Entry { index, id: e.id }),
+                pick: Some(Pick::Entry(e.id)),
             })
             .collect();
         // The platform's indexes, after the current location: each hit

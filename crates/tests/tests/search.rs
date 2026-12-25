@@ -1019,6 +1019,65 @@ fn without_an_index_the_search_box_searches_the_current_location_alone() {
     assert!(search.text.is_empty() && search.done && search.hits.is_empty());
 }
 
+/// An entry of the folder picked from the dropdown comes into view and is
+/// selected, in a grouped list too: its group opens when it is collapsed.
+#[test]
+fn a_picked_entry_comes_into_view_in_a_grouped_list() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for n in 0..200 {
+        let kind = ["zzz", "aaa"][n % 2];
+        fs::write(dir.path().join(format!("f{n:03}.{kind}")), "x")
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = window_on(dir.path(), Vec::new());
+    let pane = harness.state().app().model().focused;
+    let by = Some(model::Column::Type);
+    let run = |harness: &mut Harness<'_, RickUi>, command| {
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(command, &mut Vec::new());
+        settle_ui(harness);
+    };
+    run(&mut harness, Command::GroupBy { pane, by });
+    for (name, collapse) in [("f050.zzz", false), ("f151.aaa", false), ("f120.zzz", true)] {
+        if collapse {
+            let groups = harness
+                .state()
+                .app()
+                .model()
+                .active_tab(pane)
+                .and_then(|(_, tab)| tab.grouping());
+            for group in groups.iter().flat_map(|g| g.groups()) {
+                run(
+                    &mut harness,
+                    Command::CollapseGroup {
+                        pane,
+                        group: group.key.clone(),
+                        collapsed: true,
+                    },
+                );
+            }
+        }
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.step();
+        harness.event(egui::Event::Text(name.to_owned()));
+        harness.step();
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        settle_ui(&mut harness);
+        let (_, tab) = harness
+            .state()
+            .app()
+            .model()
+            .active_tab(pane)
+            .unwrap_or_else(|| panic!("tab"));
+        let selected: Vec<&str> = tab.selected().map(|e| e.name.as_str()).collect();
+        assert_eq!(selected, [name]);
+        assert!(harness.query_by_label(name).is_some(), "{name} not in view");
+    }
+}
+
 /// Whether `RICK_REQUIRE_<name>` says the service must be there.
 fn required(name: &str) -> bool {
     std::env::var_os(format!("RICK_REQUIRE_{name}")).is_some()

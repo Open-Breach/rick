@@ -2796,8 +2796,7 @@ impl RickUi {
         }
     }
 
-    /// The view state of a tab, made from the model's tab the first time.
-    /// A reveal selected `ids` in `pane`: the first of them comes into
+    /// `ids` are to be selected in `pane`: the first of them comes into
     /// view and takes the cursor, as a click on it would have given it.
     fn revealed(&mut self, pane: PaneId, ids: &[EntryId]) {
         let model = self.app.model();
@@ -2816,6 +2815,7 @@ impl RickUi {
         tab_ui.anchor = Some(id);
     }
 
+    /// The view state of a tab, made from the model's tab the first time.
     fn tab_ui(&mut self, tab: TabId) -> &mut TabUi {
         let model_tab = self.app.model().tab(tab);
         self.tabs
@@ -5219,13 +5219,12 @@ impl RickUi {
                 entry,
                 new_tab: false,
             }),
-            Some(Pick::Entry { index, id }) => {
-                if let Some((tab_id, _)) = self.app.model().active_tab(focused) {
-                    let tab_ui = self.tab_ui(tab_id);
-                    tab_ui.scroll_to = Some(index);
-                    tab_ui.cursor = Some(id);
-                    tab_ui.anchor = Some(id);
-                }
+            Some(Pick::Entry(id)) => {
+                self.handle(Command::Uncover {
+                    pane: focused,
+                    entries: vec![id],
+                });
+                self.revealed(focused, &[id]);
                 self.requests.push(Request::Command(Command::Select {
                     pane: focused,
                     change: SelectionChange::Set(vec![id]),
