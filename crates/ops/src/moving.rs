@@ -316,6 +316,21 @@ struct Waiting {
     places: HashSet<String>,
 }
 
+impl Waiting {
+    /// Whether an entry that waits is `from`, lies in it or holds it: what
+    /// is in the one is to be copied before or after the other has gone, not
+    /// with both.
+    fn brings_part_of(&self, from: &Location) -> bool {
+        self.steps.iter().any(|step| match step {
+            Next::Bring { from: waits, .. } => {
+                waits.provider == from.provider
+                    && (waits.path.is_inside(&from.path) || from.path.is_inside(&waits.path))
+            }
+            Next::Clear(_) => false,
+        })
+    }
+}
+
 /// The path of `loc` with upper and lower case taken for one, as they are
 /// on some hosts.
 fn folded_path(loc: &Location) -> String {
@@ -349,7 +364,7 @@ impl Mover {
     fn must_flush(&self, from: &Location, to: &Location) -> bool {
         match native_target(&self.at.env.mounts, from, to) {
             Some((_, dir)) => !self.waiting.steps.is_empty() || !self.batch.takes(&dir),
-            None => self.must_flush_to_cross(),
+            None => self.must_flush_to_cross() || self.waiting.brings_part_of(from),
         }
     }
 
@@ -358,9 +373,13 @@ impl Mover {
         !self.notes.is_empty() || self.waiting.steps.len() >= GROUP
     }
 
-    /// Whether an item that waits is going to be at `to`.
+    /// Whether an item that waits is going to be at `to`, or around it.
     fn has_place(&self, to: &Location) -> bool {
-        self.batch.has_name(to) || self.waiting.places.contains(&folded_path(to))
+        let path = folded_path(to);
+        let mut around = path.match_indices(['/', '\\']).map(|(end, _)| &path[..end]);
+        self.batch.has_name(to)
+            || self.waiting.places.contains(&path)
+            || around.any(|folder| self.waiting.places.contains(folder))
     }
 
     /// Says that the job has `done` of `total` items behind it, unless some
@@ -518,6 +537,10 @@ impl Mover {
             let source = Location::new(from.provider, child.path.clone());
             let target = vfs::relocate(&child.path, &from.path, &to.path);
             let target = Location::new(to.provider, target);
+            // Of two folders merged into one, both may bring it.
+            if self.has_place(&target) {
+                self.flush().await?;
+            }
             let there = || async {
                 match dst.stat(&target).await {
                     Ok(there) => Ok(Some(there.kind == EntryKind::Dir)),
@@ -681,12 +704,13 @@ impl Mover {
                     left.keep(restored.await)?;
                 }
                 Step::Move { from, to } => {
+                    // First, since two items may have had one new place.
+                    if self.must_flush(&to, &from) {
+                        left.keep_all(self.flush_each().await)?;
+                    }
                     if let Err(error) = at.can_go_back(&from, &to, done.seen.as_ref()).await {
                         left.keep(Err(error))?;
                         continue;
-                    }
-                    if self.must_flush(&to, &from) {
-                        left.keep_all(self.flush_each().await)?;
                     }
                     left.keep(self.queue(to, from, Note::Undid(slot)).await)?;
                 }

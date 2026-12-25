@@ -3409,6 +3409,48 @@ fn what_is_removed_at_the_new_place_meanwhile_stays_at_the_old() {
     }
 }
 
+/// Two folders of one name merged into a third, from another disk and with
+/// one answer: the second one finds what the first one brought, as it does on
+/// one disk, and the undo gives neither a file of the other.
+#[test]
+fn two_folders_of_one_name_merge_into_one() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/1/d/f", b"f of 1"),
+        ("/bucket/1/d/sub/1", b"1"),
+        ("/bucket/2/d/f", b"f of 2"),
+        ("/bucket/2/d/sub/2", b"2"),
+    ];
+    let store = store_with(&h, files);
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst.join("d"));
+    let all = types::ConflictAnswer::for_all(types::Resolution::Overwrite);
+    let (_, result, outcome) = bring_from_store(
+        &h,
+        &["1/d", "2/d"],
+        &tests_local(&dst),
+        TransferKind::Move,
+        vec![all],
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(store.paths(), [] as [&str; 0]);
+    for (name, text) in [("d/f", "f of 2"), ("d/sub/1", "1"), ("d/sub/2", "2")] {
+        assert_eq!(read(&dst.join(name)).as_deref(), Some(text));
+    }
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let undone = last_result(&h, |jobs| command.undo(jobs));
+    let undone = undone.unwrap_or_else(|| panic!("nothing to undo"));
+    assert_eq!(sentence(&undone), "ops-undo-gone");
+    let back = ["/bucket/1/d/sub/1", "/bucket/2/d/f", "/bucket/2/d/sub/2"];
+    assert_eq!(store.paths(), back);
+    let redone = last_result(&h, |jobs| command.redo(jobs));
+    assert!(matches!(redone, Some(Ok(()))), "{redone:?}");
+    assert_eq!(store.paths(), [] as [&str; 0]);
+    assert!(dst.join("d/sub/1").exists() && dst.join("d/sub/2").exists());
+}
+
 /// *Keep both* for all of several items of one name: each gets a number of
 /// its own, also while the one before is still on its way.
 #[test]
