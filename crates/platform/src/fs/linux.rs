@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Statx, StatxFlags, Uid, XattrFlags};
-use rustix::io::retry_on_intr;
+use rustix::io::{Errno, retry_on_intr};
 use types::Attrs;
 
 use super::names::{Longest, NameRules};
@@ -330,13 +330,16 @@ fn is_fuse(file: &File) -> bool {
 }
 
 /// Waits until the file is on the disk. One that may not be read is left to
-/// the system.
+/// the system, and so is one whose file system has no call for this.
 fn sync_file(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
     match File::open(path) {
-        Ok(file) => to_disk(&file),
+        Ok(file) => match retry_on_intr(|| rustix::fs::fsync(&file)) {
+            Err(Errno::INVAL | Errno::NOTSUP) => Ok(()),
+            done => Ok(done?),
+        },
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
         Err(e) => Err(e),
     }
