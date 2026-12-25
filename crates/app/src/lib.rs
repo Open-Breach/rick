@@ -584,6 +584,9 @@ pub const RETRY_LOST_AFTER: [Duration; 3] = [
 /// How long one [`App::poll`] may spend applying messages before it leaves
 /// the rest to the next one.
 const POLL_BUDGET: Duration = Duration::from_millis(8);
+/// How long a drop waits for the look at the one before it: that one may be
+/// from a network share that never answers.
+const DROP_TURN: Duration = Duration::from_secs(1);
 /// How long *Reopen closed tab* looks whether the tab's folders are still
 /// there: a network share may never say.
 const REOPEN_LOOK: Duration = Duration::from_secs(1);
@@ -861,6 +864,9 @@ pub struct App {
     /// Jobs an action or an undo started, by the pane to refresh when they
     /// finish.
     pane_jobs: BTreeMap<JobId, PaneId>,
+    /// Cancelled once the drop made last was looked at and handed on: the
+    /// next one waits for that, so that drops keep their order.
+    last_drop: Option<CancelToken>,
     /// The windows a closed workspace is to be opened again in, the first
     /// of them once its folders are looked at.
     reopening: VecDeque<WindowId>,
@@ -1321,6 +1327,7 @@ impl App {
             live: BTreeMap::new(),
             internal: BTreeSet::new(),
             pane_jobs: BTreeMap::new(),
+            last_drop: None,
             reopening: VecDeque::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -3780,8 +3787,8 @@ impl App {
     /// into its own folder, a folder into itself or its subtree) are
     /// skipped without a word, as the spec asks; `Ask` is the UI's to
     /// answer and is reported when it gets this far. Which items those are
-    /// is found out off the application's thread, the file system of either
-    /// side may take its time; [`Msg::Dropped`] goes on.
+    /// is found out off the application's thread where the file system has
+    /// to be asked, which may take its time; [`Msg::Dropped`] goes on.
     fn transfer(
         &mut self,
         sources: Vec<Location>,
@@ -3809,22 +3816,36 @@ impl App {
                 return;
             }
         };
+        let looking = |drop: &CancelToken| !drop.is_cancelled();
+        if !self.last_drop.as_ref().is_some_and(looking)
+            && !ops::needs_look(&self.mounts, &sources, &to)
+        {
+            self.bring(&sources, &to, kind, pane, events);
+            return;
+        }
         let mounts = Arc::clone(&self.mounts);
         let tx = self.mailbox.clone();
+        let done = CancelToken::new();
+        let before = self.last_drop.replace(done.clone());
         let handle = self
             .jobs
             .spawn_named("Look at what was dropped", move |_job| async move {
-                let (sources, to) =
+                let looked =
                     tokio::task::spawn_blocking(move || (ops::to_bring(&mounts, sources, &to), to))
-                        .await
-                        .map_err(|join| Error::Io(std::io::Error::other(join)))?;
-                tx.send(Msg::Dropped {
-                    sources,
-                    to,
-                    kind,
-                    pane,
+                        .await;
+                if let Some(before) = before {
+                    let _ = tokio::time::timeout(DROP_TURN, before.cancelled()).await;
+                }
+                let looked = looked.map(|(sources, to)| {
+                    tx.send(Msg::Dropped {
+                        sources,
+                        to,
+                        kind,
+                        pane,
+                    });
                 });
-                Ok(())
+                done.cancel();
+                looked.map_err(|join| Error::Io(std::io::Error::other(join)))
             });
         self.internal.insert(handle.id);
     }

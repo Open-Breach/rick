@@ -151,7 +151,7 @@ impl<'a> Destination<'a> {
     }
 }
 
-fn local(mounts: &Mounts, loc: &Location) -> Option<std::path::PathBuf> {
+pub(crate) fn local(mounts: &Mounts, loc: &Location) -> Option<std::path::PathBuf> {
     mounts.resolve(loc).ok()?.local_path(loc)
 }
 

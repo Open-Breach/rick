@@ -1048,6 +1048,37 @@ fn what_is_dropped_is_looked_at_off_the_loop() {
     assert!(events.is_empty(), "{events:?}");
 }
 
+/// Two drops in a row are carried out in that order, however long the look
+/// at the items of the first takes.
+#[test]
+fn drops_keep_their_order() {
+    let mut h = harness();
+    h.settle();
+    let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let many: Vec<Location> = (0..1500)
+        .map(|n| {
+            let path = outside.path().join(format!("{n}.txt"));
+            fs::write(&path, "").unwrap_or_else(|e| panic!("{e}"));
+            local(&path)
+        })
+        .collect();
+    let to = local(&h.root.path().join("sub"));
+    for items in [many, vec![local(&h.root.path().join("a.txt"))]] {
+        h.send(Command::Receive {
+            items,
+            to: to.clone(),
+            mode: super::TransferMode::Copy,
+        });
+    }
+    assert!(wait_until(&mut h, Duration::from_secs(10), |h| {
+        h.app.model().jobs.len() == 2
+    }));
+    let jobs = h.app.model().jobs.values();
+    let names: Vec<_> = jobs.map(|job| job.name.clone()).collect();
+    assert_eq!(names, ["Copy 1500 items to sub", "Copy a.txt to sub"]);
+    h.settle();
+}
+
 #[test]
 fn transfer_noops_are_the_spec_cases() {
     let l = |p: &str| Location::new(vfs_local::PROVIDER_ID, p);

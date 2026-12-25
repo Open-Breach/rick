@@ -19,7 +19,7 @@ use crate::conflict::Conflicts;
 use crate::edit::spawn_copies;
 use crate::inside;
 use crate::moving::MoveCommand;
-use crate::place::{Destination, Place};
+use crate::place::{Destination, Place, local};
 use crate::schedule::Scheduler;
 
 /// Move or copy.
@@ -48,6 +48,14 @@ fn folder_name(folder: &Location) -> String {
         || folder.path.to_string(),
         |n| String::from_utf8_lossy(n).into_owned(),
     )
+}
+
+/// Whether only the file system tells which of `sources` a drop into `to`
+/// brings ([`to_bring`]): one may be on the same disk under another path.
+/// Elsewhere the paths say it all.
+#[must_use]
+pub fn needs_look(mounts: &Mounts, sources: &[Location], to: &Location) -> bool {
+    sources.iter().any(|source| source.provider == to.provider) && local(mounts, to).is_some()
 }
 
 /// Those of `sources` that a drop into `to` brings: a source that is in `to`
