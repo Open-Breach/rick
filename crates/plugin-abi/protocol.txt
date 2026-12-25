@@ -1,0 +1,519 @@
+protocol 1
+  entry point rick_plugin_entry_v1
+  at most 1024 entries in a batch
+  function CallFn (to: *const RickPeer, object: u64, name: RickBytes, args: RickArray) -> *const RickAnswer
+  function StartFn (to: *const RickPeer, object: u64, number: u64, name: RickBytes, args: RickArray) -> *const RickAnswer
+  function EventFn (to: *const RickPeer, kind: u32, number: u64, args: RickArray, error: *const RickError)
+  function NumberFn (to: *const RickPeer, number: u64)
+  function CreditFn (to: *const RickPeer, number: u64, more: u64)
+  function TaskFn (data: *mut c_void)
+  function RunFn (to: *const RickPeer, pool: u32, task: TaskFn, data: *mut c_void) -> u32
+  function FreeFn (answer: *const RickAnswer)
+  function GiveBackFn (owner: *mut c_void)
+  function EntryFn (host: *const RickPeer) -> *const RickPeer
+  structure RickBytes, never changes, align 8
+  structure RickBytes at 0: ptr *const u8, 8 bytes
+  structure RickBytes at 8: len u64, 8 bytes
+  structure RickBytes takes 16 bytes
+  structure RickArray, never changes, align 8
+  structure RickArray at 0: ptr *const c_void, 8 bytes
+  structure RickArray at 8: len u64, 8 bytes
+  structure RickArray at 16: stride u64, 8 bytes
+  structure RickArray takes 24 bytes
+  structure RickLocation, never changes, align 8
+  structure RickLocation at 0: provider RickBytes, 16 bytes
+  structure RickLocation at 16: path RickBytes, 16 bytes
+  structure RickLocation takes 32 bytes
+  structure RickEntryId, never changes, align 8
+  structure RickEntryId at 0: provider RickBytes, 16 bytes
+  structure RickEntryId at 16: key_low u64, 8 bytes
+  structure RickEntryId at 24: key_high u64, 8 bytes
+  structure RickEntryId takes 32 bytes
+  structure RickBuffer, never changes, align 8
+  structure RickBuffer at 0: ptr *const u8, 8 bytes
+  structure RickBuffer at 8: len u64, 8 bytes
+  structure RickBuffer at 16: owner *mut c_void, 8 bytes
+  structure RickBuffer at 24: give_back Option<GiveBackFn>, 8 bytes
+  structure RickBuffer takes 32 bytes
+  structure RickPeer, begins with its size, align 8
+  structure RickPeer at 0: size u32, 4 bytes
+  structure RickPeer at 4: protocol u32, 4 bytes
+  structure RickPeer at 8: protocol_min u32, 4 bytes
+  structure RickPeer at 12: reserved u32, 4 bytes
+  structure RickPeer at 16: state *const c_void, 8 bytes
+  structure RickPeer at 24: call Option<CallFn>, 8 bytes
+  structure RickPeer at 32: start Option<StartFn>, 8 bytes
+  structure RickPeer at 40: event Option<EventFn>, 8 bytes
+  structure RickPeer at 48: cancel Option<NumberFn>, 8 bytes
+  structure RickPeer at 56: credit Option<CreditFn>, 8 bytes
+  structure RickPeer at 64: release Option<NumberFn>, 8 bytes
+  structure RickPeer at 72: run Option<RunFn>, 8 bytes
+  structure RickPeer takes 80 bytes
+  structure RickAnswer, begins with its size, align 8
+  structure RickAnswer at 0: size u32, 4 bytes
+  structure RickAnswer at 4: reserved u32, 4 bytes
+  structure RickAnswer at 8: args RickArray, 24 bytes
+  structure RickAnswer at 32: error *const RickError, 8 bytes
+  structure RickAnswer at 40: free Option<FreeFn>, 8 bytes
+  structure RickAnswer takes 48 bytes
+  structure RickError, begins with its size, align 8
+  structure RickError at 0: size u32, 4 bytes
+  structure RickError at 4: kind u32, 4 bytes
+  structure RickError at 8: io u32, 4 bytes
+  structure RickError at 12: reserved u32, 4 bytes
+  structure RickError at 16: message RickBytes, 16 bytes
+  structure RickError at 32: extension RickBytes, 16 bytes
+  structure RickError takes 48 bytes
+  structure RickArg, in arrays, align 8
+  structure RickArg at 0: key RickBytes, 16 bytes
+  structure RickArg at 16: kind u32, 4 bytes
+  structure RickArg at 20: marks u32, 4 bytes
+  structure RickArg at 24: value RickValue, 32 bytes
+  structure RickArg takes 56 bytes
+  structure RickEntry, in arrays, align 8
+  structure RickEntry at 0: id RickEntryId, 32 bytes
+  structure RickEntry at 32: name RickBytes, 16 bytes
+  structure RickEntry at 48: path RickBytes, 16 bytes
+  structure RickEntry at 64: target RickBytes, 16 bytes
+  structure RickEntry at 80: mime RickBytes, 16 bytes
+  structure RickEntry at 96: size u64, 8 bytes
+  structure RickEntry at 104: created_secs i64, 8 bytes
+  structure RickEntry at 112: modified_secs i64, 8 bytes
+  structure RickEntry at 120: accessed_secs i64, 8 bytes
+  structure RickEntry at 128: created_nanos u32, 4 bytes
+  structure RickEntry at 132: modified_nanos u32, 4 bytes
+  structure RickEntry at 136: accessed_nanos u32, 4 bytes
+  structure RickEntry at 140: attrs u32, 4 bytes
+  structure RickEntry at 144: kind u32, 4 bytes
+  structure RickEntry at 148: given u32, 4 bytes
+  structure RickEntry takes 152 bytes
+  structure RickDecoration, in arrays, align 8
+  structure RickDecoration at 0: id RickEntryId, 32 bytes
+  structure RickDecoration at 32: cells RickArray, 24 bytes
+  structure RickDecoration at 56: badge_glyph RickBytes, 16 bytes
+  structure RickDecoration at 72: badge_color u32, 4 bytes
+  structure RickDecoration at 76: tint u32, 4 bytes
+  structure RickDecoration at 80: given u32, 4 bytes
+  structure RickDecoration at 84: reserved u32, 4 bytes
+  structure RickDecoration takes 88 bytes
+  structure RickColumnCell, in arrays, align 8
+  structure RickColumnCell at 0: column RickBytes, 16 bytes
+  structure RickColumnCell at 16: text RickBytes, 16 bytes
+  structure RickColumnCell at 32: number i64, 8 bytes
+  structure RickColumnCell at 40: kind u32, 4 bytes
+  structure RickColumnCell at 44: reserved u32, 4 bytes
+  structure RickColumnCell takes 48 bytes
+  structure RickActionCtx, begins with its size, align 8
+  structure RickActionCtx at 0: size u32, 4 bytes
+  structure RickActionCtx at 4: invoked_from u32, 4 bytes
+  structure RickActionCtx at 8: pane u64, 8 bytes
+  structure RickActionCtx at 16: location RickLocation, 32 bytes
+  structure RickActionCtx at 48: other RickLocation, 32 bytes
+  structure RickActionCtx at 80: selection RickArray, 24 bytes
+  structure RickActionCtx takes 104 bytes
+  structure RickAvailability, in arrays, align 8
+  structure RickAvailability at 0: reason RickBytes, 16 bytes
+  structure RickAvailability at 16: state u32, 4 bytes
+  structure RickAvailability at 20: reserved u32, 4 bytes
+  structure RickAvailability takes 24 bytes
+  structure RickFrame, begins with its size, align 8
+  structure RickFrame at 0: size u32, 4 bytes
+  structure RickFrame at 4: kind u32, 4 bytes
+  structure RickFrame at 8: width u32, 4 bytes
+  structure RickFrame at 12: height u32, 4 bytes
+  structure RickFrame at 16: pixels RickBuffer, 32 bytes
+  structure RickFrame at 48: text RickBytes, 16 bytes
+  structure RickFrame at 64: language RickBytes, 16 bytes
+  structure RickFrame at 80: spans RickArray, 24 bytes
+  structure RickFrame takes 104 bytes
+  structure RickTextSpan, in arrays, align 8
+  structure RickTextSpan at 0: start u64, 8 bytes
+  structure RickTextSpan at 8: end u64, 8 bytes
+  structure RickTextSpan at 16: color u32, 4 bytes
+  structure RickTextSpan at 20: style u32, 4 bytes
+  structure RickTextSpan takes 24 bytes
+  structure RickScreen, begins with its size, align 8
+  structure RickScreen at 0: size u32, 4 bytes
+  structure RickScreen at 4: flags u32, 4 bytes
+  structure RickScreen at 8: number u64, 8 bytes
+  structure RickScreen at 16: scrollback u64, 8 bytes
+  structure RickScreen at 24: cells RickArray, 24 bytes
+  structure RickScreen at 48: cols u16, 2 bytes
+  structure RickScreen at 50: rows u16, 2 bytes
+  structure RickScreen at 52: cursor_col u16, 2 bytes
+  structure RickScreen at 54: cursor_row u16, 2 bytes
+  structure RickScreen at 56: title RickBytes, 16 bytes
+  structure RickScreen at 72: cwd RickBytes, 16 bytes
+  structure RickScreen at 88: exit_status i32, 4 bytes
+  structure RickScreen at 92: reserved u32, 4 bytes
+  structure RickScreen takes 96 bytes
+  structure RickTermCell, in arrays, align 4
+  structure RickTermCell at 0: ch u32, 4 bytes
+  structure RickTermCell at 4: fg u32, 4 bytes
+  structure RickTermCell at 8: bg u32, 4 bytes
+  structure RickTermCell at 12: style u32, 4 bytes
+  structure RickTermCell takes 16 bytes
+  structure RickProgress, begins with its size, align 8
+  structure RickProgress at 0: size u32, 4 bytes
+  structure RickProgress at 4: kind u32, 4 bytes
+  structure RickProgress at 8: done u64, 8 bytes
+  structure RickProgress at 16: total u64, 8 bytes
+  structure RickProgress at 24: message RickBytes, 16 bytes
+  structure RickProgress at 40: given u32, 4 bytes
+  structure RickProgress at 44: reserved u32, 4 bytes
+  structure RickProgress takes 48 bytes
+  enumeration argument: an unknown one is refused
+  enumeration argument 1 nothing
+  enumeration argument 2 bool
+  enumeration argument 3 uint
+  enumeration argument 4 int
+  enumeration argument 5 float
+  enumeration argument 6 text
+  enumeration argument 7 bytes
+  enumeration argument 8 path
+  enumeration argument 9 time
+  enumeration argument 10 location
+  enumeration argument 11 handle
+  enumeration argument 12 buffer
+  enumeration argument 13 structure
+  enumeration argument 14 structures
+  enumeration argument 15 list
+  enumeration argument 16 record
+  enumeration event: an unknown one is refused
+  enumeration event 1 item
+  enumeration event 2 progress
+  enumeration event 3 done
+  enumeration event 4 failed
+  enumeration event 5 changed
+  enumeration error: an unknown one reads as io
+  enumeration error 1 not-found
+  enumeration error 2 permission-denied
+  enumeration error 3 cancelled
+  enumeration error 4 unsupported
+  enumeration error 5 io
+  enumeration error 6 extension
+  enumeration error 7 unknown-call
+  enumeration error 8 panicked
+  enumeration error 9 bad-call
+  enumeration io-error: an unknown one reads as other
+  enumeration io-error 1 other
+  enumeration io-error 2 not-found
+  enumeration io-error 3 permission-denied
+  enumeration io-error 4 connection-refused
+  enumeration io-error 5 connection-reset
+  enumeration io-error 6 host-unreachable
+  enumeration io-error 7 network-unreachable
+  enumeration io-error 8 connection-aborted
+  enumeration io-error 9 not-connected
+  enumeration io-error 10 address-in-use
+  enumeration io-error 11 address-not-available
+  enumeration io-error 12 network-down
+  enumeration io-error 13 broken-pipe
+  enumeration io-error 14 already-exists
+  enumeration io-error 15 would-block
+  enumeration io-error 16 not-a-directory
+  enumeration io-error 17 is-a-directory
+  enumeration io-error 18 directory-not-empty
+  enumeration io-error 19 read-only-filesystem
+  enumeration io-error 20 stale-network-file-handle
+  enumeration io-error 21 invalid-input
+  enumeration io-error 22 invalid-data
+  enumeration io-error 23 timed-out
+  enumeration io-error 24 write-zero
+  enumeration io-error 25 storage-full
+  enumeration io-error 26 not-seekable
+  enumeration io-error 27 quota-exceeded
+  enumeration io-error 28 file-too-large
+  enumeration io-error 29 resource-busy
+  enumeration io-error 30 executable-file-busy
+  enumeration io-error 31 deadlock
+  enumeration io-error 32 crosses-devices
+  enumeration io-error 33 too-many-links
+  enumeration io-error 34 invalid-filename
+  enumeration io-error 35 argument-list-too-long
+  enumeration io-error 36 interrupted
+  enumeration io-error 37 unsupported
+  enumeration io-error 38 unexpected-eof
+  enumeration io-error 39 out-of-memory
+  enumeration pool: an unknown one is refused
+  enumeration pool 1 blocking
+  enumeration pool 2 compute
+  enumeration entry-kind: an unknown one reads as other
+  enumeration entry-kind 1 file
+  enumeration entry-kind 2 dir
+  enumeration entry-kind 3 symlink
+  enumeration entry-kind 4 other
+  enumeration cell: an unknown one reads as text
+  enumeration cell 1 text
+  enumeration cell 2 number
+  enumeration cell 3 pending
+  enumeration invocation: an unknown one reads as menu
+  enumeration invocation 1 context-menu
+  enumeration invocation 2 palette
+  enumeration invocation 3 shortcut
+  enumeration invocation 4 menu
+  enumeration invocation 5 script
+  enumeration availability: an unknown one reads as hidden
+  enumeration availability 1 hidden
+  enumeration availability 2 disabled
+  enumeration availability 3 enabled
+  enumeration frame: an unknown one is refused
+  enumeration frame 1 pixels
+  enumeration frame 2 text
+  enumeration term-color: an unknown one reads as default
+  enumeration term-color 1 default
+  enumeration term-color 2 indexed
+  enumeration term-color 3 rgb
+  enumeration progress: an unknown one reads as message
+  enumeration progress 1 items
+  enumeration progress 2 bytes
+  enumeration progress 3 message
+  enumeration log-level: an unknown one reads as info
+  enumeration log-level 1 error
+  enumeration log-level 2 warn
+  enumeration log-level 3 info
+  enumeration log-level 4 debug
+  enumeration log-level 5 trace
+  enumeration level: an unknown one reads as info
+  enumeration level 1 info
+  enumeration level 2 warning
+  enumeration level 3 error
+  enumeration job-kind: an unknown one reads as other
+  enumeration job-kind 1 other
+  enumeration job-kind 2 copy
+  enumeration job-kind 3 move
+  enumeration job-kind 4 archive
+  enumeration job-kind 5 download
+  enumeration depth: an unknown one is refused
+  enumeration depth 1 one
+  enumeration depth 2 unlimited
+  enumeration reads: an unknown one reads as whole
+  enumeration reads 1 whole
+  enumeration reads 2 prefix
+  enumeration group: an unknown one reads as extension
+  enumeration group 1 core
+  enumeration group 2 extension
+  enumeration outcome: an unknown one is refused
+  enumeration outcome 1 done
+  enumeration outcome 2 started
+  enumeration outcome 3 console
+  enumeration icon: an unknown one reads as info
+  enumeration icon 1 info
+  enumeration icon 2 camera
+  enumeration icon 3 branch
+  enumeration icon 4 film
+  enumeration icon 5 tag
+  flags marks 1 must-be-understood
+  flags marks 2 secret
+  flags attributes 1 hidden
+  flags attributes 2 system
+  flags attributes 4 readonly
+  flags attributes 8 executable
+  flags entry-given 1 size
+  flags entry-given 2 created
+  flags entry-given 4 modified
+  flags entry-given 8 accessed
+  flags entry-given 16 mime
+  flags entry-given 32 broken
+  flags decoration-given 1 badge
+  flags decoration-given 2 tint
+  flags progress-given 1 total
+  flags span-style 1 bold
+  flags span-style 2 italic
+  flags screen-flags 1 cursor
+  flags screen-flags 2 application-cursor
+  flags screen-flags 4 exited
+  flags screen-flags 8 cwd
+  flags cell-style 1 bold
+  flags cell-style 2 dim
+  flags cell-style 4 italic
+  flags cell-style 8 underline
+  flags cell-style 16 inverse
+  flags cell-style 32 strike
+  flags capabilities 1 write
+  flags capabilities 2 trash
+  flags capabilities 4 rename
+  flags capabilities 8 symlink
+  flags capabilities 16 reflink
+  flags capabilities 32 watch
+  flags capabilities 64 seek
+  flags capabilities 128 permissions
+  flags capabilities 256 native-transfer
+  flags capabilities 512 junction
+  flags capabilities 1024 shortcut
+  flags capabilities 2048 remote
+  flags capabilities 4096 create-dir
+  flags capabilities 8192 create-file
+  flags capabilities 16384 search-subtree
+  flags capabilities 32768 download
+  record manifest has id: text
+  record manifest has name: text
+  record manifest has description: text
+  record manifest has icon: text
+  record manifest has version: text
+  record manifest has requires: uint of capabilities
+  record manifest has points: list of text
+  record manifest has platforms: list of text
+  record manifest has previews: list of text
+  record manifest has markers: list of text
+  record translation has language: text
+  record translation has source: text
+  record contribution has previewer: record previewer, optional
+  record contribution has action: record action, optional
+  record contribution has provider: record provider, optional
+  record contribution has view: record view, optional
+  record contribution has decorator: record decorator, optional
+  record previewer has object: handle
+  record previewer has reads: text of reads
+  record action has id: text
+  record action has label: text
+  record action has group: text of group
+  record action has group_label: text, optional
+  record action has group_icon: text, optional
+  record action has icon: text
+  record action has menu_place: text, optional
+  record action has app_menu: bool
+  record action has role: text, optional
+  record action has shortcut: text, optional
+  record provider has object: handle
+  record provider has id: text
+  record view has object: handle
+  record view has id: text
+  record view has name: text
+  record decorator has object: handle
+  record decorator has id: text
+  record decorator has columns: list of record column
+  record column has id: text
+  record column has label: text
+  record text-argument has name: text
+  record text-argument has text: text, optional
+  record text-argument has number: float, optional
+  record section has id: text
+  record section has title: text
+  record section has icon: text of icon
+  record section has rows: list of record row
+  record row has name: text
+  record row has value: text
+  record facts has pages: uint, optional
+  record facts has text: list of text, optional
+  record facts has sections: list of record section, optional
+  record facts has status: list of text, optional
+  event progress has progress: structure RickProgress
+  call host.log answers at once
+  call host.log takes level: text of log-level
+  call host.log takes target: text
+  call host.log takes message: text
+  call host.translate answers at once
+  call host.translate takes key: text
+  call host.translate takes args: list of record text-argument, optional
+  call host.translate gives text: text
+  call jobs.start answers at once
+  call jobs.start takes title: text
+  call jobs.start takes kind: text of job-kind
+  call jobs.start takes pausable: bool
+  call jobs.start takes job: handle
+  call jobs.start gives id: uint
+  call ui.notify answers at once
+  call ui.notify takes level: text of level
+  call ui.notify takes text: text
+  call ui.show answers at once
+  call ui.show takes title: text
+  call ui.show takes text: text
+  call ui.confirm answers at once
+  call ui.confirm takes title: text
+  call ui.confirm takes text: text
+  call ui.confirm gives yes: bool
+  call ui.prompt answers at once
+  call ui.prompt takes title: text
+  call ui.prompt takes text: text
+  call ui.prompt gives text: text, optional
+  call provider.capabilities answers at once
+  call provider.capabilities takes at: location
+  call provider.capabilities gives capabilities: uint of capabilities
+  call provider.reason answers at once
+  call provider.reason takes at: location
+  call provider.reason takes capability: uint of capabilities
+  call provider.reason gives text: text, optional
+  call provider.local_path answers at once
+  call provider.local_path takes at: location
+  call provider.local_path gives path: path, optional
+  call provider.source answers at once
+  call provider.source takes at: location
+  call provider.source gives preview_cap: uint, optional
+  call provider.source gives preview_always: bool
+  call provider.list is started, and its items wait for credit
+  call provider.list takes at: location
+  call provider.list takes hidden: bool, must-be-understood
+  call provider.list takes system: bool, must-be-understood
+  call provider.list takes depth: text of depth, must-be-understood
+  call provider.list sends entries: structures RickEntry
+  call provider.stat is started
+  call provider.stat takes at: location
+  call provider.stat ends with entry: structures RickEntry
+  call provider.open_read is started
+  call provider.open_read takes at: location
+  call provider.open_read takes offset: uint, must-be-understood
+  call provider.open_read ends with reader: handle
+  call reader.read is started
+  call reader.read takes max: uint
+  call reader.read ends with bytes: buffer
+  call plugin.register answers at once
+  call plugin.register takes log: text of log-level
+  call plugin.register gives manifest: record manifest
+  call plugin.register gives contributions: list of record contribution
+  call plugin.register gives translations: list of record translation
+  call previewer.score answers at once
+  call previewer.score takes entry: structures RickEntry
+  call previewer.score takes sniff: bytes
+  call previewer.score gives score: uint
+  call previewer.open is started
+  call previewer.open takes at: location
+  call previewer.open takes provider: handle
+  call previewer.open ends with document: handle
+  call previewer.open ends with facts: record facts
+  call document.render answers when it is done, from a worker
+  call document.render takes page: uint
+  call document.render takes width: uint
+  call document.render takes height: uint
+  call document.render takes scale: float
+  call document.render takes dark: bool
+  call document.render gives frame: structure RickFrame
+  call document.render gives facts: record facts
+  call actions.availability answers at once
+  call actions.availability takes context: structure RickActionCtx
+  call actions.availability takes actions: list of text
+  call actions.availability gives answers: structures RickAvailability
+  call actions.run answers at once
+  call actions.run takes context: structure RickActionCtx
+  call actions.run takes action: text
+  call actions.run takes jobs: handle
+  call actions.run takes ui: handle
+  call actions.run gives outcome: text of outcome
+  call actions.run gives job: uint, optional
+  call actions.run gives console: handle, optional
+  call job.run is started
+  call job.pause answers at once
+  call job.pause takes paused: bool
+  call decorator.applies_to answers at once
+  call decorator.applies_to takes at: location
+  call decorator.applies_to gives yes: bool
+  call decorator.decorate is started
+  call decorator.decorate takes at: location
+  call decorator.decorate takes entries: structures RickEntry
+  call decorator.decorate takes jobs: handle
+  call decorator.decorate gives decorations: structures RickDecoration
+  call decorator.decorate sends decorations: structures RickDecoration
+  call decorator.invalidate answers at once
+  call decorator.invalidate takes at: location
+  call decorator.invalidated_by answers at once
+  call decorator.invalidated_by takes at: location
+  call decorator.invalidated_by gives locations: list of location
+  call console.screen answers at once
+  call console.screen takes back: uint
+  call console.screen takes last: uint, optional
+  call console.screen gives screen: structure RickScreen, optional
+  call console.write answers at once
+  call console.write takes bytes: bytes
+  call console.resize answers at once
+  call console.resize takes cols: uint
+  call console.resize takes rows: uint

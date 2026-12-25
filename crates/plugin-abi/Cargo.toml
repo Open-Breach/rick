@@ -1,0 +1,18 @@
+[package]
+name = "plugin-abi"
+version.workspace = true
+description = "The C interface between Rick and its plugins: the structures, the calls by name, and the safe wrappers both sides use."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+types = { workspace = true }
+sys = { workspace = true }
+ext = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

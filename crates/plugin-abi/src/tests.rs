@@ -1,0 +1,1492 @@
+//! Two sides in one process: the rules of `specs/plugin-boundary.md` §5 for
+//! growth, memory, events and credit, each on its own.
+
+#![allow(clippy::items_after_statements, clippy::unwrap_used)]
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, SystemTime};
+
+use ext::view::{Cell, CellStyle, Screen, TermColor};
+use ext::{
+    ActionCtx, Availability, Badge, Buffer, Capabilities, CellValue, Color, ColumnId, Decoration,
+    Frame, Invocation, ListOptions, PaneId, Provider, TextBlock, TextSpan,
+};
+use futures::StreamExt as _;
+use tokio::io::AsyncReadExt as _;
+use types::{
+    Attrs, Entry, EntryId, EntryKind, Error, ExtId, Location, Mime, Progress, ProviderId, VPath,
+};
+
+use crate::args::{Args, Fault, Pack};
+use crate::contract::{self, Call, Key, PROTOCOL, Type, arg, event, marks, pool};
+use crate::convert::{ConsoleState, Named};
+use crate::link::{Link, Object, Said, Side, Started, Task, noting, run_here};
+use crate::provider::{Proxy, Served};
+use crate::raw::{
+    RickArg, RickArray, RickBuffer, RickBytes, RickFrame, RickPeer, RickValue, Structure as _,
+    size_field,
+};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// A side that keeps what it was told and runs what it is asked to.
+#[derive(Default)]
+struct Told(Arc<Mutex<Vec<String>>>);
+
+impl Side for Told {
+    fn panicked(&self, name: &str, message: &str) {
+        self.0.lock().unwrap().push(format!("{name}: {message}"));
+    }
+    fn run(&self, pool: u32, task: Task) -> Result<(), Task> {
+        run_here(pool, task)
+    }
+}
+
+type OnCall = dyn Fn(&'static Call, Args<'_>, &mut Pack<'_>) -> Result<(), Fault> + Send + Sync;
+type OnStart = dyn Fn(Args<'_>, &mut Pack<'_>, Started) -> Result<(), Fault> + Send + Sync;
+
+/// An object of two closures that counts how often it was dropped.
+struct Made {
+    call: Box<OnCall>,
+    start: Box<OnStart>,
+    drops: Arc<AtomicUsize>,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, SeqCst);
+    }
+}
+
+impl Object for Made {
+    fn call(&self, call: &'static Call, args: Args<'_>, pack: &mut Pack<'_>) -> Result<(), Fault> {
+        (self.call)(call, args, pack)
+    }
+    fn start(
+        &self,
+        _: &'static Call,
+        args: Args<'_>,
+        pack: &mut Pack<'_>,
+        started: Started,
+    ) -> Result<(), Fault> {
+        (self.start)(args, pack, started)
+    }
+}
+
+fn nothing() -> Arc<dyn Object> {
+    object(&Arc::default())
+}
+
+/// An object that answers nothing, counted by `drops`.
+fn object(drops: &Arc<AtomicUsize>) -> Arc<dyn Object> {
+    Arc::new(Made {
+        call: Box::new(|_, _, _| Err(Fault::UnknownCall)),
+        start: Box::new(|_, _, _| Err(Fault::UnknownCall)),
+        drops: Arc::clone(drops),
+    })
+}
+
+fn calls(
+    call: impl Fn(&'static Call, Args<'_>, &mut Pack<'_>) -> Result<(), Fault> + Send + Sync + 'static,
+) -> Arc<dyn Object> {
+    Arc::new(Made {
+        call: Box::new(call),
+        start: Box::new(|_, _, _| Err(Fault::UnknownCall)),
+        drops: Arc::default(),
+    })
+}
+
+fn starts(
+    start: impl Fn(Args<'_>, &mut Pack<'_>, Started) -> Result<(), Fault> + Send + Sync + 'static,
+) -> Arc<dyn Object> {
+    Arc::new(Made {
+        call: Box::new(|_, _, _| Err(Fault::UnknownCall)),
+        start: Box::new(start),
+        drops: Arc::default(),
+    })
+}
+
+/// Two sides that have met; the second answers with `root`. What the first
+/// is told of panics comes third.
+fn sides(root: Arc<dyn Object>) -> (Arc<Link>, Arc<Link>, Arc<Mutex<Vec<String>>>) {
+    let told = Arc::default();
+    let host = Link::new(Box::new(Told(Arc::clone(&told))), |_| nothing());
+    let plugin = Link::new(Box::new(Told::default()), |_| root);
+    // SAFETY: the tables of two links live for good.
+    unsafe {
+        plugin.meet(host.table()).unwrap();
+        host.meet(plugin.table()).unwrap();
+    }
+    (host, plugin, told)
+}
+
+// Calls only the tests know.
+
+static LATER: &Key = &Key {
+    name: "later",
+    ty: Type::Uint,
+    needed: false,
+    marks: 0,
+    since: PROTOCOL + 1,
+};
+
+fn at(path: &str) -> Location {
+    Location::new(ProviderId::LOCAL, path)
+}
+
+/// What a newer side might send: arguments put together by hand.
+fn raw(key: &'static str, kind: u32, value: RickValue) -> RickArg {
+    RickArg {
+        key: RickBytes::of(key.as_bytes()),
+        kind,
+        marks: 0,
+        value,
+    }
+}
+
+fn number(number: u64) -> RickValue {
+    let mut value = crate::args::zeroed();
+    value.uint = number;
+    value
+}
+
+/// A buffer that counts how often it is given back.
+fn counted_buffer(count: &Arc<AtomicUsize>) -> Buffer {
+    struct Bytes(Arc<AtomicUsize>);
+    impl AsRef<[u8]> for Bytes {
+        fn as_ref(&self) -> &[u8] {
+            b"bytes"
+        }
+    }
+    impl Drop for Bytes {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, SeqCst);
+        }
+    }
+    Buffer::new(Bytes(Arc::clone(count)))
+}
+
+/// The same as it crosses.
+fn raw_buffer(link: &Arc<Link>, count: &Arc<AtomicUsize>) -> RickBuffer {
+    let mut pack = Pack::new(link, contract::READER_READ.ends);
+    pack.buffer("bytes", counted_buffer(count));
+    let packed = pack.finish().unwrap();
+    // SAFETY: read as what was just written, and taken once.
+    packed.leave(|args| unsafe { args.element::<RickArg>(0).value.buffer })
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < WAIT, "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Growth
+
+#[test]
+fn an_argument_nobody_knows_is_passed_over() {
+    let (host, plugin, _) = sides(nothing());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let handle = plugin.enter(|_| object(&drops));
+    let mut buffer = number(0);
+    buffer.buffer = raw_buffer(&plugin, &drops);
+    let mut inner = number(0);
+    let list = [raw(
+        "",
+        arg::HANDLE,
+        number(plugin.enter(|_| object(&drops))),
+    )];
+    inner.array = RickArray::of(&list);
+    let args = [
+        raw("yes", arg::BOOL, number(1)),
+        raw("new_number", arg::UINT, number(7)),
+        raw("new_object", arg::HANDLE, number(handle)),
+        raw("new_buffer", arg::BUFFER, buffer),
+        raw("new_list", arg::LIST, inner),
+        raw("new_type", 4711, number(7)),
+    ];
+    let keys = contract::DECORATOR_APPLIES_TO.gives;
+    // SAFETY: arguments that live to the end of this test.
+    let read = unsafe { Args::take(&host, RickArray::of(&args), keys) }.unwrap();
+    assert!(read.bool("yes"));
+    // What it hands over is not lost: it goes back.
+    assert_eq!(drops.load(SeqCst), 3);
+}
+
+#[test]
+fn an_argument_that_must_be_understood_is_refused() {
+    let (host, ..) = sides(nothing());
+    let mut new = raw("only_new_files", arg::BOOL, number(1));
+    new.marks = marks::MUST_BE_UNDERSTOOD;
+    let args = [raw("yes", arg::BOOL, number(1)), new];
+    let keys = contract::DECORATOR_APPLIES_TO.gives;
+    // SAFETY: as above.
+    let read = unsafe { Args::take(&host, RickArray::of(&args), keys) };
+    assert!(matches!(
+        read.err(),
+        Some(Fault::Failed(Error::Unsupported(_)))
+    ));
+}
+
+#[test]
+fn what_does_not_fit_the_contract_is_refused_and_given_back() {
+    let (host, plugin, _) = sides(nothing());
+    let take = |args: &[RickArg], call: &'static Call| {
+        // SAFETY: the arguments live as long as this.
+        let read = unsafe { Args::take(&host, RickArray::of(args), call.ends) };
+        match read.err() {
+            Some(Fault::Bad(what)) => what,
+            other => panic!("{other:?}"),
+        }
+    };
+    let drops = Arc::new(AtomicUsize::new(0));
+    let handle = || number(plugin.enter(|_| object(&drops)));
+    // The other needed one is missing.
+    let missing = take(
+        &[raw("document", arg::HANDLE, handle())],
+        &contract::PREVIEWER_OPEN,
+    );
+    assert_eq!(missing, "`facts` is missing");
+    // A handle where a buffer belongs, and none at all.
+    let other = take(
+        &[raw("bytes", arg::HANDLE, handle())],
+        &contract::READER_READ,
+    );
+    assert_eq!(other, "`bytes`: a handle where another type belongs");
+    let zero = take(
+        &[raw("reader", arg::HANDLE, number(0))],
+        &contract::PROVIDER_OPEN_READ,
+    );
+    assert_eq!(zero, "`reader`: no handle");
+    let nothing = take(
+        &[raw("reader", arg::NOTHING, number(0))],
+        &contract::PROVIDER_OPEN_READ,
+    );
+    assert_eq!(nothing, "nothing in `reader`");
+    assert_eq!(drops.load(SeqCst), 2);
+}
+
+#[test]
+fn an_older_side_is_not_sent_what_it_does_not_know() {
+    static LATE: Call = Call {
+        name: "test.late",
+        since: PROTOCOL + 1,
+        ..contract::DECORATOR_INVALIDATE
+    };
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let (host, ..) = sides(calls(move |_, _, _| {
+        count.fetch_add(1, SeqCst);
+        Ok(())
+    }));
+    // A call: refused here, without asking.
+    let answer = host.other_side().call(&LATE, |_| {}, |_| Ok(()));
+    assert!(matches!(answer, Err(Fault::UnknownCall)));
+    assert_eq!(asked.load(SeqCst), 0);
+
+    // An argument: left out, or the call refused when it would matter.
+    static KEYS: [Key; 1] = [*LATER];
+    static MUST: [Key; 1] = [LATER.must()];
+    let mut pack = Pack::new(&host, &KEYS);
+    pack.uint("later", 1);
+    pack.finish().unwrap().leave(|args| assert_eq!(args.len, 0));
+    let mut pack = Pack::new(&host, &MUST);
+    pack.uint("later", 1);
+    assert!(matches!(pack.finish().err(), Some(Fault::UnknownCall)));
+}
+
+#[test]
+fn a_variant_of_a_newer_side_reads_as_the_contract_says() {
+    use contract::{Enumeration, Unknown, Variant};
+    const fn variant(name: &'static str, number: u32, since: u32) -> Variant {
+        Variant {
+            name,
+            number,
+            since,
+        }
+    }
+    static READS: Enumeration = Enumeration {
+        name: "test",
+        variants: &[variant("info", 1, 1), variant("hint", 2, PROTOCOL + 1)],
+        unknown: Unknown::Reads("info"),
+    };
+    // What is newer than the other side is said the way it would read it.
+    assert_eq!(READS.for_protocol("hint", PROTOCOL).unwrap().name, "info");
+    assert_eq!(
+        READS.for_protocol("hint", PROTOCOL + 1).unwrap().name,
+        "hint"
+    );
+    static REFUSES: Enumeration = Enumeration {
+        unknown: Unknown::Refused,
+        ..READS
+    };
+    assert!(REFUSES.for_protocol("hint", PROTOCOL).is_none());
+
+    // And what is newer than this side is read so.
+    assert_eq!(ext::Level::named("catastrophe"), Some(ext::Level::Info));
+    assert_eq!(ext::Depth::named("three"), None);
+    assert_eq!(contract::ERROR.numbered(99), Some(contract::error::IO));
+    assert_eq!(contract::FRAME.numbered(99), None);
+    assert_eq!(contract::LEVEL.numbered(0), None, "0 is never one");
+}
+
+#[test]
+fn a_table_that_cannot_be_right_is_refused() {
+    let link = || Link::new(Box::new(Told::default()), |_| nothing());
+    let host = link();
+    let answer = host
+        .other_side()
+        .call(&contract::HOST_LOG, |_| {}, |_| Ok(()));
+    assert!(matches!(answer, Err(Fault::Bad(_))), "before they have met");
+    // SAFETY: null, and copies of a table that live long enough.
+    unsafe {
+        assert!(host.meet(std::ptr::null()).is_err());
+        let good = *link().table();
+        let mut short = good;
+        short.size = 40;
+        assert!(host.meet(&raw const short).is_err());
+        let mut gap = good;
+        gap.event = None;
+        assert!(host.meet(&raw const gap).is_err());
+        // One from a newer side is longer, and fine.
+        let long: &'static mut (RickPeer, [u64; 8]) = Box::leak(Box::new((good, [7; 8])));
+        long.0.size += 64;
+        long.0.protocol = PROTOCOL + 3;
+        assert!(host.meet((&raw const *long).cast()).is_ok());
+        assert_eq!(host.protocol(), PROTOCOL);
+        assert!(host.meet(&raw const good).is_err(), "only once");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Calls and memory
+
+#[test]
+fn arguments_arrive_as_they_were_sent() {
+    let (host, ..) = sides(calls(|call, mut args, answer| {
+        assert_eq!(call.name, "document.render");
+        assert_eq!(args.uint("width"), Some(u64::MAX));
+        assert_eq!(args.float("scale"), Some(1.5));
+        assert!(args.bool("dark"));
+        assert_eq!(args.texts("nowhere"), Vec::<&str>::new());
+        assert!(args.object("nowhere").is_err());
+        answer.frame(
+            "frame",
+            Frame::Rgba {
+                width: 1,
+                height: 2,
+                data: vec![7; 8].into(),
+            },
+        );
+        answer.record("facts", |facts| {
+            facts.nothing("pages");
+            facts.texts("text", ["one", "two"]);
+            facts.records(
+                "sections",
+                [("exif", 2), ("file", 0)],
+                |section, (id, rows)| {
+                    section.text("id", id);
+                    section.text("title", format!("title-{id}"));
+                    section.named("icon", ext::Icon::Camera);
+                    section.records("rows", 0..rows, |row, at| {
+                        row.text("name", format!("{at}"));
+                        row.text("value", "v");
+                    });
+                },
+            );
+        });
+        Ok(())
+    }));
+    let answer = host.other_side().call(
+        &contract::DOCUMENT_RENDER,
+        |args| {
+            args.uint("page", 0);
+            args.uint("width", u64::MAX);
+            args.uint("height", 1);
+            args.float("scale", 1.5);
+            args.bool("dark", true);
+        },
+        |mut answer| {
+            let mut facts = answer.record("facts")?;
+            assert!(facts.mentions("pages") && facts.uint("pages").is_none());
+            assert!(!facts.mentions("status"), "not mentioned is not none");
+            assert_eq!(facts.texts("text"), ["one", "two"]);
+            let mut sections = facts.records("sections");
+            assert_eq!(sections.len(), 2);
+            assert_eq!(sections[0].some_text("title")?, "title-exif");
+            assert_eq!(sections[0].named::<ext::Icon>("icon")?, ext::Icon::Camera);
+            let rows = sections[0].records("rows");
+            assert_eq!(rows[1].text("name"), Some("1"));
+            assert!(sections[1].records("rows").is_empty());
+            answer.frame("frame")
+        },
+    );
+    // The pixels outlive the answer.
+    let Frame::Rgba { data, .. } = answer.unwrap() else {
+        panic!("pixels")
+    };
+    assert_eq!(&*data, [7; 8]);
+}
+
+#[test]
+fn an_error_in_a_call_and_a_panic_in_it_come_back() {
+    let (host, _, told) = sides(calls(|_, args, _| match args.uint("back") {
+        Some(1) => Err(Error::NotFound.into()),
+        Some(2) => std::panic::panic_any(PanicsAgain),
+        Some(3) => panic!("deliberate"),
+        _ => Err(Fault::UnknownCall),
+    }));
+    let ask = |back| {
+        let fill = |args: &mut Pack<'_>| args.uint("back", back);
+        host.other_side()
+            .call(&contract::CONSOLE_SCREEN, fill, |_| Ok(()))
+    };
+    assert!(matches!(ask(1), Err(Fault::Failed(Error::NotFound))));
+    assert!(matches!(ask(2), Err(Fault::Panicked(m)) if m == "no message"));
+    assert!(matches!(ask(3), Err(Fault::Panicked(m)) if m == "deliberate"));
+    assert!(matches!(ask(4), Err(Fault::UnknownCall)));
+    let told = told.lock().unwrap();
+    assert_eq!(
+        *told,
+        ["console.screen: no message", "console.screen: deliberate"]
+    );
+}
+
+/// What a panic may be made of: something that panics when it is dropped.
+struct PanicsAgain;
+impl Drop for PanicsAgain {
+    fn drop(&mut self) {
+        panic!("again");
+    }
+}
+
+#[test]
+fn an_object_is_dropped_once_with_its_last_handle() {
+    let kept: Arc<Mutex<Vec<crate::link::Remote>>> = Arc::default();
+    let keeps = Arc::clone(&kept);
+    let (host, ..) = sides(calls(move |_, mut args, answer| {
+        let ui = args.object("ui")?;
+        let jobs = args.object("jobs")?;
+        // It says what it is told, and this side keeps a clone.
+        ui.call(
+            &contract::UI_NOTIFY,
+            |a| a.named("level", ext::Level::Info),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        keeps.lock().unwrap().push(jobs.clone());
+        answer.name("outcome", "done");
+        Ok(())
+    }));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let ctx = ctx();
+    let answer = host.other_side().call(
+        &contract::ACTIONS_RUN,
+        |args| {
+            args.action_ctx("context", &ctx);
+            args.text("action", "a");
+            args.object("jobs", object(&drops));
+            args.object("ui", object(&drops));
+        },
+        |_| Ok(()),
+    );
+    answer.unwrap();
+    assert_eq!(drops.load(SeqCst), 1, "the one that was not kept");
+    let clone = kept.lock().unwrap()[0].clone();
+    kept.lock().unwrap().clear();
+    assert_eq!(drops.load(SeqCst), 1);
+    drop(clone);
+    assert_eq!(drops.load(SeqCst), 2);
+}
+
+#[test]
+fn what_never_left_is_given_back() {
+    let (host, ..) = sides(nothing());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut pack = Pack::new(&host, contract::PREVIEWER_OPEN.ends);
+    pack.object("document", object(&drops));
+    pack.buffer("not there", counted_buffer(&drops));
+    assert!(pack.finish().is_err());
+    assert_eq!(drops.load(SeqCst), 2);
+
+    // A frame nobody asked for hands its pixels back too.
+    let mut frame = RickFrame::zero();
+    frame.size = size_field::<RickFrame>();
+    frame.pixels = raw_buffer(&host, &drops);
+    let mut value = number(0);
+    value.structure = (&raw const frame).cast();
+    let args = [raw("frame", arg::STRUCTURE, value)];
+    // SAFETY: arguments that live to the end of this test.
+    let read = unsafe { Args::take(&host, RickArray::of(&args), contract::DOCUMENT_RENDER.gives) };
+    assert!(read.is_err(), "no facts");
+    assert_eq!(drops.load(SeqCst), 3);
+}
+
+#[test]
+fn a_lent_object_answers_on_its_thread_and_in_its_time() {
+    struct Yes;
+    impl Object for Yes {
+        fn call(&self, _: &'static Call, _: Args<'_>, a: &mut Pack<'_>) -> Result<(), Fault> {
+            a.bool("yes", true);
+            Ok(())
+        }
+    }
+    fn ask(ui: &crate::link::Remote) -> Result<bool, Fault> {
+        let fill = |args: &mut Pack<'_>| {
+            args.text("title", "t");
+            args.text("text", "t");
+        };
+        ui.call(&contract::UI_CONFIRM, fill, |a| Ok(a.bool("yes")))
+    }
+    let kept = Arc::new(Mutex::new(None));
+    let keeps = Arc::clone(&kept);
+    let (host, ..) = sides(calls(move |_, mut args, answer| {
+        let ui = args.object("ui")?;
+        assert!(ask(&ui)?);
+        let elsewhere = ui.clone();
+        let there = std::thread::spawn(move || ask(&elsewhere).is_err());
+        assert!(there.join().unwrap(), "another thread");
+        *keeps.lock().unwrap() = Some(ui);
+        answer.name("outcome", "done");
+        Ok(())
+    }));
+    let ctx = ctx();
+    let answer = host.lend(&Yes, |ui| {
+        host.other_side().call(
+            &contract::ACTIONS_RUN,
+            |args| {
+                args.action_ctx("context", &ctx);
+                args.text("action", "a");
+                args.object("jobs", nothing());
+                args.lent("ui", ui);
+            },
+            |_| Ok(()),
+        )
+    });
+    answer.unwrap();
+    let ui = kept.lock().unwrap().take().unwrap();
+    assert!(matches!(ask(&ui), Err(Fault::Bad(_))), "afterwards");
+}
+
+#[test]
+fn a_side_makes_this_one_remember_only_so_much() {
+    let (host, ..) = sides(nothing());
+    let long = "x".repeat(300);
+    assert!(host.name(&long).is_none());
+    let name = host.name("git.status").unwrap();
+    assert!(std::ptr::eq(name, host.name("git.status").unwrap()));
+    let taken = (0..6000).filter(|n| host.name(&format!("cap {n}")).is_some());
+    assert!(taken.count() < 4096);
+    assert_eq!(host.name("git.status"), Some("git.status"));
+    let (other, ..) = sides(nothing());
+    assert!(other.name("another side has its own share").is_some());
+}
+
+#[test]
+fn work_runs_on_the_other_sides_pools() {
+    let (host, plugin, _) = sides(nothing());
+    let (tell, told) = mpsc::channel();
+    for on in [pool::BLOCKING, pool::COMPUTE] {
+        let tell = tell.clone();
+        let taken = plugin.run(on, Box::new(move || tell.send(on).unwrap()));
+        assert!(taken.is_ok());
+        assert_eq!(told.recv_timeout(WAIT), Ok(on));
+    }
+    // Refused: the task comes back, and still runs.
+    let task = plugin.run(99, Box::new(move || tell.send(1).unwrap()));
+    task.err().unwrap()();
+    assert_eq!(told.recv_timeout(WAIT), Ok(1));
+    // A panic in it stays where it is.
+    let _ = plugin.run(pool::BLOCKING, Box::new(|| panic!("deliberate")));
+    drop(host);
+}
+
+// ---------------------------------------------------------------------------
+// Started calls
+
+/// What a started call said, in words.
+fn heard(said: Said<'_>) -> String {
+    match said {
+        Said::Item(_) => "item".into(),
+        Said::Progress(p) => format!("{p:?}"),
+        Said::Done(_) => "done".into(),
+        Said::Failed(fault) => fault.to_string(),
+    }
+}
+
+/// Starts `job.run` on `root` and gives what it says until it has ended and
+/// a while on.
+fn said_by(root: Arc<dyn Object>) -> (Result<(), Fault>, Vec<String>) {
+    let (host, ..) = sides(root);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let hears = Arc::clone(&said);
+    let started = host.other_side().start(
+        &contract::JOB_RUN,
+        |_| {},
+        |_| Ok(()),
+        move |s| hears.lock().unwrap().push(heard(s)),
+    );
+    let result = match started {
+        Ok(((), asking)) => {
+            eventually("the call ends", || !asking.runs());
+            Ok(())
+        }
+        Err(fault) => Err(fault),
+    };
+    std::thread::sleep(Duration::from_millis(20));
+    let said = said.lock().unwrap().clone();
+    (result, said)
+}
+
+#[test]
+fn a_started_call_ends_once() {
+    // Here and now, before `start` has answered.
+    let (result, said) = said_by(starts(|_, _, started| {
+        started.progress(&Progress::Message("half".into()));
+        started.done(|_| {});
+        Ok(())
+    }));
+    assert!(result.is_ok());
+    assert_eq!(said, ["Message(\"half\")", "done"]);
+
+    // Ended, and then an error: the end was told, so the error is not.
+    let (result, said) = said_by(starts(|_, _, started| {
+        started.failed(Error::NotFound);
+        Err(Error::PermissionDenied.into())
+    }));
+    assert!(result.is_ok());
+    assert_eq!(said, ["not found"]);
+
+    // Not started: nothing follows, whatever happens to the rest.
+    let (result, said) = said_by(starts(|_, _, started| {
+        started.answer_with(async { Ok(()) }, |_, ()| {});
+        Err(Error::PermissionDenied.into())
+    }));
+    assert!(said.len() + usize::from(result.is_err()) == 1, "{said:?}");
+    let (result, said) = said_by(starts(|_, _, started| {
+        drop(started);
+        Err(Error::PermissionDenied.into())
+    }));
+    assert!(matches!(
+        result,
+        Err(Fault::Failed(Error::PermissionDenied))
+    ));
+    assert_eq!(said, Vec::<String>::new());
+    let (result, said) = said_by(starts(|_, _, _| panic!("deliberate")));
+    assert!(matches!(result, Err(Fault::Panicked(m)) if m == "deliberate"));
+    assert_eq!(said, Vec::<String>::new());
+
+    // Dropped: that is an end too.
+    let (result, said) = said_by(starts(|_, _, started| {
+        drop(started);
+        Ok(())
+    }));
+    assert!(result.is_ok());
+    assert_eq!(said, ["broken contract: `job.run` was dropped unanswered"]);
+    let (_, said) = said_by(starts(|_, _, started| {
+        std::thread::spawn(move || {
+            let _started = started;
+            std::thread::sleep(Duration::from_millis(20));
+        });
+        Ok(())
+    }));
+    assert_eq!(said, ["broken contract: `job.run` was dropped unanswered"]);
+
+    // A panic later on.
+    let (_, said) = said_by(starts(|_, _, started| {
+        started.answer_with(async { panic!("deliberate") }, |_, ()| {});
+        Ok(())
+    }));
+    assert_eq!(said, ["panicked: deliberate"]);
+}
+
+#[test]
+fn a_dropped_call_is_cancelled_and_its_work_is_gone() {
+    struct Work(Arc<AtomicUsize>);
+    impl Drop for Work {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, SeqCst);
+        }
+    }
+    let gone = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&gone);
+    let (host, ..) = sides(starts(move |_, _, started| {
+        let work = Work(Arc::clone(&count));
+        let forever = async move {
+            let _work = work;
+            std::future::pending::<Result<(), Error>>().await
+        };
+        started.answer_with(forever, |_, ()| {});
+        Ok(())
+    }));
+    let start = || {
+        let (tell, told) = mpsc::channel();
+        let hear = move |s: Said<'_>| tell.send(heard(s)).unwrap();
+        let root = host.other_side();
+        let started = root.start(&contract::JOB_RUN, |_| {}, |_| Ok(()), hear);
+        (started.unwrap().1, told)
+    };
+    let (asking, told) = start();
+    drop(asking);
+    eventually("the work is dropped", || gone.load(SeqCst) == 1);
+    assert!(told.recv_timeout(WAIT).is_err(), "nobody listens any more");
+    // Cancelled without dropping: the end is heard.
+    let (asking, told) = start();
+    asking.cancel();
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), "cancelled");
+    assert_eq!(gone.load(SeqCst), 2);
+    assert!(!asking.runs());
+}
+
+#[test]
+fn what_comes_after_nobody_listens_is_given_back() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let go = Arc::new(AtomicBool::new(false));
+    let (count, wait) = (Arc::clone(&drops), Arc::clone(&go));
+    let (host, ..) = sides(starts(move |_, _, started| {
+        let (count, wait) = (Arc::clone(&count), Arc::clone(&wait));
+        std::thread::spawn(move || {
+            eventually("go", || wait.load(SeqCst));
+            started.done(|end| end.object("reader", object(&count)));
+        });
+        Ok(())
+    }));
+    let here = at("/");
+    let started = host.other_side().start(
+        &contract::PROVIDER_OPEN_READ,
+        |args| {
+            args.location("at", &here);
+            args.uint("offset", 0);
+        },
+        |_| Ok(()),
+        |_| panic!("nobody listens"),
+    );
+    drop(started.unwrap());
+    go.store(true, SeqCst);
+    eventually("the reader goes back", || drops.load(SeqCst) == 1);
+}
+
+#[test]
+fn an_event_only_notes() {
+    // The object the event hands over is dropped right in it. Giving it back
+    // is a call, so it happens later and elsewhere.
+    let dropped: Arc<Mutex<Option<(bool, std::thread::ThreadId)>>> = Arc::default();
+    struct Notes(Arc<Mutex<Option<(bool, std::thread::ThreadId)>>>);
+    impl Object for Notes {
+        fn call(&self, _: &'static Call, _: Args<'_>, _: &mut Pack<'_>) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+    impl Drop for Notes {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap() = Some((noting(), std::thread::current().id()));
+        }
+    }
+    let notes = Arc::clone(&dropped);
+    let (host, ..) = sides(starts(move |_, _, started| {
+        started.done(|end| end.object("reader", Arc::new(Notes(Arc::clone(&notes)))));
+        Ok(())
+    }));
+    let here = at("/");
+    let inside = Arc::new(AtomicBool::new(false));
+    let saw = Arc::clone(&inside);
+    let started = host.other_side().start(
+        &contract::PROVIDER_OPEN_READ,
+        |args| {
+            args.location("at", &here);
+            args.uint("offset", 0);
+        },
+        |_| Ok(()),
+        move |_| saw.store(noting(), SeqCst),
+    );
+    drop(started.unwrap());
+    assert!(inside.load(SeqCst));
+    assert!(!noting());
+    eventually("it is dropped", || dropped.lock().unwrap().is_some());
+    let (noting, thread) = dropped.lock().unwrap().unwrap();
+    assert!(!noting && thread != std::thread::current().id());
+}
+
+#[test]
+fn an_unknown_event_and_one_for_nobody_change_nothing() {
+    let (host, plugin, _) = sides(starts(|_, _, started| {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            started.done(|_| {});
+        });
+        Ok(())
+    }));
+    let (tell, told) = mpsc::channel();
+    let hear = move |s: Said<'_>| tell.send(heard(s)).unwrap();
+    let root = host.other_side();
+    let ((), asking) = root
+        .start(&contract::JOB_RUN, |_| {}, |_| Ok(()), hear)
+        .unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+    // SAFETY: the host's own table, called as the plugin would.
+    unsafe {
+        let table = host.table();
+        let event = (*table).event.unwrap();
+        for (kind, call) in [(99, 1), (event::ITEM, 77_777), (event::CHANGED, 77_777)] {
+            let handle = plugin.enter(|_| object(&drops));
+            let args = [raw("x", arg::HANDLE, number(handle))];
+            let args = if kind == event::CHANGED {
+                plugin.forget(handle);
+                RickArray::zero()
+            } else {
+                RickArray::of(&args)
+            };
+            event(table, kind, call, args, std::ptr::null());
+        }
+    }
+    assert!(asking.runs());
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), "done");
+    eventually("they go back", || drops.load(SeqCst) == 3);
+}
+
+#[test]
+fn a_change_is_told_until_the_handle_is_given_back() {
+    let numbers = Arc::new(Mutex::new(VecDeque::new()));
+    let noted = Arc::clone(&numbers);
+    let (host, plugin, _) = sides(calls(move |_, _, answer| {
+        answer.name("outcome", "console");
+        answer.object_with("console", |number| {
+            noted.lock().unwrap().push_back(number);
+            nothing()
+        });
+        Ok(())
+    }));
+    let ctx = ctx();
+    let console = host.other_side().call(
+        &contract::ACTIONS_RUN,
+        |args| {
+            args.action_ctx("context", &ctx);
+            args.text("action", "a");
+            args.object("jobs", nothing());
+            args.object("ui", nothing());
+        },
+        |mut answer| answer.object("console"),
+    );
+    let console = console.unwrap();
+    let number = numbers.lock().unwrap().pop_front().unwrap();
+    let rings = Arc::new(AtomicUsize::new(0));
+    let ring = Arc::clone(&rings);
+    console.on_change(Arc::new(move || {
+        assert!(noting());
+        ring.fetch_add(1, SeqCst);
+    }));
+    plugin.changed(number);
+    plugin.changed(number);
+    assert_eq!(rings.load(SeqCst), 2);
+    drop(console);
+    plugin.changed(number);
+    assert_eq!(rings.load(SeqCst), 2);
+}
+
+// ---------------------------------------------------------------------------
+// A provider, and credit
+
+struct Shelf {
+    entries: Vec<Entry>,
+    batch: usize,
+    made: Arc<AtomicUsize>,
+    dropped: Arc<AtomicBool>,
+}
+
+struct Ends(Arc<AtomicBool>);
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.store(true, SeqCst);
+    }
+}
+
+#[ext::async_trait]
+impl Provider for Shelf {
+    fn id(&self) -> ProviderId {
+        ProviderId("shelf")
+    }
+    fn capabilities(&self, _: &Location) -> Capabilities {
+        Capabilities::SEEK | Capabilities::WRITE | Capabilities::REMOTE
+    }
+    fn unavailable_reason(&self, _: &Location, what: Capabilities) -> Option<String> {
+        (what == Capabilities::WRITE).then(|| "it is a shelf".to_owned())
+    }
+    fn local_path(&self, at: &Location) -> Option<std::path::PathBuf> {
+        (at.path.as_bytes() == b"/a").then(|| "/real/a".into())
+    }
+    fn source_properties(&self, _: &Location) -> ext::SourceProperties {
+        ext::SourceProperties {
+            preview_cap: Some(0),
+            preview_always: true,
+        }
+    }
+    fn list(&self, at: &Location, opts: ListOptions, _: types::CancelToken) -> ext::EntryStream {
+        if at.path.as_bytes() == b"/nowhere" {
+            return futures::stream::iter([Err(Error::NotFound)]).boxed();
+        }
+        assert!(opts.hidden && !opts.system);
+        let batches: Vec<Vec<Entry>> = self
+            .entries
+            .chunks(self.batch)
+            .map(<[Entry]>::to_vec)
+            .collect();
+        let (made, ends) = (Arc::clone(&self.made), Ends(Arc::clone(&self.dropped)));
+        futures::stream::iter(batches)
+            .map(move |batch| {
+                let _ends = &ends;
+                made.fetch_add(1, SeqCst);
+                Ok(batch)
+            })
+            .boxed()
+    }
+    async fn stat(&self, at: &Location) -> Result<Entry, Error> {
+        let found = self.entries.iter().find(|e| e.path == at.path);
+        found.cloned().ok_or(Error::NotFound)
+    }
+    async fn open_read(&self, at: &Location) -> Result<ext::ReadHandle, Error> {
+        match at.path.as_bytes() {
+            b"/big" => {
+                let bytes: Vec<u8> = (0..3_000_000u32).map(|n| n.to_le_bytes()[0]).collect();
+                Ok(Box::new(std::io::Cursor::new(bytes)))
+            }
+            b"/broken" => Ok(Box::new(Broken)),
+            _ => Err(Error::PermissionDenied),
+        }
+    }
+    async fn open_write(
+        &self,
+        _: &Location,
+        _: ext::WriteOptions,
+    ) -> Result<ext::WriteHandle, Error> {
+        unreachable!("a proxy does not ask")
+    }
+    async fn create_dir(&self, _: &Location) -> Result<Entry, Error> {
+        unreachable!()
+    }
+    async fn rename(&self, _: &Location, _: &Location) -> Result<Entry, Error> {
+        unreachable!()
+    }
+    async fn remove(&self, _: &Location, _: ext::RemoveMode) -> Result<(), Error> {
+        unreachable!()
+    }
+    async fn link(&self, _: &Location, _: &Location, _: ext::LinkKind) -> Result<Entry, Error> {
+        unreachable!()
+    }
+    async fn copy(
+        &self,
+        _: &Location,
+        _: &Location,
+        _: ext::CopyOptions,
+        _: ext::ProgressSink,
+        _: types::CancelToken,
+    ) -> Result<(), Error> {
+        unreachable!()
+    }
+    fn watch(&self, _: &Location) -> Result<ext::ChangeStream, Error> {
+        unreachable!()
+    }
+}
+
+struct Broken;
+impl tokio::io::AsyncRead for Broken {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()))
+    }
+}
+
+fn entry(name: &str) -> Entry {
+    Entry {
+        id: EntryId::new(ProviderId("shelf"), 7),
+        name: name.to_owned(),
+        path: VPath::from(format!("/{name}").as_str()),
+        kind: EntryKind::File,
+        size: None,
+        created: None,
+        modified: None,
+        accessed: None,
+        attrs: Attrs::empty(),
+        mime: None,
+    }
+}
+
+/// Entries with everything there is to an entry.
+fn entries() -> Vec<Entry> {
+    let before = SystemTime::UNIX_EPOCH - Duration::new(3, 250_000_000);
+    let after = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_700);
+    let link = |target: &str, broken| EntryKind::Symlink {
+        target: target.into(),
+        broken,
+    };
+    vec![
+        // An empty file has size 0, and one nobody measured has none.
+        Entry {
+            size: Some(0),
+            ..entry("empty")
+        },
+        entry("unknown"),
+        Entry {
+            id: EntryId::new(ProviderId("shelf"), u128::MAX - 1),
+            path: VPath::from_bytes(b"/\xff\xfe not text".as_slice()),
+            size: Some(u64::MAX),
+            created: Some(before),
+            modified: Some(SystemTime::UNIX_EPOCH),
+            accessed: Some(after),
+            attrs: Attrs::HIDDEN | Attrs::EXECUTABLE,
+            mime: Some(Mime::new("text/plain")),
+            ..entry("näme")
+        },
+        Entry {
+            id: EntryId::new(ProviderId("other"), 0),
+            kind: EntryKind::Dir,
+            ..entry("")
+        },
+        Entry {
+            kind: link("../there", false),
+            ..entry("link")
+        },
+        Entry {
+            kind: link("", true),
+            ..entry("dead")
+        },
+        Entry {
+            kind: EntryKind::Other,
+            ..entry("socket")
+        },
+    ]
+}
+
+struct Shelved {
+    proxy: Proxy,
+    made: Arc<AtomicUsize>,
+    dropped: Arc<AtomicBool>,
+    _host: Arc<Link>,
+}
+
+fn shelved(entries: Vec<Entry>, batch: usize) -> Shelved {
+    let (made, dropped) = (Arc::default(), Arc::default());
+    let shelf = Shelf {
+        entries,
+        batch,
+        made: Arc::clone(&made),
+        dropped: Arc::clone(&dropped),
+    };
+    let (host, ..) = sides(Arc::new(Served(Arc::new(shelf))));
+    Shelved {
+        proxy: Proxy::new(ProviderId("shelf"), host.other_side()),
+        made,
+        dropped,
+        _host: host,
+    }
+}
+
+fn shelf_at(path: &str) -> Location {
+    Location::new(ProviderId("shelf"), path)
+}
+
+const HIDDEN: ListOptions = ListOptions {
+    hidden: true,
+    system: false,
+    depth: ext::Depth::One,
+};
+
+#[test]
+fn a_provider_answers_across_as_it_does_at_home() {
+    let all = entries();
+    let shelved = shelved(all.clone(), 3);
+    let proxy = &shelved.proxy;
+    let root = shelf_at("/");
+    assert_eq!(
+        proxy.capabilities(&root),
+        Capabilities::SEEK | Capabilities::REMOTE,
+        "what cannot cross yet is not offered"
+    );
+    let why = |what| proxy.unavailable_reason(&root, what);
+    assert_eq!(why(Capabilities::WRITE).as_deref(), Some("it is a shelf"));
+    assert_eq!(why(Capabilities::TRASH), None);
+    assert_eq!(proxy.local_path(&root), None);
+    assert_eq!(proxy.local_path(&shelf_at("/a")), Some("/real/a".into()));
+    let source = proxy.source_properties(&root);
+    assert_eq!((source.preview_cap, source.preview_always), (Some(0), true));
+
+    ext::runtime::block_on(async {
+        let cancel = types::CancelToken::new();
+        let listed: Vec<_> = proxy.list(&root, HIDDEN, cancel.clone()).collect().await;
+        let listed: Vec<Vec<Entry>> = listed.into_iter().map(Result::unwrap).collect();
+        assert_eq!(listed.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 1]);
+        assert_eq!(listed.concat(), all);
+
+        let nowhere = shelf_at("/nowhere");
+        let mut listed = proxy.list(&nowhere, HIDDEN, cancel);
+        assert!(matches!(listed.next().await, Some(Err(Error::NotFound))));
+        assert!(listed.next().await.is_none());
+
+        let empty = proxy.stat(&shelf_at("/empty")).await.unwrap();
+        assert_eq!(empty.size, Some(0));
+        assert!(matches!(proxy.stat(&nowhere).await, Err(Error::NotFound)));
+
+        let refused = proxy.open_read(&nowhere).await;
+        assert!(matches!(refused.err(), Some(Error::PermissionDenied)));
+        let mut bytes = Vec::new();
+        let mut big = proxy.open_read_at(&shelf_at("/big"), 1000).await.unwrap();
+        big.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes.len(), 2_999_000);
+        assert!(
+            bytes
+                .iter()
+                .zip(1000u32..)
+                .all(|(b, n)| *b == n.to_le_bytes()[0])
+        );
+        assert_eq!(big.read(&mut [0; 4]).await.unwrap(), 0, "the end stays");
+
+        let mut broken = proxy.open_read(&shelf_at("/broken")).await.unwrap();
+        let error = broken.read(&mut [0; 4]).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    });
+}
+
+#[test]
+fn a_listing_waits_until_it_is_asked_for_more() {
+    let many: Vec<Entry> = (0..50).map(|n| entry(&n.to_string())).collect();
+    let shelved = shelved(many, 1);
+    let mut listing = shelved
+        .proxy
+        .list(&shelf_at("/"), HIDDEN, types::CancelToken::new());
+    // One is sent, and the next is ready.
+    eventually("two are made", || shelved.made.load(SeqCst) == 2);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(shelved.made.load(SeqCst), 2);
+    ext::runtime::block_on(async {
+        // The first was sent without asking, the second is asked for now.
+        listing.next().await.unwrap().unwrap();
+        listing.next().await.unwrap().unwrap();
+    });
+    eventually("one more is made", || shelved.made.load(SeqCst) == 3);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(shelved.made.load(SeqCst), 3);
+    // Nobody wants the rest: it waits for credit, and goes all the same.
+    drop(listing);
+    eventually("it is dropped", || shelved.dropped.load(SeqCst));
+}
+
+#[test]
+fn a_large_batch_is_split_and_a_cancelled_listing_ends() {
+    let many: Vec<Entry> = (0..2500).map(|n| entry(&n.to_string())).collect();
+    let shelved = shelved(many.clone(), 5000);
+    ext::runtime::block_on(async {
+        let cancel = types::CancelToken::new();
+        let root = shelf_at("/");
+        let listed: Vec<_> = shelved.proxy.list(&root, HIDDEN, cancel).collect().await;
+        let listed: Vec<Vec<Entry>> = listed.into_iter().map(Result::unwrap).collect();
+        let lengths: Vec<_> = listed.iter().map(Vec::len).collect();
+        assert_eq!(lengths, [1024, 1024, 452]);
+        assert_eq!(listed.concat(), many);
+
+        let cancel = types::CancelToken::new();
+        let mut listing = shelved.proxy.list(&root, HIDDEN, cancel.clone());
+        listing.next().await.unwrap().unwrap();
+        cancel.cancel();
+        assert!(listing.next().await.is_none());
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Rick's own types
+
+fn ctx() -> ActionCtx {
+    ActionCtx {
+        pane: PaneId(9),
+        location: at("/home"),
+        selection: entries(),
+        invoked_from: Invocation::Script,
+        other: None,
+    }
+}
+
+/// Packs with `fill` for one key of `keys` and reads it back with `read`.
+fn across<'a, T>(
+    keys: &'static [Key],
+    fill: impl FnOnce(&mut Pack<'a>),
+    read: impl FnOnce(Args<'_>) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    let (host, plugin, _) = sides(nothing());
+    let mut pack = Pack::new(&plugin, keys);
+    fill(&mut pack);
+    pack.finish()?.leave(|args| {
+        // SAFETY: arguments of the other side, lent for this.
+        read(unsafe { Args::take(&host, args, keys) }?)
+    })
+}
+
+#[test]
+fn an_action_context_crosses_whole() {
+    static KEYS: [Key; 1] = [contract::ACTIONS_RUN.takes[0]];
+    for ctx in [
+        ctx(),
+        ActionCtx {
+            other: Some(Location::new(ProviderId("ssh"), VPath::new())),
+            selection: Vec::new(),
+            invoked_from: Invocation::ContextMenu,
+            ..ctx()
+        },
+    ] {
+        let read = across(
+            &KEYS,
+            |args| args.action_ctx("context", &ctx),
+            |mut args| args.action_ctx("context"),
+        );
+        let read = read.unwrap();
+        assert_eq!(read.pane, ctx.pane);
+        assert_eq!(read.location, ctx.location);
+        assert_eq!(read.other, ctx.other);
+        assert_eq!(read.selection, ctx.selection);
+        assert_eq!(read.invoked_from, ctx.invoked_from);
+    }
+    let answers = vec![
+        Availability::Enabled,
+        Availability::Disabled("nothing to do".into()),
+        Availability::Hidden,
+    ];
+    let keys = contract::ACTIONS_AVAILABILITY.gives;
+    let sent = answers.clone();
+    let read = across(
+        keys,
+        |args| args.availabilities("answers", sent),
+        |args| args.availabilities("answers"),
+    );
+    assert_eq!(read.unwrap(), answers);
+}
+
+#[test]
+fn decorations_cross_whole() {
+    let full = Decoration {
+        badge: Some(Badge {
+            glyph: "M",
+            color: Color::rgb(1, 2, 3),
+        }),
+        // Black that nobody sees is not the same as none.
+        tint: Some(Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        }),
+        cells: [
+            (ColumnId("git.status"), CellValue::Text("changed".into())),
+            (ColumnId("git.ahead"), CellValue::Number(-4)),
+            (ColumnId("git.date"), CellValue::Pending),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let all = vec![
+        (entry("a").id, full),
+        (EntryId::new(ProviderId("other"), 1), Decoration::default()),
+    ];
+    let sent = all.clone();
+    let read = across(
+        contract::DECORATOR_DECORATE.items,
+        |args| args.decorations("decorations", sent),
+        |args| args.decorations("decorations"),
+    );
+    assert_eq!(read.unwrap(), all);
+}
+
+#[test]
+fn pages_cross_and_wrong_ones_do_not() {
+    static KEYS: [Key; 1] = [contract::DOCUMENT_RENDER.gives[0]];
+    let there = |frame: Frame| {
+        across(
+            &KEYS,
+            |args| args.frame("frame", frame),
+            |mut args| args.frame("frame"),
+        )
+    };
+    let span = |start, end| TextSpan {
+        start,
+        end,
+        color: [1, 2, 3, 4],
+        bold: true,
+        italic: false,
+    };
+    let text = |spans| {
+        Frame::Text(TextBlock {
+            text: "grüße".into(),
+            language: Some("de".into()),
+            spans,
+        })
+    };
+    let good = text(vec![span(0, 2), span(2, 4)]);
+    assert_eq!(there(good.clone()).unwrap(), good);
+    // Runs that end inside a character, overlap or lie outside.
+    let wrong = text(vec![span(0, 3), span(0, 2), span(1, 4), span(4, 99)]);
+    assert_eq!(there(wrong).unwrap(), text(vec![span(0, 2)]));
+    let short = Frame::Rgba {
+        width: 2,
+        height: 2,
+        data: vec![0; 15].into(),
+    };
+    assert!(matches!(there(short), Err(Fault::Bad(_))));
+    let texture = Frame::External(ext::preview::TextureId(1));
+    assert!(matches!(
+        there(texture),
+        Err(Fault::Failed(Error::Unsupported(_)))
+    ));
+}
+
+#[test]
+fn a_console_crosses_whole() {
+    let cell = |ch, fg, bg| Cell {
+        ch,
+        fg,
+        bg,
+        style: CellStyle::BOLD | CellStyle::STRIKE,
+    };
+    let state = ConsoleState {
+        number: 3,
+        screen: Screen {
+            cols: 2,
+            rows: 1,
+            cells: vec![
+                cell('ß', TermColor::Default, TermColor::Indexed(255)),
+                cell('\0', TermColor::Rgb(1, 2, 3), TermColor::Indexed(0)),
+            ],
+            cursor: Some((1, 0)),
+            scrollback: 10_000,
+            application_cursor: true,
+        },
+        title: "~/src".into(),
+        cwd: Some("/home/me/src".into()),
+        exit_status: Some(-1),
+    };
+    let there = |state: ConsoleState| {
+        across(
+            contract::CONSOLE_SCREEN.gives,
+            |args| args.console("screen", state),
+            |mut args| args.console("screen"),
+        )
+    };
+    assert_eq!(there(state.clone()).unwrap(), state);
+    let plain = ConsoleState {
+        cwd: None,
+        exit_status: None,
+        screen: Screen {
+            cursor: None,
+            application_cursor: false,
+            ..state.screen.clone()
+        },
+        ..state.clone()
+    };
+    assert_eq!(there(plain.clone()).unwrap(), plain);
+    let mut short = state;
+    short.screen.cells.pop();
+    assert!(matches!(there(short), Err(Fault::Bad(_))));
+}
+
+#[test]
+fn progress_crosses_whole() {
+    for progress in [
+        Progress::Items {
+            done: 1,
+            total: Some(0),
+        },
+        Progress::Bytes {
+            done: u64::MAX,
+            total: None,
+        },
+        Progress::Message("reading".into()),
+    ] {
+        let read = across(
+            contract::PROGRESS_EVENT,
+            |args| crate::convert::pack_progress(args, &progress),
+            |mut args| crate::convert::read_progress(&mut args),
+        );
+        assert_eq!(read.unwrap(), progress);
+    }
+}
+
+#[test]
+fn errors_keep_their_kind_and_their_words() {
+    let (host, ..) = sides(nothing());
+    let there = |error: Error| {
+        let raw = crate::args::RawError::of(&Fault::Failed(error));
+        // SAFETY: an error that lives to the end of this.
+        Error::from(unsafe { crate::convert::fault(&host, &raw const raw.raw) })
+    };
+    assert!(matches!(there(Error::NotFound), Error::NotFound));
+    assert!(matches!(
+        there(Error::PermissionDenied),
+        Error::PermissionDenied
+    ));
+    assert!(matches!(there(Error::Cancelled), Error::Cancelled));
+    assert!(matches!(
+        there(Error::Unsupported("reflink")),
+        Error::Unsupported("reflink")
+    ));
+    let git = Error::Extension {
+        ext: ExtId("git"),
+        source: "index locked".into(),
+    };
+    assert_eq!(there(git).to_string(), "extension git: index locked");
+    let lost = there(Error::unreachable("nas:22 did not answer"));
+    assert!(lost.is_unreachable());
+    assert_eq!(lost.to_string(), "I/O error: nas:22 did not answer");
+    for of in contract::IO.variants {
+        let (kind, _) = crate::convert::IO_KINDS
+            .iter()
+            .find(|(_, number)| *number == of.number)
+            .unwrap();
+        let read = there(Error::Io((*kind).into()));
+        assert!(matches!(read, Error::Io(e) if e.kind() == *kind), "{kind}");
+    }
+}
+
+#[test]
+fn ricks_own_names_and_bits_are_those_of_the_contract() {
+    fn each<T: Named + std::fmt::Debug>() {
+        for (value, _) in T::EACH {
+            assert_ne!(value.name(), "", "{value:?}");
+            assert_eq!(T::named(value.name()), Some(*value));
+        }
+        assert_eq!(T::EACH.len(), T::OF.variants.len(), "{}", T::OF.name);
+    }
+    each::<ext::Level>();
+    each::<ext::JobKind>();
+    each::<ext::Depth>();
+    each::<ext::Reads>();
+    each::<ext::Icon>();
+    each::<tracing::Level>();
+
+    let bits = |of: &contract::Flags| of.bits.iter().map(|b| b.number).fold(0, |a, b| a | b);
+    let constant = |name: &str| name.replace('-', "_").to_uppercase();
+    assert_eq!(bits(&contract::ATTRS), Attrs::all().bits());
+    assert_eq!(bits(&contract::CAPABILITIES), Capabilities::all().bits());
+    assert_eq!(
+        bits(&contract::CELL_STYLE),
+        u32::from(CellStyle::all().bits())
+    );
+    for bit in contract::ATTRS.bits {
+        let known = Attrs::from_name(&constant(bit.name)).unwrap();
+        assert_eq!(known.bits(), bit.number, "{}", bit.name);
+    }
+    for bit in contract::CAPABILITIES.bits {
+        let known = Capabilities::from_name(&constant(bit.name)).unwrap();
+        assert_eq!(known.bits(), bit.number, "{}", bit.name);
+    }
+    for bit in contract::CELL_STYLE.bits {
+        let known = CellStyle::from_name(&constant(bit.name)).unwrap();
+        assert_eq!(u32::from(known.bits()), bit.number, "{}", bit.name);
+    }
+    for call in contract::CALLS {
+        let found = contract::call(call.name.as_bytes()).unwrap();
+        assert_eq!(found.name, call.name);
+    }
+}

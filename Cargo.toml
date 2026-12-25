@@ -52,6 +52,7 @@ ext-action-terminal = { path = "crates/ext-action-terminal" }
 ext-action-rename = { path = "crates/ext-action-rename" }
 ext-preview-3d = { path = "crates/ext-preview-3d" }
 ext-installer = { path = "crates/ext-installer" }
+plugin-abi = { path = "crates/plugin-abi" }
 plugins-native = { path = "crates/plugins-native" }
 plugins-registry = { path = "crates/plugins-registry" }
 xtask = { path = "crates/xtask" }
