@@ -529,9 +529,13 @@ impl NewFile {
     /// The I/O error, after which the new file is gone and the old one is
     /// as it was.
     pub fn place(mut self, file: File) -> io::Result<()> {
-        if let Some(to) = &self.replaces {
+        if self.replaces.is_some() {
             imp::to_disk(&file)?;
-            drop(file);
+        }
+        #[cfg(unix)]
+        unix::closed(&file)?;
+        drop(file);
+        if let Some(to) = &self.replaces {
             rename_over(&self.at, to)?;
         }
         self.placed = true;

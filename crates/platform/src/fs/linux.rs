@@ -581,4 +581,69 @@ mod tests {
             assert_eq!(is_of_windows(found.unwrap_or_default()), windows);
         }
     }
+
+    /// From now on this thread is told that closing a file ended with an
+    /// I/O error, as on a server that has run full.
+    fn fail_to_close() {
+        let step = |code: u32, jf, k| libc::sock_filter {
+            code: u16::try_from(code).unwrap_or_else(|e| panic!("{e}")),
+            jt: 0,
+            jf,
+            k,
+        };
+        let call = u32::try_from(libc::SYS_close).unwrap_or_else(|e| panic!("{e}"));
+        let error = libc::EIO.unsigned_abs();
+        let mut steps = [
+            // The number of the call is what the kernel's data begins with.
+            step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+            step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+            step(
+                libc::BPF_RET | libc::BPF_K,
+                0,
+                libc::SECCOMP_RET_ERRNO | error,
+            ),
+            step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let filter = libc::sock_fprog {
+            len: 4,
+            filter: steps.as_mut_ptr(),
+        };
+        // SAFETY: both calls concern this thread alone, and `filter` with the
+        // `steps` it points to outlives the second.
+        let set = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const filter,
+                ) == 0
+        };
+        assert!(set, "{}", io::Error::last_os_error());
+    }
+
+    /// Some file systems say only when a file is closed that they could not
+    /// store what it was given: that is a failed copy, of which nothing
+    /// stays.
+    #[test]
+    fn a_copy_is_only_whole_when_it_was_closed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::write(&from, b"content").unwrap_or_else(|e| panic!("{e}"));
+        let streamed = dir.path().join("streamed");
+        let paths = (from.clone(), to.clone(), streamed.clone());
+        let results = std::thread::spawn(move || {
+            let (from, to, streamed) = paths;
+            fail_to_close();
+            let copied = super::super::copy_file(&from, &to, false, &mut |_, _| true).map(drop);
+            let placed = super::super::NewFile::create(&streamed, false)
+                .and_then(|(file, new)| new.place(file));
+            [copied, placed]
+        });
+        let results = results.join().unwrap_or_else(|_| panic!("it panicked"));
+        for result in results {
+            let code = result.map_err(|e| e.raw_os_error());
+            assert_eq!(code, Err(Some(libc::EIO)));
+        }
+        assert!(from.exists() && !to.exists() && !streamed.exists());
+    }
 }
