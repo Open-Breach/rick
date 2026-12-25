@@ -7,7 +7,9 @@ draws comes from the scheme and density tokens of `theme` (the Figma
 collections *Rick* and *Density*, one to one; Light and Dark, Comfortable
 and Compact), from which egui's visuals and spacing are derived; its type
 is the system's UI and monospace fonts (`fonts`, through the platform's
-`SystemFonts`), egui's bundled fonts behind them, and the Phosphor icons. It renders every window from
+`SystemFonts`), egui's bundled fonts behind them, the Phosphor icons, and
+for a character none of these has the system's fonts that do, looked up
+once text with it has been drawn (`fallback.rs`). It renders every window from
 the `model` the `app` owns, the first as eframe's root viewport and the
 others as viewports of their own drawn in the same frame: the window frame
 where the system draws none (`frame`: the shadow frame, a transparent margin
@@ -34,12 +36,13 @@ search box, the `egui_dock` tree of the shown workspace's split panes, whose
 divider positions it reports back for the session,
 each pane's toolbar (Back and Forward, the breadcrumb bar — one rounded `bg/subtle` surface with the Up button, the segments and the copy button on it, a border under the pointer, and a menu on a right-click with *Paste from clipboard*, *Copy path* and *Edit path* — the view options menu with the per-type filter, the grab handle that docks the pane on another's dock tiles, the pane's ghost — its own snapshot at a quarter, anchored to the grab point, `drag.rs` — following the cursor), path bar (breadcrumbs per provider: a `rick://` view's
 title, the folders above an archive as local segments and the archive and
-its contents on the archive provider), file list (the 34 px header band over the Name, Size, Type and Modified columns, rows with inset rounded hover and selection backgrounds and the cursor ring, the empty-folder message, the portal burst while a folder is read; details, tree, list or
+its contents on the archive provider), file list (the 34 px header band over the columns the tab shows, sorted by a click, moved by a drag and chosen in the header's menu — `columns.rs` —, the collapsible groups of the details list — `groups.rs` —, the rectangle a drag from empty space selects with — `marquee.rs` —, rows with inset rounded hover and selection backgrounds and the cursor ring, the empty-folder message, the portal burst while a folder is read; details, tree, list or
 icon view, only the visible rows laid out, names edited in place for
 Rename, New file and New folder) and footer (the toolbar's height under a
 hairline: the hidden-files toggle, the folder and file counts and the
 files' size — *12 of 340* while a filter narrows the list — the selection
-pill, and the 200 px filter field with the include-subfolders toggle
+pill, and the filter field, 200 px wide where there is room, less beside
+a full footer and then only its icon, with the include-subfolders toggle
 inside its right end), the Preview tab (toolbar with the media transport, *Copy* and
 the info button, content, status bar; one per window, following the focused
 explorer, docked and torn out like any tab; Rick's only viewer, laying out
@@ -138,7 +141,11 @@ chosen; a card with a row per item — icon, title, the line that says what
 is written where, a *Best effort* pill, a switch that starts on, and for
 a file of another origin in the item's way a notice with *Replace*; the
 line about passwords; *Don't ask again*, *Not now* and *Apply N items*,
-with the progress line in the footer while the rows are set up), the context menu (a 260 px card of the spec's groups — Open, Edit with the *Copy as* submenu, Change with the destructive pair in `status/danger`, the extension groups as submenus or single entries, Info — each entry with an icon slot, its label and its shortcut, hidden when it does not apply; on the empty area New folder and New file, Paste, Select all, Open terminal here, Refresh and Folder properties; a card with more entries than the window has room for is as tall as fits, 8 px clear of the window's top and bottom edges, and scrolls, its submenus and the application menu alike; the menus that are not built from a selection — of the side panel's rows, headers and drive cards, of an overview's rows, and the address bar's folded ancestors — are the same card, through `menus::card` and its entries) and command palette
+with the progress line in the footer while the rows are set up), the
+keyboard focus (`focus.rs`: the file list as one stop on Tab's way through
+the controls, and the one ring painted around whatever has the focus), the
+Menu key, which egui does not know (`menu_key.rs` runs eframe's application
+behind a handler that sees it first), the context menu (a 260 px card of the spec's groups — Open, Edit with the *Copy as* submenu, Change with the destructive pair in `status/danger`, the extension groups as submenus or single entries, Info — each entry with an icon slot, its label and its shortcut, hidden when it does not apply; on the empty area New folder and New file, Paste, Select all, Open terminal here, Refresh and Folder properties; a card with more entries than the window has room for is as tall as fits, 8 px clear of the window's top and bottom edges, and scrolls, its submenus and the application menu alike; the menus that are not built from a selection — of the side panel's rows, headers and drive cards, of an overview's rows, and the address bar's folded ancestors — are the same card, through `menus::card` and its entries) and command palette
 built from the action registry, the keyboard shortcut table, the Settings
 window in `settings_ui.rs` (880 × 640, a viewport of its own where the
 backend has them and an area over the main window otherwise: the

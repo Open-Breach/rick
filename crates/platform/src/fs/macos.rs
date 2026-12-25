@@ -6,10 +6,12 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{Mode, OFlags, fcntl_fullfsync, fsync};
+use rustix::io::{Errno, retry_on_intr};
 use types::Attrs;
 
 use super::names::{Longest, NameRules};
@@ -35,6 +37,11 @@ const VDIR: u32 = 2;
 const VLNK: u32 = 5;
 const UF_HIDDEN: u32 = 0x8000;
 const SF_DATALESS: u32 = 0x4000_0000;
+// From <sys/clonefile.h>.
+const CLONE_ACL: u32 = 0x0004;
+/// What Finder calls locked, and its sibling for logs: such a file is
+/// neither renamed nor removed.
+const LOCKED: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND;
 
 #[repr(C)]
 struct AttrList {
@@ -272,7 +279,9 @@ fn parse_entry(entry: &[u8]) -> Option<RawEntry> {
     })
 }
 
-/// Copies the regular file `from` to `to`, where nothing is.
+/// Copies the regular file `from` to `to`, where nothing is. One that is
+/// to replace another, which `sync` says, lacks what [`protect_like`] gives
+/// it once it has its name.
 pub(super) fn copy_new(
     from: &Path,
     to: &Path,
@@ -288,11 +297,7 @@ pub(super) fn copy_new(
         ));
     }
     let total = meta.len();
-    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
-    // SAFETY: both are valid NUL-terminated paths that outlive the call.
-    let rc = unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), 0) };
-    if rc == 0 {
-        // The clone has every attribute of its source from the start.
+    let Err(error) = clone(from, to, !sync) else {
         let result = if progress(total, total) {
             Ok(CopyMethod::Reflink)
         } else {
@@ -300,17 +305,20 @@ pub(super) fn copy_new(
         };
         return result
             .and_then(|method| {
+                if sync {
+                    unlock(to)?;
+                }
                 strip_set_id(&meta, to)?;
                 if sync {
-                    File::open(to)?.sync_all()?;
+                    to_disk(&File::open(to)?)?;
                 }
                 Ok(method)
             })
             .inspect_err(|_| {
+                let _ = unlock(to);
                 let _ = std::fs::remove_file(to);
             });
-    }
-    let error = io::Error::last_os_error();
+    };
     match error.raw_os_error() {
         // Another volume, a filesystem without clones, or a file that
         // cannot be cloned: copy the bytes.
@@ -330,7 +338,11 @@ pub(super) fn copy_new(
                 src.as_raw_fd(),
                 dst.as_raw_fd(),
                 std::ptr::null_mut(),
-                libc::COPYFILE_METADATA,
+                if sync {
+                    libc::COPYFILE_STAT | libc::COPYFILE_XATTR
+                } else {
+                    libc::COPYFILE_METADATA
+                },
             )
         };
         if kept != 0 {
@@ -341,8 +353,57 @@ pub(super) fn copy_new(
                 let _ = dst.set_modified(modified);
             }
         }
+        if sync {
+            let _ = unlock(to);
+        }
         let _ = strip_set_id(&meta, to);
     })
+}
+
+/// Clones the file `from` as `to`, with the attributes of its source and,
+/// with `acl`, its access control list. A system before `CLONE_ACL` refuses
+/// to clone with that; there it is copied after.
+fn clone(from: &Path, to: &Path, acl: bool) -> io::Result<()> {
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    let clone = |flags| {
+        // SAFETY: both are valid NUL-terminated paths that outlive the call.
+        if unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), flags) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    if !acl {
+        return clone(0);
+    }
+    match clone(CLONE_ACL) {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+            clone(0)?;
+            // What the file system cannot store is left out.
+            let _ = copy_acl(from, to);
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn copy_acl(from: &Path, to: &Path) -> io::Result<()> {
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call,
+    // and the call allows for no state.
+    let kept = unsafe {
+        libc::copyfile(
+            c_from.as_ptr(),
+            c_to.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_ACL,
+        )
+    };
+    if kept == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn c_path(path: &Path) -> io::Result<CString> {
@@ -359,6 +420,38 @@ fn strip_set_id(source: &std::fs::Metadata, to: &Path) -> io::Result<()> {
     unix::set_unix_mode(to, source.mode() & 0o777)
 }
 
+/// Takes the lock a copy has from its source off again, for as long as the
+/// copy waits for its name: a locked file is given none.
+fn unlock(file: &Path) -> io::Result<()> {
+    let flags = std::fs::symlink_metadata(file)?.st_flags();
+    if flags & LOCKED == 0 {
+        return Ok(());
+    }
+    set_flags(file, flags & !LOCKED)
+}
+
+/// Gives the copy `to`, which has its name now, what could have kept it
+/// from being renamed: the access control list of `from`, which may deny
+/// that, and its lock.
+pub(super) fn protect_like(from: &Path, to: &Path) -> io::Result<()> {
+    let listed = copy_acl(from, to);
+    let lock = std::fs::metadata(from)?.st_flags() & LOCKED;
+    if lock == 0 {
+        return listed;
+    }
+    set_flags(to, std::fs::symlink_metadata(to)?.st_flags() | lock).and(listed)
+}
+
+fn set_flags(path: &Path, flags: u32) -> io::Result<()> {
+    let path = c_path(path)?;
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    if unsafe { libc::lchflags(path.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
     let source = std::fs::metadata(from)?;
     let (c_from, c_to) = (c_path(from)?, c_path(to)?);
@@ -372,10 +465,12 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
             libc::COPYFILE_METADATA,
         )
     };
-    let dir = File::open(to)?;
-    if kept != 0 {
-        dir.set_permissions(source.permissions())?;
+    if kept == 0 {
+        // With the time, which a folder that is locked now does not take.
+        return Ok(());
     }
+    let dir = File::open(to)?;
+    dir.set_permissions(source.permissions())?;
     if let Ok(modified) = source.modified() {
         dir.set_modified(modified)?;
     }
@@ -383,7 +478,43 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
-    super::sync_each(path, &|path| File::open(path)?.sync_all())
+    super::sync_each(path, &|path| hand_over(&File::open(path)?))?;
+    // Once for all of it: this empties the drive's cache.
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    if kind.is_dir() || kind.is_file() {
+        to_disk(&File::open(path)?)?;
+    }
+    Ok(())
+}
+
+/// Waits until the file is on the disk. `File::sync_all` is `F_FULLFSYNC`
+/// alone here, which only the file systems of local disks know: a network
+/// share refuses it, and there `fsync` hands the bytes to the server.
+pub(super) fn to_disk(file: &File) -> io::Result<()> {
+    match retry_on_intr(|| fcntl_fullfsync(file)) {
+        Err(e) if is_unsupported(e) => hand_over(file),
+        result => Ok(result?),
+    }
+}
+
+/// Hands what is written to the drive or the server, as far as the file
+/// system has a call for that.
+fn hand_over(file: &File) -> io::Result<()> {
+    match retry_on_intr(|| fsync(file)) {
+        Err(e) if is_unsupported(e) => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+fn is_unsupported(error: Errno) -> bool {
+    [
+        Errno::NOTSUP,
+        Errno::OPNOTSUPP,
+        Errno::INVAL,
+        Errno::NOTTY,
+        Errno::NODEV,
+    ]
+    .contains(&error)
 }
 
 pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
@@ -416,7 +547,6 @@ pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn is_downloaded(path: &Path) -> io::Result<bool> {
-    use std::os::macos::fs::MetadataExt as _;
     Ok(std::fs::symlink_metadata(path)?.st_flags() & SF_DATALESS == 0)
 }
 

@@ -310,11 +310,15 @@ pub(super) fn copy_new(
     }
 }
 
+pub(super) fn to_disk(file: &std::fs::File) -> io::Result<()> {
+    file.sync_all()
+}
+
 /// Waits until the file is on the disk. That takes a handle for writing,
 /// which a read-only file does not give; it is left to the system then.
 fn sync_file(path: &Path) -> io::Result<()> {
     match std::fs::OpenOptions::new().write(true).open(path) {
-        Ok(file) => file.sync_all(),
+        Ok(file) => to_disk(&file),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
         Err(e) => Err(e),
     }

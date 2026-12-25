@@ -200,6 +200,27 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     imp::rename_no_replace(from, to)
 }
 
+/// Removes the file or link at `path` itself, never what a link leads to.
+/// Windows keeps a symbolic link or junction to a folder as a folder, which
+/// only the removal of folders takes away.
+///
+/// # Errors
+///
+/// The I/O error, a folder at `path` included.
+pub fn remove_file_or_link(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        if std::fs::symlink_metadata(path)?
+            .file_type()
+            .is_symlink_dir()
+        {
+            return std::fs::remove_dir(path);
+        }
+    }
+    std::fs::remove_file(path)
+}
+
 /// Removes the folder at `path` if it is empty, in the one step the system
 /// has for it.
 ///
@@ -392,6 +413,10 @@ pub fn copy_file(
     })?;
     // Once renamed there is nothing left under the hidden name to remove.
     rename_over(staged.path(), to)?;
+    #[cfg(target_os = "macos")]
+    if let Err(error) = imp::protect_like(from, to) {
+        tracing::debug!(%error, to = %to.display(), "the copy lacks some of the protection");
+    }
     Ok(*staged.as_file())
 }
 
@@ -505,7 +530,7 @@ impl NewFile {
     /// as it was.
     pub fn place(mut self, file: File) -> io::Result<()> {
         if let Some(to) = &self.replaces {
-            file.sync_all()?;
+            imp::to_disk(&file)?;
             drop(file);
             rename_over(&self.at, to)?;
         }
@@ -1086,6 +1111,100 @@ mod tests {
                 getxattr(&to, name, &mut buffer[..]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(&buffer[..got], value, "{name}");
         }
+    }
+
+    /// A link to a folder goes and the folder stays: a symbolic link, and
+    /// on Windows a junction, which needs no right to be made.
+    #[test]
+    fn a_link_to_a_folder_is_removed_and_not_the_folder() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (folder, link) = (dir.path().join("folder"), dir.path().join("link"));
+        fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(folder.join("inner"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        for make in [symlink, junction] {
+            if make(&folder, &link).is_err() {
+                continue; // Not on this system, or not without a right.
+            }
+            remove_file_or_link(&link).unwrap_or_else(|e| panic!("{e}"));
+            assert!(fs::symlink_metadata(&link).is_err());
+            assert!(folder.join("inner").exists());
+        }
+        assert!(remove_file_or_link(&folder).is_err());
+        remove_file_or_link(&folder.join("inner")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!folder.join("inner").exists());
+    }
+
+    /// The access control list goes with the file, also where the copy is a
+    /// clone, and where it replaces a file and the list denies the renaming.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_keeps_the_access_control_list() {
+        let run = |program: &str, arguments: &[&str], path: &Path| {
+            let output = std::process::Command::new(program)
+                .args(arguments)
+                .arg(path)
+                .output()
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(output.status.success(), "{program}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("a"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        fs::write(at("old"), b"old").unwrap_or_else(|e| panic!("{e}"));
+        run("/bin/chmod", &["+a", "everyone deny delete"], &at("a"));
+        for (to, overwrite) in [("new", false), ("old", true)] {
+            copy_file(&at("a"), &at(to), overwrite, &mut |_, _| true)
+                .unwrap_or_else(|e| panic!("{to}: {e}"));
+            assert_eq!(fs::read(at(to)).ok().as_deref(), Some(&b"x"[..]), "{to}");
+            let listed = run("/bin/ls", &["-le"], &at(to));
+            assert!(listed.contains("deny delete"), "{to}: {listed}");
+        }
+        // The list would keep the test's folder from being removed.
+        for name in ["a", "new", "old"] {
+            run("/bin/chmod", &["-N"], &at(name));
+        }
+    }
+
+    /// A file locked in Finder replaces another, which a locked one cannot
+    /// be renamed over, and the copy is locked as every other copy of it.
+    /// A folder's lock does not get in the way of its time either.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_replaces_another() {
+        use std::os::macos::fs::MetadataExt as _;
+        let lock = |path: &Path, flag: &str| {
+            let done = std::process::Command::new("/usr/bin/chflags")
+                .args([flag.as_ref(), path.as_os_str()])
+                .status()
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(done.success());
+        };
+        let locked =
+            |path: &Path| fs::metadata(path).is_ok_and(|m| m.st_flags() & libc::UF_IMMUTABLE != 0);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&from, b"new").unwrap_or_else(|e| panic!("{e}"));
+        fs::write(&to, b"old").unwrap_or_else(|e| panic!("{e}"));
+        let (folder, other) = (dir.path().join("folder"), dir.path().join("other"));
+        fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir(&other).unwrap_or_else(|e| panic!("{e}"));
+        lock(&from, "uchg");
+        lock(&folder, "uchg");
+
+        let copied = copy_file(&from, &to, true, &mut |_, _| true);
+        let kept = copy_folder_metadata(&folder, &other);
+        let (names, content) = (names_in(dir.path()), fs::read(&to).ok());
+        let are_locked = [&to, &other].map(|path| locked(path));
+        // Unlocked first, or the test's folder stays.
+        for path in [&from, &to, &folder, &other] {
+            lock(path, "nouchg");
+        }
+        copied.unwrap_or_else(|e| panic!("{e}"));
+        kept.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(names, ["a", "b", "folder", "other"]);
+        assert_eq!(content.as_deref(), Some(&b"new"[..]));
+        assert_eq!(are_locked, [true, true]);
     }
 
     #[test]

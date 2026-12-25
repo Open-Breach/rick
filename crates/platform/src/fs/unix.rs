@@ -285,7 +285,7 @@ pub(super) fn finish(
         .and_then(|method| {
             keep(src, dst);
             if sync {
-                dst.sync_all()?;
+                super::imp::to_disk(dst)?;
             }
             Ok(method)
         })
