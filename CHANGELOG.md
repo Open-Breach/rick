@@ -110,7 +110,7 @@ the pull request that brought the change.
   `ext::Host` (`Registry::host`), which takes the place of the whole of
   `platform`; paths, file system calls, helper processes, the 7-Zip binding
   and the SSH agent's socket are the crate `sys`, which a plugin links
-  (#391).
+  (#416).
 
 ### Fixed
 
