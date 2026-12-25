@@ -172,6 +172,15 @@ impl MenuPlace {
             Self::Change => "change",
         }
     }
+
+    /// The place with this [`name`](Self::name); `None` for one this Rick
+    /// does not know.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Folder, Self::Open, Self::Change]
+            .into_iter()
+            .find(|place| place.name() == name)
+    }
 }
 
 /// Something Rick does itself, or not at all, unless an action says that it
@@ -208,6 +217,15 @@ impl ActionRole {
             Self::Run => "run",
             Self::Restore => "restore",
         }
+    }
+
+    /// The role with this [`name`](Self::name); `None` for one this Rick
+    /// does not know.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::RenameSeveral, Self::Console, Self::Run, Self::Restore]
+            .into_iter()
+            .find(|role| role.name() == name)
     }
 }
 
@@ -718,6 +736,15 @@ pub trait Action: Send + Sync + 'static {
     /// Whether the action applies to `ctx`.
     fn availability(&self, ctx: &ActionCtx) -> Availability;
 
+    /// What answers [`availability`](Self::availability) for all actions of
+    /// the extension at once, for an extension where each question costs as
+    /// much as all of them: one behind the plugin boundary is handed the
+    /// whole selection with it. `None`, the default, has each asked by
+    /// itself. See [`availabilities`].
+    fn together(&self) -> Option<Arc<dyn Together>> {
+        None
+    }
+
     /// Runs on the app thread; anything long is spawned as a job through
     /// `jobs`.
     ///
@@ -731,6 +758,44 @@ pub trait Action: Send + Sync + 'static {
         jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error>;
+}
+
+/// Answers for several actions of one extension with one question
+/// ([`Action::together`]).
+pub trait Together: Send + Sync {
+    /// Whether each of `actions` applies to `ctx`, in their order.
+    fn availabilities(&self, actions: &[ActionId], ctx: &ActionCtx) -> Vec<Availability>;
+}
+
+/// Whether each of `actions` applies to `ctx`, in their order. The actions
+/// that are answered [`together`](Action::together) are asked about with one
+/// question, the others one by one: how a menu asks for all it may show.
+#[must_use]
+pub fn availabilities(actions: &[Arc<dyn Action>], ctx: &ActionCtx) -> Vec<Availability> {
+    type Asked = (Arc<dyn Together>, Vec<usize>);
+    let mut groups: Vec<Asked> = Vec::new();
+    let mut answers: Vec<Availability> = actions
+        .iter()
+        .enumerate()
+        .map(|(at, action)| match action.together() {
+            None => action.availability(ctx),
+            Some(together) => {
+                match groups.iter_mut().find(|g| Arc::ptr_eq(&g.0, &together)) {
+                    Some((_, members)) => members.push(at),
+                    None => groups.push((together, vec![at])),
+                }
+                // Stays when the extension answers for fewer than asked.
+                Availability::Hidden
+            }
+        })
+        .collect();
+    for (together, members) in groups {
+        let ids: Vec<ActionId> = members.iter().map(|at| actions[*at].id()).collect();
+        for (at, answer) in members.iter().zip(together.availabilities(&ids, ctx)) {
+            answers[*at] = answer;
+        }
+    }
+    answers
 }
 
 /// A reversible step on the undo stack.
@@ -820,5 +885,94 @@ mod tests {
             "F25".parse::<Shortcut>(),
             Err(ShortcutParseError::Unknown("F25".to_owned()))
         );
+    }
+
+    #[test]
+    fn places_and_roles_are_found_by_the_name_they_have() {
+        for place in [MenuPlace::Folder, MenuPlace::Open, MenuPlace::Change] {
+            assert_eq!(MenuPlace::named(place.name()), Some(place));
+        }
+        for role in [
+            ActionRole::RenameSeveral,
+            ActionRole::Console,
+            ActionRole::Run,
+            ActionRole::Restore,
+        ] {
+            assert_eq!(ActionRole::named(role.name()), Some(role));
+        }
+        assert_eq!(MenuPlace::named("nowhere"), None);
+        assert_eq!(ActionRole::named(""), None);
+    }
+
+    /// An action that is enabled, alone or together with the others.
+    struct Asked(ActionId, Option<Arc<Desk>>);
+
+    /// Counts the questions; disables every other action it is asked for.
+    #[derive(Default)]
+    struct Desk(std::sync::atomic::AtomicUsize);
+
+    impl Together for Desk {
+        fn availabilities(&self, actions: &[ActionId], _ctx: &ActionCtx) -> Vec<Availability> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            actions
+                .iter()
+                .map(|id| Availability::Disabled(id.0.to_owned()))
+                .collect()
+        }
+    }
+
+    impl Action for Asked {
+        fn id(&self) -> ActionId {
+            self.0
+        }
+        fn label(&self) -> Text {
+            Text("asked")
+        }
+        fn group(&self) -> ActionGroup {
+            ActionGroup::Core
+        }
+        fn default_shortcut(&self) -> Option<Shortcut> {
+            None
+        }
+        fn availability(&self, _ctx: &ActionCtx) -> Availability {
+            Availability::Enabled
+        }
+        fn together(&self) -> Option<Arc<dyn Together>> {
+            self.1.clone().map(|desk| desk as Arc<dyn Together>)
+        }
+        fn run(
+            &self,
+            _ctx: ActionCtx,
+            _jobs: &JobRunner,
+            _ui: &dyn UiHost,
+        ) -> Result<ActionOutcome, Error> {
+            Ok(ActionOutcome::Done)
+        }
+    }
+
+    #[test]
+    fn actions_answered_together_are_asked_about_once() {
+        let desk = Arc::new(Desk::default());
+        let actions: Vec<Arc<dyn Action>> = vec![
+            Arc::new(Asked(ActionId("a"), Some(Arc::clone(&desk)))),
+            Arc::new(Asked(ActionId("alone"), None)),
+            Arc::new(Asked(ActionId("b"), Some(Arc::clone(&desk)))),
+        ];
+        let ctx = ActionCtx {
+            pane: PaneId(1),
+            location: Location::new(types::ProviderId::LOCAL, "/"),
+            selection: Vec::new(),
+            invoked_from: Invocation::ContextMenu,
+            other: None,
+        };
+        assert_eq!(
+            availabilities(&actions, &ctx),
+            [
+                Availability::Disabled("a".to_owned()),
+                Availability::Enabled,
+                Availability::Disabled("b".to_owned()),
+            ]
+        );
+        assert_eq!(desk.0.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 }

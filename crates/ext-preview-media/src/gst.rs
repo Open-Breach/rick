@@ -160,7 +160,7 @@ pub struct VideoFrame {
     /// Height in pixels.
     pub height: u32,
     /// Tightly packed RGBA.
-    pub data: Arc<[u8]>,
+    pub data: ext::Buffer,
 }
 
 /// Copies a sample's pixels into a tightly packed frame.

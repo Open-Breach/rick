@@ -46,7 +46,7 @@ fn actual() -> RenderRequest {
     req(ACTUAL_SIZE, ACTUAL_SIZE)
 }
 
-fn pixels(doc: &mut IconDoc, page: usize, req: RenderRequest) -> (u32, u32, Arc<[u8]>) {
+fn pixels(doc: &mut IconDoc, page: usize, req: RenderRequest) -> (u32, u32, ext::Buffer) {
     match doc.render(page, req) {
         Ok(Frame::Rgba {
             width,

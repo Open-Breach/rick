@@ -49,7 +49,7 @@ fn actual(scale: f32) -> RenderRequest {
 }
 
 /// The pixels of a rendered frame.
-fn pixels(doc: &mut SvgDoc, req: RenderRequest) -> (u32, u32, Arc<[u8]>) {
+fn pixels(doc: &mut SvgDoc, req: RenderRequest) -> (u32, u32, ext::Buffer) {
     match doc.render(0, req) {
         Ok(Frame::Rgba {
             width,

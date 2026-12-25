@@ -48,6 +48,7 @@
 
 pub mod action;
 pub mod attention;
+mod buffer;
 pub mod cli;
 pub mod connection;
 pub mod decorator;
@@ -67,9 +68,11 @@ pub mod view;
 pub use action::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
     Continuation, FormLater, FormLaterSender, FormLaterState, Invocation, Key, Level, MenuPlace,
-    Modifiers, PaneId, Selector, Shortcut, ShortcutParseError, UiHost, UndoCommand,
+    Modifiers, PaneId, Selector, Shortcut, ShortcutParseError, Together, UiHost, UndoCommand,
+    availabilities,
 };
 pub use async_trait::async_trait;
+pub use buffer::Buffer;
 pub use cli::{CliCommand, CliCtx, CliOutcome, CommandSpec};
 pub use connection::{
     CHECK_TIMEOUT, CheckOutcome, Connection, ConnectionCheck, ConnectionForm, ConnectionReaction,

@@ -251,6 +251,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
+use crate::buffer::Buffer;
 use crate::i18n::Text;
 use crate::provider::Provider;
 
@@ -315,7 +316,7 @@ pub enum Frame {
         /// Height in pixels.
         height: u32,
         /// `width * height * 4` bytes.
-        data: Arc<[u8]>,
+        data: Buffer,
     },
     /// Text for the UI to lay out.
     Text(TextBlock),
@@ -737,7 +738,7 @@ pub struct Image {
     /// The source as written: a relative path or a URL.
     pub source: String,
     /// The encoded image (PNG, JPEG, …) for the UI to decode, when read.
-    pub data: Option<Arc<[u8]>>,
+    pub data: Option<Buffer>,
 }
 
 /// An opened document the preview pane shows.

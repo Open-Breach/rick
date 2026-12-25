@@ -29,9 +29,9 @@ use std::time::Duration;
 
 use ext::Text;
 use ext::{
-    API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
-    Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    API_VERSION, Buffer, Capabilities, ControlId, ControlValue, Extension, Frame, Icon,
+    InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
+    Registry, RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -137,7 +137,7 @@ pub struct Poster {
     /// Height in pixels.
     pub height: u32,
     /// Tightly packed RGBA.
-    pub data: Arc<[u8]>,
+    pub data: Buffer,
 }
 
 /// An opened media file.
@@ -342,7 +342,7 @@ impl PreviewDoc for MediaDoc {
                 self.poster = Some(Poster {
                     width: frame.width,
                     height: frame.height,
-                    data: Arc::clone(&frame.data),
+                    data: frame.data.clone(),
                 });
                 return Ok(Frame::Rgba {
                     width: frame.width,
@@ -365,7 +365,7 @@ impl PreviewDoc for MediaDoc {
             return Ok(Frame::Rgba {
                 width: poster.width,
                 height: poster.height,
-                data: Arc::clone(&poster.data),
+                data: poster.data.clone(),
             });
         }
         if let Some(cover) = &self.cover {
