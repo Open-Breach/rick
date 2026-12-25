@@ -505,3 +505,44 @@ fn a_broken_settings_file_is_a_notice_that_stays_until_it_is_repaired() {
     assert_eq!(fake.edited(), [vec![path]]);
     assert_eq!(harness.state().toasts(), Vec::new());
 }
+
+/// Two notices that stay, one above the other: the close button of each
+/// ends that one, whatever order they are closed in.
+#[test]
+fn the_upper_of_two_notices_is_closed_by_its_own_button() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    std::fs::create_dir_all(fake.config_dir()).unwrap_or_else(|e| panic!("{e}"));
+    for file in ["rick.toml", "places.toml"] {
+        std::fs::write(fake.config_dir().join(file), "x = [\n").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let host = Arc::new(EguiHost::new());
+    let app = app(&fake, dir.path(), &host);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 800.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle(&mut harness);
+    let toasts = harness.state().toasts();
+    assert_eq!(toasts.len(), 2, "{toasts:?}");
+
+    let upper = harness
+        .get_all_by_label("Dismiss")
+        .map(|node| node.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap_or_else(|| panic!("the upper notice's close button"));
+    let at = upper.center();
+    harness.event(egui::Event::PointerMoved(at));
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.step();
+    }
+    steps(&mut harness);
+    assert_eq!(harness.state().toasts(), toasts[1..], "the upper is gone");
+}

@@ -5511,8 +5511,13 @@ impl RickUi {
                                     egui::vec2(20.0, 20.0),
                                     egui::Sense::hover(),
                                 );
+                                // An id of its own: of two buttons that share
+                                // one only the last answers.
+                                let mut own = ui.new_child(
+                                    egui::UiBuilder::new().id_salt(index).max_rect(rect),
+                                );
                                 let close = crate::properties::icon_button(
-                                    ui,
+                                    &mut own,
                                     rect,
                                     icons::CLOSE,
                                     &t!("jobs-dismiss"),
