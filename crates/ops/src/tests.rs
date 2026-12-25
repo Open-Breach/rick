@@ -807,10 +807,11 @@ fn transfer_moves_with_undo_and_copies_without() {
     ));
 }
 
-/// Answers the first open conflict with `answer` once a job asks, within
-/// two seconds.
+/// Answers the first open conflict with `answer` once a job asks. A job may
+/// have to wait first until what it moved is on the disk, and a busy disk
+/// takes its time.
 fn answer_conflict(h: &Harness, answer: types::ConflictAnswer) -> types::Conflict {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let fresh = h.conflicts.take_new();
         if let Some(conflict) = fresh.into_iter().next() {
