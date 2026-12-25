@@ -393,8 +393,8 @@ pub fn copy_file(
     // Once renamed there is nothing left under the hidden name to remove.
     rename_over(staged.path(), to)?;
     #[cfg(target_os = "macos")]
-    if let Err(error) = imp::lock_like(from, to) {
-        tracing::debug!(%error, to = %to.display(), "the copy is not locked");
+    if let Err(error) = imp::protect_like(from, to) {
+        tracing::debug!(%error, to = %to.display(), "the copy lacks some of the protection");
     }
     Ok(*staged.as_file())
 }
@@ -1089,6 +1089,38 @@ mod tests {
             let got =
                 getxattr(&to, name, &mut buffer[..]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(&buffer[..got], value, "{name}");
+        }
+    }
+
+    /// The access control list goes with the file, also where the copy is a
+    /// clone, and where it replaces a file and the list denies the renaming.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_keeps_the_access_control_list() {
+        let run = |program: &str, arguments: &[&str], path: &Path| {
+            let output = std::process::Command::new(program)
+                .args(arguments)
+                .arg(path)
+                .output()
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(output.status.success(), "{program}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("a"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        fs::write(at("old"), b"old").unwrap_or_else(|e| panic!("{e}"));
+        run("/bin/chmod", &["+a", "everyone deny delete"], &at("a"));
+        for (to, overwrite) in [("new", false), ("old", true)] {
+            copy_file(&at("a"), &at(to), overwrite, &mut |_, _| true)
+                .unwrap_or_else(|e| panic!("{to}: {e}"));
+            assert_eq!(fs::read(at(to)).ok().as_deref(), Some(&b"x"[..]), "{to}");
+            let listed = run("/bin/ls", &["-le"], &at(to));
+            assert!(listed.contains("deny delete"), "{to}: {listed}");
+        }
+        // The list would keep the test's folder from being removed.
+        for name in ["a", "new", "old"] {
+            run("/bin/chmod", &["-N"], &at(name));
         }
     }
 

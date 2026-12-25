@@ -37,6 +37,8 @@ const VDIR: u32 = 2;
 const VLNK: u32 = 5;
 const UF_HIDDEN: u32 = 0x8000;
 const SF_DATALESS: u32 = 0x4000_0000;
+// From <sys/clonefile.h>.
+const CLONE_ACL: u32 = 0x0004;
 /// What Finder calls locked, and its sibling for logs: such a file is
 /// neither renamed nor removed.
 const LOCKED: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND;
@@ -277,7 +279,9 @@ fn parse_entry(entry: &[u8]) -> Option<RawEntry> {
     })
 }
 
-/// Copies the regular file `from` to `to`, where nothing is.
+/// Copies the regular file `from` to `to`, where nothing is. One that is
+/// to replace another, which `sync` says, lacks what [`protect_like`] gives
+/// it once it has its name.
 pub(super) fn copy_new(
     from: &Path,
     to: &Path,
@@ -293,11 +297,7 @@ pub(super) fn copy_new(
         ));
     }
     let total = meta.len();
-    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
-    // SAFETY: both are valid NUL-terminated paths that outlive the call.
-    let rc = unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), 0) };
-    if rc == 0 {
-        // The clone has every attribute of its source from the start.
+    let Err(error) = clone(from, to, !sync) else {
         let result = if progress(total, total) {
             Ok(CopyMethod::Reflink)
         } else {
@@ -318,8 +318,7 @@ pub(super) fn copy_new(
                 let _ = unlock(to);
                 let _ = std::fs::remove_file(to);
             });
-    }
-    let error = io::Error::last_os_error();
+    };
     match error.raw_os_error() {
         // Another volume, a filesystem without clones, or a file that
         // cannot be cloned: copy the bytes.
@@ -339,7 +338,11 @@ pub(super) fn copy_new(
                 src.as_raw_fd(),
                 dst.as_raw_fd(),
                 std::ptr::null_mut(),
-                libc::COPYFILE_METADATA,
+                if sync {
+                    libc::COPYFILE_STAT | libc::COPYFILE_XATTR
+                } else {
+                    libc::COPYFILE_METADATA
+                },
             )
         };
         if kept != 0 {
@@ -355,6 +358,52 @@ pub(super) fn copy_new(
         }
         let _ = strip_set_id(&meta, to);
     })
+}
+
+/// Clones the file `from` as `to`, with the attributes of its source and,
+/// with `acl`, its access control list. A system before `CLONE_ACL` refuses
+/// to clone with that; there it is copied after.
+fn clone(from: &Path, to: &Path, acl: bool) -> io::Result<()> {
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    let clone = |flags| {
+        // SAFETY: both are valid NUL-terminated paths that outlive the call.
+        if unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), flags) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    if !acl {
+        return clone(0);
+    }
+    match clone(CLONE_ACL) {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+            clone(0)?;
+            // What the file system cannot store is left out.
+            let _ = copy_acl(from, to);
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn copy_acl(from: &Path, to: &Path) -> io::Result<()> {
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call,
+    // and the call allows for no state.
+    let kept = unsafe {
+        libc::copyfile(
+            c_from.as_ptr(),
+            c_to.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_ACL,
+        )
+    };
+    if kept == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn c_path(path: &Path) -> io::Result<CString> {
@@ -381,13 +430,16 @@ fn unlock(file: &Path) -> io::Result<()> {
     set_flags(file, flags & !LOCKED)
 }
 
-/// Locks the copy `to`, which has its name now, if `from` is locked.
-pub(super) fn lock_like(from: &Path, to: &Path) -> io::Result<()> {
+/// Gives the copy `to`, which has its name now, what could have kept it
+/// from being renamed: the access control list of `from`, which may deny
+/// that, and its lock.
+pub(super) fn protect_like(from: &Path, to: &Path) -> io::Result<()> {
+    let listed = copy_acl(from, to);
     let lock = std::fs::metadata(from)?.st_flags() & LOCKED;
     if lock == 0 {
-        return Ok(());
+        return listed;
     }
-    set_flags(to, std::fs::symlink_metadata(to)?.st_flags() | lock)
+    set_flags(to, std::fs::symlink_metadata(to)?.st_flags() | lock).and(listed)
 }
 
 fn set_flags(path: &Path, flags: u32) -> io::Result<()> {
