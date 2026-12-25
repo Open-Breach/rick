@@ -163,8 +163,11 @@ pub struct Moved {
 /// ([`Transfer::let_go`]).
 pub struct Arrived {
     src: Arc<dyn Provider>,
+    dst: Arc<dyn Provider>,
     from: Location,
     to: Location,
+    /// How often a disk had lost something when the copy began.
+    lost: u64,
     /// The entry itself was left out: there is no copy.
     left_out: bool,
     /// Where the copy is, if on a disk of this machine.
@@ -177,6 +180,16 @@ impl Arrived {
     #[must_use]
     pub fn entries(&self) -> usize {
         self.copied.plan.items().count()
+    }
+
+    /// Whether `there`, at the place of the copy of `planned`, can be that
+    /// copy. Only between files of this machine does the size tell, and only
+    /// that something is missing: what was written to since is still there.
+    fn is_copy(&self, planned: &Entry, there: &Entry) -> bool {
+        let local = self.on_disk.is_some() && self.src.local_path(&self.from).is_some();
+        let sizes = planned.size.zip(there.size).filter(|_| local);
+        is_dir(planned) == is_dir(there)
+            && (planned.kind != EntryKind::File || sizes.is_none_or(|(all, now)| now >= all))
     }
 }
 
@@ -253,9 +266,9 @@ impl Transfer<'_> {
                 ended: None,
             });
         }
-        let arrived = self.bring(from, to).await?;
+        let mut arrived = self.bring(from, to).await?;
         self.check()?;
-        match self.reached_the_disk(&[&arrived]).await.pop() {
+        match self.reached_the_disk(&mut [&mut arrived]).await.pop() {
             Some(Err(error)) => Err(error),
             Some(Ok(false)) => Ok(Moved::default()),
             _ => Ok(self.let_go(arrived).await),
@@ -287,15 +300,18 @@ impl Transfer<'_> {
     ///
     /// As for [`copy`](Self::copy).
     pub async fn bring(&self, from: &Location, to: &Location) -> Result<Arrived, Error> {
+        let lost = self.mounts.lost();
         let ends = Ends::of(self.mounts, from, to)?;
         let root = ends.src.stat(from).await?;
         self.refuse_overlap(from, &root, to).await?;
         let copied = self.copy_entry(&ends, from, &root, to).await?;
         let left_out = copied.left.has(&root.path);
         Ok(Arrived {
+            lost,
             left_out,
             on_disk: ends.dst.local_path(to).filter(|_| !left_out),
             src: ends.src,
+            dst: ends.dst,
             from: from.clone(),
             to: to.clone(),
             copied,
@@ -303,40 +319,101 @@ impl Transfer<'_> {
     }
 
     /// Waits for the copies to reach the disk, for all of them at once. For
-    /// each `false` when it did not and its source is to stay. Nobody is
+    /// each `false` when it did not and its source is to stay. What is to be
+    /// tried again is copied again: a disk says once that it lost something,
+    /// and that it says nothing the second time proves nothing. Nobody is
     /// asked about another one once the answer was to cancel.
-    pub async fn reached_the_disk(&self, arrived: &[&Arrived]) -> Vec<Result<bool, Error>> {
+    pub async fn reached_the_disk(&self, arrived: &mut [&mut Arrived]) -> Vec<Result<bool, Error>> {
         let mut reached: Vec<Result<bool, Error>> = arrived.iter().map(|_| Ok(true)).collect();
-        let on_disk = arrived.iter().enumerate();
-        let mut waiting: Vec<(usize, PathBuf)> = on_disk
-            .filter_map(|(n, item)| Some((n, item.on_disk.clone()?)))
-            .collect();
+        let mut waiting: Vec<usize> = (0..arrived.len()).collect();
         while !waiting.is_empty() {
-            let mut again = Vec::new();
-            let mut cancelled = false;
-            for (n, path, error) in not_on_disk(waiting).await {
-                reached[n] = Ok(false);
-                if cancelled {
-                    continue;
-                }
-                match self.failed(&arrived[n].from, error).await {
-                    Ok(Verdict::Retry) => again.push((n, path)),
-                    Ok(Verdict::Skip) => {}
-                    Err(error) => {
-                        cancelled = matches!(error, Error::Cancelled);
-                        reached[n] = Err(error);
+            let missing = self.not_on_disk(arrived, &waiting).await;
+            for n in waiting.drain(..) {
+                reached[n] = Ok(!missing.iter().any(|(failed, _)| *failed == n));
+            }
+            for (n, mut error) in missing {
+                loop {
+                    match self.failed(&arrived[n].from, error).await {
+                        Ok(Verdict::Retry) => {}
+                        Ok(Verdict::Skip) => break,
+                        Err(error) => {
+                            let cancelled = matches!(error, Error::Cancelled);
+                            reached[n] = Err(error);
+                            if cancelled {
+                                return reached;
+                            }
+                            break;
+                        }
+                    }
+                    match self.bring_again(arrived[n]).await {
+                        Ok(()) => {
+                            waiting.push(n);
+                            break;
+                        }
+                        Err(again) => error = again,
                     }
                 }
             }
-            if cancelled {
-                break;
-            }
-            for (n, _) in &again {
-                reached[*n] = Ok(true);
-            }
-            waiting = again;
         }
         reached
+    }
+
+    /// Waits for the copies `waiting` of `arrived` to reach the disk; those
+    /// that did not, each with its error.
+    async fn not_on_disk(
+        &self,
+        arrived: &[&mut Arrived],
+        waiting: &[usize],
+    ) -> Vec<(usize, Error)> {
+        let on_disk = |n: &usize| Some((*n, arrived[*n].on_disk.clone()?));
+        let (on_disk, paths): (Vec<usize>, Vec<PathBuf>) =
+            waiting.iter().filter_map(on_disk).unzip();
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let done = blocking(move || Ok(platform::fs::sync_trees(&paths))).await;
+        let mut done = done.unwrap_or_default().into_iter();
+        let lost = self.mounts.lost();
+        let other = |why| Error::Io(std::io::Error::other(why));
+        let missing = on_disk.into_iter().filter_map(|n| {
+            let error = match done.next() {
+                Some(Ok(())) if arrived[n].lost == lost => return None,
+                Some(Ok(())) => other("the disk lost something meanwhile"),
+                Some(Err(error)) => self.mounts.note_lost(Error::from_io(error)),
+                None => other("the disk was not waited for"),
+            };
+            Some((n, error))
+        });
+        missing.collect()
+    }
+
+    /// Waits for what is at `loc` to reach the disk, where that is one of
+    /// this machine's; another provider has it when it says so.
+    async fn sync(&self, provider: &dyn Provider, loc: &Location) -> Result<(), Error> {
+        let Some(path) = provider.local_path(loc) else {
+            return Ok(());
+        };
+        let synced = blocking(move || platform::fs::sync_tree(&path)).await;
+        synced.map_err(|error| self.mounts.note_lost(error))
+    }
+
+    /// Copies an entry once more, over its copy if that is still there.
+    async fn bring_again(&self, arrived: &mut Arrived) -> Result<(), Error> {
+        let there = at(&*arrived.dst, &arrived.to).await?;
+        let root = arrived.copied.plan.items().next();
+        let overwrite = there
+            .zip(root)
+            .is_some_and(|(there, root)| arrived.is_copy(&root.entry, &there));
+        let again = Transfer {
+            mounts: self.mounts,
+            opts: CopyOptions { overwrite },
+            progress: self.progress.clone(),
+            cancel: self.cancel.clone(),
+            pause: self.pause,
+            failures: self.failures,
+        };
+        *arrived = again.bring(&arrived.from, &arrived.to).await?;
+        Ok(())
     }
 
     /// Removes the source of what [`bring`](Self::bring) has copied and
@@ -562,7 +639,7 @@ impl Transfer<'_> {
         let result = async {
             let copied = self.copy_tree(ends, from, root, &staged).await?;
             if !copied.left.has(&root.path) {
-                sync(&*ends.dst, &staged).await?;
+                self.sync(&*ends.dst, &staged).await?;
                 self.swap(&*ends.dst, &staged, true, to, &old).await?;
             }
             Ok(copied)
@@ -743,7 +820,7 @@ impl Transfer<'_> {
         let result = async {
             self.write(ends, file, &staged, false).await?;
             if !is_link(file.entry) {
-                sync(dst, &staged).await?;
+                self.sync(dst, &staged).await?;
             }
             self.swap(dst, &staged, false, file.target, &old).await
         }
@@ -1173,32 +1250,6 @@ async fn at(provider: &dyn Provider, loc: &Location) -> Result<Option<Entry>, Er
         Err(Error::NotFound) => Ok(None),
         Err(e) => Err(e),
     }
-}
-
-/// Waits for what is at `loc` to reach the disk, where that is one of this
-/// machine's; another provider has it when it says so.
-async fn sync(provider: &dyn Provider, loc: &Location) -> Result<(), Error> {
-    match provider.local_path(loc) {
-        Some(path) => blocking(move || platform::fs::sync_tree(&path)).await,
-        None => Ok(()),
-    }
-}
-
-/// Waits for the entries at these paths to reach the disk; those that did
-/// not, each with its error.
-async fn not_on_disk(waiting: Vec<(usize, PathBuf)>) -> Vec<(usize, PathBuf, Error)> {
-    let paths: Vec<PathBuf> = waiting.iter().map(|(_, path)| path.clone()).collect();
-    let done = blocking(move || Ok(platform::fs::sync_trees(&paths))).await;
-    let mut done = done.unwrap_or_default().into_iter();
-    let missing = waiting.into_iter().filter_map(|(n, path)| {
-        let error = match done.next() {
-            Some(Ok(())) => return None,
-            Some(Err(error)) => Error::from_io(error),
-            None => Error::Io(std::io::Error::other("the disk was not waited for")),
-        };
-        Some((n, path, error))
-    });
-    missing.collect()
 }
 
 /// Removes what was half made; what cannot be removed stays hidden.

@@ -810,11 +810,16 @@ impl At {
     /// Removes the sources of a group and the folders that are empty then,
     /// adding to `errors`. Once the job is cancelled nobody is asked any
     /// more, and only an entry as large as a group keeps its source.
-    async fn settle(&self, failures: &dyn Failures, group: Vec<Copied>, errors: &mut Vec<Error>) {
-        let arrived: Vec<&Arrived> = group
-            .iter()
+    async fn settle(
+        &self,
+        failures: &dyn Failures,
+        mut group: Vec<Copied>,
+        errors: &mut Vec<Error>,
+    ) {
+        let mut arrived: Vec<&mut Arrived> = group
+            .iter_mut()
             .filter_map(|copied| match copied {
-                Copied::Arrived(arrived, _) => Some(&**arrived),
+                Copied::Arrived(arrived, _) => Some(&mut **arrived),
                 Copied::Clear(_) => None,
             })
             .collect();
@@ -827,7 +832,7 @@ impl At {
         };
         let (mounts, job) = (&self.env.mounts, &self.job);
         let waiting = transfer(mounts, job, false, ask(errors));
-        let mut reached = waiting.reached_the_disk(&arrived).await.into_iter();
+        let mut reached = waiting.reached_the_disk(&mut arrived).await.into_iter();
         for copied in group {
             let (arrived, note) = match copied {
                 Copied::Arrived(arrived, note) => (arrived, note),
