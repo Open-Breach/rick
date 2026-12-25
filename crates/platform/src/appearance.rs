@@ -723,7 +723,8 @@ mod other {
     /// `0xAABBGGRR`.
     #[cfg(windows)]
     pub(super) fn windows_accent() -> Option<[u8; 3]> {
-        let out = std::process::Command::new("reg")
+        let mut reg = std::process::Command::new("reg");
+        let out = crate::process::no_window(&mut reg)
             .args([
                 "query",
                 r"HKCU\Software\Microsoft\Windows\DWM",
@@ -770,7 +771,7 @@ pub fn accent_of_windows(output: &str) -> Option<[u8; 3]> {
 /// folder). Where `dbus-daemon` is not installed the tests say so and
 /// pass.
 #[cfg(all(test, target_os = "linux"))]
-mod portal_tests {
+pub(crate) mod portal_tests {
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, channel};
@@ -827,9 +828,9 @@ mod portal_tests {
     }
 
     /// A bus daemon of the test's own, killed at the end.
-    struct Bus {
+    pub(crate) struct Bus {
         daemon: Child,
-        address: String,
+        pub(crate) address: String,
         _dir: tempfile::TempDir,
     }
 
@@ -840,7 +841,9 @@ mod portal_tests {
         }
     }
 
-    fn bus() -> Option<Bus> {
+    /// A private bus; `None`, said on the standard error, without
+    /// `dbus-daemon`.
+    pub(crate) fn bus() -> Option<Bus> {
         let dir = tempfile::tempdir().ok()?;
         let socket = dir.path().join("bus");
         let config = dir.path().join("bus.conf");

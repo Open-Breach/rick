@@ -23,6 +23,13 @@
 //! another, so two installs coexist), prints the reply and exits with the
 //! instance's status, within a second; only when nothing listens does it
 //! bind the endpoint and open the window itself.
+//!
+//! On Windows it is a program with a window, so that Explorer opens no
+//! console beside it; started from a terminal it prints there all the
+//! same (`platform::process::attach_console`).
+
+// The attribute says nothing to the other platforms' linkers.
+#![windows_subsystem = "windows"]
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -177,9 +184,12 @@ fn launch(args: &[OsString]) -> Result<Launch, String> {
 }
 
 fn main() -> ExitCode {
+    platform::process::attach_console();
     match run() {
         Ok(code) => code,
         Err(error) => {
+            // The console was left if the window was on its way.
+            platform::process::attach_console();
             // The binary's own report of why it stopped.
             let _ = writeln!(std::io::stderr().lock(), "rick: {error:#}");
             ExitCode::FAILURE
@@ -390,6 +400,9 @@ fn run() -> anyhow::Result<ExitCode> {
     if let Some(text) = reply.text {
         writeln!(std::io::stdout().lock(), "{text}").context("writing the reply")?;
     }
+    // Everything a command line prints is printed: the window does not
+    // end with the terminal it was started from.
+    platform::process::leave_console();
     if !events.is_empty() {
         tracing::debug!(count = events.len(), "events of the start-up tabs dropped");
     }

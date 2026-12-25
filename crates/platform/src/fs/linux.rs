@@ -1,17 +1,22 @@
 //! Linux: `getdents` + `statx` through a directory fd, `FICLONE`,
 //! `copy_file_range`, `FIEMAP`.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rayon::prelude::*;
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Statx, StatxFlags};
+use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Statx, StatxFlags, Uid, XattrFlags};
+use rustix::io::{Errno, retry_on_intr};
 use types::Attrs;
 
+use super::names::{Longest, NameRules};
 use super::unix;
 use super::{CopyMethod, RawEntry, RawKind};
 
@@ -126,10 +131,11 @@ fn from_statx(name: OsString, dev: u64, stx: &Statx) -> RawEntry {
     }
 }
 
-pub(super) fn copy_file(
+/// Copies the regular file `from` to `to`, where nothing is.
+pub(super) fn copy_new(
     from: &Path,
     to: &Path,
-    overwrite: bool,
+    sync: bool,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> io::Result<CopyMethod> {
     let src = File::open(from)?;
@@ -141,10 +147,10 @@ pub(super) fn copy_file(
         ));
     }
     let total = meta.len();
-    let dst = unix::open_target(to, overwrite)?;
+    let dst = unix::create_private(to)?;
 
     let result = (|| {
-        match rustix::fs::ioctl_ficlone(&dst, &src) {
+        match retry_on_intr(|| rustix::fs::ioctl_ficlone(&dst, &src)) {
             Ok(()) => {
                 if !progress(total, total) {
                     return Err(unix::cancelled());
@@ -170,7 +176,194 @@ pub(super) fn copy_file(
         })?;
         Ok(method)
     })();
-    unix::finish(result, &src, to)
+    unix::finish(result, (&src, &dst), to, sync, |src, dst| {
+        keep_metadata(src, dst, to);
+    })
+}
+
+/// Gives `dst`, the new file or folder at `at`, the metadata of `src`: owner
+/// and group first, since a change of them clears bits, then the extended
+/// attributes, the POSIX ACLs among them, while the entry is still open to
+/// its owner for writing, then the mode, and the modification time last.
+/// Each is kept where the system and the file system let it be.
+fn keep_metadata(src: &File, dst: &File, at: &Path) {
+    let (Ok(from), Ok(new)) = (src.metadata(), dst.metadata()) else {
+        return;
+    };
+    keep_owner(&from, &new, dst, at);
+    keep_xattrs(src, dst);
+    let owned = dst.metadata().unwrap_or(new);
+    let mode = if from.is_dir() {
+        // A folder that hands its group down goes on doing so, for the
+        // group it was given for.
+        let hands_down = owned.mode()
+            | if owned.gid() == from.gid() {
+                from.mode()
+            } else {
+                0
+            };
+        (from.mode() & 0o1777) | (hands_down & 0o2000)
+    } else {
+        // Never setuid or setgid: whoever put them on the source did not
+        // put them on this file, and a file system that is mounted without
+        // them would be a way around that.
+        from.mode() & 0o777
+    };
+    if let Err(error) = rustix::fs::fchmod(dst, Mode::from_raw_mode(mode)) {
+        tracing::debug!(%error, at = %at.display(), "the copy keeps its own permissions");
+    }
+    if let Ok(modified) = from.modified() {
+        let _ = dst.set_modified(modified);
+    }
+}
+
+/// The owner and the group, or the group alone, where that is permitted. In
+/// a folder that hands its group down the entry keeps the one it got there.
+fn keep_owner(from: &Metadata, new: &Metadata, dst: &File, at: &Path) {
+    let handed_down = std::fs::metadata(super::folder_of(at)).is_ok_and(|m| m.mode() & 0o2000 != 0);
+    let owner = (new.uid() != from.uid()).then(|| Uid::from_raw(from.uid()));
+    let group = (new.gid() != from.gid() && !handed_down).then(|| Gid::from_raw(from.gid()));
+    if owner.is_none() && group.is_none() {
+        return;
+    }
+    if rustix::fs::fchown(dst, owner, group).is_err() && group.is_some() {
+        let _ = rustix::fs::fchown(dst, None, group);
+    }
+}
+
+/// The extended attributes, but for the `security` ones: capabilities would
+/// make a program of the copy that the system trusts, and a label belongs
+/// to the place, which gives the copy its own.
+fn keep_xattrs(src: &File, dst: &File) {
+    let Ok(names) = grown(|buffer| rustix::fs::flistxattr(src, buffer)) else {
+        return;
+    };
+    for name in names.split_inclusive(|byte| *byte == 0) {
+        let Ok(name) = CStr::from_bytes_with_nul(name) else {
+            continue;
+        };
+        if name.to_bytes().starts_with(b"security.") {
+            continue;
+        }
+        let kept = grown(|buffer| rustix::fs::fgetxattr(src, name, buffer))
+            .and_then(|value| rustix::fs::fsetxattr(dst, name, &value, XattrFlags::empty()));
+        if let Err(error) = kept {
+            tracing::debug!(%error, ?name, "an extended attribute was not kept");
+        }
+    }
+}
+
+/// What `read` puts into a buffer that is as large as it asks for.
+fn grown(
+    mut read: impl FnMut(&mut [u8]) -> rustix::io::Result<usize>,
+) -> rustix::io::Result<Vec<u8>> {
+    /// The kernel's limit for a list of names and for a value.
+    const MOST: usize = 64 * 1024;
+    let mut buffer = vec![0u8; 1024];
+    loop {
+        match read(&mut buffer) {
+            Ok(length) => {
+                buffer.truncate(length);
+                return Ok(buffer);
+            }
+            Err(rustix::io::Errno::RANGE) if buffer.len() < MOST => buffer.resize(MOST, 0),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
+    keep_metadata(&File::open(from)?, &File::open(to)?, to);
+    Ok(())
+}
+
+pub(super) fn to_disk(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// The whole file system at once: the kernel knows better than a walk what
+/// of it is not written yet. It has to be shown something on it that may be
+/// opened; where neither the folder, which one may write to but not list,
+/// nor the entry itself is that, every disk is waited for, which anybody may
+/// ask for.
+pub(super) fn sync_trees(paths: &[PathBuf], opened: &[Arc<File>]) -> Vec<io::Result<()>> {
+    let device = |file: &File| Ok::<_, io::Error>(file.metadata()?.dev());
+    let opened: HashMap<u64, &File> = opened
+        .iter()
+        .filter_map(|file| Some((device(file).ok()?, &**file)))
+        .collect();
+    let mut disks = HashMap::new();
+    let mut folders: HashMap<&Path, (rustix::io::Result<()>, bool)> = HashMap::new();
+    let mut sync = |path| {
+        let folder = super::folder_of(path);
+        let (done, by_file) = if let Some(known) = folders.get(folder) {
+            *known
+        } else {
+            let known = if let Some(file) = opened_on_its_disk(path)? {
+                let disk = device(&file)?;
+                *disks.entry(disk).or_insert_with(|| {
+                    let synced = rustix::fs::syncfs(opened.get(&disk).copied().unwrap_or(&file));
+                    (synced, is_fuse(&file))
+                })
+            } else {
+                rustix::fs::sync();
+                (Ok(()), false)
+            };
+            *folders.entry(folder).or_insert(known)
+        };
+        done?;
+        if by_file {
+            super::sync_each(path, &sync_file)?;
+        }
+        Ok(())
+    };
+    paths.iter().map(|path| sync(path)).collect()
+}
+
+/// Whether a program serves the file system the file is on. The kernel does
+/// not pass a `syncfs` on to it, but the `fsync` of a file.
+fn is_fuse(file: &File) -> bool {
+    const FUSE: u32 = 0x6573_5546;
+    // As wide as the machine's words, and no wider value is in use.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    rustix::fs::fstatfs(file).is_ok_and(|fs| fs.f_type as u32 == FUSE)
+}
+
+/// Waits until the file is on the disk. One that may not be read is left to
+/// the system, and so is one whose file system has no call for this.
+fn sync_file(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    match File::open(path) {
+        Ok(file) => match retry_on_intr(|| rustix::fs::fsync(&file)) {
+            Err(Errno::INVAL | Errno::NOTSUP) => Ok(()),
+            done => Ok(done?),
+        },
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The file system `path` is on, by its device number, held open.
+pub(super) fn open_disk(path: &Path) -> Option<(u64, File)> {
+    let folder = File::open(super::folder_of(path)).ok()?;
+    let device = folder.metadata().ok()?.dev();
+    Some((device, folder))
+}
+
+/// The folder `path` is in, or else the entry itself; `None` when the user
+/// may open neither.
+fn opened_on_its_disk(path: &Path) -> io::Result<Option<File>> {
+    match File::open(super::folder_of(path)) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            // Not what a link points to, which may be on another disk.
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let entry = rustix::fs::open(path, flags, Mode::empty());
+            Ok(entry.ok().map(File::from))
+        }
+        folder => folder.map(Some),
+    }
 }
 
 /// Copies a range with `copy_file_range`, falling back to buffered I/O when
@@ -188,7 +381,10 @@ fn copy_range(
     while done < end {
         let (mut off_in, mut off_out) = (done, done);
         let want = usize::try_from(end - done).unwrap_or(usize::MAX);
-        match rustix::fs::copy_file_range(src, Some(&mut off_in), dst, Some(&mut off_out), want) {
+        let copied = retry_on_intr(|| {
+            rustix::fs::copy_file_range(src, Some(&mut off_in), dst, Some(&mut off_out), want)
+        });
+        match copied {
             Ok(0) => break, // the source shrank under us
             Ok(n) => {
                 done += n as u64;
@@ -214,6 +410,59 @@ fn copy_range(
 
 pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     unix::stat(path)
+}
+
+pub(super) fn identity(path: &Path) -> io::Result<u128> {
+    unix::identity(path)
+}
+
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    unix::rename_no_replace(from, to)
+}
+
+/// The rules of Windows on a volume Windows reads, told by the type of the
+/// mount in `/proc/self/mountinfo`; elsewhere the longest name `statvfs`
+/// reports, in bytes.
+pub(super) fn name_rules(folder: &Path) -> NameRules {
+    use std::os::unix::fs::MetadataExt as _;
+    let windows = std::fs::metadata(folder).is_ok_and(|meta| {
+        let device = (rustix::fs::major(meta.dev()), rustix::fs::minor(meta.dev()));
+        std::fs::read_to_string("/proc/self/mountinfo")
+            .is_ok_and(|mounts| is_of_windows(fs_type(&mounts, device).unwrap_or_default()))
+    });
+    let longest = if windows {
+        Longest::Utf16
+    } else {
+        rustix::fs::statvfs(folder).map_or(Longest::Unknown, |vfs| Longest::Bytes(vfs.f_namemax))
+    };
+    NameRules { windows, longest }
+}
+
+/// The file system type of the mounted device, from the text of
+/// `mountinfo`: `36 35 8:1 / /mnt rw,noatime shared:1 - exfat /dev/sda1 rw`.
+fn fs_type(mounts: &str, (major, minor): (u32, u32)) -> Option<&str> {
+    let device = format!("{major}:{minor}");
+    mounts.lines().find_map(|line| {
+        let (mount, source) = line.split_once(" - ")?;
+        (mount.split(' ').nth(2)? == device).then(|| source.split(' ').next())?
+    })
+}
+
+/// Whether a type is FAT, exFAT or NTFS. `fuseblk` is a block device behind
+/// a FUSE driver, which is what NTFS-3G and the exFAT driver are.
+fn is_of_windows(fs_type: &str) -> bool {
+    matches!(
+        fs_type,
+        "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "fuseblk"
+    )
+}
+
+pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+pub(super) fn is_downloaded(path: &Path) -> io::Result<bool> {
+    std::fs::symlink_metadata(path).map(|_| true)
 }
 
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {
@@ -354,5 +603,114 @@ pub(super) fn shared_extents(path: &Path) -> io::Result<Option<bool>> {
         }
         let last = buffer.extents[mapped - 1];
         start = last.fe_logical + last.fe_length;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_type_of_a_mount_is_found_by_its_device() {
+        let mounts = "\
+29 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw
+61 29 8:1 / /run/media/me/MY\\040STICK rw,nosuid shared:33 master:2 - exfat /dev/sda1 rw
+62 29 8:17 / /mnt/win rw - fuseblk /dev/sdb1 rw
+70 29 0:52 / /mnt/host rw - fuse.sshfs me@host:/ rw
+";
+        for (device, found, windows) in [
+            ((259, 2), Some("ext4"), false),
+            ((8, 1), Some("exfat"), true),
+            ((8, 17), Some("fuseblk"), true),
+            ((0, 52), Some("fuse.sshfs"), false),
+            ((8, 2), None, false),
+        ] {
+            assert_eq!(fs_type(mounts, device), found);
+            assert_eq!(is_of_windows(found.unwrap_or_default()), windows);
+        }
+    }
+
+    /// A disk's error is told once to whoever asks, so the one that had it
+    /// open before is asked, and not a file opened after everybody else.
+    #[test]
+    fn a_disk_is_waited_for_where_it_was_opened_before() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
+        let (_, disk) = open_disk(&file).unwrap_or_else(|| panic!("a folder opens"));
+        let paths = [file];
+        let done = sync_trees(&paths, &[Arc::new(disk)]);
+        assert!(done.iter().all(Result::is_ok), "{done:?}");
+        // Of the same disk, and nothing can be waited for through it.
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let deaf = rustix::fs::open(dir.path(), flags, Mode::empty());
+        let deaf = deaf.unwrap_or_else(|e| panic!("{e}"));
+        let done = sync_trees(&paths, &[Arc::new(File::from(deaf))]);
+        assert!(done.iter().all(Result::is_err), "{done:?}");
+    }
+
+    /// From now on this thread is told that closing a file ended with an
+    /// I/O error, as on a server that has run full.
+    fn fail_to_close() {
+        let step = |code: u32, jf, k| libc::sock_filter {
+            code: u16::try_from(code).unwrap_or_else(|e| panic!("{e}")),
+            jt: 0,
+            jf,
+            k,
+        };
+        let call = u32::try_from(libc::SYS_close).unwrap_or_else(|e| panic!("{e}"));
+        let error = libc::EIO.unsigned_abs();
+        let mut steps = [
+            // The number of the call is what the kernel's data begins with.
+            step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+            step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+            step(
+                libc::BPF_RET | libc::BPF_K,
+                0,
+                libc::SECCOMP_RET_ERRNO | error,
+            ),
+            step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let filter = libc::sock_fprog {
+            len: 4,
+            filter: steps.as_mut_ptr(),
+        };
+        // SAFETY: both calls concern this thread alone, and `filter` with the
+        // `steps` it points to outlives the second.
+        let set = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const filter,
+                ) == 0
+        };
+        assert!(set, "{}", io::Error::last_os_error());
+    }
+
+    /// Some file systems say only when a file is closed that they could not
+    /// store what it was given: that is a failed copy, of which nothing
+    /// stays.
+    #[test]
+    fn a_copy_is_only_whole_when_it_was_closed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::write(&from, b"content").unwrap_or_else(|e| panic!("{e}"));
+        let streamed = dir.path().join("streamed");
+        let paths = (from.clone(), to.clone(), streamed.clone());
+        let results = std::thread::spawn(move || {
+            let (from, to, streamed) = paths;
+            fail_to_close();
+            let copied = super::super::copy_file(&from, &to, false, &mut |_, _| true).map(drop);
+            let placed = super::super::NewFile::create(&streamed, false)
+                .and_then(|(file, new)| new.place(file));
+            [copied, placed]
+        });
+        let results = results.join().unwrap_or_else(|_| panic!("it panicked"));
+        for result in results {
+            let code = result.map_err(|e| e.raw_os_error());
+            assert_eq!(code, Err(Some(libc::EIO)));
+        }
+        assert!(from.exists() && !to.exists() && !streamed.exists());
     }
 }

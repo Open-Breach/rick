@@ -2,7 +2,8 @@
 //! system's UI font for everything that is not code and its monospace font
 //! for hashes, paths and code, ahead of egui's bundled fonts, which stay as
 //! the fallback for glyphs the system fonts lack and for a system that
-//! names none; and the Phosphor icon fonts.
+//! names none; and the Phosphor icon fonts. The scripts none of them has get
+//! their fonts when a text needs them (`fallback`).
 //!
 //! egui looks a character up font by font in a family's order and takes
 //! the first font that maps it. Two things follow. A system font file is

@@ -636,6 +636,7 @@ impl ExtensionsDialog {
                     }
                 }
                 ui.add_space(8.0);
+                crate::focus::reveal(ui);
             });
     }
 }
@@ -1376,6 +1377,7 @@ fn available_details(
                 ]),
             }
             info_rows(ui, &rows, asked);
+            crate::focus::reveal(ui);
         });
 }
 
@@ -1526,6 +1528,7 @@ fn details(
             }
             update_or_attention(ui, app, plugin, update, asked);
             info_card(ui, app, plugin, asked);
+            crate::focus::reveal(ui);
         });
 }
 

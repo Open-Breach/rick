@@ -9,7 +9,7 @@ use ext::{
     JobRunner, PreviewRow, Shortcut, UiHost, Values,
 };
 use ext_vfs_archive::create::{self, CREATABLE, Source};
-use ext_vfs_archive::extract::{self, Extracting, Target};
+use ext_vfs_archive::extract::{self, Extracting, Skipped, Target, Why};
 use ext_vfs_archive::{Codec, Format};
 use types::{Entry, EntryKind, Error, Location, Progress, ProviderId, Resolution};
 
@@ -433,6 +433,46 @@ impl Policy {
     }
 }
 
+/// The entries the extractor left out, for the sentence the job ends with.
+#[derive(Default)]
+struct LeftOut {
+    /// What the user is told about the first few.
+    first: Vec<String>,
+    count: usize,
+}
+
+impl LeftOut {
+    /// How many are told by name.
+    const NAMED: usize = 3;
+
+    fn add(&mut self, entry: &Skipped) {
+        self.count += 1;
+        if self.first.len() < Self::NAMED {
+            let path = String::from_utf8_lossy(&entry.path).into_owned();
+            self.first.push(match entry.why {
+                Why::Outside => t!("compress-left-out-outside", path = path),
+                Why::HardLink => t!("compress-left-out-hard-link", path = path),
+            });
+        }
+    }
+
+    /// The end of a job that extracted everything else.
+    fn finish(self) -> Result<(), Error> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        let more = self.count - self.first.len();
+        let mut items = self.first.join("; ");
+        if more > 0 {
+            items = t!("compress-left-out-more", items = items, count = more);
+        }
+        Err(Error::Extension {
+            ext: crate::ID,
+            source: t!("compress-left-out", items = items, count = self.count).into(),
+        })
+    }
+}
+
 /// Spawns the job that unpacks every (archive, folder) pair.
 fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -> ActionOutcome {
     let name = format!("Extract {what}");
@@ -442,6 +482,7 @@ fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -
         ext::blocking(move || {
             let job = worker;
             let mut policy = Policy::default();
+            let mut left_out = LeftOut::default();
             let archives = pairs.len() as u64;
             for (index, (archive, into)) in pairs.iter().enumerate() {
                 let span = tracing::info_span!("extract", path = %archive.display());
@@ -470,7 +511,7 @@ fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -
                 let mut done_bytes = 0u64;
                 let mut done_items = 0u64;
                 job.progress.report(Progress::Bytes { done: 0, total });
-                extract::extract(archive, format, &mut |entry| {
+                let skipped = extract::extract(archive, format, into, &mut |entry| {
                     if job.cancel.is_cancelled() {
                         return Err(Error::Cancelled);
                     }
@@ -488,12 +529,15 @@ fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -
                     });
                     Ok(target)
                 })?;
+                for entry in skipped {
+                    left_out.add(&entry);
+                }
                 job.progress.report(Progress::Items {
                     done: index as u64 + 1,
                     total: Some(archives),
                 });
             }
-            Ok(())
+            left_out.finish()
         })
         .await
     });

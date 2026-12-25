@@ -198,7 +198,7 @@ impl Frame {
             let response = ui.interact(
                 band,
                 egui::Id::new(("window-grip", salt, name)),
-                Sense::drag(),
+                Sense::DRAG,
             );
             let Some(pos) = response
                 .interact_pointer_pos()

@@ -49,6 +49,8 @@ pub enum Intent {
     FocusPath,
     /// List the location again.
     Refresh,
+    /// Count what is in the selected folders, for the Size column.
+    CalculateSize,
     /// The command palette.
     Palette,
     /// Quick open by name (not in 0.1).
@@ -61,6 +63,8 @@ pub enum Intent {
     ToggleFocused,
     /// Preview pane: play or pause the media it shows.
     PreviewPlay,
+    /// The context menu of the selection, or of the folder.
+    ContextMenu,
     /// Clear the selection, or the filter when one is set.
     Escape,
     /// System properties of the selection.
@@ -75,8 +79,10 @@ pub enum Intent {
     CloseTab,
     /// Reopen the most recently closed tab.
     ReopenTab,
-    /// A new tab next to the current one at the same location.
+    /// A copy of the tab next to it.
     DuplicateTab,
+    /// A copy of the tab in a new window.
+    DuplicateTabToWindow,
     /// The next tab in the pane.
     NextTab,
     /// The previous tab in the pane.
@@ -93,8 +99,14 @@ pub enum Intent {
     SplitDown,
     /// Focus the pane in that direction.
     FocusPane(Direction),
-    /// Close every other tab in the pane.
+    /// Close every other tab of the window.
     CloseOtherTabs,
+    /// Close the tabs to the left of the tab.
+    CloseTabsLeft,
+    /// Close the tabs to the right of the tab.
+    CloseTabsRight,
+    /// Close every tab of the window, leaving one at Home.
+    CloseAllTabs,
     /// Focus the filter.
     Filter,
     /// Hidden files on or off.
@@ -133,6 +145,8 @@ pub enum Intent {
     SizeColumns,
     /// Sort by a column; a second time reverses.
     Sort(Column),
+    /// Show the rows under headers for this column.
+    GroupBy(Column),
     /// Back to the flat list.
     ClearGrouping,
     /// Full screen on or off.
@@ -308,6 +322,15 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         SEL,
         &["Space"],
     ),
+    // The key a keyboard has for it, Menu, opens it as well; it is not one
+    // of the keys a shortcut can be bound to.
+    spec(
+        Intent::ContextMenu,
+        "sel.menu",
+        "Open the context menu",
+        SEL,
+        &["Shift+F10"],
+    ),
     spec(
         Intent::PreviewPlay,
         "preview.play",
@@ -358,6 +381,15 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         "Duplicate tab",
         TABS,
         &["Mod+Shift+D"],
+    ),
+    // This one and the three that close tabs to a side or all of them have
+    // no binding in the spec's table.
+    spec(
+        Intent::DuplicateTabToWindow,
+        "tabs.duplicate_to_window",
+        "Duplicate tab to new window",
+        TABS,
+        &[],
     ),
     spec(
         Intent::NextTab,
@@ -444,6 +476,27 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         "Close other tabs",
         TABS,
         &["Mod+Shift+W"],
+    ),
+    spec(
+        Intent::CloseTabsLeft,
+        "tabs.close_left",
+        "Close tabs to the left",
+        TABS,
+        &[],
+    ),
+    spec(
+        Intent::CloseTabsRight,
+        "tabs.close_right",
+        "Close tabs to the right",
+        TABS,
+        &[],
+    ),
+    spec(
+        Intent::CloseAllTabs,
+        "tabs.close_all",
+        "Close all tabs",
+        TABS,
+        &[],
     ),
     spec(Intent::Filter, "view.filter", "Filter", VIEW, &["Mod+F"]),
     spec(
@@ -556,6 +609,13 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         &["Mod+Minus"],
     ),
     spec(
+        Intent::CalculateSize,
+        "view.calculate_size",
+        "Calculate size",
+        VIEW,
+        &[],
+    ),
+    spec(
         Intent::SizeColumns,
         "view.size_columns",
         "Size columns to fit",
@@ -589,6 +649,41 @@ pub const UI_INTENTS: &[IntentSpec] = &[
         "Sort by type",
         VIEW,
         &["Mod+Alt+T"],
+    ),
+    spec(
+        Intent::GroupBy(Column::Name),
+        "view.group_name",
+        "Group by name",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Size),
+        "view.group_size",
+        "Group by size",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Created),
+        "view.group_created",
+        "Group by date created",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Modified),
+        "view.group_modified",
+        "Group by date modified",
+        VIEW,
+        &[],
+    ),
+    spec(
+        Intent::GroupBy(Column::Type),
+        "view.group_type",
+        "Group by type",
+        VIEW,
+        &[],
     ),
     spec(
         Intent::ClearGrouping,

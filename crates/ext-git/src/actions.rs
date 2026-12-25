@@ -2,6 +2,7 @@
 //! work tree as a job, then drops the cached status so the badges follow.
 //! *Git clone…* ([`crate::clone`]) is the one that needs no work tree.
 
+use ext::platform::process::no_window;
 use ext::t;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,7 +65,7 @@ fn rela_paths(root: &Path, entries: &[Entry]) -> Vec<String> {
 /// `GitError::Command` with git's stderr when it exits non-zero, `Io` when
 /// it cannot start.
 pub fn git(root: &Path, args: &[String]) -> Result<String, GitError> {
-    let output = Command::new("git")
+    let output = no_window(&mut Command::new("git"))
         .args(args)
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")

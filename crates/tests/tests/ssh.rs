@@ -665,6 +665,38 @@ fn a_same_host_move_streams_nothing_and_a_copy_to_the_local_disk_streams_and_can
     );
     assert!(home.path().join("photos").join("a.jpg").is_file());
 
+    // A file that replaces a link on the host takes the link's place; what
+    // the link points to is not written to, and nothing half made is left.
+    let (elsewhere, taken) = (home.path().join("elsewhere"), home.path().join("taken"));
+    fs::write(&elsewhere, b"precious").unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir(&taken).unwrap_or_else(|e| panic!("{e}"));
+    let provider = vfs_local::LocalProvider::native();
+    let (to, name) = (local(&elsewhere), local(&taken.join("notes.txt")));
+    let link = ext::Provider::link(&provider, &to, &name, ext::LinkKind::Symbolic);
+    runtime::block_on(link).unwrap_or_else(|e| panic!("{e}"));
+    d.send(Command::Receive {
+        items: vec![at("box", &format!("{home_text}/notes.txt"))],
+        to: at("box", &format!("{home_text}/taken")),
+        mode: TransferMode::Copy,
+    });
+    let asked = d.run_until(Duration::from_secs(20), |app, _| {
+        !app.model().conflicts.is_empty()
+    });
+    assert!(asked, "the name is taken");
+    let id = d.app.model().conflicts[0].id;
+    d.send(Command::ResolveConflict {
+        id,
+        answer: types::ConflictAnswer::once(types::Resolution::Overwrite),
+    });
+    d.settle();
+    assert_eq!(read.load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read(&elsewhere).ok(), Some(b"precious".to_vec()));
+    assert_eq!(
+        fs::read(taken.join("notes.txt")).ok(),
+        fs::read(home.path().join("notes.txt")).ok()
+    );
+    assert_eq!(fs::read_dir(&taken).map(Iterator::count).ok(), Some(1));
+
     // A copy to the local disk streams every byte with progress.
     let down = dir.path().join("down");
     fs::create_dir_all(&down).unwrap_or_else(|e| panic!("{e}"));
@@ -750,6 +782,108 @@ fn a_same_host_move_streams_nothing_and_a_copy_to_the_local_disk_streams_and_can
     // The connection still serves.
     d.navigate(at("box", ""));
     assert!(d.names().contains(&"big.bin".to_owned()));
+}
+
+/// What replaces a link to a folder on the host takes the link's place, and
+/// does not go into the folder: an upload that moves, and a copy on the host.
+/// Two items of one name that are copied on the host are asked about.
+#[test]
+fn a_file_replaces_a_link_to_a_folder_on_the_host_and_two_of_one_name_ask() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let home = remote_home();
+    let write = |path: &str, text: &str| {
+        let path = home.path().join(path);
+        fs::create_dir_all(path.parent().unwrap_or(&path)).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(path, text).unwrap_or_else(|e| panic!("{e}"));
+    };
+    write("releases/42/app", "the app");
+    write("from/current", "on the host");
+    write("a/x", "from a");
+    write("b/x", "from b");
+    fs::create_dir(home.path().join("both")).unwrap_or_else(|e| panic!("{e}"));
+    for deployed in ["up", "same"] {
+        fs::create_dir(home.path().join(deployed)).unwrap_or_else(|e| panic!("{e}"));
+        let to = local(&home.path().join("releases/42"));
+        let name = local(&home.path().join(deployed).join("current"));
+        let provider = vfs_local::LocalProvider::native();
+        let link = ext::Provider::link(&provider, &to, &name, ext::LinkKind::Symbolic);
+        runtime::block_on(link).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let upload = dir.path().join("current");
+    fs::write(&upload, "my only copy").unwrap_or_else(|e| panic!("{e}"));
+
+    let server = start_server(home.path());
+    let fake = fake_with_ssh_dir();
+    fake.store_secret("ssh/box/password", "rickpass")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut d = Driver::new(&fake, dir.path(), vec![counted_ssh().1], trust_and_save);
+    let home_text = home.path().to_string_lossy().into_owned();
+    d.send(Command::AddConnection {
+        provider: SSH,
+        name: "box".into(),
+        values: {
+            let mut v = values(server.port, &[("default_dir", &home_text)]);
+            v.retain(|(k, _)| k != "password");
+            v
+        },
+    });
+    d.settle();
+    let on_host = |path: &str| at("box", &format!("{home_text}/{path}"));
+    let mut receive = |items: Vec<Location>, to: Location, mode, answer| {
+        d.send(Command::Receive { items, to, mode });
+        let asked = d.run_until(Duration::from_secs(20), |app, _| {
+            !app.model().conflicts.is_empty()
+        });
+        assert!(asked, "the name is taken");
+        let id = d.app.model().conflicts[0].id;
+        d.send(Command::ResolveConflict {
+            id,
+            answer: types::ConflictAnswer::once(answer),
+        });
+        d.settle();
+        let jobs = &d.app.model().jobs;
+        assert!(jobs.values().all(|j| j.state == JobState::Done), "{jobs:?}");
+    };
+    let overwrite = types::Resolution::Overwrite;
+    receive(
+        vec![local(&upload)],
+        on_host("up"),
+        TransferMode::Move,
+        overwrite.clone(),
+    );
+    receive(
+        vec![on_host("from/current")],
+        on_host("same"),
+        TransferMode::Copy,
+        overwrite,
+    );
+    receive(
+        vec![on_host("a/x"), on_host("b/x")],
+        on_host("both"),
+        TransferMode::Copy,
+        types::Resolution::Rename("x (2)".into()),
+    );
+    let read = |path: &str| fs::read_to_string(home.path().join(path)).ok();
+    let is_link = |path: &str| {
+        fs::symlink_metadata(home.path().join(path)).is_ok_and(|meta| meta.is_symlink())
+    };
+    for (path, content) in [
+        ("up/current", "my only copy"),
+        ("same/current", "on the host"),
+        ("both/x", "from a"),
+        ("both/x (2)", "from b"),
+    ] {
+        assert_eq!(read(path).as_deref(), Some(content), "{path}");
+        assert!(!is_link(path), "{path}");
+    }
+    assert!(!upload.exists());
+    for (folder, count) in [("releases/42", 1), ("up", 1), ("same", 1), ("both", 2)] {
+        let entries = fs::read_dir(home.path().join(folder)).map(Iterator::count);
+        assert_eq!(entries.ok(), Some(count), "{folder}");
+    }
 }
 
 #[test]

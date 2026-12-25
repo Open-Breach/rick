@@ -1,19 +1,28 @@
 //! Copy, Cut, Paste and Duplicate.
+//!
+//! A paste into the folder the items are in already asks nothing: a copy
+//! lands under the name Duplicate gives, a cut does nothing and stays on
+//! the clipboard.
 
 use ext::t;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities,
-    CopyOptions, Key, Modifiers, RemoveMode, Shortcut, TransferMode, UiHost, UndoCommand,
+    CopyOptions, Key, Modifiers, Shortcut, TransferMode, UiHost, UndoCommand as _,
 };
 use runtime::{JobCtx, JobRunner};
-use types::{EntryKind, Error, Location, Progress};
-use vfs::Mounts;
+use types::{EntryKind, Error, FailedStep, Location, Progress, VPath};
+use vfs::{Failures, Mounts, Moved, Transfer, Verdict};
 
-use crate::clipboard::{ClipMode, Clipboard};
+use crate::clipboard::{self, ClipMode};
 use crate::conflict::{Conflicts, Landing, Policy};
+use crate::failed::{Failed, attempt};
+use crate::moving::MoveCommand;
+use crate::place::{Place, is_taken, overlapping, refusal, taken};
 use crate::schedule::{self, Scheduler};
+use crate::track::whole;
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
 
 /// Puts the selection on the clipboard for copying.
@@ -44,10 +53,7 @@ impl Action for Copy {
         _jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        *self.0.clipboard() = Some(Clipboard {
-            items: ctx.selection,
-            mode: ClipMode::Copy,
-        });
+        self.0.write_clipboard(&ctx.selection, ClipMode::Copy)?;
         Ok(ActionOutcome::Done)
     }
 }
@@ -80,10 +86,7 @@ impl Action for Cut {
         _jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        *self.0.clipboard() = Some(Clipboard {
-            items: ctx.selection,
-            mode: ClipMode::Cut,
-        });
+        self.0.write_clipboard(&ctx.selection, ClipMode::Cut)?;
         Ok(ActionOutcome::Done)
     }
 }
@@ -93,7 +96,7 @@ pub(crate) struct Paste(pub(crate) Arc<State>);
 
 impl Action for Paste {
     fn id(&self) -> ActionId {
-        ActionId("core.paste")
+        clipboard::PASTE
     }
     fn label(&self) -> String {
         t!("action-paste")
@@ -112,12 +115,7 @@ impl Action for Paste {
             Availability::Enabled => {}
             hidden => return hidden,
         }
-        if self
-            .0
-            .clipboard()
-            .as_ref()
-            .is_some_and(|c| !c.items.is_empty())
-        {
+        if self.0.platform.holds_files() {
             Availability::Enabled
         } else {
             Availability::Disabled(t!("reason-nothing-to-paste"))
@@ -129,15 +127,29 @@ impl Action for Paste {
         jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let Some(clipboard) = self.0.clipboard().clone() else {
+        let Some(clipboard) = self.0.take_clipboard(self.id(), &ctx.location)? else {
             return Ok(ActionOutcome::Done);
         };
-        let pairs: Vec<(Location, Location)> = clipboard
-            .items
-            .iter()
-            .map(|item| (location_of(item), inside(&ctx.location, &file_name(item))))
-            .collect();
-        let what = describe(&clipboard.items);
+        let mut items = Vec::with_capacity(clipboard.items.len());
+        let mut pairs = Vec::with_capacity(clipboard.items.len());
+        for (item, place) in clipboard.items.into_iter().zip(clipboard.places) {
+            let from = location_of(&item);
+            let to = match (place, clipboard.mode) {
+                (Place::Around, _) => {
+                    return Err(refusal(t!("ops-into-itself", name = item.name.as_str())));
+                }
+                (Place::Elsewhere, _) => inside(&ctx.location, &file_name(&item)),
+                // Its own target: spawn_copies finds it a name.
+                (Place::Here, ClipMode::Copy) => from.clone(),
+                (Place::Here, ClipMode::Cut) => continue,
+            };
+            pairs.push((from, to));
+            items.push(item);
+        }
+        if pairs.is_empty() {
+            return Ok(ActionOutcome::Done);
+        }
+        let what = describe(&items);
         match clipboard.mode {
             ClipMode::Copy => {
                 let handle = spawn_copies(
@@ -151,14 +163,13 @@ impl Action for Paste {
                 Ok(ActionOutcome::Started(handle.id))
             }
             ClipMode::Cut => {
-                *self.0.clipboard() = None;
-                let command = MoveCommand {
-                    mounts: Arc::clone(&self.0.mounts),
-                    conflicts: Arc::clone(&self.0.conflicts),
-                    scheduler: Arc::clone(&self.0.scheduler),
+                let command = MoveCommand::new(
+                    Arc::clone(&self.0.mounts),
+                    Arc::clone(&self.0.conflicts),
+                    Arc::clone(&self.0.scheduler),
                     pairs,
-                    label: format!("Move {what}"),
-                };
+                    format!("Move {what}"),
+                );
                 command.redo(jobs)?;
                 Ok(ActionOutcome::Undoable(Box::new(command)))
             }
@@ -166,108 +177,98 @@ impl Action for Paste {
     }
 }
 
-/// Moves `pairs` forward, or back again.
-pub(crate) struct MoveCommand {
-    pub(crate) mounts: Arc<Mounts>,
-    pub(crate) conflicts: Arc<Conflicts>,
-    pub(crate) scheduler: Arc<Scheduler>,
-    pub(crate) pairs: Vec<(Location, Location)>,
-    pub(crate) label: String,
+/// The first free name of [`derived_name`]'s beside `from`.
+async fn free_copy_name(mounts: &Mounts, from: &Location) -> Result<Location, Error> {
+    let provider = mounts.resolve(from)?;
+    let dir = Location::new(from.provider, parent(&from.path));
+    let name = from.path.file_name().unwrap_or_default();
+    for attempt in 1..=99 {
+        let to = inside(&dir, &derived_name(name, attempt));
+        if provider.stat(&to).await.is_err() {
+            return Ok(to);
+        }
+    }
+    Err(Error::Unsupported("too many copies with that name"))
 }
 
-/// Copies `from` to `to`; with `overwrite`, a target of another kind (a
-/// file where a folder goes, or the reverse) is removed first, a folder
-/// over a folder merges and a file over a file is replaced.
+/// How `job` brings an entry, asking `failures` about what fails in it.
+pub(crate) fn transfer<'a>(
+    mounts: &'a Mounts,
+    job: &'a JobCtx,
+    overwrite: bool,
+    failures: &'a dyn Failures,
+) -> Transfer<'a> {
+    Transfer {
+        mounts,
+        opts: CopyOptions { overwrite },
+        progress: job.progress.clone(),
+        cancel: job.cancel.clone(),
+        pause: &job.pause,
+        failures,
+    }
+}
+
+/// Copies `from` to `to`; with `overwrite`, two folders merge and anything
+/// else is replaced. An item that is left out is `failures`' to remember.
 async fn copy_one(
     mounts: &Mounts,
     job: &JobCtx,
     from: &Location,
     to: &Location,
     overwrite: bool,
+    failures: &dyn Failures,
 ) -> Result<(), Error> {
-    if overwrite {
-        clear_mismatched_target(mounts, from, to).await?;
-    }
-    vfs::copy(
-        mounts,
-        from,
-        to,
-        CopyOptions { overwrite },
-        job.progress.clone(),
-        job.cancel.clone(),
-        &job.pause,
-    )
-    .await
+    let transfer = transfer(mounts, job, overwrite, failures);
+    let copy = || async {
+        transfer
+            .copy(from, to)
+            .await
+            .map_err(|e| overlapping(e, from))
+    };
+    attempt(failures, from, copy).await.map(drop)
 }
 
-/// Moves `from` to `to`; with `overwrite`, a folder over a folder merges
-/// (copy, then remove the source) and anything else replaces the target.
-async fn move_one(
+/// All of one item that has moved.
+pub(crate) fn moved_whole(from: &Location, to: Location) -> Moved {
+    Moved {
+        parts: vec![(from.clone(), to)],
+        ended: None,
+    }
+}
+
+/// Moves `from` to `to`, a free place or, with `overwrite`, one whose entry
+/// is replaced, and returns what was moved.
+pub(crate) async fn move_one(
     mounts: &Mounts,
     job: &JobCtx,
     from: &Location,
     to: &Location,
     overwrite: bool,
-) -> Result<(), Error> {
-    if overwrite {
-        let dst = mounts.resolve(to)?;
-        let src = mounts.resolve(from)?;
-        let both_dirs = matches!(src.stat(from).await, Ok(e) if e.kind == EntryKind::Dir)
-            && matches!(dst.stat(to).await, Ok(e) if e.kind == EntryKind::Dir);
-        if both_dirs {
-            vfs::copy(
-                mounts,
-                from,
-                to,
-                CopyOptions { overwrite: true },
-                job.progress.clone(),
-                job.cancel.clone(),
-                &job.pause,
-            )
-            .await?;
-            if job.cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            return src.remove(from, RemoveMode::Permanent).await;
-        }
-        match dst.remove(to, RemoveMode::Permanent).await {
-            Ok(()) | Err(Error::NotFound) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    vfs::move_entry(
-        mounts,
-        from,
-        to,
-        CopyOptions { overwrite },
-        job.progress.clone(),
-        job.cancel.clone(),
-        &job.pause,
-    )
-    .await
-}
-
-/// Removes `to` when it is of another kind than `from`, so a folder can
-/// take a file's place and the reverse.
-async fn clear_mismatched_target(
-    mounts: &Mounts,
-    from: &Location,
-    to: &Location,
-) -> Result<(), Error> {
-    let src = mounts.resolve(from)?;
-    let dst = mounts.resolve(to)?;
-    let (Ok(source), Ok(target)) = (src.stat(from).await, dst.stat(to).await) else {
-        return Ok(());
+    failures: &dyn Failures,
+) -> Result<Moved, Error> {
+    let transfer = transfer(mounts, job, overwrite, failures);
+    let moving = || async {
+        let moved = transfer.move_entry(from, to).await;
+        moved.map_err(|e| taken(overlapping(e, from), to))
     };
-    if (source.kind == EntryKind::Dir) != (target.kind == EntryKind::Dir) {
-        dst.remove(to, RemoveMode::Permanent).await?;
-    }
-    Ok(())
+    attempt(failures, from, moving)
+        .await
+        .map(Option::unwrap_or_default)
 }
 
-/// Spawns a job that copies every pair in order, through the provider's
-/// fast path, asking about existing names, after waiting its turn on the
-/// volumes it touches, and returns its handle.
+/// Spawns a job that copies every pair in order, after waiting its turn on
+/// the volumes it touches, and returns its handle. A pair whose target is
+/// the source itself is a duplicate: it lands beside the source under a
+/// derived name. Every other one lands through the conflict policy, which
+/// asks about existing names. Pairs whose source and target share one
+/// provider instance with `NATIVE_TRANSFER`, and that land under their own
+/// name without overwriting, are handed to the provider's `transfer` in one
+/// batch per target folder, no name twice, so a copy inside an
+/// object-storage account never streams through the machine; a provider that
+/// answers `Unsupported` (an SFTP server copies nothing by itself) gets the
+/// kernel's path for those items. Everything else goes through
+/// [`copy_one`]. An item that fails is asked about, and what is left out is
+/// named at the end. Moves are [`MoveCommand`]'s.
 pub(crate) fn spawn_copies(
     jobs: &JobRunner,
     mounts: Arc<Mounts>,
@@ -275,56 +276,6 @@ pub(crate) fn spawn_copies(
     scheduler: Arc<Scheduler>,
     name: String,
     pairs: Vec<(Location, Location)>,
-) -> runtime::JobHandle<()> {
-    spawn_transfer(
-        jobs,
-        mounts,
-        conflicts,
-        scheduler,
-        name,
-        pairs,
-        TransferMode::Copy,
-    )
-}
-
-/// Spawns a job that moves every pair in order, asking about existing
-/// names, after waiting its turn on the volumes it touches.
-pub(crate) fn spawn_moves(
-    jobs: &JobRunner,
-    mounts: Arc<Mounts>,
-    conflicts: Arc<Conflicts>,
-    scheduler: Arc<Scheduler>,
-    name: String,
-    pairs: Vec<(Location, Location)>,
-) {
-    spawn_transfer(
-        jobs,
-        mounts,
-        conflicts,
-        scheduler,
-        name,
-        pairs,
-        TransferMode::Move,
-    );
-}
-
-/// The job behind [`spawn_copies`] and [`spawn_moves`]: every pair in
-/// order, each landed through the conflict policy. Pairs whose source and
-/// target share one provider instance with `NATIVE_TRANSFER`, and that
-/// land under their own name without overwriting, are handed to the
-/// provider's `transfer` in one batch per target folder, so a move inside
-/// an object-storage account or a remote rename never streams through the
-/// machine; a provider that answers `Unsupported` for the mode (an SFTP
-/// server copies nothing by itself) gets the kernel's path for those
-/// items. Everything else goes through [`copy_one`] and [`move_one`].
-fn spawn_transfer(
-    jobs: &JobRunner,
-    mounts: Arc<Mounts>,
-    conflicts: Arc<Conflicts>,
-    scheduler: Arc<Scheduler>,
-    name: String,
-    pairs: Vec<(Location, Location)>,
-    mode: TransferMode,
 ) -> runtime::JobHandle<()> {
     jobs.spawn_pausable(name.clone(), move |job| async move {
         let keys = schedule::volume_keys(&mounts, &pairs).await;
@@ -334,56 +285,84 @@ fn spawn_transfer(
         // brought, so the first question knows how many conflicts there are.
         let mut policy = Policy::counted(crate::conflict::count(&mounts, &pairs).await);
         let mut batch = Batch::default();
+        let failed = Failed::new(&conflicts, &job, FailedStep::Copy);
         for (done, (from, to)) in pairs.iter().enumerate() {
             job.pause.wait().await;
             job.progress.report(Progress::Items {
                 done: done as u64,
                 total: Some(total),
             });
-            let Landing::At { to, overwrite } =
-                policy.land(&conflicts, &job, &mounts, from, to).await?
-            else {
+            if batch.has_name(to) {
+                bring(&mut batch, &mounts, &job, &failed).await?;
+            }
+            let landing = if from == to {
+                beside(&mounts, from, &failed).await?
+            } else {
+                policy
+                    .land_or_ask(&conflicts, &job, &mounts, from, to, &failed)
+                    .await?
+            };
+            let Landing::At { to, overwrite } = landing else {
                 continue;
             };
             if !overwrite && let Some((provider, dir)) = native_target(&mounts, from, &to) {
                 if !batch.takes(&dir) {
-                    batch.flush(&mounts, &job, mode).await?;
+                    bring(&mut batch, &mounts, &job, &failed).await?;
                 }
                 batch.push(provider, dir, from.clone());
                 continue;
             }
-            batch.flush(&mounts, &job, mode).await?;
-            one(&mounts, &job, from, &to, overwrite, mode).await?;
+            bring(&mut batch, &mounts, &job, &failed).await?;
+            let (mounts, job, failed) = (Arc::clone(&mounts), job.clone(), failed.clone());
+            let from = from.clone();
+            // Also when it is cancelled: what is half made is taken away.
+            whole(async move { copy_one(&mounts, &job, &from, &to, overwrite, &failed).await })
+                .await?;
         }
-        batch.flush(&mounts, &job, mode).await?;
+        bring(&mut batch, &mounts, &job, &failed).await?;
         job.progress.report(Progress::Items {
             done: total,
             total: Some(total),
         });
-        Ok(())
+        failed.finish()
     })
 }
 
-/// Copies or moves one pair through the kernel's path.
-async fn one(
-    mounts: &Mounts,
+/// Copies the items that wait in `batch`.
+async fn bring(
+    batch: &mut Batch,
+    mounts: &Arc<Mounts>,
     job: &JobCtx,
-    from: &Location,
-    to: &Location,
-    overwrite: bool,
-    mode: TransferMode,
+    failed: &Failed,
 ) -> Result<(), Error> {
-    match mode {
-        TransferMode::Copy => copy_one(mounts, job, from, to, overwrite).await,
-        TransferMode::Move => move_one(mounts, job, from, to, overwrite).await,
-    }
+    let mut batch = std::mem::take(batch);
+    let (mounts, job, failed) = (Arc::clone(mounts), job.clone(), failed.clone());
+    whole(async move {
+        batch
+            .flush(&mounts, &job, TransferMode::Copy, &failed, &mut Vec::new())
+            .await
+    })
+    .await
+}
+
+/// Where a duplicate of `from` goes.
+async fn beside(
+    mounts: &Mounts,
+    from: &Location,
+    failures: &dyn Failures,
+) -> Result<Landing, Error> {
+    let name = attempt(failures, from, || free_copy_name(mounts, from)).await?;
+    Ok(name.map_or(Landing::Skip, |to| Landing::At {
+        to,
+        overwrite: false,
+    }))
 }
 
 /// The provider and the target folder of a pair the provider can transfer
 /// itself: `from` and `to` resolve to the same provider instance, the
 /// provider has `NATIVE_TRANSFER` at both ends, and `to` keeps the
 /// source's name, since `transfer` puts every item under its own name.
-fn native_target(
+pub(crate) fn native_target(
     mounts: &Mounts,
     from: &Location,
     to: &Location,
@@ -391,10 +370,10 @@ fn native_target(
     let (Ok(src), Ok(dst)) = (mounts.resolve(from), mounts.resolve(to)) else {
         return None;
     };
-    if !Arc::ptr_eq(&src, &dst) || from.path.file_name() != to.path.file_name() {
+    let (dir, name) = split(to);
+    if !Arc::ptr_eq(&src, &dst) || split(from).1 != name {
         return None;
     }
-    let dir = Location::new(to.provider, parent(&to.path));
     let native = Capabilities::NATIVE_TRANSFER;
     if !src.capabilities(from).contains(native) || !src.capabilities(&dir).contains(native) {
         return None;
@@ -402,92 +381,186 @@ fn native_target(
     Some((src, dir))
 }
 
+/// The folder and the name of an entry that a provider transfers itself. To
+/// it only `/` separates, and a `\` is a part of the name.
+fn split(loc: &Location) -> (Location, &[u8]) {
+    let path = loc.path.as_bytes();
+    let path = path.strip_suffix(b"/").unwrap_or(path);
+    let (dir, name) = match path.iter().rposition(|b| *b == b'/') {
+        Some(at) => (&path[..at.max(1)], &path[at + 1..]),
+        None => (&path[..0], path),
+    };
+    (Location::new(loc.provider, VPath::from_bytes(dir)), name)
+}
+
 /// The items waiting for one `transfer` call: all for one provider
 /// instance and one target folder.
 #[derive(Default)]
-struct Batch {
+pub(crate) struct Batch {
     target: Option<(Arc<dyn ext::Provider>, Location)>,
     items: Vec<Location>,
+    /// The [`folded_name`] of each.
+    names: HashSet<String>,
+}
+
+fn folded_name(loc: &Location) -> String {
+    String::from_utf8_lossy(split(loc).1).to_lowercase()
 }
 
 impl Batch {
     /// Whether an item for `dir` can join the batch as it is.
-    fn takes(&self, dir: &Location) -> bool {
+    pub(crate) fn takes(&self, dir: &Location) -> bool {
         self.target.as_ref().is_none_or(|(_, d)| d == dir)
     }
 
-    fn push(&mut self, provider: Arc<dyn ext::Provider>, dir: Location, item: Location) {
+    /// Whether an item that waits is going to have the name of `to`: it has
+    /// to be there before anybody asks whether `to` is free. Upper and lower
+    /// case are taken for one, as they are on some hosts.
+    pub(crate) fn has_name(&self, to: &Location) -> bool {
+        self.names.contains(&folded_name(to))
+    }
+
+    pub(crate) fn push(&mut self, provider: Arc<dyn ext::Provider>, dir: Location, item: Location) {
         if self.target.is_none() {
             self.target = Some((provider, dir));
         }
+        self.names.insert(folded_name(&item));
         self.items.push(item);
     }
 
-    /// Hands the batch to the provider and empties it; items the provider
-    /// has no native path for go through the kernel's path one by one.
-    async fn flush(
+    /// Hands the batch to the provider and empties it. Items the provider
+    /// has no native path for go through the kernel's path, and when the
+    /// provider gives up half way the ones it did not bring are tried one by
+    /// one, so that each can be asked about. `moved` gets what was moved of
+    /// each item, by its place in the batch, also when the job is cancelled;
+    /// one that ended the move does not end the batch, but is the last.
+    pub(crate) async fn flush(
         &mut self,
         mounts: &Mounts,
         job: &JobCtx,
         mode: TransferMode,
+        failures: &dyn Failures,
+        moved: &mut Vec<(usize, Moved)>,
     ) -> Result<(), Error> {
         let Some((provider, dir)) = self.target.take() else {
             return Ok(());
         };
         let items = std::mem::take(&mut self.items);
-        match provider
+        self.names.clear();
+        let place = |from: &Location| crate::inside(&dir, split(from).1);
+        let result = provider
             .transfer(&items, &dir, mode, job.progress.clone(), job.cancel.clone())
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(Error::Unsupported(reason)) => {
-                tracing::debug!(reason, ?mode, "no native transfer; the kernel's path");
-                for from in &items {
-                    job.pause.wait().await;
-                    let name = from.path.file_name().unwrap_or_default();
-                    let to = crate::inside(&dir, name);
-                    one(mounts, job, from, &to, false, mode).await?;
-                }
-                Ok(())
+            .await;
+        let mut error = match result {
+            Ok(()) => {
+                let whole = |from: &Location| moved_whole(from, place(from));
+                moved.extend(items.iter().map(whole).enumerate());
+                return Ok(());
             }
-            Err(error) => Err(error),
+            Err(error) => error,
+        };
+        let native = !matches!(error, Error::Unsupported(_));
+        if native {
+            tracing::debug!(%error, ?mode, "the transfer stopped; one item at a time");
+        } else {
+            tracing::debug!(%error, ?mode, "no native transfer; the kernel's path");
         }
+        let cancelled = matches!(error, Error::Cancelled);
+        // What was refused for a name that is taken was not begun, so what
+        // has the name is somebody else's.
+        let halved = native && !is_taken(&error);
+        let alone = items.len() == 1;
+        for (n, from) in items.iter().enumerate() {
+            let to = place(from);
+            if native && arrived(&*provider, from, &to, mode).await {
+                moved.push((n, moved_whole(from, to)));
+                continue;
+            }
+            if cancelled {
+                continue;
+            }
+            job.pause.wait().await;
+            // What went wrong with the only item is known.
+            if native && alone {
+                let error = std::mem::replace(&mut error, Error::NotFound);
+                if failures.failed(from, error).await? == Verdict::Skip {
+                    continue;
+                }
+            }
+            match mode {
+                // What is at a place that was free is the half it brought.
+                TransferMode::Copy => {
+                    copy_one(mounts, job, from, &to, halved, failures).await?;
+                }
+                TransferMode::Move => {
+                    let parts = if native {
+                        move_alone(&*provider, mounts, job, from, &to, failures).await?
+                    } else {
+                        move_one(mounts, job, from, &to, false, failures).await?
+                    };
+                    let ended = parts.ended.is_some();
+                    moved.push((n, parts));
+                    if ended {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if cancelled {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
     }
 }
 
-impl UndoCommand for MoveCommand {
-    fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        let back = self
-            .pairs
-            .iter()
-            .rev()
-            .map(|(from, to)| (to.clone(), from.clone()))
-            .collect();
-        spawn_moves(
-            jobs,
-            Arc::clone(&self.mounts),
-            Arc::clone(&self.conflicts),
-            Arc::clone(&self.scheduler),
-            format!("Undo {}", self.label),
-            back,
-        );
-        Ok(())
+/// Whether the provider brought `from` to `to` before it gave up: a moved
+/// item has left its old place, a copied file is there in full.
+async fn arrived(
+    provider: &dyn ext::Provider,
+    from: &Location,
+    to: &Location,
+    mode: TransferMode,
+) -> bool {
+    let Ok(there) = provider.stat(to).await else {
+        return false;
+    };
+    match (mode, provider.stat(from).await) {
+        (TransferMode::Move, source) => matches!(source, Err(Error::NotFound)),
+        (TransferMode::Copy, Ok(source)) => {
+            source.kind == EntryKind::File && source.size.is_some() && source.size == there.size
+        }
+        (TransferMode::Copy, Err(_)) => false,
     }
+}
 
-    fn redo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        spawn_moves(
-            jobs,
-            Arc::clone(&self.mounts),
-            Arc::clone(&self.conflicts),
-            Arc::clone(&self.scheduler),
-            self.label.clone(),
-            self.pairs.clone(),
-        );
-        Ok(())
-    }
-
-    fn label(&self) -> String {
-        self.label.clone()
+/// Moves one item through the provider's own `transfer`.
+pub(crate) async fn move_alone(
+    provider: &dyn ext::Provider,
+    mounts: &Mounts,
+    job: &JobCtx,
+    from: &Location,
+    to: &Location,
+    failures: &dyn Failures,
+) -> Result<Moved, Error> {
+    let (dir, _) = split(to);
+    let items = std::slice::from_ref(from);
+    let mode = TransferMode::Move;
+    loop {
+        let (progress, cancel) = (job.progress.clone(), job.cancel.clone());
+        let error = match provider.transfer(items, &dir, mode, progress, cancel).await {
+            Ok(()) => return Ok(moved_whole(from, to.clone())),
+            Err(Error::Unsupported(_)) => {
+                return move_one(mounts, job, from, to, true, failures).await;
+            }
+            Err(_) if arrived(provider, from, to, mode).await => {
+                return Ok(moved_whole(from, to.clone()));
+            }
+            Err(error) => error,
+        };
+        match failures.failed(from, error).await? {
+            Verdict::Retry => {}
+            Verdict::Skip => return Ok(Moved::default()),
+        }
     }
 }
 
@@ -538,51 +611,15 @@ impl Action for Duplicate {
         jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let mounts = Arc::clone(&self.0.mounts);
-        let scheduler = Arc::clone(&self.0.scheduler);
-        let what = describe(&ctx.selection);
-        let name = format!("Duplicate {what}");
-        let sources: Vec<Location> = ctx.selection.iter().map(location_of).collect();
-        let handle = jobs.spawn_named(name.clone(), move |job| async move {
-            let pairs: Vec<(Location, Location)> =
-                sources.iter().map(|s| (s.clone(), s.clone())).collect();
-            let keys = schedule::volume_keys(&mounts, &pairs).await;
-            let _lease = scheduler.acquire(&job, &name, keys).await;
-            let total = sources.len() as u64;
-            for (done, from) in sources.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                let provider = mounts.resolve(from)?;
-                let dir = Location::new(from.provider, parent(&from.path));
-                let name = from.path.file_name().unwrap_or_default().to_vec();
-                let mut to = inside(&dir, &derived_name(&name, 1));
-                let mut attempt = 1;
-                while provider.stat(&to).await.is_ok() {
-                    attempt += 1;
-                    if attempt > 99 {
-                        return Err(Error::Unsupported("too many copies with that name"));
-                    }
-                    to = inside(&dir, &derived_name(&name, attempt));
-                }
-                vfs::copy(
-                    &mounts,
-                    from,
-                    &to,
-                    CopyOptions::default(),
-                    job.progress.clone(),
-                    job.cancel.clone(),
-                    &job.pause,
-                )
-                .await?;
-            }
-            job.progress.report(Progress::Items {
-                done: total,
-                total: Some(total),
-            });
-            Ok(())
-        });
+        let sources = ctx.selection.iter().map(location_of);
+        let handle = spawn_copies(
+            jobs,
+            Arc::clone(&self.0.mounts),
+            Arc::clone(&self.0.conflicts),
+            Arc::clone(&self.0.scheduler),
+            format!("Duplicate {}", describe(&ctx.selection)),
+            sources.map(|from| (from.clone(), from)).collect(),
+        );
         Ok(ActionOutcome::Started(handle.id))
     }
 }
@@ -612,6 +649,19 @@ mod tests {
         assert_eq!(derived_name(b"Makefile", 1), b"Makefile (copy)");
         assert_eq!(derived_name(b".hidden", 1), b".hidden (copy)");
         assert_eq!(derived_name(b"x.tar.gz", 3), b"x.tar (copy 3).gz");
+    }
+
+    #[test]
+    fn a_remote_name_keeps_its_backslash() {
+        let at = |path: &str| Location::new(types::ProviderId("ssh"), path);
+        for (path, dir, name) in [
+            ("/a/b\\c", "/a", "b\\c"),
+            ("/a", "/", "a"),
+            ("bucket/dir/", "bucket", "dir"),
+            ("bucket", "", "bucket"),
+        ] {
+            assert_eq!(split(&at(path)), (at(dir), name.as_bytes()), "{path}");
+        }
     }
 
     #[test]

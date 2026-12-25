@@ -137,6 +137,8 @@ pub const PAUSE: &str = ph::PAUSE;
 pub const PLAY: &str = ph::PLAY;
 /// The footer's include-subfolders toggle (SPEC.md *Footer*).
 pub const SUBTREE: &str = ph::TREE_STRUCTURE;
+/// The toggle beside it, for the text inside the files.
+pub const CONTENTS: &str = ph::FILE_TEXT;
 /// Removable media.
 pub const USB: &str = ph::USB;
 /// An internal disk.
@@ -204,6 +206,10 @@ pub const FIT: &str = ph::ARROWS_IN;
 pub const ACTUAL_SIZE: &str = ph::FRAME_CORNERS;
 /// The File info badge.
 pub const INFO: &str = ph::INFO;
+/// Group by.
+pub const GROUP: &str = ph::ROWS;
+/// Calculate size.
+pub const CALCULATE: &str = ph::CALCULATOR;
 /// *Update available* in the application menu.
 pub const UPDATE: &str = ph::ARROW_CIRCLE_UP;
 /// The licence row of the About dialog.
@@ -512,6 +518,7 @@ mod tests {
         RENDERED,
         VOLUME,
         SUBTREE,
+        CONTENTS,
         USB,
         DISK,
         DISC,

@@ -58,8 +58,9 @@ pub struct Question {
     pub warning: bool,
 }
 
-/// The dialogue's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The dialogue's answer. It travels in a command, and commands are logged,
+/// so its debug text does not show a secret.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Answer {
     /// The option at this index of a [`QuestionKind::Choice`].
     Choice(usize),
@@ -74,6 +75,19 @@ pub enum Answer {
     /// The dialogue was dismissed, or the application went away before an
     /// answer came.
     Cancelled,
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Choice(index) => f.debug_tuple("Choice").field(index).finish(),
+            Self::Secret { remember, .. } => f
+                .debug_struct("Secret")
+                .field("remember", remember)
+                .finish_non_exhaustive(),
+            Self::Cancelled => f.write_str("Cancelled"),
+        }
+    }
 }
 
 impl Answer {
@@ -104,5 +118,19 @@ mod tests {
             None
         );
         assert_eq!(QuestionId(3).to_string(), "question 3");
+    }
+
+    /// The application logs every command at debug level, and an answer
+    /// travels in one: the password of a network share, of a server.
+    #[test]
+    fn the_debug_text_of_an_answer_shows_no_secret() {
+        let answer = Answer::Secret {
+            secret: "hunter2".into(),
+            remember: true,
+        };
+        let text = format!("{answer:?}");
+        assert!(!text.contains("hunter2"), "{text}");
+        assert_eq!(text, "Secret { remember: true, .. }");
+        assert_eq!(format!("{:?}", Answer::Choice(1)), "Choice(1)");
     }
 }

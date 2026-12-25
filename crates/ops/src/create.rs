@@ -5,14 +5,16 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Key,
-    Modifiers, RemoveMode, Shortcut, UiHost, UndoCommand, WriteOptions,
+    Modifiers, Shortcut, UiHost, UndoCommand, WriteOptions,
 };
 use runtime::JobRunner;
 use tokio::io::AsyncWriteExt;
-use types::{Error, Location};
+use types::{EntryKind, Error, Location};
 use vfs::Mounts;
 
 use crate::edit::parent;
+use crate::place::{remove_empty, taken};
+use crate::track::{Track, nothing, whole};
 use crate::{State, inside, location_of};
 
 /// Renames the one selected entry.
@@ -67,46 +69,61 @@ impl Action for Rename {
             to: inside(&dir, new_name.as_bytes()),
             label: format!("Rename {} to {new_name}", entry.name),
             from,
+            renamed: Track::new(false),
         };
         command.redo(jobs)?;
         Ok(ActionOutcome::Undoable(Box::new(command)))
     }
 }
 
+/// Renames an entry; undo gives it its old name back. Neither replaces an
+/// entry that has the name.
 struct RenameCommand {
     mounts: Arc<Mounts>,
     from: Location,
     to: Location,
     label: String,
+    /// Whether the entry has its new name.
+    renamed: Track<bool>,
 }
 
-fn spawn_rename(jobs: &JobRunner, mounts: Arc<Mounts>, name: String, from: Location, to: Location) {
-    jobs.spawn_named(name, move |_job| async move {
-        mounts.resolve(&from)?.rename(&from, &to).await?;
-        Ok(())
-    });
+impl RenameCommand {
+    /// Spawns the job that brings the entry to its new name, or `back`.
+    fn spawn(&self, jobs: &JobRunner, name: String, back: bool) {
+        let (mut from, mut to) = (self.from.clone(), self.to.clone());
+        if back {
+            std::mem::swap(&mut from, &mut to);
+        }
+        let (mounts, renamed) = (Arc::clone(&self.mounts), self.renamed.clone());
+        jobs.spawn_named(name, move |_job| {
+            whole(async move {
+                let _turn = renamed.turn().await;
+                if *renamed.state() != back {
+                    return Ok(());
+                }
+                let result = mounts.resolve(&from)?.rename(&from, &to).await;
+                result.map_err(|e| taken(e, &to))?;
+                *renamed.state() = !back;
+                Ok(())
+            })
+        });
+    }
 }
 
 impl UndoCommand for RenameCommand {
     fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        spawn_rename(
-            jobs,
-            Arc::clone(&self.mounts),
-            format!("Undo {}", self.label),
-            self.to.clone(),
-            self.from.clone(),
-        );
+        if self.renamed.idle() && !*self.renamed.state() {
+            return Err(nothing());
+        }
+        self.spawn(jobs, format!("Undo {}", self.label), true);
         Ok(())
     }
 
     fn redo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        spawn_rename(
-            jobs,
-            Arc::clone(&self.mounts),
-            self.label.clone(),
-            self.from.clone(),
-            self.to.clone(),
-        );
+        // After an undo that was refused the entry still has its new name.
+        if !(self.renamed.idle() && *self.renamed.state()) {
+            self.spawn(jobs, self.label.clone(), false);
+        }
         Ok(())
     }
 
@@ -122,42 +139,71 @@ enum Created {
     Folder,
 }
 
-/// Creates an empty entry; undo removes it.
+/// Creates an empty entry; undo removes it while it is empty.
 struct CreateCommand {
     mounts: Arc<Mounts>,
     at: Location,
     kind: Created,
     label: String,
+    /// Whether the entry was created, by this command.
+    created: Track<bool>,
 }
 
 impl UndoCommand for CreateCommand {
     fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
+        if self.created.idle() && !*self.created.state() {
+            return Err(nothing());
+        }
         let (mounts, at) = (Arc::clone(&self.mounts), self.at.clone());
-        jobs.spawn_named(format!("Undo {}", self.label), move |_job| async move {
-            mounts
-                .resolve(&at)?
-                .remove(&at, RemoveMode::Permanent)
-                .await
+        let created = self.created.clone();
+        let kind = match self.kind {
+            Created::File => EntryKind::File,
+            Created::Folder => EntryKind::Dir,
+        };
+        jobs.spawn_named(format!("Undo {}", self.label), move |_job| {
+            whole(async move {
+                let _turn = created.turn().await;
+                if !*created.state() {
+                    return Ok(());
+                }
+                let result = remove_empty(&mounts, &at, kind).await;
+                if matches!(result, Ok(()) | Err(Error::NotFound)) {
+                    *created.state() = false;
+                }
+                result
+            })
         });
         Ok(())
     }
 
     fn redo(&self, jobs: &JobRunner) -> Result<(), Error> {
+        // After an undo that was refused the entry is still there.
+        if self.created.idle() && *self.created.state() {
+            return Ok(());
+        }
         let (mounts, at, kind) = (Arc::clone(&self.mounts), self.at.clone(), self.kind);
-        jobs.spawn_named(self.label.clone(), move |_job| async move {
-            let provider = mounts.resolve(&at)?;
-            match kind {
-                Created::Folder => {
-                    provider.create_dir(&at).await?;
+        let created = self.created.clone();
+        jobs.spawn_named(self.label.clone(), move |_job| {
+            whole(async move {
+                let _turn = created.turn().await;
+                if *created.state() {
+                    return Ok(());
                 }
-                Created::File => {
-                    let mut writer = provider
-                        .open_write(&at, WriteOptions { overwrite: false })
-                        .await?;
-                    writer.shutdown().await.map_err(Error::from_io)?;
+                let provider = mounts.resolve(&at)?;
+                match kind {
+                    Created::Folder => {
+                        provider.create_dir(&at).await?;
+                    }
+                    Created::File => {
+                        let mut writer = provider
+                            .open_write(&at, WriteOptions { overwrite: false })
+                            .await?;
+                        writer.shutdown().await.map_err(Error::from_io)?;
+                    }
                 }
-            }
-            Ok(())
+                *created.state() = true;
+                Ok(())
+            })
         });
         Ok(())
     }
@@ -196,6 +242,7 @@ fn create(
         at,
         kind,
         label: format!("{title} {name}"),
+        created: Track::new(false),
     };
     command.redo(jobs)?;
     Ok(ActionOutcome::Undoable(Box::new(command)))

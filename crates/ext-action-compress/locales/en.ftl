@@ -10,3 +10,10 @@ compress-extract = Extract
 compress-archive-name = Archive name
 compress-format = Format
 compress-into = Into
+compress-left-out = { $count ->
+    [one] Everything was extracted but one entry: { $items }
+   *[other] Everything was extracted but { $count } entries: { $items }
+}
+compress-left-out-more = { $items }; and { $count } more
+compress-left-out-outside = { $path } (a link leads out of the folder)
+compress-left-out-hard-link = { $path } (a hard link to something that was not extracted)

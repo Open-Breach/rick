@@ -310,6 +310,7 @@ impl ShortcutsScreen {
                     }
                 }
                 ui.add_space(12.0);
+                crate::focus::reveal(ui);
             });
     }
 
@@ -399,6 +400,7 @@ impl ShortcutsScreen {
                     let recording = self.rebinding == Some(row.intent);
                     row_ui(ui, row, rows, keys, recording, asked);
                 }
+                crate::focus::reveal(ui);
             });
     }
 

@@ -1,7 +1,9 @@
 //! The title row's search box, which is also the command palette: plain
 //! text searches the current location by name and, when the platform has a
 //! search index the connectors found, every available index after it, the
-//! hits listed with their paths (QUESTIONS.md 118); a leading `>` lists
+//! hits listed with their paths (QUESTIONS.md 118); the choice *Names* or
+//! *Contents* above the hits asks the indexes for the text inside the
+//! files instead, and starts at *Names* every time; a leading `>` lists
 //! every Action and UI intent fuzzy-matched, recently used first. Mod+P
 //! focuses it empty, Mod+Shift+P with `>` typed; Escape clears it and gives
 //! the keyboard back to the list.
@@ -19,13 +21,8 @@ use crate::widgets;
 /// What the user picked from the dropdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// An entry of the current location, by row index and id.
-    Entry {
-        /// Its row in the listing.
-        index: usize,
-        /// Its id.
-        id: EntryId,
-    },
+    /// An entry of the current location, by its id.
+    Entry(EntryId),
     /// A hit of a search index, anywhere on the machine: the pane goes to
     /// its folder and selects it there.
     Hit(Entry),
@@ -34,6 +31,8 @@ pub enum Pick {
 }
 
 /// The box's state.
+// Each on its own: what is asked, and what happened to the box.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 pub struct SearchBox {
     /// The text, `>`-prefixed in command mode.
@@ -44,9 +43,13 @@ pub struct SearchBox {
     focus: bool,
     /// The box has the keyboard.
     active: bool,
-    /// The text to hand the search indexes next, when it changed since the
+    /// Look for the text inside the files, through the indexes, and not at
+    /// the names.
+    contents: bool,
+    /// The text to hand the search indexes next and whether it is looked
+    /// for in the files' contents, when it changed since the
     /// last frame; the shell takes it with [`take_query`](Self::take_query).
-    query: Option<String>,
+    query: Option<(String, bool)>,
     /// An index was available when the dropdown was last drawn, so an empty
     /// dropdown says so.
     searching_indexes: bool,
@@ -80,6 +83,11 @@ pub const DROPDOWN_WIDTH: f32 = 560.0;
 const DROPDOWN_MARGIN: f32 = 8.0;
 /// The dropdown scrolls beyond this height: twelve rows.
 const DROPDOWN_HEIGHT: f32 = 360.0;
+/// The choice between names and contents above the rows takes this much of
+/// the dropdown's height, the gap below it included.
+pub const CHOICE_BAND: f32 = 32.0;
+const CHOICE_HEIGHT: f32 = 26.0;
+const CHOICE_WIDTH: f32 = 200.0;
 /// A row's height, a menu entry's.
 const ROW_HEIGHT: f32 = 30.0;
 /// A row's padding at each side.
@@ -124,6 +132,7 @@ impl SearchBox {
     pub fn focus_with(&mut self, text: &str) {
         text.clone_into(&mut self.text);
         self.selected = 0;
+        self.contents = false;
         self.focus = true;
         self.active = true;
     }
@@ -146,10 +155,11 @@ impl SearchBox {
         self.text.starts_with('>')
     }
 
-    /// The text the search indexes should be asked for, when it changed
-    /// since the shell last took it: the trimmed search text, or empty when
-    /// the box was cleared or switched to commands.
-    pub fn take_query(&mut self) -> Option<String> {
+    /// The text the search indexes should be asked for and whether it is
+    /// looked for in the files' contents, when one of them changed since
+    /// the shell last took it: the trimmed search text, or empty when the
+    /// box was cleared or switched to commands.
+    pub fn take_query(&mut self) -> Option<(String, bool)> {
         self.query.take()
     }
 
@@ -160,7 +170,7 @@ impl SearchBox {
         } else {
             self.text.trim().to_owned()
         };
-        self.query = Some(text);
+        self.query = Some((text, self.contents));
     }
 
     /// Whether the pointer moved since the last frame.
@@ -281,14 +291,16 @@ impl SearchBox {
             self.lead = Lead::Pointer;
         }
         if escape {
-            self.text.clear();
-            self.active = false;
-            self.note_query();
-            ui.memory_mut(|m| m.surrender_focus(id));
+            self.end(ui, id);
             return None;
         }
 
         self.searching_indexes = !app.model().search_indexes.is_empty();
+        if self.contents && !self.searching_indexes {
+            // The index went away while its contents were searched.
+            self.contents = false;
+            self.note_query();
+        }
         let rows = self.rows(app, keys, pane, recents);
         if up {
             self.selected = self.selected.saturating_sub(1);
@@ -308,12 +320,19 @@ impl SearchBox {
         }
 
         if picked.is_some() {
-            self.text.clear();
-            self.active = false;
-            self.note_query();
-            ui.memory_mut(|m| m.surrender_focus(id));
+            self.end(ui, id);
         }
         picked
+    }
+
+    /// The search is over: the box is empty, by name again, and gives the
+    /// keyboard back.
+    fn end(&mut self, ui: &egui::Ui, id: egui::Id) {
+        self.text.clear();
+        self.contents = false;
+        self.active = false;
+        self.note_query();
+        ui.memory_mut(|m| m.surrender_focus(id));
     }
 
     /// The rows below the box, on a card of its own width: the box's left
@@ -354,6 +373,7 @@ impl SearchBox {
         // more, and a scroll area takes what it is offered: left to them,
         // the list would keep the height of the rows it first opened with
         // and scroll the hits that the index sends a moment later.
+        let nowhere = t!("search-contents-none");
         #[allow(clippy::cast_precision_loss)]
         let wanted = (rows.len() as f32 * ROW_HEIGHT).min(DROPDOWN_HEIGHT);
         let mut drawn = Drawn {
@@ -369,6 +389,9 @@ impl SearchBox {
             frame.show(ui, |ui| {
                 ui.set_width(inner);
                 ui.spacing_mut().item_spacing.y = 0.0;
+                if !self.command_mode() {
+                    self.names_or_contents(ui);
+                }
                 // The scroll bar's handle shows at rest as it does under
                 // the pointer: it is what says that there are more rows
                 // than the twelve in view.
@@ -382,6 +405,8 @@ impl SearchBox {
                         if rows.is_empty() {
                             ui.weak(if self.command_mode() {
                                 "No matching command"
+                            } else if self.contents {
+                                &nowhere
                             } else if self.searching_indexes {
                                 "Nothing by that name here or in the index"
                             } else {
@@ -412,6 +437,33 @@ impl SearchBox {
         self.drawn = Some(drawn);
     }
 
+    /// The choice above the rows, where the text is looked for: *Names* or
+    /// *Contents*. The contents are the index's to know, so without one
+    /// *Contents* cannot be chosen and says why.
+    fn names_or_contents(&mut self, ui: &mut egui::Ui) {
+        let (band, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), CHOICE_BAND),
+            egui::Sense::hover(),
+        );
+        let options = [t!("search-in-names"), t!("search-in-contents")];
+        let without = (!self.searching_indexes).then(|| t!("search-contents-needs-an-index"));
+        let picked = widgets::segmented_with(
+            ui,
+            egui::Rect::from_min_size(band.min, egui::vec2(CHOICE_WIDTH, CHOICE_HEIGHT)),
+            egui::Id::new("search-names-or-contents"),
+            &options,
+            usize::from(self.contents),
+            without.as_deref().map(|why| (1, why)),
+        );
+        if let Some(picked) = picked
+            && self.contents != (picked == 1)
+        {
+            self.contents = picked == 1;
+            self.selected = 0;
+            self.note_query();
+        }
+    }
+
     /// The dropdown's rows for the current text.
     fn rows(&self, app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<Row> {
         if self.command_mode() {
@@ -438,21 +490,23 @@ impl SearchBox {
         let mut rows: Vec<Row> = tab
             .listing
             .rows()
-            .enumerate()
-            .filter(|(_, e)| e.name.to_lowercase().contains(&needle))
+            .filter(|e| !self.contents && e.name.to_lowercase().contains(&needle))
             .take(MAX_ROWS + 1)
-            .map(|(index, e)| Row {
+            .map(|e| Row {
                 icon: Some(crate::icons::for_entry(e)),
                 label: e.name.clone(),
-                hint: Some(Hint::Text(model::type_of(e))),
+                hint: Some(Hint::Text(crate::format::type_text(e))),
                 disabled: None,
-                pick: Some(Pick::Entry { index, id: e.id }),
+                pick: Some(Pick::Entry(e.id)),
             })
             .collect();
         // The platform's indexes, after the current location: each hit
         // with its folder, so the same name in two places tells apart.
         let search = &app.model().index_search;
-        if search.text == needle_text(&self.text) && !app.model().search_indexes.is_empty() {
+        if search.text == needle_text(&self.text)
+            && search.contents == self.contents
+            && !app.model().search_indexes.is_empty()
+        {
             for entry in &search.hits {
                 if rows.len() > MAX_ROWS {
                     break;

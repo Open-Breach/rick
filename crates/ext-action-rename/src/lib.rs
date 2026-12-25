@@ -4,9 +4,10 @@
 //! The action shows a form ([`ext::Form`]) whose preview is computed by
 //! [`plan()`] from the selected entries as the rules are typed; a problem in
 //! any row keeps the form from being confirmed. The renames then run as
-//! one job through temporary names, so swapping two names or changing
-//! only the case on a case-insensitive file system works, and come back
-//! the same way on undo.
+//! one job, through temporary names where two entries swap their names or a
+//! name changes only its case, and come back the same way on undo. Neither
+//! replaces an entry that has taken one of the names meanwhile: whatever
+//! goes wrong, the job puts every name back and says why.
 //!
 //! The crate builds as a `cdylib` the plugin host loads from
 //! `plugins/action-rename/` and as an `rlib` for the binary's opt-in
@@ -19,9 +20,13 @@
 pub mod plan;
 
 use ext::t;
+use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
+use ext::platform::fs::rename_no_replace;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
     Capabilities, Extension, Field, Form, JobRunner, Key, Manifest, Modifiers, Platforms, Points,
@@ -251,6 +256,7 @@ impl Action for BulkRename {
             label: format!("Rename {} entries", pairs.len()),
             folder,
             pairs,
+            renamed: Arc::default(),
         };
         command.redo(jobs)?;
         Ok(ActionOutcome::Undoable(Box::new(command)))
@@ -263,61 +269,218 @@ struct RenameCommand {
     folder: PathBuf,
     pairs: Vec<(String, String)>,
     label: String,
+    /// Whether the entries have their new names; locked by the job that is
+    /// at it.
+    renamed: Arc<Mutex<bool>>,
 }
 
-/// Renames every pair in `folder` through temporary names, so two entries
-/// may swap and a name may change only its case. Blocking.
+impl RenameCommand {
+    /// Spawns the job that gives the entries their new names, or, with
+    /// `back`, their old ones.
+    fn spawn(&self, jobs: &JobRunner, name: String, back: bool) {
+        let folder = self.folder.clone();
+        let renamed = Arc::clone(&self.renamed);
+        let mut pairs = self.pairs.clone();
+        if back {
+            for (from, to) in &mut pairs {
+                std::mem::swap(from, to);
+            }
+        }
+        jobs.spawn_named(name, move |job| async move {
+            ext::blocking(move || {
+                // A flag; a panic elsewhere leaves it usable.
+                let mut renamed = renamed.lock().unwrap_or_else(PoisonError::into_inner);
+                if *renamed != back {
+                    // The step before was refused: the names are these.
+                    return Ok(());
+                }
+                rename_all(&folder, &pairs, &job.progress, &job.cancel)?;
+                *renamed = !back;
+                Ok(())
+            })
+            .await
+        });
+    }
+}
+
+/// Renames every pair in `folder`, all of them or none: when one cannot be
+/// renamed, its new name being taken included, or the job is cancelled,
+/// every step is taken back and the entries have their old names. Nothing
+/// is ever replaced. Blocking.
 fn rename_all(
     folder: &Path,
     pairs: &[(String, String)],
     progress: &ext::ProgressSink,
     cancel: &types::CancelToken,
 ) -> Result<(), Error> {
-    let total = pairs.len() as u64;
-    let stamp = std::process::id();
-    let temp = |i: usize| folder.join(format!(".rick-rename-{stamp}-{i}"));
-    let mut moved = 0usize;
-    for (i, (from, _)) in pairs.iter().enumerate() {
-        if cancel.is_cancelled() {
-            // Put back what was moved to a temporary name so far.
-            for (j, (from, _)) in pairs.iter().enumerate().take(moved) {
-                let _ = std::fs::rename(temp(j), folder.join(from));
-            }
-            return Err(Error::Cancelled);
+    let mut steps = Steps {
+        folder,
+        taken: Vec::new(),
+    };
+    let Err(error) = steps.rename(pairs, progress, cancel) else {
+        return Ok(());
+    };
+    let mut stuck = steps.take_back();
+    if stuck.is_empty() {
+        return Err(error);
+    }
+    stuck.truncate(3);
+    Err(refusal(t!("rename-not-put-back", names = stuck.join(", "))))
+}
+
+/// An error in the user's words.
+fn refusal(sentence: String) -> Error {
+    Error::Extension {
+        ext: ID,
+        source: sentence.into(),
+    }
+}
+
+/// The renames of one job, each noted once it is done.
+struct Steps<'a> {
+    folder: &'a Path,
+    taken: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Steps<'_> {
+    /// Gives every entry its new name directly where it is free. One whose
+    /// new name another entry of the set still has waits for that entry,
+    /// and where they wait for each other, and for a name that changes only
+    /// its case, an entry takes a temporary name first.
+    fn rename(
+        &mut self,
+        pairs: &[(String, String)],
+        progress: &ext::ProgressSink,
+        cancel: &types::CancelToken,
+    ) -> Result<(), Error> {
+        // Names that differ in case are one name to some file systems.
+        let fold = |name: &str| name.to_lowercase();
+        // The entries that still have their old name, by that name.
+        let mut holders: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, (from, _)) in pairs.iter().enumerate() {
+            holders.entry(fold(from)).or_default().push(i);
         }
-        std::fs::rename(folder.join(from), temp(i)).map_err(Error::from_io)?;
-        moved = i + 1;
+        // Where the entries on a temporary name are, and which entries wait
+        // for the next one in the line.
+        let mut parked: HashMap<usize, PathBuf> = HashMap::new();
+        let mut waits = vec![false; pairs.len()];
+        let mut renamed = 0u64;
+        for start in 0..pairs.len() {
+            let mut line = vec![start];
+            while let Some(&i) = line.last() {
+                let (from, to) = &pairs[i];
+                let held = holders
+                    .get(&fold(from))
+                    .is_some_and(|holders| holders.contains(&i));
+                if !held && !parked.contains_key(&i) {
+                    // Renamed while another entry was waiting for it.
+                    line.pop();
+                    continue;
+                }
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                waits[i] = true;
+                let in_the_way = holders.get(&fold(to)).and_then(|holders| {
+                    // Itself last: only a change of case is in its own way.
+                    let other = holders.iter().copied().find(|other| *other != i);
+                    other.or_else(|| holders.first().copied())
+                });
+                let place = match in_the_way {
+                    Some(other) if other != i && !waits[other] => {
+                        line.push(other);
+                        continue;
+                    }
+                    Some(other) => {
+                        let at = self.park(&pairs[other].0, other)?;
+                        parked.insert(other, at);
+                        other
+                    }
+                    None => {
+                        let at = parked.remove(&i);
+                        self.name(at.unwrap_or_else(|| self.folder.join(from)), to)?;
+                        line.pop();
+                        waits[i] = false;
+                        renamed += 1;
+                        progress.report(Progress::Items {
+                            done: renamed,
+                            total: Some(pairs.len() as u64),
+                        });
+                        i
+                    }
+                };
+                if let Some(holders) = holders.get_mut(&fold(&pairs[place].0)) {
+                    holders.retain(|holder| *holder != place);
+                }
+            }
+        }
+        Ok(())
     }
-    for (i, (_, to)) in pairs.iter().enumerate() {
-        std::fs::rename(temp(i), folder.join(to)).map_err(Error::from_io)?;
-        progress.report(Progress::Items {
-            done: i as u64 + 1,
-            total: Some(total),
-        });
+
+    /// Gives the entry `from` a temporary name nothing has.
+    fn park(&mut self, from: &str, index: usize) -> Result<PathBuf, Error> {
+        let from = self.folder.join(from);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let stamp = std::process::id();
+        for attempt in 0..100u32 {
+            let at = self
+                .folder
+                .join(format!(".rick-rename-{stamp}-{now:x}-{index}-{attempt}"));
+            match rename_no_replace(&from, &at) {
+                Ok(()) => {
+                    self.taken.push((from, at.clone()));
+                    return Ok(at);
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(Error::from_io(error)),
+            }
+        }
+        Err(Error::from_io(ErrorKind::AlreadyExists.into()))
     }
-    Ok(())
+
+    /// Gives the entry at `from` its new name.
+    fn name(&mut self, from: PathBuf, to: &str) -> Result<(), Error> {
+        let at = self.folder.join(to);
+        rename_no_replace(&from, &at).map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => refusal(t!("rename-name-taken", name = to)),
+            ErrorKind::InvalidFilename => refusal(t!("rename-name-refused", name = to)),
+            _ => Error::from_io(error),
+        })?;
+        self.taken.push((from, at));
+        Ok(())
+    }
+
+    /// Takes every step back, the last one first, and answers the entries
+    /// that could not have their name back, with the name each has now.
+    fn take_back(self) -> Vec<String> {
+        let mut stuck = Vec::new();
+        for (from, to) in self.taken.iter().rev() {
+            // One that was not there for the step after is not there now.
+            if let Err(error) = rename_no_replace(to, from)
+                && std::fs::symlink_metadata(to).is_ok()
+            {
+                tracing::warn!(%error, from = %from.display(), now = %to.display(), "name not put back");
+                let name = |path: &Path| {
+                    path.file_name()
+                        .map_or_default(|name| name.to_string_lossy().into_owned())
+                };
+                stuck.push(format!("{} → {}", name(from), name(to)));
+            }
+        }
+        stuck
+    }
 }
 
 impl UndoCommand for RenameCommand {
     fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        let folder = self.folder.clone();
-        let pairs: Vec<(String, String)> = self
-            .pairs
-            .iter()
-            .map(|(from, to)| (to.clone(), from.clone()))
-            .collect();
-        jobs.spawn_named(format!("Undo {}", self.label), move |job| async move {
-            ext::blocking(move || rename_all(&folder, &pairs, &job.progress, &job.cancel)).await
-        });
+        self.spawn(jobs, format!("Undo {}", self.label), true);
         Ok(())
     }
 
     fn redo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        let folder = self.folder.clone();
-        let pairs = self.pairs.clone();
-        jobs.spawn_named(self.label.clone(), move |job| async move {
-            ext::blocking(move || rename_all(&folder, &pairs, &job.progress, &job.cancel)).await
-        });
+        self.spawn(jobs, self.label.clone(), false);
         Ok(())
     }
 

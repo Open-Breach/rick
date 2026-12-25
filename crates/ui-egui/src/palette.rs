@@ -80,14 +80,20 @@ pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<
 }
 
 /// Why a UI intent cannot run in `pane` now: *Toggle timeline* where no
-/// source offers one, or where the folder has no earlier states.
+/// source offers one, or where the folder has no earlier states;
+/// *Calculate size* where no folder is selected that can be counted; the
+/// groupings in a view that shows no groups.
 fn disabled(app: &App, pane: PaneId, intent: Intent) -> Option<String> {
-    if intent != Intent::ToggleTimeline {
-        return None;
-    }
-    match app.model().timeline(pane) {
-        TimelineState::None => Some(t!("timeline-no-source")),
-        TimelineState::Empty => Some(t!("timeline-empty")),
+    let tab = || app.model().active_tab(pane).map(|(_, tab)| tab);
+    match intent {
+        Intent::ToggleTimeline => match app.model().timeline(pane) {
+            TimelineState::None => Some(t!("timeline-no-source")),
+            TimelineState::Empty => Some(t!("timeline-empty")),
+            _ => None,
+        },
+        Intent::CalculateSize => (!tab().is_some_and(|t| t.selected().any(app::has_contents)))
+            .then(|| t!("calculate-size-no-folder")),
+        Intent::GroupBy(_) => tab().and_then(|t| crate::groups::why_not(t.view)),
         _ => None,
     }
 }

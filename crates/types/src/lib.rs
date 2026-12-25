@@ -11,7 +11,8 @@
 //! - places: [`VPath`], [`Location`]
 //! - directory entries: [`Entry`], [`EntryKind`], [`Attrs`], [`Mime`]
 //! - long operations: [`CancelToken`], [`Progress`]
-//! - name conflicts a job asks about: [`Conflict`], [`ConflictAnswer`]
+//! - name conflicts a job asks about: [`Conflict`], [`ConflictAnswer`], and
+//!   items that fail: [`Failure`], [`FailedAnswer`]
 //! - questions an extension asks the user: [`Question`], [`Answer`]
 //! - failure: [`Error`]
 
@@ -28,7 +29,8 @@ mod question;
 
 pub use cancel::{CancelToken, Cancelled};
 pub use conflict::{
-    Conflict, ConflictAnswer, ConflictDetails, ConflictId, ConflictSide, Resolution, numbered_name,
+    Conflict, ConflictAnswer, ConflictDetails, ConflictId, ConflictSide, FailedAnswer, FailedStep,
+    Failure, Resolution, numbered_name,
 };
 pub use entry::{Attrs, Entry, EntryKind, Mime};
 pub use error::Error;

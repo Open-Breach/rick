@@ -17,14 +17,14 @@
 //! their own.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use types::{EntryId, Location, ProviderId};
 
 use crate::listing::{Column, Sort, ViewMode};
 use crate::settings::{SidePanel, parse_location};
-use crate::{Dock, PaneId, SplitDir, TabKind};
+use crate::{Dock, History, MediaView, PaneId, SplitDir, TabKind};
 
 /// Where a window is on the screen, in logical points.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -244,10 +244,37 @@ pub struct TabSession {
     /// absent in a file written before they were kept.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, f32>,
+    /// The order the user gave the columns, by column id; absent while it
+    /// is the default one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_order: Vec<String>,
+    /// The columns the user showed or hid, by column id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns_shown: BTreeMap<String, bool>,
     /// A note for the status line, set while restoring when the tab could
     /// not open where it was; never written to the file.
     #[serde(skip)]
     pub note: Option<String>,
+    /// What a tab that is closed or duplicated while Rick runs keeps
+    /// beyond the file; never written to it.
+    #[serde(skip)]
+    pub unsaved: Unsaved,
+}
+
+/// The part of a tab that ends with Rick: what the session file leaves
+/// out, and *Reopen closed tab* and *Duplicate tab* bring along.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Unsaved {
+    /// Back and forward.
+    pub history: History,
+    /// The file types the list is narrowed to.
+    pub types: Option<BTreeSet<String>>,
+    /// The filter searches the subfolders too.
+    pub subtree: bool,
+    /// And looks inside the files there.
+    pub contents: bool,
+    /// What *Icons view for a folder of media* did for the tab's stay.
+    pub media: MediaView,
 }
 
 impl Default for TabSession {
@@ -267,7 +294,10 @@ impl Default for TabSession {
             selection: Vec::new(),
             scroll: 0.0,
             columns: BTreeMap::new(),
+            column_order: Vec::new(),
+            columns_shown: BTreeMap::new(),
             note: None,
+            unsaved: Unsaved::default(),
         }
     }
 }

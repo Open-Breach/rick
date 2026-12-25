@@ -3,10 +3,12 @@
 //! size on disk.
 
 use std::ffi::{OsStr, OsString, c_void};
+use std::fs::File;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use types::Attrs;
@@ -14,17 +16,21 @@ use windows::Win32::Foundation::{
     ERROR_FILE_EXISTS, ERROR_NO_MORE_FILES, ERROR_REQUEST_ABORTED, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
-    COPY_FILE_FAIL_IF_EXISTS, COPYFILE_FLAGS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW,
-    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, CreateFileW,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
     FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, GetCompressedFileSizeW,
     GetFileInformationByHandleEx, GetVolumeInformationByHandleW, INVALID_FILE_SIZE,
-    LPPROGRESS_ROUTINE_CALLBACK_REASON, OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS, MoveFileExW, OPEN_EXISTING,
+    PROGRESS_CANCEL, PROGRESS_CONTINUE, SetFileAttributesW,
 };
 use windows::core::PCWSTR;
 
+use super::names::{Longest, NameRules};
 use super::{CopyMethod, RawEntry, RawKind};
 
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
@@ -253,10 +259,11 @@ unsafe extern "system" fn progress_routine(
     }
 }
 
-pub(super) fn copy_file(
+/// Copies the regular file `from` to `to`, where nothing is.
+pub(super) fn copy_new(
     from: &Path,
     to: &Path,
-    overwrite: bool,
+    sync: bool,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> io::Result<CopyMethod> {
     let meta = std::fs::metadata(from)?;
@@ -269,11 +276,6 @@ pub(super) fn copy_file(
     let total = meta.len();
     let (from_wide, to_wide) = (wide(from), wide(to));
     let mut state = ProgressState { callback: progress };
-    let flags = if overwrite {
-        COPYFILE_FLAGS(0)
-    } else {
-        COPY_FILE_FAIL_IF_EXISTS
-    };
     // SAFETY: both paths are NUL-terminated and outlive the call; `state`
     // outlives the call and is only touched through the progress routine.
     let result = unsafe {
@@ -283,7 +285,7 @@ pub(super) fn copy_file(
             Some(progress_routine),
             Some(std::ptr::from_mut(&mut state).cast::<c_void>()),
             None,
-            flags,
+            COPY_FILE_FAIL_IF_EXISTS,
         )
     };
     match result {
@@ -291,6 +293,11 @@ pub(super) fn copy_file(
             if !(state.callback)(total, total) {
                 let _ = std::fs::remove_file(to);
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "copy cancelled"));
+            }
+            if sync {
+                sync_file(to).inspect_err(|_| {
+                    let _ = std::fs::remove_file(to);
+                })?;
             }
             Ok(CopyMethod::Kernel)
         }
@@ -305,9 +312,76 @@ pub(super) fn copy_file(
     }
 }
 
+pub(super) fn to_disk(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Waits until the file is on the disk. That takes a handle for writing,
+/// which a read-only file does not give; it is left to the system then.
+fn sync_file(path: &Path) -> io::Result<()> {
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => to_disk(&file),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn open_disk(_path: &Path) -> Option<(u64, File)> {
+    None
+}
+
+pub(super) fn sync_trees(paths: &[PathBuf], _opened: &[Arc<File>]) -> Vec<io::Result<()>> {
+    let sync = |path: &Path| {
+        // Folders have nothing of their own to write out here.
+        if path.is_dir() {
+            Ok(())
+        } else {
+            sync_file(path)
+        }
+    };
+    let trees = paths.iter().map(|path| super::sync_each(path, &sync));
+    trees.collect()
+}
+
+/// The times, and the read-only, hidden, system and archive attributes; the
+/// access rights are those of the folder it lands in, as for a file.
+pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{FileTimesExt as _, MetadataExt as _, OpenOptionsExt as _};
+    let source = std::fs::metadata(from)?;
+    let kept = FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_ARCHIVE;
+    let attributes = FILE_FLAGS_AND_ATTRIBUTES(source.file_attributes()) & kept;
+    if attributes.0 != 0 {
+        let wide = verbatim(to)?;
+        // SAFETY: `wide` is NUL-terminated and outlives the call.
+        unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), attributes) }.map_err(io_error)?;
+    }
+    let mut times = std::fs::FileTimes::new();
+    if let Ok(created) = source.created() {
+        times = times.set_created(created);
+    }
+    if let Ok(modified) = source.modified() {
+        times = times.set_modified(modified);
+    }
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(to)?
+        .set_times(times)
+}
+
+/// Volume serial and file id of what `path` leads to, following links.
+pub(super) fn identity(path: &Path) -> io::Result<u128> {
+    let (serial, file_id) = file_id(path, FILE_FLAG_BACKUP_SEMANTICS)?;
+    Ok((u128::from(serial) << 64) | u128::from(file_id))
+}
+
 /// Volume serial and the low 64 bits of the file id, as the directory
-/// reader reports them, through a handle that does not follow links.
-fn identity(path: &Path) -> io::Result<(u32, u64)> {
+/// reader reports them, through a handle opened with `flags`, which say
+/// whether a link is followed.
+fn file_id(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<(u32, u64)> {
     let wide = wide(path);
     // SAFETY: `wide` is NUL-terminated and outlives the call; flags are plain.
     let raw = unsafe {
@@ -317,7 +391,7 @@ fn identity(path: &Path) -> io::Result<(u32, u64)> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            flags,
             None,
         )
     }
@@ -357,7 +431,10 @@ pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     } else {
         RawKind::File
     };
-    let (serial, file_id) = identity(path)?;
+    let (serial, file_id) = file_id(
+        path,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+    )?;
     let attrs = attrs(&name, attributes, kind);
     let time = |value: u64| filetime(i64::try_from(value).unwrap_or(0));
     Ok(RawEntry {
@@ -370,6 +447,78 @@ pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
         attrs,
         name,
     })
+}
+
+/// `MoveFileExW` with no flags: it replaces nothing, stays on its volume,
+/// and lets a name change its case.
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (verbatim(from)?, verbatim(to)?);
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVE_FILE_FLAGS(0),
+        )
+    }
+    .map_err(io_error)
+}
+
+/// `path` for a Win32 call that is to take more than `MAX_PATH`
+/// characters: a long one is made absolute and gets the `\\?\` prefix, as
+/// the standard library does it.
+fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
+    /// Below this a folder's path is taken as it is.
+    const SHORT: usize = 248;
+    const PREFIX: &str = r"\\?\";
+    let plain = wide(path);
+    if plain.len() < SHORT
+        || path
+            .as_os_str()
+            .as_encoded_bytes()
+            .starts_with(PREFIX.as_bytes())
+    {
+        return Ok(plain);
+    }
+    let absolute = wide(&std::path::absolute(path)?);
+    let unc = absolute.starts_with(&[u16::from(b'\\'); 2]);
+    let (prefix, rest) = if unc {
+        (r"\\?\UNC\", &absolute[2..])
+    } else {
+        (PREFIX, &absolute[..])
+    };
+    Ok(prefix.encode_utf16().chain(rest.iter().copied()).collect())
+}
+
+/// Windows has one set of rules, whatever the volume.
+pub(super) fn name_rules(_folder: &Path) -> NameRules {
+    NameRules {
+        windows: true,
+        longest: Longest::Utf16,
+    }
+}
+
+/// Removes the file if it is still empty while nobody can have it open for
+/// writing: a handle that does not share writing is held meanwhile, which
+/// cannot be had while a writer is there.
+pub(super) fn remove_empty_file(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+        .open(path)?;
+    if !super::is_empty_file(&held.metadata()?) {
+        return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+    }
+    std::fs::remove_file(path)
+}
+
+pub(super) fn is_downloaded(path: &Path) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt as _;
+    let away = FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    Ok(std::fs::symlink_metadata(path)?.file_attributes() & away == 0)
 }
 
 pub(super) fn symlink(target: &Path, at: &Path) -> io::Result<()> {

@@ -2,31 +2,48 @@
 //! operations that span providers.
 //!
 //! [`Mounts`] maps a [`ProviderId`] to its [`Provider`]; a [`Location`]
-//! carries the id, so routing is a lookup. [`copy`] and [`move_entry`] are
-//! what `ops` runs: within one provider they use the provider's own fast
-//! path (`Provider::copy`, `Provider::rename`); across providers, or when a
-//! rename crosses devices, they stream through `open_read` and `open_write`,
+//! carries the id, so routing is a lookup. A [`Transfer`], whose
+//! [`copy`](Transfer::copy) and [`move_entry`](Transfer::move_entry) are
+//! what `ops` runs, uses the provider's own fast path within one provider
+//! (`Provider::copy`, `Provider::rename`); across providers, or when a
+//! rename crosses devices, it streams through `open_read` and `open_write`,
 //! walking directories with `list` and `create_dir`, reporting bytes and
-//! stopping within one buffer of cancellation.
+//! stopping within one buffer of cancellation. What it replaces stays until
+//! the new entry is complete, and what is to become of an item that fails is
+//! asked through [`Failures`].
+//!
+//! Neither lets an entry stand in its own way: what is copied or moved onto
+//! itself, into itself, or over the folder that holds it is refused as an
+//! [`Overlap`] before anything is written or removed.
 
 #![forbid(unsafe_code)]
 
+mod overlap;
+mod transfer;
+
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::fs::File;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
-use ext::{CopyOptions, Depth, ListOptions, Provider, Registry, RemoveMode, WriteOptions};
-use futures::StreamExt;
+use ext::{CopyOptions, Provider, Registry};
 use runtime::{PauseGate, ProgressSink};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use types::{CancelToken, Entry, EntryKind, Error, Location, Progress, ProviderId, VPath};
+use types::{CancelToken, Error, Location, ProviderId};
 
-/// Bytes moved per read when streaming between providers.
-const BUFFER: usize = 1 << 20;
+pub use overlap::{Overlap, overlap};
+pub use transfer::{Arrived, Failures, LeftOut, Moved, Stop, Transfer, Verdict, relocate};
 
 /// The provider table.
 #[derive(Default)]
 pub struct Mounts {
     providers: RwLock<HashMap<ProviderId, Arc<dyn Provider>>>,
+    /// How often a disk has said that it lost something it had taken. It says
+    /// so once, to the first who waits for it, and what others wait for may
+    /// be lost with it.
+    lost: AtomicU64,
+    /// The disks that what is being moved was written to, held open since
+    /// before that.
+    disks: Mutex<HashMap<u64, Weak<File>>>,
 }
 
 impl Mounts {
@@ -66,6 +83,31 @@ impl Mounts {
             .insert(provider.id(), provider);
     }
 
+    fn lost(&self) -> u64 {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Notes that waiting for a disk ended with `error`, unless what was
+    /// waited for is not there or not for this user.
+    fn note_lost(&self, error: Error) -> Error {
+        if !matches!(error, Error::NotFound | Error::PermissionDenied) {
+            self.lost.fetch_add(1, Ordering::SeqCst);
+        }
+        error
+    }
+
+    /// Shares the disk `id`, just opened, among all that write to it at one
+    /// time: what the first of them had open hears of every error since.
+    fn share_disk(&self, id: u64, disk: File) -> Arc<File> {
+        let mut disks = self.disks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(open) = disks.get(&id).and_then(Weak::upgrade) {
+            return open;
+        }
+        let disk = Arc::new(disk);
+        disks.insert(id, Arc::downgrade(&disk));
+        disk
+    }
+
     /// The provider with this id, if mounted.
     #[must_use]
     pub fn provider(&self, id: ProviderId) -> Option<Arc<dyn Provider>> {
@@ -96,20 +138,11 @@ impl std::fmt::Debug for Mounts {
     }
 }
 
-/// Copies an entry, recursively for directories, into `to`.
-///
-/// Within one provider every file goes through the provider's own `copy`,
-/// which uses the native fast path. Across providers bytes are streamed
-/// through `open_read` and `open_write`. Progress is reported in bytes over
-/// the whole tree; cancellation ends the copy within one buffer, leaving
-/// what was copied so far in place; a paused `pause` gate holds the copy
-/// before the next directory, file or streamed buffer.
+/// [`Transfer::copy`] that ends at the first item that fails.
 ///
 /// # Errors
 ///
-/// `Error::Cancelled` when cancelled; the provider's error otherwise. A
-/// target that exists is an `AlreadyExists` I/O error unless
-/// `opts.overwrite` is set.
+/// As for [`Transfer::copy`]; `Error::Unsupported` for a special file.
 pub async fn copy(
     mounts: &Mounts,
     from: &Location,
@@ -119,85 +152,24 @@ pub async fn copy(
     cancel: CancelToken,
     pause: &PauseGate,
 ) -> Result<(), Error> {
-    let src = mounts.resolve(from)?;
-    let dst = mounts.resolve(to)?;
-    let root = src.stat(from).await?;
-    let plan = Plan::walk(&src, from, &root, &cancel).await?;
-    tracing::debug!(files = plan.files.len(), bytes = plan.total, "copy planned");
-    let mut done = 0u64;
-    progress.report(Progress::Bytes {
-        done,
-        total: Some(plan.total),
-    });
-
-    for dir in &plan.dirs {
-        pause.wait().await;
-        check(&cancel)?;
-        let target = Location::new(to.provider, relocate(&dir.path, &from.path, &to.path));
-        match dst.create_dir(&target).await {
-            Ok(_) => {}
-            Err(Error::Io(e))
-                if e.kind() == std::io::ErrorKind::AlreadyExists && opts.overwrite => {}
-            Err(e) => return Err(e),
-        }
+    Transfer {
+        mounts,
+        opts,
+        progress,
+        cancel,
+        pause,
+        failures: &Stop,
     }
-    for file in &plan.files {
-        pause.wait().await;
-        check(&cancel)?;
-        let source = Location::new(from.provider, file.path.clone());
-        let target = Location::new(to.provider, relocate(&file.path, &from.path, &to.path));
-        let size = file.size.unwrap_or(0);
-        match &file.kind {
-            EntryKind::Symlink {
-                target: link_target,
-                ..
-            } => {
-                dst.link(
-                    &Location::new(to.provider, link_target.clone()),
-                    &target,
-                    ext::LinkKind::Symbolic,
-                )
-                .await?;
-            }
-            _ if Arc::ptr_eq(&src, &dst) || src.id() == dst.id() => {
-                copy_native(
-                    &src, &source, &target, opts, &progress, &cancel, done, plan.total,
-                )
-                .await?;
-            }
-            _ => {
-                let streamed = stream_copy(
-                    &src, &dst, &source, &target, opts, &progress, &cancel, pause, done, plan.total,
-                )
-                .await?;
-                if streamed != size {
-                    tracing::warn!(
-                        path = %file.path,
-                        planned = size,
-                        streamed,
-                        "the file's size changed between the plan and the copy"
-                    );
-                }
-            }
-        }
-        done += size;
-        progress.report(Progress::Bytes {
-            done,
-            total: Some(plan.total),
-        });
-    }
-    Ok(())
+    .copy(from, to)
+    .await
 }
 
-/// Moves an entry into `to`.
-///
-/// Within one provider this is `rename`; when the rename crosses devices, or
-/// the providers differ, it is a [`copy`] followed by permanent removal of
-/// the source.
+/// [`Transfer::move_entry`] that ends at the first item that fails.
 ///
 /// # Errors
 ///
-/// As for [`copy`]; a failed copy leaves the source in place.
+/// As for [`Transfer::move_entry`]; `Error::Unsupported` for a special file
+/// that would have to be copied.
 pub async fn move_entry(
     mounts: &Mounts,
     from: &Location,
@@ -207,175 +179,18 @@ pub async fn move_entry(
     cancel: CancelToken,
     pause: &PauseGate,
 ) -> Result<(), Error> {
-    let src = mounts.resolve(from)?;
-    if from.provider == to.provider {
-        match src.rename(from, to).await {
-            Ok(_) => return Ok(()),
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                tracing::debug!("rename crosses devices; copying instead");
-            }
-            Err(e) => return Err(e),
-        }
+    let transfer = Transfer {
+        mounts,
+        opts,
+        progress,
+        cancel,
+        pause,
+        failures: &Stop,
+    };
+    match transfer.move_entry(from, to).await?.ended {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
-    copy(mounts, from, to, opts, progress, cancel.clone(), pause).await?;
-    check(&cancel)?;
-    src.remove(from, RemoveMode::Permanent).await
-}
-
-fn check(cancel: &CancelToken) -> Result<(), Error> {
-    if cancel.is_cancelled() {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
-/// `path` with the `from` prefix swapped for `to`.
-fn relocate(path: &VPath, from: &VPath, to: &VPath) -> VPath {
-    match path.as_bytes().strip_prefix(from.as_bytes()) {
-        Some(rest) => {
-            let rest = rest
-                .strip_prefix(b"/")
-                .or_else(|| rest.strip_prefix(b"\\"))
-                .unwrap_or(rest);
-            if rest.is_empty() {
-                to.clone()
-            } else {
-                to.join(rest)
-            }
-        }
-        None => to.join(path.file_name().unwrap_or_default()),
-    }
-}
-
-/// Everything under the source, decided before anything is written.
-struct Plan {
-    /// Directories in creation order, parents first.
-    dirs: Vec<Entry>,
-    /// Files and links, in listing order.
-    files: Vec<Entry>,
-    total: u64,
-}
-
-impl Plan {
-    async fn walk(
-        src: &Arc<dyn Provider>,
-        from: &Location,
-        root: &Entry,
-        cancel: &CancelToken,
-    ) -> Result<Self, Error> {
-        let mut plan = Self {
-            dirs: Vec::new(),
-            files: Vec::new(),
-            total: 0,
-        };
-        let mut pending = vec![root.clone()];
-        while let Some(entry) = pending.pop() {
-            check(cancel)?;
-            match entry.kind {
-                EntryKind::Dir => {
-                    let loc = Location::new(from.provider, entry.path.clone());
-                    let mut batches = src.list(
-                        &loc,
-                        ListOptions {
-                            hidden: true,
-                            system: true,
-                            depth: Depth::One,
-                        },
-                        cancel.clone(),
-                    );
-                    let mut children = Vec::new();
-                    while let Some(batch) = batches.next().await {
-                        children.extend(batch?);
-                    }
-                    plan.dirs.push(entry);
-                    // Reverse so siblings come off the stack in listing order.
-                    pending.extend(children.into_iter().rev());
-                }
-                EntryKind::File | EntryKind::Symlink { .. } => {
-                    plan.total += entry.size.unwrap_or(0);
-                    plan.files.push(entry);
-                }
-                EntryKind::Other => {
-                    return Err(Error::Unsupported("cannot copy a special file"));
-                }
-            }
-        }
-        Ok(plan)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn copy_native(
-    provider: &Arc<dyn Provider>,
-    from: &Location,
-    to: &Location,
-    opts: CopyOptions,
-    progress: &ProgressSink,
-    cancel: &CancelToken,
-    base: u64,
-    total: u64,
-) -> Result<(), Error> {
-    let (sink, mut sub) = ProgressSink::channel();
-    let forward = progress.clone();
-    let relay = runtime::handle().spawn(async move {
-        while sub.changed().await.is_ok() {
-            if let Progress::Bytes { done, .. } = *sub.borrow_and_update() {
-                forward.report(Progress::Bytes {
-                    done: base + done,
-                    total: Some(total),
-                });
-            }
-        }
-    });
-    let result = provider.copy(from, to, opts, sink, cancel.clone()).await;
-    relay.abort();
-    result
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn stream_copy(
-    src: &Arc<dyn Provider>,
-    dst: &Arc<dyn Provider>,
-    from: &Location,
-    to: &Location,
-    opts: CopyOptions,
-    progress: &ProgressSink,
-    cancel: &CancelToken,
-    pause: &PauseGate,
-    base: u64,
-    total: u64,
-) -> Result<u64, Error> {
-    let mut reader = src.open_read(from).await?;
-    let mut writer = dst
-        .open_write(
-            to,
-            WriteOptions {
-                overwrite: opts.overwrite,
-            },
-        )
-        .await?;
-    let mut buffer = vec![0u8; BUFFER];
-    let mut done = 0u64;
-    loop {
-        pause.wait().await;
-        check(cancel)?;
-        let read = reader.read(&mut buffer).await.map_err(Error::from_io)?;
-        if read == 0 {
-            break;
-        }
-        writer
-            .write_all(&buffer[..read])
-            .await
-            .map_err(Error::from_io)?;
-        done += read as u64;
-        progress.report(Progress::Bytes {
-            done: base + done,
-            total: Some(total),
-        });
-    }
-    writer.shutdown().await.map_err(Error::from_io)?;
-    Ok(done)
 }
 
 #[cfg(test)]

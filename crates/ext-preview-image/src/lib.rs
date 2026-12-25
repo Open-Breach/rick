@@ -307,11 +307,13 @@ fn shown_value(field: &exif::Field, exif: &exif::Exif) -> String {
 pub struct ImageDoc {
     bytes: Arc<[u8]>,
     header: Header,
-    /// Decoded, oriented frames: one, or one per GIF frame. `full` says the
-    /// cache is at native size; a scaled JPEG decode is replaced when a
-    /// larger request arrives.
+    /// Decoded, oriented frames: the first, or every one of a GIF once a
+    /// later one was asked for. `full` says the cache is at native size; a
+    /// scaled JPEG decode is replaced when a larger request arrives.
     frames: Option<Vec<RgbaImage>>,
     full: bool,
+    /// How many frames there are, known once the first is decoded.
+    count: usize,
 }
 
 impl std::fmt::Debug for ImageDoc {
@@ -337,6 +339,7 @@ impl ImageDoc {
             header,
             frames: None,
             full: false,
+            count: 0,
         })
     }
 
@@ -346,22 +349,30 @@ impl ImageDoc {
         &self.header
     }
 
-    /// Decodes for a request, reusing the cache when it is big enough.
-    fn frames_for(&mut self, req: RenderRequest) -> Result<&[RgbaImage], Error> {
+    /// Decodes for a request, reusing the cache when it is big enough. Of a
+    /// GIF the first frame is decoded alone, since a thumbnail needs no
+    /// other, and all of them for a later one.
+    fn frames_for(&mut self, page: usize, req: RenderRequest) -> Result<&[RgbaImage], Error> {
         let (want_w, want_h) = if self.header.orientation.swaps_axes() {
             (req.height, req.width)
         } else {
             (req.width, req.height)
         };
         let big_enough = self.frames.as_ref().is_some_and(|frames| {
-            self.full
-                || frames.first().is_some_and(|f| {
-                    f.width() >= want_w.min(self.header.stored.0)
-                        && f.height() >= want_h.min(self.header.stored.1)
-                })
+            if self.full {
+                return frames.len() > page || frames.len() >= self.count;
+            }
+            frames.first().is_some_and(|f| {
+                f.width() >= want_w.min(self.header.stored.0)
+                    && f.height() >= want_h.min(self.header.stored.1)
+            })
         });
         if !big_enough {
-            let (frames, full) = decode(&self.bytes, self.header.format, want_w, want_h)?;
+            let (frames, full) = decode(&self.bytes, self.header.format, want_w, want_h, page > 0)?;
+            self.count = match self.header.format {
+                ImageFormat::Gif if page == 0 => gif_frames(&self.bytes).max(1),
+                _ => frames.len(),
+            };
             let orientation = self.header.orientation;
             self.frames = Some(frames.into_iter().map(|f| orientation.apply(f)).collect());
             self.full = full;
@@ -371,13 +382,15 @@ impl ImageDoc {
 }
 
 /// Decodes `bytes`: a JPEG at the smallest DCT scale covering `want`, any
-/// other format at native size. Returns the frames and whether they are at
-/// native size.
+/// other format at native size, and of a GIF the first frame or, with
+/// `every`, all of them. Returns the frames and whether they are at native
+/// size.
 fn decode(
     bytes: &[u8],
     format: ImageFormat,
     want_w: u32,
     want_h: u32,
+    every: bool,
 ) -> Result<(Vec<RgbaImage>, bool), Error> {
     let invalid = |e: String| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
     match format {
@@ -427,11 +440,10 @@ fn decode(
                 .map_err(|e| invalid(e.to_string()))?;
             let frames: Vec<RgbaImage> = decoder
                 .into_frames()
-                .collect_frames()
-                .map_err(|e| invalid(e.to_string()))?
-                .into_iter()
-                .map(image::Frame::into_buffer)
-                .collect();
+                .take(if every { usize::MAX } else { 1 })
+                .map(|frame| frame.map(image::Frame::into_buffer))
+                .collect::<Result<_, _>>()
+                .map_err(|e| invalid(e.to_string()))?;
             if frames.is_empty() {
                 return Err(invalid("GIF without frames".into()));
             }
@@ -441,6 +453,46 @@ fn decode(
             let image: DynamicImage = image::load_from_memory_with_format(bytes, format)
                 .map_err(|e| invalid(e.to_string()))?;
             Ok((vec![image.into_rgba8()], true))
+        }
+    }
+}
+
+/// How many frames a GIF has, counted by its blocks without decoding one.
+/// A file cut short has the frames that begin in it.
+fn gif_frames(bytes: &[u8]) -> usize {
+    /// The bytes of the colour table the flags announce.
+    fn table(flags: u8) -> usize {
+        if flags & 0x80 == 0 {
+            0
+        } else {
+            3 << ((flags & 7) + 1)
+        }
+    }
+    // The data blocks from `at`, each with its length before it, up to the
+    // empty one that ends them.
+    let after_blocks = |mut at: usize| {
+        while let Some(len) = bytes.get(at) {
+            at += 1 + usize::from(*len);
+            if *len == 0 {
+                break;
+            }
+        }
+        at
+    };
+    let mut at = 13 + bytes.get(10).map_or(0, |flags| table(*flags));
+    let mut frames = 0;
+    loop {
+        match bytes.get(at) {
+            // An extension: its kind, then its data.
+            Some(0x21) => at = after_blocks(at + 2),
+            // An image: its place and flags, its colours, the code size and
+            // the pixels.
+            Some(0x2c) => {
+                frames += 1;
+                let colours = bytes.get(at + 9).map_or(0, |flags| table(*flags));
+                at = after_blocks(at + 11 + colours);
+            }
+            _ => return frames,
         }
     }
 }
@@ -569,14 +621,11 @@ fn scaled(size: u32, scale: f64) -> u32 {
 
 impl PreviewDoc for ImageDoc {
     fn pages(&self) -> Option<usize> {
-        match (self.header.format, &self.frames) {
-            (ImageFormat::Gif, Some(frames)) if frames.len() > 1 => Some(frames.len()),
-            _ => None,
-        }
+        (self.count > 1).then_some(self.count)
     }
 
     fn render(&mut self, page: usize, req: RenderRequest) -> Result<Frame, Error> {
-        let frames = self.frames_for(req)?;
+        let frames = self.frames_for(page, req)?;
         let frame = frames.get(page).ok_or(Error::NotFound)?;
         let fitted = fit(frame, req.width.max(1), req.height.max(1));
         Ok(Frame::Rgba {
@@ -603,10 +652,8 @@ impl PreviewDoc for ImageDoc {
                 self.header.orientation.0.to_string(),
             ));
         }
-        if let Some(frames) = &self.frames
-            && frames.len() > 1
-        {
-            rows.push(("Frames".to_owned(), frames.len().to_string()));
+        if self.count > 1 {
+            rows.push(("Frames".to_owned(), self.count.to_string()));
         }
         rows.extend(self.header.exif.iter().cloned());
         let mut sections = vec![InfoSection {
@@ -1001,6 +1048,31 @@ mod tests {
         );
         assert_eq!(doc.pages(), Some(2));
         assert!(doc.render(2, req(8, 8)).is_err());
+    }
+
+    /// A long GIF used to be decoded to its last frame for one picture of
+    /// it, a thumbnail for one.
+    #[test]
+    fn the_first_gif_frame_is_decoded_alone_and_the_pages_are_known() {
+        let mut out = Cursor::new(Vec::new());
+        image::codecs::gif::GifEncoder::new(&mut out)
+            .encode_frames(
+                (0..5).map(|i| {
+                    image::Frame::new(RgbaImage::from_pixel(8, 8, Rgba([i * 50, 0, 0, 255])))
+                }),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut doc = ImageDoc::new(out.into_inner()).unwrap_or_else(|e| panic!("{e}"));
+        doc.render(0, req(8, 8)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(doc.frames.as_ref().map(Vec::len), Some(1));
+        assert_eq!(doc.pages(), Some(5));
+        doc.render(4, req(8, 8)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(doc.frames.as_ref().map(Vec::len), Some(5));
+        assert_eq!(doc.pages(), Some(5));
+        // Cut anywhere, the count ends there.
+        for end in 0..doc.bytes.len() {
+            assert!(gif_frames(&doc.bytes[..end]) <= 5);
+        }
     }
 
     #[test]

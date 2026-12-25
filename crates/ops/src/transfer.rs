@@ -5,7 +5,8 @@
 //! the provider's `rename` within one provider and a copy followed by a
 //! permanent removal across providers or devices; a copy goes through
 //! [`vfs::copy`], the provider's fast path. A move is undoable, a copy is
-//! not, as for Cut and Copy with Paste.
+//! not, as for Cut and Copy with Paste. Items that are in the folder
+//! already, and a folder that holds it, are left out first ([`to_bring`]).
 
 use std::sync::Arc;
 
@@ -15,8 +16,10 @@ use types::{Error, Location};
 use vfs::Mounts;
 
 use crate::conflict::Conflicts;
-use crate::edit::{MoveCommand, spawn_copies};
+use crate::edit::spawn_copies;
 use crate::inside;
+use crate::moving::MoveCommand;
+use crate::place::{Destination, Place, local, outermost};
 use crate::schedule::Scheduler;
 
 /// Move or copy.
@@ -47,10 +50,32 @@ fn folder_name(folder: &Location) -> String {
     )
 }
 
+/// Whether only the file system tells which of `sources` a drop into `to`
+/// brings ([`to_bring`]): one may be on the same disk under another path.
+/// Elsewhere the paths say it all.
+#[must_use]
+pub fn needs_look(mounts: &Mounts, sources: &[Location], to: &Location) -> bool {
+    sources.iter().any(|source| source.provider == to.provider) && local(mounts, to).is_some()
+}
+
+/// Those of `sources` that a drop into `to` brings: a source that is in `to`
+/// already, or that holds it, is left out (*No-ops and cancel*), and so is
+/// one that lies in another. Looks at the file system for each and blocks as
+/// long as that takes, so it is not for the application's thread.
+#[must_use]
+pub fn to_bring(mounts: &Mounts, sources: Vec<Location>, to: &Location) -> Vec<Location> {
+    let mut sources = outermost(sources, Location::clone);
+    let mut destination = Destination::new(mounts, to);
+    sources.retain(|source| destination.place_of(source) == Place::Elsewhere);
+    sources
+}
+
 /// Starts the job that moves or copies `sources` into `to`, each under its
-/// own name, asking about existing names through `conflicts` and waiting
-/// its turn on its volumes through `scheduler`. A move returns the undoable
-/// command, already running; a copy returns the job it started.
+/// own name and one that lies in another as a part of that one, asking about
+/// existing names through `conflicts` and waiting its turn on its volumes
+/// through `scheduler`. A move returns the undoable command, already
+/// running; a copy returns the job it started. The sources are those
+/// [`to_bring`] left; nothing here waits for a file system.
 ///
 /// # Errors
 ///
@@ -68,6 +93,7 @@ pub fn transfer(
     if sources.is_empty() {
         return Err(Error::Unsupported("nothing to transfer"));
     }
+    let sources = &*outermost(sources.to_vec(), Location::clone);
     let mut pairs = Vec::with_capacity(sources.len());
     for source in sources {
         let name = source
@@ -80,13 +106,13 @@ pub fn transfer(
     let folder = folder_name(to);
     match kind {
         TransferKind::Move => {
-            let command = MoveCommand {
+            let command = MoveCommand::new(
                 mounts,
                 conflicts,
                 scheduler,
                 pairs,
-                label: format!("Move {what} to {folder}"),
-            };
+                format!("Move {what} to {folder}"),
+            );
             ext::UndoCommand::redo(&command, jobs)?;
             Ok(ActionOutcome::Undoable(Box::new(command)))
         }

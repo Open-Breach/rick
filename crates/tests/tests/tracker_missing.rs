@@ -170,6 +170,7 @@ fn with_neither_tool_the_search_shows_no_error_and_the_plugin_needs_attention() 
     harness.state_mut().app_mut().handle(
         app::Command::IndexSearch {
             text: "notes".to_owned(),
+            contents: false,
         },
         &mut Vec::new(),
     );

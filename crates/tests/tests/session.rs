@@ -535,6 +535,47 @@ fn layouts_save_switch_start_rename_and_delete() {
     );
 }
 
+/// A layout replaces the windows and nothing else: today is still today for
+/// a list grouped by date, and the places are still there.
+#[test]
+fn a_layout_leaves_what_belongs_to_no_window() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    tree(&root);
+    let mut d = Driver::new(&dir.path().join("config"), Some(&root));
+    // Seen from a week ahead, what was written just now is of an earlier day.
+    let day = Duration::from_hours(24);
+    let today = std::time::SystemTime::now() + 7 * day;
+    let days = model::Days {
+        today,
+        yesterday: today - day,
+        week: today - 6 * day,
+        month: today - 6 * day,
+    };
+    d.step(Command::Days(days));
+    let place = model::Place::new("b", local(&root.join("b")));
+    d.step(Command::PlaceAdd { place, at: None });
+    let places = d.app.model().places.rows().to_vec();
+    assert_ne!(places, [] as [model::Place; 0]);
+    let pane = d.app.model().focused;
+    d.step(Command::GroupBy {
+        pane,
+        by: Some(Column::Modified),
+    });
+    let groups = |d: &Driver| -> Vec<model::GroupKey> {
+        let tab = d.tab(d.app.model().focused);
+        let grouping = tab.grouping().unwrap_or_else(|| panic!("not grouped"));
+        grouping.groups().iter().map(|g| g.key.clone()).collect()
+    };
+    let earlier = [model::GroupKey::Date(model::DateBand::Earlier)];
+    assert_eq!(groups(&d), earlier);
+
+    d.step(Command::SaveLayout("Dated".into()));
+    d.step(Command::SwitchLayout(Some("Dated".into())));
+    assert_eq!(groups(&d), earlier);
+    assert_eq!(d.app.model().places.rows(), places);
+}
+
 #[test]
 fn a_second_window_shares_the_jobs_and_the_undo_log() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -856,6 +897,85 @@ fn through_the_window_the_layout_scroll_and_side_panel_come_back() {
         harness.query_by_label("Pinned").is_none(),
         "panel still hidden"
     );
+}
+
+/// The preview of a pane goes with the pane: nothing it was playing goes on
+/// behind the layout that replaced it.
+#[test]
+fn a_loaded_layout_ends_the_preview_of_the_panes_before_it() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    tree(&root);
+    fs::write(root.join("note.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(Some(&root), &dir.path().join("config"));
+    let command = |harness: &mut Harness<'_, RickUi>, command: Command| {
+        let app = harness.state_mut().app_mut();
+        app.handle(command, &mut Vec::new());
+        settle(harness);
+    };
+    command(&mut harness, Command::SaveLayout("Plain".into()));
+    let model = harness.state().app().model();
+    let pane = model.focused;
+    let note = model
+        .active_tab(pane)
+        .and_then(|(_, tab)| tab.rows().find(|e| e.name == "note.txt").map(|e| e.id))
+        .unwrap_or_else(|| panic!("note.txt is listed"));
+    let change = SelectionChange::Set(vec![note]);
+    command(&mut harness, Command::Select { pane, change });
+    assert!(harness.state().previews().get(pane).is_some());
+    command(&mut harness, Command::SwitchLayout(Some("Plain".into())));
+    assert!(harness.state().previews().get(pane).is_none());
+}
+
+/// A layout loaded while Rick runs scrolls its list to where it was saved.
+#[test]
+fn a_loaded_layout_scrolls_to_where_it_was_saved() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let root = dir.path().join("root");
+    tree(&root);
+    let many = root.join("many");
+    fs::create_dir(&many).unwrap_or_else(|e| panic!("{e}"));
+    for i in 0..200 {
+        fs::write(many.join(format!("file-{i:03}.txt")), "x").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = harness(Some(&many), &dir.path().join("config"));
+    let command = |harness: &mut Harness<'_, RickUi>, command: Command| {
+        let app = harness.state_mut().app_mut();
+        app.handle(command, &mut Vec::new());
+        settle(harness);
+    };
+    let shown = |harness: &Harness<'_, RickUi>| {
+        let model = harness.state().app().model();
+        let tab = model.active_tab(model.focused);
+        tab.map_or_else(|| panic!("tab"), |(id, tab)| (id, tab.scroll))
+    };
+    let list = harness
+        .state()
+        .pane_rects()
+        .first()
+        .map_or_else(|| panic!("pane rect"), |(_, r)| r.center());
+    harness.event(egui::Event::PointerMoved(list));
+    for _ in 0..5 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    settle(&mut harness);
+    let (_, saved) = shown(&harness);
+    assert!(saved > 0.0, "the wheel scrolled the list");
+    command(&mut harness, Command::SaveLayout("Far".into()));
+    let pane = harness.state().app().model().focused;
+    let to = local(&root);
+    command(&mut harness, Command::Navigate { pane, to });
+    command(&mut harness, Command::SwitchLayout(Some("Far".into())));
+    let (tab, scroll) = shown(&harness);
+    assert!((scroll - saved).abs() < 0.5, "{scroll}, not {saved}");
+    let offset = harness.state().scroll_offset(tab);
+    assert!((offset - saved).abs() < 0.5, "{offset}, not {saved}");
 }
 
 #[test]

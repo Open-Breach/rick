@@ -686,6 +686,49 @@ fn both_plugins_load_through_the_host() {
     drop(host);
 }
 
+/// An entry whose path climbs is not listed, so copying what is around it
+/// out of the archive, over what is there, writes nothing beside the
+/// folder it goes to.
+#[test]
+fn a_folder_copied_out_of_an_archive_stays_where_it_is_copied_to() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.path().join("made.zip");
+    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap_or_else(|e| panic!("{e}")));
+    let options = zip::write::SimpleFileOptions::default();
+    for name in ["docs/good", "docs/../../marker", "../marker"] {
+        zip.start_file(name, options)
+            .unwrap_or_else(|e| panic!("{e}"));
+        zip.write_all(b"x").unwrap_or_else(|e| panic!("{e}"));
+    }
+    zip.finish().unwrap_or_else(|e| panic!("{e}"));
+
+    let archive = Arc::new(ArchiveProvider::new());
+    let names: Vec<String> = list(&*archive, &inside(&path, ""))
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["docs"]);
+    let mounts = vfs::Mounts::new();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    mounts.mount(Arc::new(vfs_local::LocalProvider::new(fake)));
+    mounts.mount(archive);
+    let target = dir.path().join("a/b/docs");
+    fs::create_dir_all(&target).unwrap_or_else(|e| panic!("{e}"));
+    let (sink, _rx) = runtime::ProgressSink::channel();
+    runtime::block_on(vfs::copy(
+        &mounts,
+        &inside(&path, "docs"),
+        &local(&target),
+        ext::CopyOptions { overwrite: true },
+        sink,
+        CancelToken::new(),
+        &runtime::PauseGate::open(),
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(target.join("good").is_file());
+    assert!(!dir.path().join("a/marker").exists());
+}
+
 /// Issue 264: the archive plugin as it is installed, in its folder of the
 /// per-user plugins directory with the 7-Zip library beside its own, is
 /// loaded by the host and opens a 7z archive, an ISO image and, through

@@ -6,6 +6,10 @@
 //! Keep both, the default, with *Do the same for the remaining* while
 //! conflicts remain, and Cancel for the whole operation. The job waits
 //! until the answer goes back through `Command::ResolveConflict`.
+//!
+//! The same frame asks what is to become of an item that failed: its full
+//! path and the reason, and Retry, the default, Skip, Skip all, and Cancel
+//! for the whole operation.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -13,7 +17,10 @@ use std::time::SystemTime;
 use app::{App, Command};
 use egui::{FontId, Rect, Sense, pos2, vec2};
 use ext::t;
-use types::{Conflict, ConflictAnswer, ConflictId, ConflictSide, Location, Resolution};
+use types::{
+    Conflict, ConflictAnswer, ConflictId, ConflictSide, FailedAnswer, FailedStep, Failure,
+    Location, Resolution,
+};
 
 use crate::shell::Request;
 use crate::theme::{self, CARD_RADIUS, ICON, TEXT_BODY, TEXT_SECONDARY};
@@ -226,6 +233,64 @@ fn keep_both() -> Resolution {
     Resolution::Rename(String::new())
 }
 
+/// The form for an item that failed: the path and the reason, both in full
+/// however long they are.
+fn show_failed(ctx: &egui::Context, item: &Location, failure: &Failure) -> Option<FailedAnswer> {
+    let title = match failure.step {
+        FailedStep::Copy => t!("failed-copy"),
+        FailedStep::Move => t!("failed-move"),
+        FailedStep::Delete => t!("failed-delete"),
+    };
+    // Both sides of the footer report into one cell.
+    let answer = std::cell::Cell::new(None);
+    dialog::modal(ctx, egui::Id::new("failed-item"), WIDTH, |ui| {
+        if dialog::band(ui, Some(icons::FAILED), &title, &t!("failed-waits")) {
+            answer.set(Some(FailedAnswer::Cancel));
+        }
+        dialog::body(ui, |ui| {
+            let scheme = theme::scheme(ui);
+            for (text, size, color) in [
+                (item.path.to_string(), TEXT_BODY, scheme.text_primary),
+                (
+                    failure.reason.clone(),
+                    TEXT_SECONDARY,
+                    scheme.text_secondary,
+                ),
+            ] {
+                let text = egui::RichText::new(text).size(size).color(color);
+                ui.add(egui::Label::new(text).wrap());
+            }
+        });
+        dialog::footer(
+            ui,
+            |ui| {
+                if widgets::button(ui, &t!("cancel"), false, true).clicked() {
+                    answer.set(Some(FailedAnswer::Cancel));
+                }
+            },
+            |ui| {
+                // Laid out from the right edge inwards.
+                for (label, primary, chosen) in [
+                    (t!("retry"), true, FailedAnswer::Retry),
+                    (t!("skip"), false, FailedAnswer::Skip),
+                    (t!("failed-skip-all"), false, FailedAnswer::SkipAll),
+                ] {
+                    if widgets::button(ui, &label, primary, true).clicked() {
+                        answer.set(Some(chosen));
+                    }
+                }
+            },
+        );
+        if answer.get().is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            answer.set(Some(FailedAnswer::Retry));
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            answer.set(Some(FailedAnswer::Cancel));
+        }
+    });
+    answer.into_inner()
+}
+
 /// Shows the dialogue for the oldest open conflict, if any.
 pub fn show(ctx: &egui::Context, app: &App, state: &mut DialogState, requests: &mut Vec<Request>) {
     let Some(conflict) = app.model().conflicts.first() else {
@@ -235,6 +300,16 @@ pub fn show(ctx: &egui::Context, app: &App, state: &mut DialogState, requests: &
     if state.for_conflict != Some(conflict.id) {
         state.for_conflict = Some(conflict.id);
         state.all = false;
+    }
+    if let Some(failure) = &conflict.failure {
+        if let Some(answer) = show_failed(ctx, &conflict.source, failure) {
+            requests.push(Request::Command(Command::ResolveConflict {
+                id: conflict.id,
+                answer: answer.into(),
+            }));
+            state.for_conflict = None;
+        }
+        return;
     }
     let form = Form::of(conflict);
     let home = app.platform().home_dir();

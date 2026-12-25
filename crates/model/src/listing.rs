@@ -3,11 +3,13 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use types::{Attrs, Entry, EntryId, EntryKind};
+
+use crate::memo::{Memo, Revision};
 
 /// Views above this many rows sort on the compute pool.
 const PARALLEL_SORT_FROM: usize = 4096;
@@ -110,13 +112,29 @@ pub struct ViewSpec<'a> {
     pub show_system: bool,
 }
 
-/// A group header and the view rows under it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Group {
-    /// The header text.
-    pub label: String,
-    /// Indices into the entries, in view order.
-    pub rows: Vec<usize>,
+/// How many folders and files there are, and the files' total size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// The folders.
+    pub folders: usize,
+    /// Everything else.
+    pub files: usize,
+    /// The sum of the files' sizes.
+    pub bytes: u64,
+}
+
+impl Counts {
+    fn of<'a>(entries: impl Iterator<Item = &'a Entry>) -> Self {
+        entries.fold(Self::default(), |mut counts, entry| {
+            if is_dir(entry) {
+                counts.folders += 1;
+            } else {
+                counts.files += 1;
+                counts.bytes += entry.size.unwrap_or(0);
+            }
+            counts
+        })
+    }
 }
 
 /// The entries of one location and the view over them.
@@ -128,6 +146,12 @@ pub struct Listing {
     view: Vec<usize>,
     /// Whether the provider has delivered the last batch.
     pub complete: bool,
+    /// The state of the entries and the view: a new one after every change.
+    revision: Revision,
+    /// The counts of the view.
+    counts: Memo<Revision, Counts>,
+    /// The counts without the filter, with the two flags they are for.
+    all_counts: Memo<(Revision, bool, bool), Counts>,
 }
 
 impl Listing {
@@ -143,6 +167,27 @@ impl Listing {
         self.index.clear();
         self.view.clear();
         self.complete = false;
+        self.revision = Revision::next();
+    }
+
+    /// The state of the entries and the view.
+    pub(crate) fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// The counts of the visible rows, counted once per change of them.
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        *self.counts.get(self.revision, || Counts::of(self.rows()))
+    }
+
+    /// The counts of what [`unfiltered`](Self::unfiltered) lists, counted
+    /// once per change of the entries.
+    #[must_use]
+    pub fn unfiltered_counts(&self, hidden: bool, system: bool) -> Counts {
+        *self.all_counts.get((self.revision, hidden, system), || {
+            Counts::of(self.unfiltered(hidden, system))
+        })
     }
 
     /// Every entry known, in arrival order.
@@ -196,8 +241,10 @@ impl Listing {
     /// replaced. The visible ones are merged into the view in order, which
     /// costs one pass over the view rather than a sort.
     pub fn extend(&mut self, batch: Vec<Entry>, spec: &ViewSpec<'_>) {
+        self.revision = Revision::next();
         let mut fresh = Vec::with_capacity(batch.len());
         for entry in batch {
+            let entry = unmeasured(entry);
             if let Some(&existing) = self.index.get(&entry.id) {
                 self.entries[existing] = entry;
                 if passes(&self.entries[existing], spec) && !self.view.contains(&existing) {
@@ -237,6 +284,7 @@ impl Listing {
     /// Recomputes the view from scratch, after the sort, filter or hidden
     /// settings changed. Large views sort on the compute pool.
     pub fn refresh_view(&mut self, spec: &ViewSpec<'_>) {
+        self.revision = Revision::next();
         let entries = &self.entries;
         let mut view: Vec<usize> = (0..entries.len())
             .filter(|&i| passes(&entries[i], spec))
@@ -252,21 +300,67 @@ impl Listing {
 
     /// Inserts or replaces one entry, keeping the view in order.
     pub fn upsert(&mut self, entry: Entry, spec: &ViewSpec<'_>) {
-        if self.index.contains_key(&entry.id) {
+        let mut entry = unmeasured(entry);
+        if let Some(&position) = self.index.get(&entry.id) {
+            // Told again of a folder as it was when it was counted: Windows
+            // does so some time after the folder was last written to.
+            let before = &self.entries[position];
+            if is_dir(&entry) && entry.modified.is_some() && entry.modified == before.modified {
+                entry.size = before.size;
+            }
             self.remove(entry.id);
         }
+        self.revision = Revision::next();
         let position = self.entries.len();
         self.index.insert(entry.id, position);
         let visible = passes(&entry, spec);
         self.entries.push(entry);
         if visible {
-            let entries = &self.entries;
-            let at = self
-                .view
-                .binary_search_by(|&i| compare(&entries[i], &entries[position], spec))
-                .unwrap_or_else(|at| at);
-            self.view.insert(at, position);
+            self.place(position, spec);
         }
+    }
+
+    /// Puts the entry at `position` into the view, in order.
+    fn place(&mut self, position: usize, spec: &ViewSpec<'_>) {
+        let entries = &self.entries;
+        let at = self
+            .view
+            .binary_search_by(|&i| compare(&entries[i], &entries[position], spec))
+            .unwrap_or_else(|at| at);
+        self.view.insert(at, position);
+    }
+
+    /// Gives a folder the size that was counted for it, and the place in
+    /// the view that goes with it. `modified` is when the folder was changed
+    /// last as the count began, where that is known: the provider's word on
+    /// a folder changed at another time takes the size away again, and a
+    /// folder it has told of a later change since then takes none. Returns
+    /// whether the folder took the size.
+    pub(crate) fn set_size(
+        &mut self,
+        id: EntryId,
+        bytes: u64,
+        modified: Option<SystemTime>,
+        spec: &ViewSpec<'_>,
+    ) -> bool {
+        let Some(&position) = self.index.get(&id) else {
+            return false;
+        };
+        let entry = &self.entries[position];
+        if !is_dir(entry) || modified.is_some() && entry.modified > modified {
+            return false;
+        }
+        self.revision = Revision::next();
+        self.entries[position].size = Some(bytes);
+        if modified.is_some() {
+            self.entries[position].modified = modified;
+        }
+        let shown = self.view.len();
+        self.view.retain(|&i| i != position);
+        if self.view.len() < shown {
+            self.place(position, spec);
+        }
+        true
     }
 
     /// Removes one entry. Returns whether it was known.
@@ -274,6 +368,7 @@ impl Listing {
         let Some(position) = self.index.remove(&id) else {
             return false;
         };
+        self.revision = Revision::next();
         let last = self.entries.len() - 1;
         self.entries.swap_remove(position);
         self.view.retain(|&i| i != position);
@@ -288,24 +383,6 @@ impl Listing {
             }
         }
         true
-    }
-
-    /// The visible rows under headers for `by`. `now` decides the date
-    /// buckets. Rows keep their view order within a group.
-    #[must_use]
-    pub fn groups(&self, by: Column, now: SystemTime) -> Vec<Group> {
-        let mut groups: Vec<Group> = Vec::new();
-        for &i in &self.view {
-            let label = group_label(&self.entries[i], by, now);
-            match groups.iter_mut().find(|g| g.label == label) {
-                Some(group) => group.rows.push(i),
-                None => groups.push(Group {
-                    label,
-                    rows: vec![i],
-                }),
-            }
-        }
-        groups
     }
 }
 
@@ -369,12 +446,25 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }
 
+/// The entry as a provider told it, a folder without its size: what a file
+/// system gives as one is the size of the folder's own entry, 4 KiB on
+/// Linux, and says nothing about what is in it.
+fn unmeasured(mut entry: Entry) -> Entry {
+    if is_dir(&entry) {
+        entry.size = None;
+    }
+    entry
+}
+
 fn is_dir(entry: &Entry) -> bool {
     entry.kind == EntryKind::Dir
 }
 
 /// The type text of a folder, as [`type_of`] names it.
 pub const FOLDER_TYPE: &str = "Folder";
+/// The type text of a file without an extension, as [`type_of`] names it.
+/// An extension is written in capitals, so no other type reads like it.
+pub const FILE_TYPE: &str = "File";
 
 /// The type text of an entry, as the Type column shows it.
 #[must_use]
@@ -387,7 +477,7 @@ pub fn type_of(entry: &Entry) -> String {
             .name
             .rsplit_once('.')
             .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
-            .map_or_else(|| "File".to_owned(), |(_, ext)| ext.to_uppercase()),
+            .map_or_else(|| FILE_TYPE.to_owned(), |(_, ext)| ext.to_uppercase()),
     }
 }
 
@@ -403,17 +493,26 @@ const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "m4v"];
 /// the type its name gives. Audio is not, and nothing is read from disk.
 #[must_use]
 pub fn is_media(entry: &Entry) -> bool {
+    has_extension(entry, IMAGE_EXTENSIONS) || is_video(entry)
+}
+
+/// Whether an entry is a video by the type its name gives.
+#[must_use]
+pub fn is_video(entry: &Entry) -> bool {
+    has_extension(entry, VIDEO_EXTENSIONS)
+}
+
+fn has_extension(entry: &Entry, extensions: &[&str]) -> bool {
     entry.kind == EntryKind::File
         && entry
             .name
             .rsplit_once('.')
             .filter(|(stem, _)| !stem.is_empty())
+            // No copy of the name: the media rule looks at every file of a
+            // folder that may hold 200,000.
             .is_some_and(|(_, ext)| {
-                // No copy of the name: the rule looks at every file of a
-                // folder that may hold 200,000.
-                IMAGE_EXTENSIONS
+                extensions
                     .iter()
-                    .chain(VIDEO_EXTENSIONS)
                     .any(|known| ext.eq_ignore_ascii_case(known))
             })
 }
@@ -442,8 +541,8 @@ fn compare(a: &Entry, b: &Entry, spec: &ViewSpec<'_>) -> Ordering {
         Column::Modified => a.modified.cmp(&b.modified),
         Column::Created => a.created.cmp(&b.created),
         Column::Accessed => a.accessed.cmp(&b.accessed),
-        // Folders have no size and no provider counts items yet; both sort
-        // as unknown, which keeps them together.
+        // A folder has a size once it was counted, and no provider counts
+        // items yet; what is unknown sorts together.
         Column::Size | Column::Items => a.size.cmp(&b.size),
     };
     let by_column = match spec.sort.dir {
@@ -458,62 +557,10 @@ fn compare(a: &Entry, b: &Entry, spec: &ViewSpec<'_>) -> Ordering {
     by_column.then(by_name).then_with(|| a.id.cmp(&b.id))
 }
 
-fn group_label(entry: &Entry, by: Column, now: SystemTime) -> String {
-    match by {
-        Column::Name => entry
-            .name
-            .chars()
-            .next()
-            .filter(char::is_ascii_alphabetic)
-            .map_or_else(|| "#".to_owned(), |c| c.to_ascii_uppercase().to_string()),
-        Column::Type => type_of(entry),
-        Column::Modified => date_bucket(entry.modified, now),
-        Column::Created => date_bucket(entry.created, now),
-        Column::Accessed => date_bucket(entry.accessed, now),
-        Column::Size | Column::Items => {
-            if is_dir(entry) {
-                return "Folders".to_owned();
-            }
-            match entry.size {
-                None => "Unknown",
-                Some(0) => "Empty",
-                Some(n) if n < 16 << 10 => "Tiny",
-                Some(n) if n < 1 << 20 => "Small",
-                Some(n) if n < 128 << 20 => "Medium",
-                Some(n) if n < 1 << 30 => "Large",
-                Some(_) => "Huge",
-            }
-            .to_owned()
-        }
-    }
-}
-
-fn date_bucket(time: Option<SystemTime>, now: SystemTime) -> String {
-    const DAY: Duration = Duration::from_hours(24);
-    let Some(time) = time else {
-        return "Unknown".to_owned();
-    };
-    let day = |t: SystemTime| {
-        t.duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() / DAY.as_secs())
-    };
-    let (today, that) = (day(now), day(time));
-    if that >= today {
-        "Today"
-    } else if that + 1 == today {
-        "Yesterday"
-    } else if that + 7 > today {
-        "This week"
-    } else if that + 31 > today {
-        "This month"
-    } else {
-        "Earlier"
-    }
-    .to_owned()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
     use types::{ProviderId, VPath};
 
@@ -784,45 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_follow_the_spec_buckets() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_hours(40 * 24);
-        let mut listing = Listing::new();
-        let s = spec(by(Column::Name, SortDir::Ascending), "");
-        listing.extend(
-            vec![
-                entry(1, "a", EntryKind::File, Some(0), 40 * 86_400),
-                entry(2, "b", EntryKind::File, Some(5 << 20), 39 * 86_400),
-                entry(3, "c", EntryKind::File, Some(2 << 30), 5 * 86_400),
-                entry(4, "d", EntryKind::Dir, None, 36 * 86_400),
-            ],
-            &s,
-        );
-        let labels = |by| {
-            listing
-                .groups(by, now)
-                .into_iter()
-                .map(|g| (g.label, g.rows.len()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            labels(Column::Size),
-            [
-                ("Folders".into(), 1),
-                ("Empty".into(), 1),
-                ("Medium".into(), 1),
-                ("Huge".into(), 1)
-            ]
-        );
-        assert_eq!(
-            labels(Column::Modified),
-            [
-                ("This week".into(), 1),
-                ("Today".into(), 1),
-                ("Yesterday".into(), 1),
-                ("Earlier".into(), 1)
-            ]
-        );
-        assert_eq!(labels(Column::Name).len(), 4);
+    fn a_type_is_the_last_extension() {
         assert_eq!(
             type_of(&entry(9, "x.tar.gz", EntryKind::File, None, 0)),
             "GZ"

@@ -17,8 +17,8 @@ pub(crate) fn uri_list(paths: &[PathBuf]) -> String {
 }
 
 /// The local paths of a `text/uri-list`: its `file://` lines, percent
-/// decoded, with an empty or `localhost` host; comment lines (`#`) and URIs
-/// of other schemes or hosts are skipped.
+/// decoded, with an empty or `localhost` host or this machine's name;
+/// comment lines (`#`) and URIs of other schemes or hosts are skipped.
 pub(crate) fn parse_uri_list(text: &[u8]) -> Vec<PathBuf> {
     text.split(|&b| b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -27,20 +27,44 @@ pub(crate) fn parse_uri_list(text: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The path of one `file://` URI, or `None` for anything else.
-fn file_uri_path(uri: &[u8]) -> Option<PathBuf> {
-    let rest = uri.strip_prefix(b"file://")?;
-    // `file:///path` has an empty host; `file://localhost/path` the local one.
-    let (host, path) = match rest.iter().position(|&b| b == b'/') {
-        Some(0) => (&b""[..], rest),
-        Some(slash) => (&rest[..slash], &rest[slash..]),
-        None => return None,
-    };
-    if !host.is_empty() && host != b"localhost" {
+/// The path of one `file:` URI, or `None` for anything else, another
+/// machine's file included.
+pub(crate) fn file_uri_path(uri: &[u8]) -> Option<PathBuf> {
+    let (scheme, rest) = uri.split_at_checked(b"file:".len())?;
+    if !scheme.eq_ignore_ascii_case(b"file:") {
         return None;
     }
+    let path = match rest.strip_prefix(b"//") {
+        // `file:///path` has an empty host; `file://localhost/path` the
+        // local one, as has `file://<this machine's name>/path`.
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.iter().position(|&b| b == b'/')?);
+            if !(host.is_empty() || host.eq_ignore_ascii_case(b"localhost") || is_own_name(host)) {
+                return None;
+            }
+            path
+        }
+        // `file:/path`, the short form of RFC 8089.
+        None if rest.starts_with(b"/") => rest,
+        None => return None,
+    };
     let bytes = percent_decode(path);
     Some(decoded_path(&bytes))
+}
+
+/// Whether `host` is the name of this machine, which some programs write
+/// into their URIs. Only Linux's lists carry a host.
+fn is_own_name(host: &[u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read("/proc/sys/kernel/hostname")
+            .is_ok_and(|name| name.trim_ascii().eq_ignore_ascii_case(host))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = host;
+        false
+    }
 }
 
 /// Decodes `%XX` escapes byte by byte; a malformed escape is kept as is.
@@ -118,6 +142,17 @@ mod tests {
         } else {
             assert_eq!(parsed, [PathBuf::from("/tmp/y")]);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_uri_may_name_this_machine_or_no_host_at_all() {
+        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        let uri = format!("file://{}/tmp/y", name.trim());
+        assert_eq!(file_uri_path(uri.as_bytes()), Some(PathBuf::from("/tmp/y")));
+        assert_eq!(file_uri_path(b"FILE:/tmp/y"), Some(PathBuf::from("/tmp/y")));
+        assert_eq!(file_uri_path(b"file:tmp/y"), None);
+        assert_eq!(file_uri_path(b"file"), None);
     }
 
     #[test]

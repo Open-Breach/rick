@@ -827,10 +827,11 @@ fn a_mounted_volume_appears_and_an_unmounted_one_goes_without_a_refresh() {
     let dir = tree();
     let (mut harness, fake) = harness(dir.path());
     assert_eq!(panel_rects(&harness, "USB"), Vec::<egui::Rect>::new());
+    assert_eq!(panel_rects(&harness, "Add…").len(), 1, "no drive");
     assert_eq!(
-        panel_rects(&harness, "Add…").len(),
-        2,
-        "both sections empty"
+        panel_rects(&harness, "Add connection…").len(),
+        1,
+        "no share, and a share is what can be added"
     );
     let mount = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     fake.add_volume(volume("USB", mount.path(), platform::VolumeKind::Removable));
@@ -854,7 +855,8 @@ fn a_mounted_volume_appears_and_an_unmounted_one_goes_without_a_refresh() {
         "nas under Network"
     );
     assert!(
-        harness.query_by_label_contains("Add…").is_none(),
+        harness.query_by_label_contains("Add…").is_none()
+            && harness.query_by_label_contains("Add connection…").is_none(),
         "nothing to add"
     );
     fake.remove_volume(mount.path());
@@ -874,9 +876,10 @@ fn sections_fold_with_the_chevron_and_the_fold_survives_a_restart() {
     let config = fake.config_dir();
     {
         let mut harness = harness_with(dir.path(), &config, fake.clone(), Vec::new());
-        // The empty Network section shows its Add… row under the header.
-        let add = panel_rects(&harness, "Add…");
-        assert_eq!(add.len(), 2, "This Machine and Network are empty");
+        // The empty Network section shows the row that adds a share under
+        // the header.
+        let add = |harness: &Harness<'_, RickUi>| panel_rects(harness, "Add connection…").len();
+        assert_eq!(add(&harness), 1, "Network is empty");
         let network = panel_row(&harness, "Network");
         // The chevron sits left of the title.
         let chevron = egui::pos2(network.x - 60.0, network.y);
@@ -887,7 +890,7 @@ fn sections_fold_with_the_chevron_and_the_fold_survives_a_restart() {
             .map_or(chevron, egui::Rect::center);
         click_at(&mut harness, on_row, egui::PointerButton::Primary);
         harness.step();
-        assert_eq!(panel_rects(&harness, "Add…").len(), 1, "Network folded");
+        assert_eq!(add(&harness), 0, "Network folded");
         assert_eq!(
             location(&harness),
             local(dir.path()),
@@ -900,7 +903,11 @@ fn sections_fold_with_the_chevron_and_the_fold_survives_a_restart() {
         session_contains(&mut harness, "folded = [\"network\"]");
     }
     let harness = harness_with(dir.path(), &config, fake, Vec::new());
-    assert_eq!(panel_rects(&harness, "Add…").len(), 1, "still folded");
+    assert_eq!(
+        panel_rects(&harness, "Add connection…").len(),
+        0,
+        "still folded"
+    );
     panel_row(&harness, "Network");
 }
 
@@ -911,11 +918,11 @@ fn with_the_panel_focused_up_down_enter_and_mod_enter_navigate() {
     click_row(&mut harness, "Home", egui::PointerButton::Primary);
     settle(&mut harness);
     assert_eq!(local_location(&harness), fake.home_dir());
-    assert!(harness.state().side_panel_state().focused());
+    assert!(harness.state().side_panel_focused());
     harness.key_press(egui::Key::ArrowDown);
     harness.step();
     assert_eq!(
-        harness.state().side_panel_state().focused_location(),
+        harness.state().side_panel_location(),
         Some(local(&fake.home_dir().join("Documents")))
     );
     harness.key_press(egui::Key::Enter);
@@ -934,12 +941,62 @@ fn with_the_panel_focused_up_down_enter_and_mod_enter_navigate() {
     harness.key_press(egui::Key::ArrowUp);
     harness.step();
     assert_eq!(
-        harness.state().side_panel_state().focused_location(),
+        harness.state().side_panel_location(),
         Some(local(&fake.home_dir()))
     );
     harness.key_press(egui::Key::Escape);
     harness.step();
-    assert!(!harness.state().side_panel_state().focused());
+    assert!(!harness.state().side_panel_focused());
+}
+
+/// Every window has rows of its own: the keyboard on a row of one is not
+/// lost to the other, whose panel is drawn after it, and does not come up
+/// in that other's panel.
+#[test]
+fn the_panels_of_two_windows_have_the_keyboard_each_for_itself() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    let first = harness.state().app().model().focused_window;
+    command(&mut harness, app::Command::NewWindow);
+    settle(&mut harness);
+    command(&mut harness, app::Command::FocusWindow(first));
+    // The second window is drawn inside the first, away from its edge.
+    harness
+        .query_all_by_label("Home")
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap_or_else(|| panic!("no Home row"))
+        .focus();
+    for _ in 0..3 {
+        harness.step();
+        assert!(harness.state().side_panel_focused());
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert_eq!(
+        harness.state().side_panel_location(),
+        Some(local(&fake.home_dir().join("Documents")))
+    );
+    assert!(harness.state().side_panel_focused());
+    assert_eq!(tab(&harness).selected().count(), 0, "not the list's key");
+}
+
+/// The panel hidden while the keyboard is in it leaves the list its keys.
+#[test]
+fn a_hidden_panel_has_no_keyboard() {
+    let dir = tree();
+    let (mut harness, _fake) = harness(dir.path());
+    click_row(&mut harness, "Home", egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert!(harness.state().side_panel_focused());
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    harness.step();
+    harness.step();
+    assert!(!harness.state().side_panel_focused());
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert_eq!(tab(&harness).selected().count(), 1);
 }
 
 #[test]
@@ -966,7 +1023,7 @@ fn the_trash_view_lists_restores_undoes_and_empties() {
     harness.get_by_label("b.txt").click();
     harness.step();
     harness.step();
-    assert!(!harness.state().side_panel_state().focused());
+    assert!(!harness.state().side_panel_focused());
     harness.key_press(egui::Key::Enter);
     harness.step();
     settle(&mut harness);
@@ -2100,4 +2157,259 @@ fn the_side_panels_menus_are_the_menu_card_of_the_file_list() {
         h.state().app().model().volumes.len() == 1
     }));
     assert_eq!(fake.ejected(), [stick.path().to_path_buf()]);
+}
+
+/// Whether the focused pane is at a folder whose path ends in `end`.
+fn at(harness: &Harness<'_, RickUi>, end: &str) -> bool {
+    platform::paths::to_path(&location(harness).path).is_ok_and(|path| path.ends_with(end))
+}
+
+fn type_text(harness: &mut Harness<'_, RickUi>, text: &str) {
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.step();
+    harness.step();
+}
+
+/// *Add network share*: the empty Network section opens it, an address
+/// that is none stays in the field with the reason, one that is goes to the
+/// system, and the share is a row that opens it and disconnects it.
+#[test]
+fn a_network_share_is_added_by_its_address_opened_and_disconnected() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    click_row(
+        &mut harness,
+        "Add connection…",
+        egui::PointerButton::Primary,
+    );
+    assert!(harness.query_by_label("Add network share").is_some());
+    assert!(harness.query_by_label_contains("Address *").is_some());
+
+    // The address has the keyboard. Nothing wrong reaches the system, and
+    // a password is not repeated.
+    for (address, reason) in [
+        ("ftp://nas/x", "The address starts with smb://"),
+        ("smb://nas", "no share on it"),
+        ("smb://me:se cret@nas/x", "Leave the password out"),
+    ] {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.step();
+        type_text(&mut harness, address);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        harness.step();
+        assert!(
+            harness.query_by_label_contains(reason).is_some(),
+            "{address}"
+        );
+        assert!(harness.query_by_label_contains("se cret").is_none());
+        // The field has the address and, with it, the keyboard: what is
+        // typed next takes its place.
+        assert!(harness.query_all_by_value(address).next().is_some());
+    }
+    assert_eq!(fake.shares_connected(), Vec::<String>::new());
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    type_text(&mut harness, r"\\nas\projects\2026 plans");
+    assert!(
+        harness
+            .query_by_label_contains("Leave the password")
+            .is_none(),
+        "an edit takes the reason away"
+    );
+    harness.key_press(egui::Key::Tab);
+    harness.step();
+    type_text(&mut harness, r"WORK\ann");
+    let connect = harness.get_by_label("Connect").rect().center();
+    click_at(&mut harness, connect, egui::PointerButton::Primary);
+    assert!(
+        step_until(&mut harness, Duration::from_secs(10), |h| at(
+            h,
+            "2026 plans"
+        )),
+        "{:?}",
+        location(&harness)
+    );
+    assert!(harness.query_by_label("Add network share").is_none());
+    assert_eq!(
+        fake.shares_connected(),
+        ["smb://WORK;ann@nas/projects/2026%20plans"]
+    );
+    // Nothing is kept: the system has the share, Rick no connection.
+    let model = harness.state().app().model();
+    assert_eq!(model.settings.connections.len(), 0);
+
+    // The row opens the share itself, and its menu lets go of it.
+    let share = "projects on nas";
+    click_row(&mut harness, share, egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert!(at(&harness, "nas-projects"), "{:?}", location(&harness));
+    click_row(&mut harness, share, egui::PointerButton::Secondary);
+    harness.step();
+    let entries = card_entries(&harness, &["Open in new tab", "Disconnect"]);
+    click_at(
+        &mut harness,
+        entries[1].center(),
+        egui::PointerButton::Primary,
+    );
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state().app().model().volumes.is_empty() && !at(h, "nas-projects")
+    }));
+    assert_eq!(fake.ejected().len(), 1);
+    // The overview offers it as well.
+    click_row(&mut harness, "Network", egui::PointerButton::Primary);
+    settle(&mut harness);
+    let table = pane_rect(&harness);
+    let add = harness.get_by_label("Add network share…").rect().center();
+    assert!(table.contains(add));
+    click_at(&mut harness, add, egui::PointerButton::Primary);
+    assert!(harness.state().side_panel_state().share.is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(harness.state().side_panel_state().share.is_none());
+}
+
+/// The password a share needs is asked for by the question dialogue while
+/// the system connects, and an error is shown.
+#[test]
+fn a_share_that_needs_a_password_asks_for_it_and_an_error_is_shown() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    fake.set_share_host(platform::FakeShareHost::Password("se cret".into()));
+    let address =
+        platform::ShareAddress::parse("smb://ann@nas/projects").unwrap_or_else(|e| panic!("{e}"));
+    let pane = pane(&harness);
+    let connect = app::Command::ConnectShare { pane, address };
+    command(&mut harness, connect.clone());
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.query_by_label("Password for projects on nas").is_some()
+    }));
+    assert!(harness.query_by_label_contains("password of ann").is_some());
+    harness.step();
+    type_text(&mut harness, "se cret");
+    harness.key_press(egui::Key::Enter);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| at(
+        h,
+        "nas-projects"
+    )));
+    fake.set_share_host(platform::FakeShareHost::Refuses("No route to host".into()));
+    command(&mut harness, connect);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        h.state()
+            .toasts()
+            .iter()
+            .any(|(_, text)| text.contains("No route to host"))
+    }));
+}
+
+/// A plugged-in drive that nothing has mounted is a card under This
+/// Machine: a click, or Enter, mounts it and opens it. The overview lists
+/// it with *Mount*.
+#[test]
+fn a_drive_that_is_not_mounted_is_a_card_that_mounts_and_opens_it() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    let stick = |name: &str, device: &str| platform::UnmountedVolume {
+        name: name.into(),
+        device: device.into(),
+        kind: platform::VolumeKind::Removable,
+        fs_type: "vfat".into(),
+        size: Some(32 << 30),
+    };
+    fake.set_unmounted(vec![
+        stick("STICK", "/dev/sdb1"),
+        stick("CARD", "/dev/sdc1"),
+        stick("BACKUP", "/dev/sdd1"),
+    ]);
+    // No command, no refresh: the poll finds them.
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        !panel_rects(h, "STICK").is_empty()
+    }));
+    assert!(harness.query_by_label("STICK · Not mounted").is_some());
+    assert!(panel_rects(&harness, "Add…").is_empty(), "not empty");
+    assert!(panel_row(&harness, "STICK").y < panel_row(&harness, "Network").y);
+
+    click_row(&mut harness, "STICK", egui::PointerButton::Primary);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| at(
+        h,
+        "mounts/STICK"
+    )));
+    settle(&mut harness);
+    // Now it is a drive like any other.
+    assert!(harness.query_by_label("STICK · Not mounted").is_none());
+    assert_eq!(panel_rects(&harness, "Eject STICK").len(), 1);
+
+    // By the keyboard: the panel has it since the click.
+    let model = harness.state().app().model();
+    assert_eq!(model.unmounted.len(), 2);
+    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    settle(&mut harness);
+    for _ in 0..2 {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.step();
+    }
+    harness.key_press(egui::Key::Enter);
+    assert!(
+        step_until(&mut harness, Duration::from_secs(5), |h| at(
+            h,
+            "mounts/CARD"
+        )),
+        "{:?}",
+        location(&harness)
+    );
+
+    // The overview's button.
+    click_row(&mut harness, "This Machine", egui::PointerButton::Primary);
+    settle(&mut harness);
+    let table = pane_rect(&harness);
+    let mount = harness.get_by_label("Mount").rect().center();
+    assert!(table.contains(mount));
+    click_at(&mut harness, mount, egui::PointerButton::Primary);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| at(
+        h,
+        "mounts/BACKUP"
+    )));
+}
+
+/// The card of a drive goes when the keyboard mounts the drive, and the
+/// keyboard goes to the list: Shift+F10 is the folder's menu then, and no
+/// menu waits for a later key.
+#[test]
+fn the_keyboard_goes_to_the_list_when_its_drive_card_goes() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    fake.set_unmounted(vec![platform::UnmountedVolume {
+        name: "STICK".into(),
+        device: "/dev/sdb1".into(),
+        kind: platform::VolumeKind::Removable,
+        fs_type: "vfat".into(),
+        size: Some(32 << 30),
+    }]);
+    let card = "STICK · Not mounted";
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        h.query_by_label(card).is_some()
+    }));
+    harness.get_by_label(card).focus();
+    harness.step();
+    harness.step();
+    assert!(harness.state().side_panel_focused());
+    harness.key_press(egui::Key::Space);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        at(h, "mounts/STICK") && h.query_by_label(card).is_none()
+    }));
+    settle(&mut harness);
+    let menu_open = |h: &Harness<'_, RickUi>| egui::Popup::is_any_open(&h.ctx);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.step();
+    harness.step();
+    assert!(menu_open(&harness));
+    assert!(harness.query_by_label("Refresh").is_some(), "the folder's");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert!(!menu_open(&harness));
+    assert!(!harness.state().side_panel_focused());
 }
