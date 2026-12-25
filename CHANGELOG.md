@@ -81,13 +81,13 @@ the pull request that brought the change.
   is over it (#418).
 - The focused pane is easier to tell: only its path bar has a background,
   and the count of what is selected is blue there and grey in the other
-  panes (#NNN).
+  panes (#419).
 - The footer says what is in the folder in words, *4 folders, 2 files ·
   84 B*, and the filter is an icon until you click it, press Ctrl+F or
-  type in the list (#NNN).
+  type in the list (#419).
 - Back, Forward and the view options have no background until the pointer
   is over them, and a toggle that is on has a blue tint, in the title row
-  and the preview too (#NNN).
+  and the preview too (#419).
 - Merging two folders goes on when a file in one meets a folder of the
   same name in the other: both stay, and the item is named at the end
   (#396).
