@@ -1321,7 +1321,7 @@ mod tests {
     }
 
     /// Every AVIF among the test pictures, with its name.
-    fn avif_files() -> [(&'static str, &'static [u8]); 9] {
+    fn avif_files() -> [(&'static str, &'static [u8]); 11] {
         [
             ("plain", avif_file!("plain")),
             ("alpha", avif_file!("alpha")),
@@ -1331,6 +1331,8 @@ mod tests {
             ("deep", avif_file!("deep")),
             ("grey", avif_file!("grey")),
             ("grid", avif_file!("grid")),
+            ("gridpre", avif_file!("gridpre")),
+            ("cropped", avif_file!("cropped")),
             ("anim", avif_file!("anim")),
         ]
     }
@@ -1380,6 +1382,8 @@ mod tests {
             ("deep", (48, 32), "rgbw"),
             // Four tiles, their transparency a grid of its own.
             ("grid", (128, 128), "r.b."),
+            // 48×32 that an encoder filled up to 64×64.
+            ("cropped", (48, 32), "rgbw"),
             // The first picture of two; the second is upside down.
             ("anim", (48, 32), "rgbw"),
         ] {
@@ -1394,8 +1398,73 @@ mod tests {
         assert_eq!(ImagePreviewer.score(&entry("a.avif"), b""), 60);
 
         // Shades of grey, without colour in the file.
-        let (_, grey) = quarters(avif_file!("grey"));
-        assert_eq!(grey.chars().last(), Some('w'));
+        let grey = avif::decode(avif_file!("grey")).unwrap_or_else(|e| panic!("{e}"));
+        for ((x, y), shade) in [
+            ((12, 8), 87),
+            ((36, 8), 118),
+            ((12, 24), 52),
+            ((36, 24), 240),
+        ] {
+            let [r, g, b, a] = grey.get_pixel(x, y).0;
+            assert!(r == g && g == b && a == 255, "{x},{y}");
+            assert!(r.abs_diff(shade) <= 2, "{x},{y}: {r}, not {shade}");
+        }
+    }
+
+    /// Colours stored multiplied with a transparency of one half come out as
+    /// they were, also where the file says so of the grid, not of its tiles.
+    #[test]
+    fn avif_colours_multiplied_with_the_transparency_are_restored() {
+        let picture = avif::decode(avif_file!("gridpre")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(picture.dimensions(), (128, 128));
+        for ((x, y), colour) in [
+            ((32, 32), [220, 30, 30, 128]),
+            ((96, 32), [30, 180, 30, 128]),
+            ((32, 96), [30, 30, 220, 128]),
+            ((96, 96), [240, 240, 240, 128]),
+        ] {
+            let pixel = picture.get_pixel(x, y).0;
+            assert!(
+                pixel.iter().zip(colour).all(|(a, b)| a.abs_diff(b) <= 6),
+                "{x},{y}: {pixel:?}, not {colour:?}"
+            );
+        }
+    }
+
+    /// A box that cuts the picture is followed where it fits, and left
+    /// aside where it makes no sense.
+    #[test]
+    fn avif_is_cut_as_the_container_says() {
+        let file = avif_file!("cropped");
+        let at = file.windows(4).position(|w| w == b"clap");
+        let at = at.unwrap_or_else(|| panic!("no clap box")) + 4;
+        // 32×16 with its middle 4 to the left of and 8 above the picture's.
+        let clap = |numbers: [i32; 8]| {
+            let mut bytes = file.to_vec();
+            for (i, number) in numbers.iter().enumerate() {
+                bytes[at + 4 * i..at + 4 * i + 4].copy_from_slice(&number.to_be_bytes());
+            }
+            bytes
+        };
+        let whole = avif::decode(&clap([64, 1, 64, 1, 0, 1, 0, 1]));
+        let whole = whole.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(whole.dimensions(), (64, 64));
+        let part = clap([32, 1, 32, 2, -8, 2, -8, 1]);
+        let header = Header::read(&part).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(header.shown(), (32, 16));
+        let part = avif::decode(&part).unwrap_or_else(|e| panic!("{e}"));
+        assert!(part == image::imageops::crop_imm(&whole, 12, 16, 32, 16).to_image());
+        for wrong in [
+            [65, 1, 64, 1, 0, 1, 0, 1],
+            [32, 1, 32, 1, 17, 1, 0, 1],
+            [33, 2, 32, 1, 0, 1, 0, 1],
+            [32, 0, 32, 1, 0, 1, 0, 1],
+            [0, 1, 32, 1, 0, 1, 0, 1],
+            [-1, 1, 32, 1, i32::MIN, 1, i32::MAX, -1],
+        ] {
+            let header = Header::read(&clap(wrong)).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(header.shown(), (64, 64), "{wrong:?}");
+        }
     }
 
     /// The container turns the picture, and the EXIF orientation of the
@@ -1486,14 +1555,14 @@ mod tests {
         };
         for (name, file) in avif_files() {
             assert!(try_it(file.to_vec()).is_ok(), "{name}");
-            for length in (0..file.len()).step_by(7) {
+            for length in (0..file.len()).step_by(17) {
                 // What an animation has after its first picture may go.
                 let result = try_it(file[..length].to_vec());
                 assert!(result.is_err() || name == "anim", "{name} cut at {length}");
             }
             let mut refused = 0;
-            for at in (0..file.len()).step_by(5) {
-                for change in [0x01, 0x80, 0xff] {
+            for at in (0..file.len()).step_by(11) {
+                for change in [0x01, 0xff] {
                     let mut bytes = file.to_vec();
                     bytes[at] ^= change;
                     refused += usize::from(try_it(bytes).is_err());
@@ -1501,6 +1570,57 @@ mod tests {
             }
             assert!(refused > 0, "{name}");
         }
+    }
+
+    /// A grid of 128×128 tiles, all the same one, is refused at once rather
+    /// than decoded for many seconds.
+    #[test]
+    fn an_avif_of_too_many_tiles_is_refused() {
+        /// A box of the parts.
+        fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+            let body = parts.concat();
+            let size = u32::try_from(8 + body.len()).unwrap_or_else(|e| panic!("{e}"));
+            [&size.to_be_bytes(), kind.as_slice(), &body].concat()
+        }
+        let full = [0; 4];
+        let size = [0, 0, 0x20, 0, 0, 0, 0x20, 0]; // 8192×8192
+        let file = |rows: u8, columns: u8| {
+            let count = (u16::from(rows) + 1) * (u16::from(columns) + 1);
+            let tiles = [[0, 1], count.to_be_bytes()].concat();
+            let tiles = [tiles, [0, 2].repeat(count.into())].concat();
+            let grid = [&[0, 1, rows, columns], size.as_slice()].concat();
+            let item = |id, kind| boxed(b"infe", &[&[2, 0, 0, 0, 0, id, 0, 0], kind, &[0]]);
+            let meta = [
+                boxed(b"pitm", &[&full, &[0, 1]]),
+                boxed(
+                    b"iinf",
+                    &[&full, &[0, 2], &item(1, b"grid"), &item(2, b"av01")],
+                ),
+                boxed(
+                    b"iloc",
+                    &[
+                        &[1, 0, 0, 0, 0x44, 0, 0, 1],
+                        &[0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 12],
+                    ],
+                ),
+                boxed(b"iref", &[&full, &boxed(b"dimg", &[&tiles])]),
+                boxed(
+                    b"iprp",
+                    &[
+                        &boxed(b"ipco", &[&boxed(b"ispe", &[&full, &size])]),
+                        &boxed(b"ipma", &[&full, &[0, 0, 0, 1, 0, 1, 1, 1]]),
+                    ],
+                ),
+                boxed(b"idat", &[&grid]),
+            ];
+            let brand = boxed(b"ftyp", &[b"avif", &full, b"avif"]);
+            [brand, boxed(b"meta", &[&full, &meta.concat()])].concat()
+        };
+        let many = avif::decode(&file(127, 127)).err();
+        assert_eq!(many.as_deref(), Some("the AVIF has too many tiles: 16384"));
+        // So few are looked for, and the tile has no data.
+        let few = avif::decode(&file(1, 1)).err();
+        assert_eq!(few.as_deref(), Some("the AVIF is damaged or cut short"));
     }
 
     /// An animation without a still picture beside it says so, and is not

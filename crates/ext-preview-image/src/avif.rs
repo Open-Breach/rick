@@ -5,12 +5,14 @@
 //! together of others) with *properties* (size, turn, mirror) and references
 //! between them (this one is the transparency of that one). The decoder
 //! takes a file with one picture and its transparency and says nothing of
-//! the turn, so [`Container`] reads what the file says and [`decode`] hands
-//! the decoder one such file per coded picture. That covers large photos
-//! stored as a grid, and the still picture an animated AVIF begins with.
+//! the turn, so the container is read here and [`decode`] hands the decoder
+//! one such file per coded picture. That covers large photos stored as a
+//! grid, and the still picture an animated AVIF begins with.
 //!
 //! The turn and the mirroring of the container are the picture's; the EXIF
 //! orientation, which most files carry as well, is not applied again.
+
+use std::collections::{HashMap, HashSet};
 
 use image::{Rgba, RgbaImage, imageops};
 
@@ -22,6 +24,11 @@ const MAX_PIXELS: u64 = 512 * 1024 * 1024 / 4;
 
 /// The smallest tile of a grid the format allows, in pixels.
 const MIN_TILE: u32 = 64;
+
+/// The most tiles a grid is put together from. Encoders make tiles of 256
+/// pixels a side and more, of which the largest picture has 2048; each tile
+/// starts a decoder, and 65536 of them would take a minute.
+const MAX_TILES: usize = 4096;
 
 /// The auxiliary type of an item that is the transparency of another.
 const ALPHA: &[u8] = b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
@@ -50,7 +57,7 @@ pub fn is_avif(sniff: &[u8]) -> bool {
 /// What the container says of the picture, before any pixel is decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
-    /// Width and height as stored, before the turn.
+    /// Width and height, cut to size but before the turn.
     pub stored: (u32, u32),
     /// The turn and the mirroring, as the EXIF orientation of the same.
     pub orientation: Orientation,
@@ -66,13 +73,18 @@ impl Header {
         let container = Container::read(bytes).ok_or(DAMAGED)?;
         let id = container.primary.ok_or("the AVIF has no still picture")?;
         Ok(Self {
-            stored: container.size(id).ok_or(DAMAGED)?,
+            stored: {
+                let size = container.size(id).ok_or(DAMAGED)?;
+                container
+                    .crop(id, size)
+                    .map_or(size, |c| (c.width, c.height))
+            },
             orientation: container.orientation(id),
         })
     }
 }
 
-/// Decodes the picture at its native size, not yet turned.
+/// Decodes the picture at its native size, cut to size but not yet turned.
 ///
 /// # Errors
 ///
@@ -83,11 +95,22 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
     let id = container.primary.ok_or("the AVIF has no still picture")?;
     let (width, height) = container.size(id).ok_or(DAMAGED)?;
     check_size(width, height)?;
-    let alpha = container.alpha_of(id);
-    if container.kind(id) != Some(*b"grid") {
-        return container.decode_item(id, alpha);
-    }
+    let mut picture = if container.kind(id) == Some(*b"grid") {
+        decode_grid(&container, id)?
+    } else {
+        let alpha = container.alpha_of(id);
+        container.decode_item(id, alpha, container.is_premultiplied(id, alpha))?
+    };
+    Ok(match container.crop(id, picture.dimensions()) {
+        Some(c) => imageops::crop(&mut picture, c.x, c.y, c.width, c.height).to_image(),
+        None => picture,
+    })
+}
 
+/// Decodes the tiles of a grid and puts them together.
+fn decode_grid(container: &Container, id: u32) -> Result<RgbaImage, String> {
+    let alpha = container.alpha_of(id);
+    let premultiplied = container.is_premultiplied(id, alpha);
     let grid = container.grid(id).ok_or(DAMAGED)?;
     // The transparency of a grid is a grid of the same tiles.
     let alphas = match alpha {
@@ -101,6 +124,9 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
         None => None,
     };
     check_size(grid.width, grid.height)?;
+    if grid.tiles.len() > MAX_TILES {
+        return Err(format!("the AVIF has too many tiles: {}", grid.tiles.len()));
+    }
     let mut picture = RgbaImage::new(grid.width, grid.height);
     let mut tile_size = None;
     for (index, tile) in grid.tiles.iter().enumerate() {
@@ -108,7 +134,8 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
             Some(alphas) => alphas.get(index).copied(),
             None => container.alpha_of(*tile),
         };
-        let decoded = container.decode_item(*tile, alpha)?;
+        let premultiplied = premultiplied || container.is_premultiplied(*tile, alpha);
+        let decoded = container.decode_item(*tile, alpha, premultiplied)?;
         let (w, h) = *tile_size.get_or_insert(decoded.dimensions());
         let (column, row) = (index % grid.columns, index / grid.columns);
         let place = |at: usize, size: u32| i64::try_from(at).ok().map(|at| at * i64::from(size));
@@ -230,7 +257,6 @@ impl<'a> Bytes<'a> {
 /// Where a part of an item's data lies.
 #[derive(Debug, Clone, Copy)]
 struct Extent {
-    item: u32,
     /// In the `idat` box, not at a place in the file.
     inside: bool,
     offset: u64,
@@ -238,21 +264,38 @@ struct Extent {
     length: u64,
 }
 
-/// What the `meta` box of a file says, and the file.
+/// What the `meta` box of a file says, and the file. Everything is found by
+/// the number of its item: a grid may have 65536 tiles, and a file made to
+/// be slow more items still.
+#[derive(Default)]
 struct Container<'a> {
     file: &'a [u8],
     idat: &'a [u8],
     /// The item that is the picture.
     primary: Option<u32>,
-    /// Item number and type.
-    items: Vec<(u32, [u8; 4])>,
-    extents: Vec<Extent>,
-    /// Kind of reference, from which item, to which items.
-    references: Vec<([u8; 4], u32, Vec<u32>)>,
-    /// The properties of all items, and which item has which, by number
-    /// from 1.
+    /// The types of the items.
+    kinds: HashMap<u32, [u8; 4]>,
+    extents: HashMap<u32, Vec<Extent>>,
+    /// `auxl`: an item and what it belongs to, in the order of the file.
+    helpers: Vec<(u32, u32)>,
+    /// `prem`: a picture and the transparency its colours are multiplied
+    /// with.
+    premultiplied: HashSet<(u32, u32)>,
+    /// `dimg`: the tiles of a grid.
+    tiles: HashMap<u32, Vec<u32>>,
+    /// The properties of all items, and which an item has, by number from 1.
     properties: Vec<Box4<'a>>,
-    has: Vec<(u32, usize)>,
+    has: HashMap<u32, Vec<usize>>,
+    /// The transparency of an item.
+    alphas: HashMap<u32, u32>,
+}
+
+/// The part of a picture that is to be seen.
+struct Crop {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
 }
 
 /// A picture put together of equal tiles, row by row.
@@ -273,13 +316,7 @@ impl<'a> Container<'a> {
         };
         let mut container = Self {
             file,
-            idat: &[],
-            primary: None,
-            items: Vec::new(),
-            extents: Vec::new(),
-            references: Vec::new(),
-            properties: Vec::new(),
-            has: Vec::new(),
+            ..Self::default()
         };
         for (kind, body) in Boxes(meta) {
             let mut bytes = Bytes(body);
@@ -294,6 +331,21 @@ impl<'a> Container<'a> {
                 b"iprp" => container.read_properties(body)?,
                 b"idat" => container.idat = body,
                 _ => {}
+            }
+        }
+        let helpers: HashSet<u32> = container.helpers.iter().map(|h| h.0).collect();
+        let transparencies: HashSet<u32> = helpers
+            .into_iter()
+            .filter(|id| {
+                container
+                    .property(*id, *b"auxC")
+                    .and_then(|p| p.get(4..))
+                    .is_some_and(|p| p.starts_with(ALPHA))
+            })
+            .collect();
+        for (helper, of) in &container.helpers {
+            if transparencies.contains(helper) {
+                container.alphas.entry(*of).or_insert(*helper);
             }
         }
         Some(container)
@@ -312,7 +364,7 @@ impl<'a> Container<'a> {
             }
             let id = item.id(version > 2)?;
             item.take(2)?;
-            self.items.push((id, item.array()?));
+            self.kinds.insert(id, item.array()?);
         }
         Some(())
     }
@@ -342,8 +394,7 @@ impl<'a> Container<'a> {
                 // Data made of that of other items is not known here; such
                 // an item has none.
                 if method < 2 {
-                    self.extents.push(Extent {
-                        item,
+                    self.extents.entry(item).or_default().push(Extent {
                         inside: method == 1,
                         offset,
                         length,
@@ -366,8 +417,15 @@ impl<'a> Container<'a> {
             let from = reference.id(version > 0)?;
             let to = (0..reference.u16()?)
                 .map(|_| reference.id(version > 0))
-                .collect::<Option<_>>()?;
-            self.references.push((kind, from, to));
+                .collect::<Option<Vec<_>>>()?;
+            match &kind {
+                b"auxl" => self.helpers.extend(to.iter().map(|of| (from, *of))),
+                b"prem" => self.premultiplied.extend(to.iter().map(|a| (from, *a))),
+                b"dimg" => {
+                    self.tiles.insert(from, to);
+                }
+                _ => {}
+            }
         }
         Some(())
     }
@@ -390,7 +448,7 @@ impl<'a> Container<'a> {
                             } else {
                                 u16::from(bytes.u8()? & 0x7f)
                             };
-                            self.has.push((item, index.into()));
+                            self.has.entry(item).or_default().push(index.into());
                         }
                     }
                 }
@@ -401,67 +459,100 @@ impl<'a> Container<'a> {
     }
 
     fn kind(&self, id: u32) -> Option<[u8; 4]> {
-        self.items.iter().find(|i| i.0 == id).map(|i| i.1)
+        self.kinds.get(&id).copied()
     }
 
     /// The first property of an item of a kind.
-    fn property(&self, id: u32, kind: &[u8; 4]) -> Option<&'a [u8]> {
+    fn property(&self, id: u32, kind: [u8; 4]) -> Option<&'a [u8]> {
         self.has
+            .get(&id)?
             .iter()
-            .filter(|(item, _)| *item == id)
-            .filter_map(|(_, index)| self.properties.get(index.checked_sub(1)?))
-            .find(|(k, _)| k == kind)
+            .filter_map(|index| self.properties.get(index.checked_sub(1)?))
+            .find(|(k, _)| *k == kind)
             .map(|(_, body)| *body)
     }
 
     /// The width and the height of an item.
     fn size(&self, id: u32) -> Option<(u32, u32)> {
-        let mut bytes = Bytes(self.property(id, b"ispe")?);
+        let mut bytes = Bytes(self.property(id, *b"ispe")?);
         bytes.version()?;
         Some((bytes.u32()?, bytes.u32()?))
+    }
+
+    /// The part of a picture of a size that is to be seen, from `clap`: some
+    /// encoders fill a picture up to a size they can code and say here what
+    /// it really has. Nothing where the box makes no sense, as in libavif.
+    fn crop(&self, id: u32, (width, height): (u32, u32)) -> Option<Crop> {
+        let mut bytes = Bytes(self.property(id, *b"clap")?);
+        // A fraction: the size of the part, then how far its middle is from
+        // that of the picture.
+        let mut fraction = |signed: bool| {
+            let (above, below) = (bytes.u32()?, bytes.u32()?);
+            let above = if signed {
+                i64::from(above.cast_signed())
+            } else {
+                i64::from(above)
+            };
+            (below != 0).then_some((above, i64::from(below)))
+        };
+        let mut whole = || {
+            let (above, below) = fraction(false)?;
+            (above > 0 && above % below == 0).then_some(above / below)
+        };
+        let (w, h) = (whole()?, whole()?);
+        let mut start = |full: u32, part: i64| {
+            let (above, below) = fraction(true)?;
+            // Both factors are below 2³³ and 2³².
+            let twice = (i64::from(full) - part)
+                .checked_mul(below)?
+                .checked_add(2 * above)?;
+            let below = 2 * below;
+            let start = (twice % below == 0).then_some(twice / below)?;
+            (start >= 0 && start + part <= i64::from(full)).then_some(start)
+        };
+        let (x, y) = (start(width, w)?, start(height, h)?);
+        Some(Crop {
+            x: x.try_into().ok()?,
+            y: y.try_into().ok()?,
+            width: w.try_into().ok()?,
+            height: h.try_into().ok()?,
+        })
     }
 
     /// `irot`, turns to the left by 90°, then `imir`, a mirroring, as the
     /// EXIF orientation of the same.
     fn orientation(&self, id: u32) -> Orientation {
         let first = |kind| self.property(id, kind).and_then(|p| p.first().copied());
-        let turns = first(b"irot").unwrap_or(0) & 3;
-        Orientation(match (turns, first(b"imir").map(|axis| axis & 1)) {
+        let turns = first(*b"irot").unwrap_or(0) & 3;
+        Orientation(match (turns, first(*b"imir").map(|axis| axis & 1)) {
             (0, None) => 1,
             (1, None) => 8,
             (2, None) => 3,
             (_, None) => 6,
-            // Top and bottom swapped.
-            (0, Some(0)) => 4,
-            (1, Some(0)) => 5,
-            (2, Some(0)) => 2,
-            (_, Some(0)) => 7,
-            // Left and right swapped.
-            (0, Some(_)) => 2,
-            (1, Some(_)) => 7,
-            (2, Some(_)) => 4,
-            (_, Some(_)) => 5,
+            // Axis 0 swaps top and bottom, axis 1 left and right, which is
+            // the same after half a turn more.
+            (0, Some(0)) | (2, Some(1)) => 4,
+            (1, Some(0)) | (3, Some(1)) => 5,
+            (2, Some(0)) | (0, Some(1)) => 2,
+            _ => 7,
         })
     }
 
     /// The item that is the transparency of another.
     fn alpha_of(&self, id: u32) -> Option<u32> {
-        self.references
-            .iter()
-            .filter(|(kind, _, to)| kind == b"auxl" && to.contains(&id))
-            .map(|(_, from, _)| *from)
-            .find(|from| {
-                self.property(*from, b"auxC")
-                    .and_then(|p| p.get(4..))
-                    .is_some_and(|p| p.starts_with(ALPHA))
-            })
+        self.alphas.get(&id).copied()
+    }
+
+    /// Whether the colours of an item are multiplied with its transparency.
+    fn is_premultiplied(&self, id: u32, alpha: Option<u32>) -> bool {
+        alpha.is_some_and(|alpha| self.premultiplied.contains(&(id, alpha)))
     }
 
     /// The data of an item, its parts joined. No more than the file has:
     /// parts that repeat make no large item of a small file.
     fn data(&self, id: u32) -> Option<Vec<u8>> {
         let mut data = Vec::new();
-        for extent in self.extents.iter().filter(|e| e.item == id) {
+        for extent in self.extents.get(&id)? {
             let source = if extent.inside { self.idat } else { self.file };
             let rest = source.get(usize::try_from(extent.offset).ok()?..)?;
             let part = match usize::try_from(extent.length).ok()? {
@@ -486,10 +577,7 @@ impl<'a> Container<'a> {
         let (rows, columns) = (usize::from(rows) + 1, usize::from(columns) + 1);
         let wide = flags & 1 == 1;
         let (width, height) = (bytes.id(wide)?, bytes.id(wide)?);
-        let (_, _, tiles) = self
-            .references
-            .iter()
-            .find(|(kind, from, _)| kind == b"dimg" && *from == id)?;
+        let tiles = self.tiles.get(&id)?;
         (tiles.len() == rows * columns).then(|| Grid {
             columns,
             width,
@@ -499,7 +587,12 @@ impl<'a> Container<'a> {
     }
 
     /// Decodes a picture coded in AV1 with its transparency, if it has one.
-    fn decode_item(&self, id: u32, alpha: Option<u32>) -> Result<RgbaImage, String> {
+    fn decode_item(
+        &self,
+        id: u32,
+        alpha: Option<u32>,
+        premultiplied: bool,
+    ) -> Result<RgbaImage, String> {
         if self.kind(id) != Some(*b"av01") {
             return Err("the AVIF holds a kind of picture that is not supported".to_owned());
         }
@@ -514,11 +607,6 @@ impl<'a> Container<'a> {
                 .map_err(|_| DAMAGED.to_owned())?;
             check_size(coded.max_frame_width.get(), coded.max_frame_height.get())?;
         }
-        let premultiplied = alpha.is_some_and(|alpha| {
-            self.references
-                .iter()
-                .any(|(kind, from, to)| kind == b"prem" && *from == id && to.contains(&alpha))
-        });
         let file = single(&colour, transparency.as_deref(), premultiplied).ok_or(DAMAGED)?;
         let picture = avif_decode::Decoder::from_avif(&file)
             .and_then(avif_decode::Decoder::to_image)
@@ -534,10 +622,10 @@ impl<'a> Container<'a> {
 /// what the decoder reads.
 fn single(colour: &[u8], alpha: Option<&[u8]>, premultiplied: bool) -> Option<Vec<u8>> {
     /// A box of parts.
-    fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Option<Vec<u8>> {
+    fn boxed(kind: [u8; 4], parts: &[&[u8]]) -> Option<Vec<u8>> {
         let size = 8 + parts.iter().map(|p| p.len()).sum::<usize>();
         let mut out = u32::try_from(size).ok()?.to_be_bytes().to_vec();
-        out.extend_from_slice(kind);
+        out.extend_from_slice(&kind);
         for part in parts {
             out.extend_from_slice(part);
         }
@@ -548,26 +636,26 @@ fn single(colour: &[u8], alpha: Option<&[u8]>, premultiplied: bool) -> Option<Ve
     let count = if alpha.is_some() { 2_u8 } else { 1 };
 
     // Item 1 is the picture, item 2 the transparency.
-    let item = |id| boxed(b"infe", &[&[2, 0, 0, 0, 0, id, 0, 0], b"av01", &[0]]);
+    let item = |id| boxed(*b"infe", &[&[2, 0, 0, 0, 0, id, 0, 0], b"av01", &[0]]);
     let mut items = item(1)?;
     let mut references = Vec::new();
     let mut properties = Vec::new();
     if alpha.is_some() {
         items.extend(item(2)?);
-        let mut list = boxed(b"auxl", &[&[0, 2, 0, 1, 0, 1]])?;
+        let mut list = boxed(*b"auxl", &[&[0, 2, 0, 1, 0, 1]])?;
         if premultiplied {
-            list.extend(boxed(b"prem", &[&[0, 1, 0, 1, 0, 2]])?);
+            list.extend(boxed(*b"prem", &[&[0, 1, 0, 1, 0, 2]])?);
         }
-        references = boxed(b"iref", &[FULL, &list])?;
-        let kind = boxed(b"auxC", &[FULL, ALPHA, &[0]])?;
-        let kinds = boxed(b"ipco", &[&kind])?;
+        references = boxed(*b"iref", &[FULL, &list])?;
+        let kind = boxed(*b"auxC", &[FULL, ALPHA, &[0]])?;
+        let kinds = boxed(*b"ipco", &[&kind])?;
         // One entry: item 2 has one property, the first.
-        let has = boxed(b"ipma", &[FULL, &[0, 0, 0, 1, 0, 2, 1, 1]])?;
-        properties = boxed(b"iprp", &[&kinds, &has])?;
+        let has = boxed(*b"ipma", &[FULL, &[0, 0, 0, 1, 0, 2, 1, 1]])?;
+        properties = boxed(*b"iprp", &[&kinds, &has])?;
     }
-    let brand = boxed(b"ftyp", &[b"avif", FULL, b"avif", b"mif1"])?;
-    let primary = boxed(b"pitm", &[FULL, &[0, 1]])?;
-    let items = boxed(b"iinf", &[FULL, &[0, count], &items])?;
+    let brand = boxed(*b"ftyp", &[b"avif", FULL, b"avif", b"mif1"])?;
+    let primary = boxed(*b"pitm", &[FULL, &[0, 1]])?;
+    let items = boxed(*b"iinf", &[FULL, &[0, count], &items])?;
     // The places depend on how long the boxes before the data are, and
     // those not on the places: written twice, first with none.
     let front = |start: usize| {
@@ -580,16 +668,16 @@ fn single(colour: &[u8], alpha: Option<&[u8]>, premultiplied: bool) -> Option<Ve
             places.extend_from_slice(&u32::try_from(data.len()).ok()?.to_be_bytes());
             at = at.checked_add(data.len())?;
         }
-        let places = boxed(b"iloc", &[FULL, &[0x44, 0, 0, count], &places])?;
+        let places = boxed(*b"iloc", &[FULL, &[0x44, 0, 0, count], &places])?;
         let meta = boxed(
-            b"meta",
+            *b"meta",
             &[FULL, &primary, &items, &places, &references, &properties],
         )?;
         Some([brand.as_slice(), &meta].concat())
     };
     let start = front(0)?.len() + 8;
     let mut file = front(start)?;
-    file.extend(boxed(b"mdat", &[colour, alpha.unwrap_or_default()])?);
+    file.extend(boxed(*b"mdat", &[colour, alpha.unwrap_or_default()])?);
     Some(file)
 }
 
