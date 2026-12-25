@@ -912,6 +912,66 @@ fn a_move_leaves_what_came_meanwhile() {
     assert_eq!(left, ["/src/sub/empty/new", "/src/sub/b.bin"]);
 }
 
+/// While the removal of a source is asked about, somebody works on: what is
+/// saved in the old place then, and what loses its copy, stays there, of the
+/// item that was asked about and of those after it, tried again or not.
+#[test]
+fn what_changes_while_a_removal_is_asked_about_stays() {
+    let disk = std::env::temp_dir().join("rick-nothing-is-here");
+    for (on_disk, verdict) in [
+        (true, Verdict::Retry),
+        (true, Verdict::Skip),
+        (false, Verdict::Retry),
+    ] {
+        let (a, b) = (tree_with_files("a"), Memory::new("b"));
+        a.put("/src/sub/c", Node::File(b"c".to_vec()));
+        a.put("/src/sub/d", Node::File(b"d".to_vec()));
+        if on_disk {
+            *a.disk.lock().unwrap_or_else(PoisonError::into_inner) = Some(disk.clone());
+        }
+        let mounts = Mounts::new();
+        mounts.mount(a.clone());
+        mounts.mount(b.clone());
+        let (source, target) = (a.clone(), b.clone());
+        let failures = Answers {
+            before: Some(Box::new(move |_| {
+                source.denied().clear();
+                source.put("/src/sub/b.bin", Node::File(b"saved".to_vec()));
+                source.put("/src/sub/c", Node::File(b"saved".to_vec()));
+                lock(&target.tree).remove(&b"/dst/sub/d"[..]);
+            })),
+            verdicts: vec![verdict],
+            ..Answers::default()
+        };
+        let gate = PauseGate::open();
+        let transfer = Transfer {
+            mounts: &mounts,
+            opts: CopyOptions::default(),
+            progress: ProgressSink::channel().0,
+            cancel: CancelToken::new(),
+            pause: &gate,
+            failures: &failures,
+        };
+        let moved = runtime::block_on(async {
+            let arrived = transfer.bring(&loc("a", "/src"), &loc("b", "/dst")).await;
+            // Files go one by one on a disk; another provider removes the
+            // whole of what it can list.
+            let stuck = if on_disk { "/src/sub/b.bin" } else { "/src" };
+            a.denied().insert(stuck.to_owned());
+            transfer
+                .let_go(arrived.unwrap_or_else(|e| panic!("{e}")))
+                .await
+        });
+        assert!(moved.ended.is_none());
+        assert_eq!(failures.asked().len(), 1, "{on_disk} {verdict:?}");
+        let saved = Some(Node::File(b"saved".to_vec()));
+        assert_eq!(a.get("/src/sub/b.bin"), saved, "{on_disk} {verdict:?}");
+        assert_eq!(a.get("/src/sub/c"), saved, "{on_disk} {verdict:?}");
+        assert!(a.get("/src/sub/d").is_some(), "{on_disk} {verdict:?}");
+        assert_eq!(a.get("/src/a.txt"), None, "{on_disk} {verdict:?}");
+    }
+}
+
 /// A second try that works leaves nothing out.
 #[test]
 fn an_item_can_be_tried_again() {
