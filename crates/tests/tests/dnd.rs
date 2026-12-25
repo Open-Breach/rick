@@ -898,6 +898,46 @@ fn an_external_drop_copies_and_shift_moves() {
     assert!(!outside.path().join("ext2.txt").exists(), "moved");
 }
 
+/// A folder from another program opens the gap in the Places list, and
+/// the gap closes when it leaves the window from there, though no event
+/// follows it: only the frames that are asked for are drawn.
+#[test]
+fn the_gap_closes_when_an_external_drag_leaves_from_the_places() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    with_window(&mut harness);
+    let docs = centre_in_panel(&harness, "Documents");
+    fake.answer_drop_position(Some(Point {
+        x: docs.x,
+        y: docs.y - 5.0,
+    }));
+    let hover = |harness: &mut Harness<'_, RickUi>| {
+        harness.input_mut().hovered_files = vec![egui::HoveredFile {
+            path: Some(dir.path().join("sub")),
+            mime: String::new(),
+        }];
+        harness.step();
+    };
+    for _ in 0..8 {
+        hover(&mut harness);
+    }
+    let open = centre_in_panel(&harness, "Documents");
+    assert!(open.y > docs.y + 30.0, "{open:?} {docs:?}");
+    harness.input_mut().hovered_files.clear();
+    let mut frames = 0;
+    loop {
+        harness.step();
+        frames += 1;
+        let next = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        if next > Duration::ZERO {
+            break;
+        }
+        assert!(frames < 200, "it never rests");
+    }
+    let closed = centre_in_panel(&harness, "Documents");
+    assert!((closed.y - docs.y).abs() < 0.6, "{closed:?} {docs:?}");
+}
+
 /// A drop from outside with a position lands on the row under it: the file
 /// goes into the folder whose row the cursor was over, not into the pane's
 /// folder or wherever the backend last saw the pointer.

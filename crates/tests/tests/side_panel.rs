@@ -2599,6 +2599,21 @@ fn a_dragged_place_follows_the_pointer_and_its_neighbours_make_way() {
     assert_eq!(places(&harness), before);
     assert_eq!(location(&harness), local(dir.path()), "and opens nothing");
 
+    // The same after a rest, while no frame was drawn: still a slide.
+    press(&mut harness, grab);
+    hold_at(&mut harness, grab, held);
+    let now = harness.ctx.input(|i| i.time);
+    harness.input_mut().time = Some(now + 5.0);
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.input_mut().time = None;
+    harness.step();
+    let sliding = top_of(&harness, "Home");
+    assert!(sliding > slots[0] && sliding < slots[2], "{sliding}");
+    slid(&mut harness);
+    assert!(near(top_of(&harness, "Home"), slots[0]));
+    release(&mut harness, held);
+
     // Again, far under the list: held inside it, at its end.
     let last = slots[before.len() - 1];
     let below = grab + egui::vec2(0.0, 60.0 * height);
@@ -2765,6 +2780,49 @@ fn connect_offers_every_kind_and_takes_the_keyboard() {
     harness.step();
     harness.step();
     assert_eq!(title(&harness).as_deref(), Some("SSH"));
+}
+
+/// Holding a folder at the edge goes on to the places out of view, as far
+/// as the list goes, and what is out of view opens no gap.
+#[test]
+fn a_folder_held_at_the_edge_scrolls_a_short_panel_to_its_ends() {
+    let dir = tree();
+    fs::create_dir(dir.path().join("incoming")).unwrap_or_else(|e| panic!("{e}"));
+    let (mut harness, _fake) = harness(dir.path());
+    harness.set_size(egui::vec2(1000.0, 230.0));
+    settle(&mut harness);
+    let table = pane_rect(&harness);
+    let from = harness
+        .query_all_by_label("incoming")
+        .map(|n| n.rect().center())
+        .find(|at| table.contains(*at))
+        .unwrap_or_else(|| panic!("no row"));
+    let home = panel_rects(&harness, "Home")[0];
+    let foot = egui::pos2(home.center().x, 222.0);
+    press(&mut harness, from);
+    hold_at(&mut harness, from, foot);
+    for _ in 0..40 {
+        harness.step();
+    }
+    let trash = top_of(&harness, "Trash");
+    assert!(trash < 222.0, "down to the last place: {trash}");
+    let head = egui::pos2(home.center().x, home.top() + 4.0);
+    hold_at(&mut harness, foot, head);
+    for _ in 0..40 {
+        harness.step();
+    }
+    let top = top_of(&harness, "Home");
+    assert!(
+        (top - home.top()).abs() < home.height() + 0.6,
+        "back: {top}"
+    );
+    let before = places(&harness);
+    // Over the title row: not the list any more.
+    let above = egui::pos2(home.center().x, 6.0);
+    hold_at(&mut harness, head, above);
+    release(&mut harness, above);
+    settle(&mut harness);
+    assert_eq!(places(&harness), before);
 }
 
 /// The menu of *Connect…* stays with its row when a drive appears above it

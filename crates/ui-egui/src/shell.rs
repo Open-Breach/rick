@@ -2518,8 +2518,9 @@ impl RickUi {
             return true;
         }
         if self.windows.values().any(|w| w.panel_rows.dragging()) && escape(ctx) {
+            let now = ctx.input(|i| i.time);
             for w in self.windows.values_mut() {
-                w.panel_rows.cancel_drag();
+                w.panel_rows.cancel_drag(now);
             }
             ctx.stop_dragging();
             return true;

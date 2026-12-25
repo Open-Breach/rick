@@ -797,8 +797,12 @@ impl PanelRows {
     }
 
     /// Lets the Places row that is being dragged go back to where it was.
-    pub(crate) fn cancel_drag(&mut self) {
-        self.lifted = None;
+    /// The slide starts at `now`: while the pointer rested no frame was
+    /// drawn, and the last one may be long ago.
+    pub(crate) fn cancel_drag(&mut self, now: f64) {
+        if self.lifted.take().is_some() {
+            self.slide_until = now + TAB_SLIDE;
+        }
     }
 
     /// Up and Down move, Enter opens, Mod+Enter opens in a new tab, Escape
@@ -2082,20 +2086,33 @@ fn places(
         }
     }
 
-    state.gap = place_zones(ui, dnd, state.gap, list, &tops, height);
+    // What of the list can be seen: not what lies under the drawer.
+    let mut shown = ui.clip_rect();
+    shown.max.y = (shown.bottom() - drawer_room).max(shown.top());
+    // Half a row past its edges still counts, so that a folder taken too
+    // far goes on scrolling.
+    let near = shown.expand2(egui::vec2(0.0, height / 2.0));
+    let over = place_zones(ui, dnd, state.gap, list, near, &tops, height);
+    if over != state.gap {
+        state.gap = over;
+        // The next frame draws it, also when the pointer has gone.
+        ui.ctx().request_repaint();
+    }
     // The empty strip under the list, where a drop appends.
     ui.add_space(PLACES_STRIP);
     if rows.is_empty() {
         ui.weak(t!("panel-drop-a-folder-here-to"));
     }
 
-    // In a panel too short for the list, a row held at its edge scrolls it.
-    let held_at = lifted
-        .map(|(_, y)| y)
-        .or_else(|| state.gap.map(|gap| gap as f32 * height));
-    if let Some(y) = held_at {
-        let shown = ui.clip_rect();
-        let foot = shown.bottom() - drawer_room;
+    // In a panel too short for the list, a row held at its edge scrolls it,
+    // and so does a folder, as a row held at its middle.
+    let folder = || {
+        let at = state.gap.and_then(|_| dnd.position(ui.ctx()))?;
+        let end = rows.len() as f32 * height;
+        Some((at.y - list.top() - height / 2.0).clamp(0.0, end))
+    };
+    if let Some(y) = lifted.map(|(_, y)| y).or_else(folder) {
+        let foot = shown.bottom();
         let step = EDGE_SCROLL * ui.input(|i| i.stable_dt).min(0.1);
         let top = list.top() + y;
         let by = if top < shown.top() {
@@ -2162,12 +2179,13 @@ fn tops_of(count: usize, lifted: Option<usize>, gap: Option<usize>, height: f32)
 /// after, the open gap stays the gap it is, and the strip under the list
 /// is its end. They lie where the rows belong and not where they are on
 /// their way there, so the gap never runs away from the pointer that opens
-/// it. Returns the gap the drag is over.
+/// it, and only inside `shown`. Returns the gap the drag is over.
 fn place_zones(
     ui: &egui::Ui,
     dnd: &mut Dnd,
     open: Option<usize>,
     list: egui::Rect,
+    shown: egui::Rect,
     tops: &[f32],
     height: f32,
 ) -> Option<usize> {
@@ -2182,6 +2200,10 @@ fn place_zones(
     };
     let mut over = None;
     let mut zone = |key: egui::Id, rect: egui::Rect, at: Option<usize>| {
+        let rect = rect.intersect(shown);
+        if !rect.is_positive() {
+            return;
+        }
         let target = Target::Place { at };
         if dnd.zone(Zone { key, rect, target }) {
             over = Some(at.unwrap_or(tops.len()));
