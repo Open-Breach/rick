@@ -16,6 +16,9 @@
 //! dragging, zoomed by the wheel, reset by a double-click) declares the
 //! gestures as [`PreviewControl::Pointer`] controls, and the pane hands it
 //! the movement through `set_control` instead of panning or scrolling.
+//! A document of several parts (a workbook's sheets, a database's tables, a
+//! book's chapters) shows one of them and offers the others as a
+//! [`PreviewControl::Choice`]; the second example below is one.
 //!
 //! # Worked example
 //!
@@ -131,6 +134,115 @@
 //! let req = RenderRequest { width: 10, height: 10, scale: 1.0, dark: false };
 //! assert!(matches!(doc.render(0, req), Ok(Frame::Text(block)) if block.text == "HI"));
 //! ```
+//!
+//! # A document of several parts
+//!
+//! A workbook with a grid per sheet. It holds the grid of one sheet and
+//! reads another when it is picked; `read_sheet` stands for the parsing,
+//! which looks at the token between two rows. The document changes only once
+//! the sheet is read, so a cancelled or failed choice leaves it as it was.
+//!
+//! ```
+//! use std::ops::Range;
+//! use std::sync::Arc;
+//!
+//! use ext::{
+//!     Content, ControlId, ControlValue, Frame, Grid, InfoSection, PreviewControl, PreviewDoc,
+//!     RenderRequest, Text, TextBlock, TextLayer, Transport,
+//! };
+//! use types::{CancelToken, Error};
+//!
+//! const SHEET: ControlId = ControlId("workbook.sheet");
+//!
+//! struct Sheet {
+//!     header: Vec<String>,
+//!     rows: Vec<Vec<String>>,
+//! }
+//!
+//! impl Grid for Sheet {
+//!     fn header(&self) -> &[String] {
+//!         &self.header
+//!     }
+//!     fn rows(&self) -> usize {
+//!         self.rows.len()
+//!     }
+//!     fn cells(&self, range: Range<usize>) -> Vec<Vec<String>> {
+//!         self.rows[range].to_vec()
+//!     }
+//! }
+//!
+//! fn read_sheet(name: &str, cancel: &CancelToken) -> Result<Sheet, Error> {
+//!     let mut rows = Vec::new();
+//!     for row in 1..=3 {
+//!         if cancel.is_cancelled() {
+//!             return Err(Error::Cancelled);
+//!         }
+//!         rows.push(vec![format!("{name} {row}")]);
+//!     }
+//!     Ok(Sheet { header: vec![name.to_owned()], rows })
+//! }
+//!
+//! struct Workbook {
+//!     names: Arc<[String]>,
+//!     current: usize,
+//!     sheet: Arc<Sheet>,
+//! }
+//!
+//! impl PreviewDoc for Workbook {
+//!     fn content(&self) -> Option<Content> {
+//!         Some(Content::Grid(self.sheet.clone()))
+//!     }
+//!     fn controls(&self) -> Vec<PreviewControl> {
+//!         // A workbook of one sheet has nothing to pick.
+//!         if self.names.len() < 2 {
+//!             return Vec::new();
+//!         }
+//!         vec![PreviewControl::Choice {
+//!             id: SHEET,
+//!             label: Text("workbook-sheet"),
+//!             names: Arc::clone(&self.names),
+//!             current: self.current,
+//!         }]
+//!     }
+//!     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error> {
+//!         match (id, value) {
+//!             (SHEET, ControlValue::Choice { index, cancel }) => {
+//!                 let name = self.names.get(index).ok_or(Error::Unsupported("no such sheet"))?;
+//!                 self.sheet = Arc::new(read_sheet(name, &cancel)?);
+//!                 self.current = index;
+//!                 Ok(())
+//!             }
+//!             _ => Err(Error::Unsupported("no such control")),
+//!         }
+//!     }
+//!     fn render(&mut self, _page: usize, _req: RenderRequest) -> Result<Frame, Error> {
+//!         let text = self.sheet.rows.iter().map(|row| row.join("\t")).collect::<Vec<_>>().join("\n");
+//!         Ok(Frame::Text(TextBlock { text, language: None, spans: Vec::new() }))
+//!     }
+//!     // ...
+//!     # fn pages(&self) -> Option<usize> { None }
+//!     # fn text_layer(&self) -> Option<&TextLayer> { None }
+//!     # fn sections(&self) -> Vec<InfoSection> { Vec::new() }
+//!     # fn status(&self) -> Vec<String> { Vec::new() }
+//!     # fn transport(&mut self) -> Option<&mut dyn Transport> { None }
+//! }
+//!
+//! let names: Arc<[String]> = ["Income", "Costs"].map(str::to_owned).into();
+//! let sheet = Arc::new(read_sheet("Income", &CancelToken::new()).unwrap());
+//! let mut doc = Workbook { names, current: 0, sheet };
+//!
+//! doc.set_control(SHEET, ControlValue::Choice { index: 1, cancel: CancelToken::new() }).unwrap();
+//! assert!(matches!(doc.controls()[0], PreviewControl::Choice { current: 1, .. }));
+//! let Some(Content::Grid(grid)) = doc.content() else { panic!("a grid") };
+//! assert_eq!(grid.header(), ["Costs"]);
+//!
+//! // Given up while it was read: the document stays on the sheet it had.
+//! let cancel = CancelToken::new();
+//! cancel.cancel();
+//! let given_up = doc.set_control(SHEET, ControlValue::Choice { index: 0, cancel });
+//! assert!(matches!(given_up, Err(Error::Cancelled)));
+//! assert!(matches!(doc.controls()[0], PreviewControl::Choice { current: 1, .. }));
+//! ```
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -139,6 +251,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
+use crate::i18n::Text;
 use crate::provider::Provider;
 
 /// What size a frame is wanted at.
@@ -318,7 +431,7 @@ pub struct InfoSection {
 pub struct ControlId(pub &'static str);
 
 /// What a control was set to.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum ControlValue {
     /// A toggle's new state.
     Bool(bool),
@@ -331,6 +444,18 @@ pub enum ControlValue {
         x: f32,
         /// Downwards.
         y: f32,
+    },
+    /// A part was picked from a [`PreviewControl::Choice`]. The only value
+    /// that may take long to set: the pane sets it on a worker thread, so
+    /// the document reads the part right there.
+    Choice {
+        /// The position of the part among the control's `names`.
+        index: usize,
+        /// Cancelled when the part is not wanted any more: another one was
+        /// picked, or another file selected. The document then stops
+        /// reading, answers [`Error::Cancelled`] and stays on the part it
+        /// had.
+        cancel: CancelToken,
     },
 }
 
@@ -348,8 +473,10 @@ pub enum Gesture {
 }
 
 /// A toolbar control a previewer adds to the pane's standard ones. Icons
-/// only; the label is the tooltip.
+/// only, but for [`Choice`](Self::Choice); the label is the tooltip. There
+/// may be more kinds one day: a pane leaves out a control it does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PreviewControl {
     /// On or off, drawn highlighted when on.
     Toggle {
@@ -385,6 +512,23 @@ pub enum PreviewControl {
         gesture: Gesture,
         /// What the gesture does, for a hint: `"Orbit"`.
         label: &'static str,
+    },
+    /// One of a list: the document's part that is shown, a workbook's
+    /// sheet, a database's table or a book's chapter. Drawn as a button
+    /// with the name of the current part, which opens the list. Picking one
+    /// calls [`PreviewDoc::set_control`] with [`ControlValue::Choice`];
+    /// after it the pane asks for everything the document says of itself
+    /// again and shows the new part from its top.
+    Choice {
+        /// The control's id, passed back to [`PreviewDoc::set_control`].
+        id: ControlId,
+        /// What is picked, as the tooltip and the accessible name:
+        /// *Sheet*.
+        label: Text,
+        /// The names of the parts, in the document's order.
+        names: Arc<[String]>,
+        /// The position of the part shown.
+        current: usize,
     },
 }
 
@@ -634,12 +778,17 @@ pub trait PreviewDoc: Send {
     /// kind of document.
     fn controls(&self) -> Vec<PreviewControl>;
 
-    /// A toolbar control was used; the next `render` reflects it.
+    /// A toolbar control was used; the next `render` reflects it, and
+    /// `content` does at once. Answers without waiting, except for a
+    /// [`ControlValue::Choice`], which is set on a worker thread and may
+    /// read what it needs.
     ///
     /// # Errors
     ///
     /// `Error::Unsupported` for an id this document has no control for, or
-    /// a value of the wrong kind.
+    /// a value of the wrong kind; for a [`ControlValue::Choice`] also
+    /// `Error::Cancelled`, and what reading the part failed with. The
+    /// document then stays on the part it had.
     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error>;
 
     /// Playback control; media only.

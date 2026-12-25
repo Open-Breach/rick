@@ -228,16 +228,26 @@ use crate::search::SearchIndex;
 /// submenu's label and icon; `plugin.toml` lists everything a plugin
 /// contributes, by the [`CONTRIBUTION_KINDS`]; and one [`Field`] describes
 /// a setting, a connection's field and a form's, in place of a type for
-/// each, with [`Value`] in place of the settings' own; and [`Host`], the
-/// short list of what an extension may ask of the desktop, took the place
-/// of the whole of `platform`, which `ext` no longer re-exports:
-/// [`Registry::with_host`] and [`Registry::host`] lend it, and the plain
-/// system calls (paths, `fs`, `process`, the 7-Zip binding, the SSH
-/// agent's socket) are the crate `sys`. 27 also has items that fail
-/// (#396): `types::Conflict` gained `failure`, what a job asks about an
-/// item it could not copy, move or delete; and [`Provider::rename`] has to
-/// refuse a target that is taken with an `AlreadyExists` I/O error.
-pub const API_VERSION: u32 = 27;
+/// each, with [`Value`] in place of the settings' own. 27 also
+/// has files on the system's clipboard, network shares and an item that
+/// fails (#396):
+/// `platform::Clipboard` gained `set_files`, `files`, `holds_files` and
+/// `clear_files`, `platform::Volumes` gained `unmounted_volumes`,
+/// `mount_volume`, `connect_share` and `disconnect_share`,
+/// `platform::SystemFonts` gained `fallback_fonts`, and `types::Conflict`
+/// gained `failure`, what a job asks about an item it could not copy, move
+/// or delete; and [`Provider::rename`] has to refuse a target that is taken
+/// with an `AlreadyExists` I/O error; 28 a preview can have several parts
+/// (#401): `PreviewControl` gained `Choice`, one of a list by name, and may
+/// gain more (`#[non_exhaustive]`), and `ControlValue` gained `Choice` with
+/// the part picked and a cancel token, so it is no longer `Copy`; 29 the
+/// host's services (#391): [`Host`], the short list of what an extension
+/// may ask of the desktop, took the place of the whole of `platform`, which
+/// `ext` no longer re-exports, so what 27 names of `platform` is out of the
+/// contract again. [`Registry::with_host`] and [`Registry::host`] lend it,
+/// and the plain system calls (paths, `fs`, `process`, the 7-Zip binding,
+/// the SSH agent's socket) are the crate `sys`.
+pub const API_VERSION: u32 = 29;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares

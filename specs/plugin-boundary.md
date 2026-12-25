@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its five decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phase 1 (§13) is being built since 2026-12-25; it changes nothing at the library boundary. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand, and nothing else here is built. Numbers marked *proposed* are open.
+Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phase 1 (§13) is being built since 2026-12-25; it changes nothing at the library boundary. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand, and nothing else here is built. Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 
@@ -168,7 +168,7 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 - For a plugin of the new kind, **`protocol` and `protocol_min`** take the place of `rick`, `toolchain` and `api_version` as what decides: the protocol the plugin was built with and the oldest it can work with. `rick` and `toolchain` stay as information. The old kind keeps today's check until phase 5.
 - **Unknown keys are ignored**, so an older Rick reads the manifest of a newer plugin and can say what is wrong with it. Rick does so since 2026-12-25. Rick 0.6.2 and older refuse a file with an unknown key and show only the plugin's name and that it was built for another Rick.
 - **`icon`** — a name from the icon set, as `places.toml` stores one. Without it the plugin gets the puzzle piece.
-- *(done)* **Contributions** are a list, each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu and default shortcut; providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
+- *(done)* **Contributions** are one list (§12, decision 8), each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu and default shortcut; providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
 - The markers, the connection titles and the other triggers of `specs/plugin-distribution.md` §5 stay. `permissions` comes with the trust check of `specs/system-integration.md` §9.
 - *(done)* Labels are translation keys, and the plugin's translation files lie beside the manifest, so a label is right before the code is loaded.
 - `cargo xtask bundle` writes the file from the extension as today; nobody maintains it by hand.
@@ -197,8 +197,8 @@ In `ext` itself:
 
 - The host has `PROTOCOL`, what it speaks, and `PROTOCOL_MIN`, the oldest it still serves. A plugin loads when its `protocol_min` is at most the host's `PROTOCOL` and its `protocol` is at least the host's `PROTOCOL_MIN`.
 - A plugin that is too new is refused with *Needs a newer Rick*, one that is too old with *Built for an older Rick*, both before the library is opened.
-- **The promise** (§12, decision 3). What does not touch the boundary never asks for a rebuild, and neither does an addition to it: within a generation `PROTOCOL_MIN` does not rise. After a real break the release that brings the new generation and the one after it still serve the generation before; then it may go, and a plugin not rebuilt by then is refused as too old. This grace begins when phase 5 is done. Until then a break is a new generation, too, but the one before may go at once.
-- **Plugins of others** (§12, decision 5) are allowed: anyone may build one, and it falls under the trust on first use of `specs/system-integration.md` §9, which is specified (milestone 7 there) and not built; until it is, a plugin in the user's folder loads without a question. That the boundary may still change until phase 5 is done is said in the SDK's documentation and in the plugin's row in the Extensions dialogue. The SDK is not published to crates.io before that.
+- **The promise** (§12, decision 3). What does not touch the boundary never asks for a rebuild, and neither does an addition to it: within a generation `PROTOCOL_MIN` does not rise. After a real break the release that brings the new generation and the one after it still serve the generation before; then it may go, and a plugin not rebuilt by then is refused as too old. This grace begins when phase 5 is done (§12, decision 6). Until then a break is a new generation, too, but the one before may go at once.
+- **Plugins of others** (§12, decision 5) are allowed: anyone may build one, and it falls under the trust on first use of `specs/system-integration.md` §9, which is specified and not built. It is built in phase 4, before the SDK is published (§12, decision 7); until then a plugin in the user's folder loads without a question. That the boundary may still change until phase 5 is done is said in the SDK's documentation and in the plugin's row in the Extensions dialogue. The SDK is not published to crates.io before that.
 - **The registry.** A build fits when its platform is this platform and its protocol range fits, in place of the comparison of `app_version`. The index needs both numbers; it is specified in `Open-Breach/trebuchet`, `docs/spec.md`, and changes there. Every Rick released before phase 4 goes on reading `app_version`, as one exact release. The builds made for those releases stay in the index as they are, for as long as they are served. A build of the new kind names an `app_version` only where that release can load it.
 - **Versions.** A plugin has its own version and is published when it changed. A release of Rick publishes no plugin that did not change. The packages of a deb or rpm depend on a range of `rick` in place of exactly one version.
 - **Helpers.** `rick-zfs` is shipped with Rick and called by `ext-zfs`, so it is part of the contract between the two: its command line only grows, too. The same holds for any later helper.
@@ -272,6 +272,9 @@ Made by Serge on 2026-12-25.
 3. **A short time for old plugins** (§8). A plugin may have to be rebuilt after a real break of the boundary, and must not have to be for a change that does not touch it.
 4. **Unsafe code** is also allowed in `plugin-abi` and in one module of `plugin-sdk`, so a plugin author writes none.
 5. **Plugins from outside the workspace are allowed** from the start, with the plain statement that the boundary may still change until phase 5 is done.
+6. **The grace for old plugins begins when phase 5 is done** (§8). Not chosen: from the first release with a plugin of the new kind, because old paths would be carried while the boundary is still moving.
+7. **The question before a third-party plugin loads** (`specs/system-integration.md` §9) is built in phase 4, and in any case before the SDK is published.
+8. **The contributions are one list told apart by `kind`** (§7). Not chosen: a table for each kind, because an older Rick could not tell a new kind from any other unknown key and so could not name it.
 
 ## 13. Phases
 
@@ -280,7 +283,7 @@ One issue each, in this order.
 1. **The contract cleaned up** (issue 391) (§7 without the protocol numbers and *What the boundary needs from the traits*; the services and late registration of §9). Useful by itself; the boundary stays the one of today.
 2. **The boundary proven** (issue 392) (§4 to §6, §10, and for the new kind the protocol numbers of §7 and the load check of §8) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
 3. **The plugins moved** (issue 393), a few at a time, both loaders side by side, each after the changes of §7 it needs.
-4. **Releases and the registry** (issue 394) (the rest of §8): plugins with versions of their own, and old packages tested against every new Rick.
+4. **Releases and the registry** (issue 394) (the rest of §8): plugins with versions of their own, old packages tested against every new Rick, and the question before a third-party plugin loads (`specs/system-integration.md` §9).
 5. **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
 
 When this draft is accepted, `SPEC.md` gets its row, and `specs/plugins.md`, `specs/plugin-distribution.md`, `specs/core-types.md`, `specs/architecture.md`, `specs/engineering.md` and `specs/open.md` are brought in line with it in the same pull request.

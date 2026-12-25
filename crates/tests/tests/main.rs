@@ -69,6 +69,7 @@ mod preview;
 mod preview_3d;
 mod preview_icons;
 mod preview_pane;
+mod preview_parts;
 mod previewers;
 mod properties;
 mod providers;
