@@ -333,8 +333,9 @@ impl Listing {
     /// Gives a folder the size that was counted for it, and the place in
     /// the view that goes with it. `modified` is when the folder was changed
     /// last as the count began, where that is known: the provider's word on
-    /// a folder changed at another time takes the size away again. Returns
-    /// whether the folder is known.
+    /// a folder changed at another time takes the size away again, and a
+    /// folder it has told of a later change since then takes none. Returns
+    /// whether the folder took the size.
     pub(crate) fn set_size(
         &mut self,
         id: EntryId,
@@ -345,7 +346,8 @@ impl Listing {
         let Some(&position) = self.index.get(&id) else {
             return false;
         };
-        if !is_dir(&self.entries[position]) {
+        let entry = &self.entries[position];
+        if !is_dir(entry) || modified.is_some() && entry.modified > modified {
             return false;
         }
         self.revision = Revision::next();

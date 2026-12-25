@@ -3893,6 +3893,45 @@ fn a_folders_size_is_counted_when_asked_for_and_gone_after_a_refresh() {
     assert_eq!(h.names()[..2], ["empty", "sub"]);
 }
 
+/// A folder that changes while it is counted keeps the date of the change,
+/// and the count, which may have missed it, is no size of the folder.
+#[test]
+fn a_folder_that_changes_while_it_is_counted_takes_no_old_date() {
+    let mut h = harness();
+    let sub = h.root.path().join("sub");
+    fs::write(sub.join("one"), "x").unwrap_or_else(|e| panic!("{e}"));
+    h.settle();
+    let pane = h.app.model().focused;
+    let id = h
+        .tab(pane)
+        .listing
+        .rows()
+        .find(|e| e.name == "sub")
+        .map_or_else(|| panic!("sub is listed"), |e| e.id);
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::Set(vec![id]),
+    });
+    h.send(Command::CalculateSizes(pane));
+    // The change is told of before the count that began ahead of it ends.
+    let mut entry = h
+        .tab(pane)
+        .listing
+        .rows()
+        .find(|e| e.id == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("sub is listed"));
+    let later = std::time::SystemTime::now() + Duration::from_mins(1);
+    entry.modified = Some(later);
+    let generation = h.app.live[&pane].generation;
+    h.app
+        .change(pane, generation, FsChange::Modified(entry), &mut h.events);
+    h.settle();
+    let row = h.tab(pane).listing.rows().find(|e| e.id == id);
+    assert_eq!(row.map(|e| (e.size, e.modified)), Some((None, Some(later))));
+    assert!(h.tab(pane).counting.is_empty());
+}
+
 /// A count of folder sizes ends with the rows it is for: refreshing or
 /// leaving the folder stops the job, and what it still says is dropped.
 #[test]

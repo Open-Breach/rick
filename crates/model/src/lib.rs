@@ -3117,7 +3117,9 @@ impl Model {
     /// Gives a folder of the pane's active tab the size that was counted
     /// for it: the list shows it, sums it and sorts by it, until the folder
     /// changes or is listed again. `modified` is when the folder was changed
-    /// last as the count began. Returns whether the tab has the folder.
+    /// last as the count began: where the tab knows of a later change, the
+    /// size is an old one and is left out. Returns whether the folder took
+    /// the size.
     pub fn folder_sized(
         &mut self,
         pane: PaneId,
@@ -4622,6 +4624,11 @@ mod tests {
         assert_eq!(size(&model, 1), Some(Some(70)), "nothing new");
         model.apply_change(pane, FsChange::Modified(told(at(6))));
         assert_eq!(size(&model, 1), Some(None));
+        // Changed while it was counted.
+        assert!(!model.folder_sized(pane, id(1), 70, at(5)));
+        assert_eq!(size(&model, 1), Some(None));
+        let row = active(&model, pane).rows().find(|e| e.id == id(1));
+        assert_eq!(row.and_then(|e| e.modified), at(6));
 
         model.set_view(pane, ViewMode::Tree);
         model.tree_expand(pane, id(1));
