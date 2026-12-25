@@ -28,12 +28,15 @@ pub(crate) fn is_refusal(error: &Error) -> bool {
     matches!(error, Error::Extension { ext, .. } if *ext == CORE)
 }
 
-/// What `error` says to the user: a sentence of the core operations as it
-/// was written, any other error in its own words.
+/// What `error` says to the user: a sentence of an operation, of an
+/// extension or of the platform as it was written, without the id of the
+/// extension or the kind of the error before it; any other error in its
+/// own words.
 #[must_use]
 pub fn said(error: &Error) -> String {
     match error {
-        Error::Extension { ext, source } if *ext == CORE => source.to_string(),
+        Error::Extension { source, .. } => source.to_string(),
+        Error::Unsupported(what) => (*what).to_owned(),
         other => other.to_string(),
     }
 }
@@ -218,4 +221,25 @@ pub(crate) async fn children(
         all.extend(batch?);
     }
     Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sentence_is_said_without_the_id_or_the_kind_before_it() {
+        let left_out = Error::Extension {
+            ext: ExtId("action-compress"),
+            source: "Everything was extracted but one entry".into(),
+        };
+        assert_eq!(said(&left_out), "Everything was extracted but one entry");
+        let share = Error::Unsupported("the system cannot connect to this kind of share");
+        assert_eq!(
+            said(&share),
+            "the system cannot connect to this kind of share"
+        );
+        assert_eq!(said(&refusal("no".to_owned())), "no");
+        assert_eq!(said(&Error::NotFound), "not found");
+    }
 }
