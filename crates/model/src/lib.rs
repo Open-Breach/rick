@@ -687,6 +687,7 @@ impl Tab {
             history: self.history.clone(),
             types: self.types.clone(),
             subtree: self.subtree,
+            contents: self.contents,
             media: self.media,
         }
     }
@@ -1897,6 +1898,7 @@ impl Model {
                     state.history = saved_tab.unsaved.history.clone();
                     state.types.clone_from(&saved_tab.unsaved.types);
                     state.subtree = saved_tab.unsaved.subtree;
+                    state.contents = saved_tab.unsaved.contents;
                     state.media = saved_tab.unsaved.media;
                     if saved_tab.note.is_some() {
                         // Not the folder it was in: that stay is over.
@@ -4134,6 +4136,8 @@ mod tests {
         let window = model.focused_window;
         let (pane, _) = model.new_tab(None, loc("/b"));
         assert!(model.set_types(pane, Some(BTreeSet::from(["text/plain".to_owned()]))));
+        assert!(model.set_subtree(pane, true));
+        assert!(model.set_contents(pane, true));
         let (_, id) = model
             .workspace_of(pane)
             .unwrap_or_else(|| panic!("workspace"));
@@ -4152,6 +4156,12 @@ mod tests {
             .active_tab(model.focused)
             .and_then(|(_, tab)| tab.types.clone());
         assert_eq!(types, Some(BTreeSet::from(["text/plain".to_owned()])));
+        let search = |model: &Model| {
+            model
+                .active_tab(model.focused)
+                .map(|(_, tab)| (tab.subtree, tab.contents))
+        };
+        assert_eq!(search(&model), Some((true, true)));
 
         // The last tab of the last window stays, and is not remembered; a
         // console cannot come back.
@@ -4173,6 +4183,16 @@ mod tests {
         assert_eq!(model.closed.len(), CLOSED_KEPT);
         let oldest = &model.closed[0].workspace.panes[0].tabs[0];
         assert_eq!(oldest.location, loc("/1"));
+
+        let (pane, _) = model.new_tab(None, loc("/b"));
+        assert!(model.set_subtree(pane, true));
+        assert!(model.set_contents(pane, true));
+        let (_, id) = model
+            .workspace_of(pane)
+            .unwrap_or_else(|| panic!("workspace"));
+        assert!(model.duplicate_workspace(id, false));
+        assert_ne!(model.focused, pane);
+        assert_eq!(search(&model), Some((true, true)), "in a copy as well");
     }
 
     #[test]

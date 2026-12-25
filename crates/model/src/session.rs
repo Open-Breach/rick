@@ -271,6 +271,8 @@ pub struct Unsaved {
     pub types: Option<BTreeSet<String>>,
     /// The filter searches the subfolders too.
     pub subtree: bool,
+    /// And looks inside the files there.
+    pub contents: bool,
     /// What *Icons view for a folder of media* did for the tab's stay.
     pub media: MediaView,
 }
