@@ -2932,7 +2932,7 @@ impl App {
                 continue;
             }
             match schema.field(&key).map(|f| &f.kind) {
-                Some(ext::ConnectionFieldKind::Secret) => {
+                Some(ext::FieldKind::Secret) => {
                     secrets.push((ext::secret_key(provider, &name, &key), value));
                 }
                 Some(_) => {
@@ -2949,7 +2949,7 @@ impl App {
             .filter(|f| f.required)
             .find(|f| match f.kind {
                 // An edit keeps the secret it has when none is typed.
-                ext::ConnectionFieldKind::Secret => {
+                ext::FieldKind::Secret => {
                     !editing
                         && !secrets
                             .iter()

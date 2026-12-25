@@ -576,8 +576,8 @@ fn the_triangle_budget_comes_from_the_settings_file() {
     assert_eq!(schema.fields[0].key, settings::KEY);
     assert!(matches!(
         schema.fields[0].kind,
-        ext::SettingKind::Integer {
-            default: 2_000_000,
+        ext::FieldKind::Integer {
+            value: 2_000_000,
             ..
         }
     ));

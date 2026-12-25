@@ -20,7 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use ext::platform::DialogFilter;
 use ext::platform::sevenzip::{self, SevenZip, SevenZipError};
-use ext::{SettingField, SettingKind, SettingValue, SettingsSchema, SettingsStore, Text};
+use ext::{Field, SettingsSchema, SettingsStore, Text, Value};
 use types::Error;
 
 use crate::ID;
@@ -36,13 +36,12 @@ pub const LIBRARY_NAME: &str = "7-Zip library";
 pub fn settings_schema() -> SettingsSchema {
     SettingsSchema {
         ext: ID,
-        fields: vec![SettingField {
-            key: LIBRARY_SETTING,
-            label: Text("vfs-archive-sevenzip-library"),
-            kind: SettingKind::Text {
-                default: String::new(),
-            },
-        }],
+        fields: vec![Field::text(
+            LIBRARY_SETTING,
+            Text("vfs-archive-sevenzip-library"),
+            "",
+            "",
+        )],
     }
 }
 
@@ -191,7 +190,7 @@ impl Resolver {
     #[must_use]
     pub fn setting(&self) -> Option<PathBuf> {
         match self.settings.as_ref()?.get(ID, LIBRARY_SETTING)? {
-            SettingValue::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
+            Value::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
             _ => None,
         }
     }
@@ -205,11 +204,7 @@ impl Resolver {
         if self.setting().as_deref() == Some(path) {
             return Ok(());
         }
-        settings.set(
-            ID,
-            LIBRARY_SETTING,
-            SettingValue::Text(path.display().to_string()),
-        )
+        settings.set(ID, LIBRARY_SETTING, Value::Text(path.display().to_string()))
     }
 
     /// The directories of the bundle the library travels in: beside the

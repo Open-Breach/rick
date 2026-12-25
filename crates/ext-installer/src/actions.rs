@@ -971,7 +971,7 @@ pub fn install_form(
                 &detected.version,
                 t!("installer-version-hint"),
             )
-            .required(version_missing),
+            .warning(version_missing),
         )
         .field(Field::segmented(
             K_SCOPE,

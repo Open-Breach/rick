@@ -3066,10 +3066,10 @@ mod net {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use ext::{
-        API_VERSION, Capabilities, ChangeStream, Connection, ConnectionField, ConnectionFieldKind,
-        ConnectionSchema, Connector, CopyOptions, EntryStream, Extension, LinkKind, ListOptions,
-        Manifest, Platforms, Points, Provider, ReadHandle, Registry, RemoveMode, Version,
-        WriteHandle, WriteOptions, async_trait,
+        API_VERSION, Capabilities, ChangeStream, Connection, ConnectionSchema, Connector,
+        CopyOptions, EntryStream, Extension, Field, LinkKind, ListOptions, Manifest, Platforms,
+        Points, Provider, ReadHandle, Registry, RemoveMode, Version, WriteHandle, WriteOptions,
+        async_trait,
     };
     use futures::StreamExt as _;
     use futures::stream;
@@ -3099,30 +3099,9 @@ mod net {
                 schema: Some(ConnectionSchema {
                     title: Text("Stub"),
                     fields: vec![
-                        ConnectionField {
-                            key: "host",
-                            label: Text("Host"),
-                            kind: ConnectionFieldKind::Text {
-                                default: String::new(),
-                            },
-                            required: true,
-                        },
-                        ConnectionField {
-                            key: "port",
-                            label: Text("Port"),
-                            kind: ConnectionFieldKind::Integer {
-                                default: 22,
-                                min: 1,
-                                max: 65535,
-                            },
-                            required: false,
-                        },
-                        ConnectionField {
-                            key: "password",
-                            label: Text("Password"),
-                            kind: ConnectionFieldKind::Secret,
-                            required: false,
-                        },
+                        Field::text("host", Text("Host"), "", "").required(),
+                        Field::integer("port", Text("Port"), 22, 1, 65535),
+                        Field::secret("password", Text("Password")),
                     ],
                 }),
                 ..Self::default()
@@ -3462,6 +3441,18 @@ fn a_connection_test_runs_the_connector_s_checks_and_saves_nothing() {
         },
     };
     assert!(!format!("{:?}", crate::command::Logged(&answer)).contains("hunter2"));
+    // And a form's answer, where a field of the form may be a secret.
+    let form = Command::Continue {
+        pane: model::PaneId(1),
+        then: ext::Continuation::new("Sign in", |_| Ok(ext::ActionOutcome::Done)),
+        values: Some(ext::Values(vec![(
+            "pass",
+            ext::Value::Text("hunter2".into()),
+        )])),
+    };
+    let logged = format!("{:?}", crate::command::Logged(&form));
+    assert!(!logged.contains("hunter2"), "{logged}");
+    assert!(logged.contains("pass"), "{logged}");
 }
 
 /// Every file beneath `dir`.

@@ -338,7 +338,7 @@ fn config_hosts_appear_in_network_and_rick_hosts_are_added_edited_and_removed() 
     let schema = connector.schema();
     assert!(matches!(
         schema.field("jump").map(|f| &f.kind),
-        Some(ext::ConnectionFieldKind::Choice { options, .. }) if options == &["", "box", "nas"]
+        Some(ext::FieldKind::Choice { options, .. }) if options == &["", "box", "nas"]
     ));
 
     // Browsing the host: the row's location is its default directory.

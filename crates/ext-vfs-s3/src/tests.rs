@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ext::{Capabilities, ConnectionFieldKind, Registry};
+use ext::{Capabilities, FieldKind, Registry};
 use platform::Fake;
 use types::{EntryKind, Location};
 
@@ -175,7 +175,7 @@ fn the_schema_names_the_fields_and_the_secret() {
     );
     assert!(matches!(
         schema.field("path_style").map(|f| &f.kind),
-        Some(ConnectionFieldKind::Bool { default: true })
+        Some(FieldKind::Check { on: true })
     ));
 }
 

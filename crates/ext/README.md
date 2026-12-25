@@ -6,9 +6,12 @@ exchange (`Capabilities`, `ListOptions`, `FsChange`, `Decoration`, `ActionCtx`,
 `PreviewDoc`, `Frame`, `Content` with its `Listing`, `Grid`, `Document`
 and `MissingLibrary`, `Transport`, `Query` and friends, the slots an
 action fills from a job, `Compare` for a tab and `Hashes` for the Hash
-dialogue, `Form` with its fields (text, checkbox, choice, folder and file
-paths, a segmented control, sections and cards, disclosure cards, a
-preview marker; a field can be monospace or required, and can carry a
+dialogue, `Form` with its fields, each a `Field` (text, whole number,
+checkbox, choice, secret, folder and file paths, a segmented control,
+sections and cards, disclosure cards, a preview marker; a setting and a
+field of a connection's dialogue are described by the same type, and the
+`field` module says which kinds each of the three draws; a field can be
+monospace or required, and can carry a
 clipboard rule, a regular expression whose match in the clipboard's text
 the field opens with), its `Header`
 (an icon, a title, a pill and a subtitle), its footer note and its titled

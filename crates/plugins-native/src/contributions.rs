@@ -21,7 +21,7 @@
 //! [`Contribution::Unknown`], so the file of a newer plugin still says what
 //! else it brings.
 
-use ext::{Action, ActionGroup, ColumnDef, Registry, SettingField, SettingKind, SettingValue};
+use ext::{Action, ActionGroup, ColumnDef, Field, FieldKind, Registry, Value};
 use serde::{Deserialize, Serialize};
 
 /// One `[[contributions]]` table.
@@ -151,7 +151,7 @@ impl From<&dyn Action> for ActionToml {
     }
 }
 
-/// A setting, from its [`SettingField`].
+/// A setting, from its [`Field`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingToml {
     /// Its key in the plugin's settings file.
@@ -186,31 +186,35 @@ pub enum SettingDefault {
     Text(String),
 }
 
-impl From<&SettingField> for SettingToml {
-    fn from(field: &SettingField) -> Self {
-        let (kind, bounds, options) = match &field.kind {
-            SettingKind::Bool { .. } => ("bool", None, Vec::new()),
-            SettingKind::Text { .. } => ("text", None, Vec::new()),
-            SettingKind::Integer { min, max, .. } => ("integer", Some((*min, *max)), Vec::new()),
-            SettingKind::Choice { options, .. } => (
-                "choice",
-                None,
-                options.iter().map(|option| (*option).to_owned()).collect(),
-            ),
+impl SettingToml {
+    /// The setting `field` describes; `None` for a kind no setting is of,
+    /// which the registry refuses.
+    #[must_use]
+    pub fn of(field: &Field) -> Option<Self> {
+        let (kind, bounds) = match &field.kind {
+            FieldKind::Check { .. } => ("bool", None),
+            FieldKind::Text { .. } => ("text", None),
+            FieldKind::Integer { min, max, .. } => ("integer", Some((*min, *max))),
+            FieldKind::Choice { .. } => ("choice", None),
+            _ => return None,
         };
-        Self {
+        let options = field.kind.options();
+        Some(Self {
             key: field.key.to_owned(),
-            label: field.label.key().to_owned(),
+            label: field.label.source().to_owned(),
             kind: kind.to_owned(),
-            default: match field.kind.default_value() {
-                SettingValue::Bool(on) => SettingDefault::Bool(on),
-                SettingValue::Integer(number) => SettingDefault::Integer(number),
-                SettingValue::Text(text) | SettingValue::Choice(text) => SettingDefault::Text(text),
+            default: match field.kind.default() {
+                Value::Check(on) => SettingDefault::Bool(on),
+                Value::Integer(number) => SettingDefault::Integer(number),
+                Value::Text(text) => SettingDefault::Text(text),
+                Value::Choice(index) => {
+                    SettingDefault::Text(options.get(index).cloned().unwrap_or_default())
+                }
             },
             min: bounds.map(|(min, _)| min),
             max: bounds.map(|(_, max)| max),
-            options,
-        }
+            options: options.to_vec(),
+        })
     }
 }
 
@@ -276,7 +280,7 @@ pub fn of(registry: &Registry) -> Vec<Contribution> {
             .settings_schemas()
             .iter()
             .map(|schema| Contribution::Settings {
-                fields: schema.fields.iter().map(SettingToml::from).collect(),
+                fields: schema.fields.iter().filter_map(SettingToml::of).collect(),
             }),
     );
     list
@@ -352,6 +356,60 @@ mod tests {
                 ],
             },
         ]
+    }
+
+    #[test]
+    fn a_setting_reads_as_its_field_says() {
+        let options = || vec!["embedded".to_owned(), "system".to_owned()];
+        let fields = [
+            Field::choice("console", ext::Text("console-label"), options(), 1),
+            Field::integer("limit", ext::Text("limit-label"), 5, 1, 10),
+            Field::check("on", ext::Text("on-label"), true),
+            // A label of words is written as the words.
+            Field::text("path", "The path", "/opt", "a hint"),
+            // No setting is of this kind.
+            Field::secret("token", "Token"),
+        ];
+        let list = vec![Contribution::Settings {
+            fields: fields.iter().filter_map(SettingToml::of).collect(),
+        }];
+        let text = toml::to_string(&File {
+            contributions: list,
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            text,
+            r#"[[contributions]]
+kind = "settings"
+
+[[contributions.fields]]
+key = "console"
+label = "console-label"
+type = "choice"
+default = "system"
+options = ["embedded", "system"]
+
+[[contributions.fields]]
+key = "limit"
+label = "limit-label"
+type = "integer"
+default = 5
+min = 1
+max = 10
+
+[[contributions.fields]]
+key = "on"
+label = "on-label"
+type = "bool"
+default = true
+
+[[contributions.fields]]
+key = "path"
+label = "The path"
+type = "text"
+default = "/opt"
+"#
+        );
     }
 
     #[test]

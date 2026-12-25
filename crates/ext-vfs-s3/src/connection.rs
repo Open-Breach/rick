@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ext::Text;
 use ext::platform::Platform;
 use ext::{
-    Connection, ConnectionField, ConnectionFieldKind, ConnectionForm, ConnectionReaction,
-    ConnectionSchema, ConnectionTest, ConnectionTestForm, Connector, async_trait, secret_key, t,
+    Connection, ConnectionForm, ConnectionReaction, ConnectionSchema, ConnectionTest,
+    ConnectionTestForm, Connector, Field, async_trait, secret_key, t,
 };
 use types::{CancelToken, Error, ProviderId};
 
@@ -44,50 +44,12 @@ pub fn schema() -> ConnectionSchema {
     ConnectionSchema {
         title: Text("s3-s3"),
         fields: vec![
-            ConnectionField {
-                key: field::ENDPOINT,
-                label: Text("s3-endpoint-empty-for-aws"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: false,
-            },
-            ConnectionField {
-                key: field::REGION,
-                label: Text("s3-region"),
-                kind: ConnectionFieldKind::Text {
-                    default: DEFAULT_REGION.to_owned(),
-                },
-                required: false,
-            },
-            ConnectionField {
-                key: field::ACCESS_KEY,
-                label: Text("s3-access-key"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: true,
-            },
-            ConnectionField {
-                key: field::SECRET_KEY,
-                label: Text("s3-secret-key"),
-                kind: ConnectionFieldKind::Secret,
-                required: true,
-            },
-            ConnectionField {
-                key: field::BUCKETS,
-                label: Text("s3-buckets"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: false,
-            },
-            ConnectionField {
-                key: field::PATH_STYLE,
-                label: Text("s3-path-style-addressing"),
-                kind: ConnectionFieldKind::Bool { default: true },
-                required: false,
-            },
+            Field::text(field::ENDPOINT, Text("s3-endpoint-empty-for-aws"), "", ""),
+            Field::text(field::REGION, Text("s3-region"), DEFAULT_REGION, ""),
+            Field::text(field::ACCESS_KEY, Text("s3-access-key"), "", "").required(),
+            Field::secret(field::SECRET_KEY, Text("s3-secret-key")).required(),
+            Field::text(field::BUCKETS, Text("s3-buckets"), "", ""),
+            Field::check(field::PATH_STYLE, Text("s3-path-style-addressing"), true),
         ],
     }
 }

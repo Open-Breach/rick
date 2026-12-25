@@ -94,7 +94,10 @@ the pull request that brought the change.
   (`Action::icon`, `Action::menu_place`), its label is a translation key
   (`ext::Text`), and `ActionGroup::Extension` carries the submenu's label
   and icon; and `Provider::source_properties` takes the place of
-  `remote_preview_cap` and `remote_preview_always`. `plugin.toml` lists
+  `remote_preview_cap` and `remote_preview_always`. One `ext::Field`
+  describes a setting, a field of a connection's dialogue and a field of an
+  action's form, in place of `SettingField` and `ConnectionField`, and
+  `ext::Value` is the value of each. `plugin.toml` lists
   what the plugin contributes, with its translation files in `locales/`
   beside it, and one with a key or a kind of contribution this Rick does
   not know can be read.

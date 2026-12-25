@@ -9,7 +9,7 @@
 //! current), and the methods the application calls when the list changes
 //! or the user picks *Connect*, *Disconnect* or *Remove* on a row. The application owns the
 //! list: the non-secret fields go into `rick.toml`, a field of
-//! [`ConnectionFieldKind::Secret`] into the platform keychain under
+//! [`FieldKind::Secret`] into the platform keychain under
 //! [`secret_key`], and the connector is handed the list through
 //! [`Connector::update`] at start and after every change. The connector
 //! reads a secret through `platform::Secrets` when it needs one, never
@@ -46,8 +46,7 @@
 //! use std::sync::{Arc, Mutex};
 //!
 //! use ext::{
-//!     Connection, ConnectionField, ConnectionSchema, Connector, ConnectionFieldKind, Text,
-//!     async_trait, secret_key,
+//!     Connection, ConnectionSchema, Connector, Field, Text, async_trait, secret_key,
 //! };
 //! use types::{Error, ProviderId};
 //!
@@ -83,8 +82,8 @@
 //!     schema: ConnectionSchema {
 //!         title: Text("demo"),
 //!         fields: vec![
-//!             ConnectionField { key: "host", label: Text("host"), kind: ConnectionFieldKind::Text { default: String::new() }, required: true },
-//!             ConnectionField { key: "token", label: Text("token"), kind: ConnectionFieldKind::Secret, required: false },
+//!             Field::text("host", Text("host"), "", "").required(),
+//!             Field::secret("token", Text("token")),
 //!         ],
 //!     },
 //!     connections: Mutex::new(Vec::new()),
@@ -271,6 +270,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use types::{CancelToken, Error, ProviderId};
 
+use crate::field::{Field, FieldKind};
+
 /// The section of the side panel a kind of connection is added in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConnectionSection {
@@ -330,58 +331,6 @@ pub struct ConnectionSpec {
     pub title: &'static str,
 }
 
-/// How a field of the *Add connection…* dialogue is edited and stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionFieldKind {
-    /// A line of text, kept in `rick.toml`.
-    Text {
-        /// The value the dialogue starts with.
-        default: String,
-    },
-    /// A whole number within bounds, kept in `rick.toml` as text.
-    Integer {
-        /// The value the dialogue starts with.
-        default: i64,
-        /// The smallest accepted value.
-        min: i64,
-        /// The largest accepted value.
-        max: i64,
-    },
-    /// A checkbox, kept in `rick.toml` as `true` or `false`.
-    Bool {
-        /// The value the dialogue starts with.
-        default: bool,
-    },
-    /// A path on the local disk (a key file), kept in `rick.toml`.
-    Path,
-    /// A password, key or token: typed masked, kept in the platform
-    /// keychain under [`secret_key`], never in a file.
-    Secret,
-    /// One of a list, kept in `rick.toml` as the option's text; an empty
-    /// option means none. The options are computed when the schema is
-    /// asked for, so they can name the other connections (a jump host).
-    Choice {
-        /// The options, in display order.
-        options: Vec<String>,
-        /// Index into `options` of the one the dialogue starts with.
-        default: usize,
-    },
-}
-
-/// One field of a provider's connection dialogue.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionField {
-    /// The key in `rick.toml` and in [`Connection::settings`], or the
-    /// last part of the keychain key for a secret.
-    pub key: &'static str,
-    /// The label in the dialogue: a Fluent key, read live.
-    pub label: crate::Text,
-    /// How it is edited and stored.
-    pub kind: ConnectionFieldKind,
-    /// Whether the dialogue refuses an empty value.
-    pub required: bool,
-}
-
 /// What a provider's *Add connection…* dialogue asks for. The connection's
 /// name is asked for by the application itself and is not a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,8 +338,12 @@ pub struct ConnectionSchema {
     /// The provider's name in the *Add connection…* menu ("S3", "SFTP"): a
     /// Fluent key, read live.
     pub title: crate::Text,
-    /// The fields, in display order.
-    pub fields: Vec<ConnectionField>,
+    /// The fields, in display order, labelled by Fluent keys. The
+    /// options of a choice are computed when the schema is asked for, so
+    /// they can name the other connections (a jump host). A
+    /// [`FieldKind::Secret`] goes into the keychain, any other field into
+    /// `rick.toml` as text.
+    pub fields: Vec<Field>,
 }
 
 impl ConnectionSchema {
@@ -398,13 +351,13 @@ impl ConnectionSchema {
     pub fn secret_fields(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.fields
             .iter()
-            .filter(|f| f.kind == ConnectionFieldKind::Secret)
+            .filter(|f| f.kind == FieldKind::Secret)
             .map(|f| f.key)
     }
 
     /// The field called `key`.
     #[must_use]
-    pub fn field(&self, key: &str) -> Option<&ConnectionField> {
+    pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.key == key)
     }
 }
@@ -416,7 +369,7 @@ pub struct Connection {
     /// The name the user gave it; unique within the provider, and the
     /// folder the provider lists it as at its root.
     pub name: String,
-    /// The non-secret fields, by [`ConnectionField::key`]; a field left
+    /// The non-secret fields, by [`Field::key`]; a field left
     /// empty is absent.
     pub settings: BTreeMap<String, String>,
 }
@@ -436,9 +389,9 @@ impl Connection {
 /// [`Connector::react`] when the dialogue opens and after each edit.
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionForm<'a> {
-    /// The fields by [`ConnectionField::key`] with their values as typed;
-    /// a `Bool` holds `true` or `false`. The fields of
-    /// [`ConnectionFieldKind::Secret`] are not in it: a secret reaches no
+    /// The fields by [`Field::key`] with their values as typed;
+    /// a checkbox holds `true` or `false`. The fields of
+    /// [`FieldKind::Secret`] are not in it: a secret reaches no
     /// reaction.
     pub values: &'a BTreeMap<String, String>,
     /// The keys of the fields the user edited by hand, in this dialogue or,
@@ -528,7 +481,7 @@ pub struct ConnectionTestForm<'a> {
     /// field left empty then stands for the one in the keychain under
     /// [`secret_key`]. `None` in *Add connection…*.
     pub name: Option<&'a str>,
-    /// Every field by [`ConnectionField::key`] as typed, trimmed, the
+    /// Every field by [`Field::key`] as typed, trimmed, the
     /// secrets included; a field left empty is absent. A typed secret is
     /// for the test alone: it goes into no file and no log.
     pub values: &'a BTreeMap<String, String>,

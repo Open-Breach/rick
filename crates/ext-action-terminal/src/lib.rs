@@ -25,8 +25,8 @@ use std::sync::Arc;
 use ext::platform::Platform;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Extension, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms, Points,
-    Registry, SettingField, SettingKind, SettingsSchema, Shortcut, Text, UiHost, Version, View,
+    Capabilities, Extension, Field, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms,
+    Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -96,14 +96,12 @@ impl Extension for TerminalExtension {
         }));
         reg.settings(SettingsSchema {
             ext: ID,
-            fields: vec![SettingField {
-                key: CONSOLE_SETTING,
-                label: Text("terminal-open-console-in"),
-                kind: SettingKind::Choice {
-                    options: CONSOLE_OPTIONS.to_vec(),
-                    default: 0,
-                },
-            }],
+            fields: vec![Field::choice(
+                CONSOLE_SETTING,
+                Text("terminal-open-console-in"),
+                CONSOLE_OPTIONS.map(str::to_owned).to_vec(),
+                0,
+            )],
         });
         Ok(())
     }

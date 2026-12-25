@@ -42,8 +42,8 @@ pub enum ConnectionOp {
 }
 
 /// A command as the log shows it: a command that carries a connection's
-/// field values names the fields and never a value, since one of them is a
-/// secret key; every other command is shown as it is.
+/// or a form's field values names the fields and never a value, since one of
+/// them may be a secret; every other command is shown as it is.
 pub(crate) struct Logged<'a>(pub &'a Command);
 
 impl fmt::Debug for Logged<'_> {
@@ -65,6 +65,20 @@ impl fmt::Debug for Logged<'_> {
                 values,
                 ..
             } => ("TestConnection", provider, name.as_deref(), values),
+            Command::Continue {
+                pane,
+                values: Some(values),
+                ..
+            } => {
+                return f
+                    .debug_struct("Continue")
+                    .field("pane", pane)
+                    .field(
+                        "fields",
+                        &values.0.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+                    )
+                    .finish_non_exhaustive();
+            }
             other => return other.fmt(f),
         };
         f.debug_struct(kind)
@@ -301,7 +315,7 @@ pub enum Command {
     Format(PathBuf),
     /// Add a connection of a network or cloud provider, as its *Add
     /// connection…* dialogue filled it in: the fields of
-    /// [`ConnectionFieldKind::Secret`](ext::ConnectionFieldKind::Secret) go into the platform
+    /// [`FieldKind::Secret`](ext::FieldKind::Secret) go into the platform
     /// keychain (as a job, since a keychain may ask to be unlocked), the
     /// rest into `rick.toml`, and the provider's connector is told.
     AddConnection {
@@ -495,7 +509,7 @@ pub enum Command {
         /// The setting's key.
         key: String,
         /// The new value.
-        value: ext::SettingValue,
+        value: ext::Value,
     },
     /// A remote file shown as a prefix (`Event::PreviewPrefix`): serve the
     /// next chunk too and open the preview again.

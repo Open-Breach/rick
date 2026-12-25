@@ -503,7 +503,7 @@ pub(crate) fn form(target: &Path, repository: Option<String>) -> Form {
                 t!("git-clone-url-hint"),
             )
             .mono()
-            .required(t!("git-clone-url-missing"))
+            .warning(t!("git-clone-url-missing"))
             .from_clipboard(URL_RULE),
         )
         .field(Field::preview_here())

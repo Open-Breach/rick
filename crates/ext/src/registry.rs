@@ -24,8 +24,8 @@
 //! use ext::{
 //!     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
 //!     Capabilities, ColumnDef, DecorateCtx, Decoration, Decorator, Extension, Manifest,
-//!     PanelSection, Platforms, Points, Registry, SettingField, SettingKind, SettingsSchema,
-//!     Shortcut, Text, UiHost, Version, t,
+//!     Field, PanelSection, Platforms, Points, Registry, SettingsSchema, Shortcut, Text, UiHost,
+//!     Version, t,
 //! };
 //! use runtime::JobRunner;
 //! use std::sync::Arc;
@@ -66,11 +66,7 @@
 //!         reg.action(Arc::new(Hello));
 //!         reg.settings(SettingsSchema {
 //!             ext: self.0.id,
-//!             fields: vec![SettingField {
-//!                 key: "greeting",
-//!                 label: Text("greeting"),
-//!                 kind: SettingKind::Text { default: "hello".into() },
-//!             }],
+//!             fields: vec![Field::text("greeting", Text("greeting"), "hello", "")],
 //!         });
 //!         Ok(())
 //!     }
@@ -119,6 +115,7 @@ use crate::action::Action;
 use crate::cli::{CliCommand, CommandSpec};
 use crate::connection::Connector;
 use crate::decorator::Decorator;
+use crate::field::{Field, Value};
 use crate::preview::Previewer;
 use crate::provider::{Capabilities, Provider};
 use crate::search::SearchIndex;
@@ -138,7 +135,7 @@ use crate::search::SearchIndex;
 /// 6 `UiHost` gained `form`, `ActionOutcome` gained `Select` and `View`,
 /// `ActionCtx` gained `other`, `LinkKind` gained `Junction` and `Shortcut`
 /// with their capabilities, `JobCtx` gained `conflicts`, and settings gained
-/// [`SettingValue`] (QUESTIONS.md 123–126); 7 `Provider` gained `transfer`
+/// `SettingValue` (QUESTIONS.md 123–126); 7 `Provider` gained `transfer`
 /// behind `NATIVE_TRANSFER`, `Capabilities` gained `REMOTE`, and the registry
 /// takes a [`Connector`] per network provider (QUESTIONS.md 135–137); 8
 /// `PreviewControl` gained `Pointer` (a drag, the wheel or a double-click
@@ -194,7 +191,7 @@ use crate::search::SearchIndex;
 /// [`Decorator`] gained `offers_timelines` and `timeline`, both defaulted;
 /// 21 a provider's files can open from where they lie (#156):
 /// [`Provider`] gained `local_path`, defaulted; 22 a form field can take
-/// its value from the clipboard (#221): [`Field`](crate::Field) gained
+/// its value from the clipboard (#221): [`Field`] gained
 /// `clipboard`, the rule `Field::from_clipboard` sets; 23 a manifest says
 /// what the plugin is for (#250, specs/plugin-distribution.md §5):
 /// [`Manifest`] gained `markers`, the names of an entry that make a folder
@@ -228,8 +225,10 @@ use crate::search::SearchIndex;
 /// `remote_preview_cap` and `remote_preview_always`; an [`Action`] gained
 /// `icon` and `menu_place`, its `label` is a [`Text`](crate::Text) key, and
 /// [`ActionGroup::Extension`](crate::ActionGroup::Extension) carries the
-/// submenu's label and icon; and `plugin.toml` lists everything a plugin
-/// contributes, by the [`CONTRIBUTION_KINDS`].
+/// submenu's label and icon; `plugin.toml` lists everything a plugin
+/// contributes, by the [`CONTRIBUTION_KINDS`]; and one [`Field`] describes
+/// a setting, a connection's field and a form's, in place of a type for
+/// each, with [`Value`] in place of the settings' own.
 pub const API_VERSION: u32 = 27;
 
 bitflags::bitflags! {
@@ -428,79 +427,6 @@ pub struct Manifest {
     pub commands: &'static [CommandSpec],
 }
 
-/// How a setting is edited and stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingKind {
-    /// A checkbox.
-    Bool {
-        /// Value when unset.
-        default: bool,
-    },
-    /// A text field.
-    Text {
-        /// Value when unset.
-        default: String,
-    },
-    /// A whole number within bounds.
-    Integer {
-        /// Value when unset.
-        default: i64,
-        /// Smallest accepted value.
-        min: i64,
-        /// Largest accepted value.
-        max: i64,
-    },
-    /// One of a fixed list.
-    Choice {
-        /// The options, shown in order.
-        options: Vec<&'static str>,
-        /// Index into `options` when unset.
-        default: usize,
-    },
-}
-
-/// The stored value of a setting, as the extension's TOML file holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingValue {
-    /// A checkbox.
-    Bool(bool),
-    /// A text field.
-    Text(String),
-    /// A whole number.
-    Integer(i64),
-    /// The chosen option of a choice, by its text.
-    Choice(String),
-}
-
-impl SettingKind {
-    /// The value a setting has when its file does not name one.
-    #[must_use]
-    pub fn default_value(&self) -> SettingValue {
-        match self {
-            Self::Bool { default } => SettingValue::Bool(*default),
-            Self::Text { default } => SettingValue::Text(default.clone()),
-            Self::Integer { default, .. } => SettingValue::Integer(*default),
-            Self::Choice { options, default } => SettingValue::Choice(
-                options
-                    .get(*default)
-                    .or(options.first())
-                    .map_or_default(|o| (*o).to_owned()),
-            ),
-        }
-    }
-}
-
-/// One setting of an extension.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingField {
-    /// Key in the extension's TOML file.
-    pub key: &'static str,
-    /// Label in the Settings screen: a Fluent key, read live.
-    pub label: crate::Text,
-    /// How it is edited.
-    pub kind: SettingKind,
-}
-
 /// The values of the settings extensions declare ([`SettingsSchema`]), as
 /// the host keeps them in each extension's own TOML file: how an extension
 /// reads and writes its own settings while it runs (issue 50: a previewer
@@ -510,15 +436,17 @@ pub struct SettingField {
 /// values are read after every extension has declared its schema.
 pub trait SettingsStore: Send + Sync {
     /// The value of `key` of the extension `ext`: the file's, else the
-    /// schema's default; `None` when no schema declares it.
-    fn get(&self, ext: ExtId, key: &str) -> Option<SettingValue>;
+    /// schema's default; `None` when no schema declares it. A choice is
+    /// the index of its option, which the file holds by its text.
+    fn get(&self, ext: ExtId, key: &str) -> Option<Value>;
 
     /// Stores `value` for `key` of `ext` and writes the extension's file.
     ///
     /// # Errors
     ///
-    /// The I/O error of writing the file.
-    fn set(&self, ext: ExtId, key: &str, value: SettingValue) -> Result<(), Error>;
+    /// The I/O error of writing the file; `Error::Unsupported` for a
+    /// choice that is none of the options the schema gives `key`.
+    fn set(&self, ext: ExtId, key: &str, value: Value) -> Result<(), Error>;
 }
 
 /// The settings an extension exposes; rendered in the Settings screen and
@@ -527,8 +455,10 @@ pub trait SettingsStore: Send + Sync {
 pub struct SettingsSchema {
     /// The extension the settings belong to.
     pub ext: ExtId,
-    /// The settings, in display order.
-    pub fields: Vec<SettingField>,
+    /// The settings, in display order: texts, numbers, checkboxes and
+    /// choices, labelled by Fluent keys. [`Registry::load`] refuses any
+    /// other kind; the file is plain text, no place for a secret.
+    pub fields: Vec<Field>,
 }
 
 /// A packaged feature: a manifest and what it contributes.
@@ -694,9 +624,12 @@ impl Registry {
     ///
     /// `Error::Unsupported` when the manifest's `api_version` is not
     /// [`API_VERSION`], an extension with the same id is already loaded, or
-    /// the extension registered a contribution to a point its manifest does
-    /// not declare; otherwise whatever [`Extension::register`] returns. In
-    /// every failing case nothing the extension registered is kept.
+    /// the extension registered a contribution to a point, or a command, its
+    /// manifest does not declare; `Error::Extension` when a setting is of a
+    /// kind the settings do not have
+    /// ([`FieldKind::is_setting`](crate::FieldKind::is_setting)); otherwise
+    /// whatever [`Extension::register`] returns. In every failing case
+    /// nothing the extension registered is kept.
     pub fn load(&mut self, ext: &dyn Extension) -> Result<(), Error> {
         let manifest = ext.manifest();
         if manifest.api_version != API_VERSION {
@@ -727,6 +660,21 @@ impl Registry {
             return Err(Error::Unsupported(
                 "extension registered a command its manifest does not declare",
             ));
+        }
+        if let Some(field) = staging
+            .settings
+            .iter()
+            .flat_map(|schema| &schema.fields)
+            .find(|field| !field.kind.is_setting())
+        {
+            return Err(Error::Extension {
+                ext: manifest.id,
+                source: format!(
+                    "the setting {} is of a kind the settings do not have",
+                    field.key
+                )
+                .into(),
+            });
         }
         self.extensions.push(manifest.id);
         self.manifests.push(manifest.clone());
@@ -974,6 +922,7 @@ impl std::fmt::Debug for Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Text;
 
     struct Broken(Manifest);
 
@@ -1155,6 +1104,69 @@ mod tests {
         let mut other = Registry::new();
         other.absorb(&registry);
         assert_eq!(other.commands().len(), 1);
+    }
+
+    #[test]
+    fn a_setting_of_a_kind_the_settings_do_not_have_is_refused() {
+        struct Sets(Manifest, Field);
+        impl Extension for Sets {
+            fn manifest(&self) -> &Manifest {
+                &self.0
+            }
+            fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+                reg.settings(SettingsSchema {
+                    ext: self.0.id,
+                    fields: vec![Field::check("on", Text("on"), true), self.1.clone()],
+                });
+                Ok(())
+            }
+        }
+        let load = |registry: &mut Registry, field: Field| {
+            registry.load(&Sets(
+                Manifest {
+                    id: ExtId("sets"),
+                    name: "Sets",
+                    description: "",
+                    icon: "",
+                    version: Version::new(0, 1, 0),
+                    api_version: API_VERSION,
+                    requires: Capabilities::empty(),
+                    points: Points::empty(),
+                    platforms: Platforms::ALL,
+                    previews: &[],
+                    markers: &[],
+                    connections: &[],
+                    commands: &[],
+                },
+                field,
+            ))
+        };
+        let two = || vec!["a".to_owned(), "b".to_owned()];
+        let mut registry = Registry::new();
+        for field in [
+            // The file is plain text.
+            Field::secret("token", Text("token")),
+            Field::segmented("side", Text("side"), two(), 0),
+            Field::folder("into", Text("into"), ""),
+            Field::file("key", Text("key"), "", Vec::new()),
+            Field::section(None, true),
+            Field::disclosure("more", Text("more"), "", false),
+            Field::preview_here(),
+        ] {
+            let key = field.key;
+            let refused = load(&mut registry, field)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(
+                refused.contains(&format!("the setting {key} ")),
+                "{refused}"
+            );
+            assert_eq!(registry.settings_schemas().len(), 0);
+        }
+        load(&mut registry, Field::choice("side", Text("side"), two(), 1))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(registry.settings_schemas().len(), 1);
     }
 
     #[test]

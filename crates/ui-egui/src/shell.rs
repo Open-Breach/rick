@@ -3892,7 +3892,7 @@ impl RickUi {
                     self.handle(Command::ExtSetting {
                         ext: ext.0.to_owned(),
                         key: key.to_owned(),
-                        value: ext::SettingValue::Text(path.display().to_string()),
+                        value: ext::Value::Text(path.display().to_string()),
                     });
                     self.handle(Command::PreviewRetry(pane));
                 }

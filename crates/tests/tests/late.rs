@@ -23,10 +23,9 @@ use egui_kittest::kittest::Queryable as _;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Badge,
     Capabilities, Color, ColumnDef, Connection, ConnectionSchema, ConnectionSection,
-    ConnectionSpec, Connector, DecorateCtx, Decoration, Decorator, Extension, Frame, Level,
+    ConnectionSpec, Connector, DecorateCtx, Decoration, Decorator, Extension, Field, Frame, Level,
     Manifest, PanelSection, Platforms, Points, PreviewDoc, Previewer, Prompts, Provider, Registry,
-    RenderRequest, SettingField, SettingKind, SettingValue, SettingsSchema, Shortcut, Text, UiHost,
-    Version, async_trait,
+    RenderRequest, SettingsSchema, Shortcut, Text, UiHost, Value, Version, async_trait,
 };
 use model::{IconSize, PaneId, SelectionChange, Tab, ViewMode};
 use platform::{ConfigDir, Fake};
@@ -858,15 +857,7 @@ fn actions_settings_and_connections_of_a_plugin_that_comes_are_there() {
         reg.action(Arc::new(Greet));
         reg.settings(SettingsSchema {
             ext: LATE,
-            fields: vec![SettingField {
-                key: "limit",
-                label: Text("Limit"),
-                kind: SettingKind::Integer {
-                    default: 5,
-                    min: 1,
-                    max: 10,
-                },
-            }],
+            fields: vec![Field::integer("limit", Text("Limit"), 5, 1, 10)],
         });
         Ok(())
     }));
@@ -878,7 +869,7 @@ fn actions_settings_and_connections_of_a_plugin_that_comes_are_there() {
     );
     assert_eq!(
         app.ext_settings().get(LATE.0, "limit"),
-        Some(SettingValue::Integer(7)),
+        Some(Value::Integer(7)),
         "the value of the settings file"
     );
     assert_eq!(app.model().cloud_providers, [STORE]);

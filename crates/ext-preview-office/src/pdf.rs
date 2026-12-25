@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ext::platform::DialogFilter;
-use ext::{Frame, MissingLibrary, RenderRequest, SettingValue, SettingsStore, TextLayer};
+use ext::{Frame, MissingLibrary, RenderRequest, SettingsStore, TextLayer, Value};
 use pdfium_render::prelude::*;
 use types::{Error, ExtId};
 
@@ -132,7 +132,7 @@ impl Binding {
             .as_ref()?
             .get(PDF_PREVIEWER, LIBRARY_SETTING)?
         {
-            SettingValue::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
+            Value::Text(text) if !text.trim().is_empty() => Some(PathBuf::from(text.trim())),
             _ => None,
         }
     }

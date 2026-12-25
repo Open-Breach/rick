@@ -1581,8 +1581,8 @@ fn plugin_rows(id: &str, card: &mut Card<'_>, cx: &mut PageCx<'_>) {
             .app
             .ext_settings()
             .get(schema.ext.0, field.key)
-            .unwrap_or_else(|| field.kind.default_value());
-        let mut set = |value: ext::SettingValue| {
+            .unwrap_or_else(|| field.kind.default());
+        let mut set = |value: ext::Value| {
             cx.requests.push(Request::Command(Command::ExtSetting {
                 ext: schema.ext.0.to_owned(),
                 key: field.key.to_owned(),
@@ -1591,33 +1591,30 @@ fn plugin_rows(id: &str, card: &mut Card<'_>, cx: &mut PageCx<'_>) {
         };
         let salt = egui::Id::new(("settings-plugin", schema.ext.0, field.key));
         match (&field.kind, &current) {
-            (ext::SettingKind::Bool { .. }, ext::SettingValue::Bool(on)) => {
-                switch_row(card, i, *on, |v| set(ext::SettingValue::Bool(v)));
+            (ext::FieldKind::Check { .. }, ext::Value::Check(on)) => {
+                switch_row(card, i, *on, |v| set(ext::Value::Check(v)));
             }
-            (ext::SettingKind::Text { .. }, ext::SettingValue::Text(text)) => {
+            (ext::FieldKind::Text { .. }, ext::Value::Text(text)) => {
                 field_row(card, i, salt, text, |edited| {
-                    set(ext::SettingValue::Text(edited));
+                    set(ext::Value::Text(edited));
                 });
             }
-            (ext::SettingKind::Integer { min, max, .. }, ext::SettingValue::Integer(value)) => {
+            (ext::FieldKind::Integer { min, max, .. }, ext::Value::Integer(value)) => {
                 let (min, max) = (*min, *max);
                 field_row(card, i, salt, &value.to_string(), |edited| {
                     if let Ok(number) = edited.trim().parse::<i64>()
                         && (min..=max).contains(&number)
                     {
-                        set(ext::SettingValue::Integer(number));
+                        set(ext::Value::Integer(number));
                     }
                 });
             }
-            (ext::SettingKind::Choice { options, .. }, ext::SettingValue::Choice(chosen)) => {
-                let texts: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
-                let selected = options.iter().position(|o| *o == chosen).unwrap_or(0);
-                dropdown_row(card, i, salt, &texts, selected, |picked| {
-                    if let Some(option) = options.get(picked) {
-                        set(ext::SettingValue::Choice((*option).to_owned()));
-                    }
+            (ext::FieldKind::Choice { options, .. }, ext::Value::Choice(chosen)) => {
+                dropdown_row(card, i, salt, options, *chosen, |picked| {
+                    set(ext::Value::Choice(picked));
                 });
             }
+            // The registry takes no setting of another kind.
             _ => {}
         }
     }

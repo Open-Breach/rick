@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ext::{Capabilities, ConnectionFieldKind, Registry};
+use ext::{Capabilities, FieldKind, Registry};
 use platform::Fake;
 use types::{EntryKind, Location};
 
@@ -144,7 +144,7 @@ fn the_schema_and_the_extension_register() {
     assert!(schema.field("project").is_some_and(|f| f.required));
     assert!(matches!(
         schema.field("key").map(|f| &f.kind),
-        Some(ConnectionFieldKind::Secret)
+        Some(FieldKind::Secret)
     ));
     let ext = GcsExtension::new();
     assert_eq!(ext.manifest().id, ID);

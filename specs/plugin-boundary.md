@@ -23,7 +23,7 @@ Out of scope: a WASM host, plugins in a process of their own, permissions that a
 What is not general enough:
 
 - **Rick knows plugins by name.** Until 2026-12-25 it chose a plugin's icon, a provider's section and the archive job's icon that way. It gave their actions their icons and their places in the menus by id or group name as well. What is left: `shell.rs` hands a rename of several entries to `rename.bulk`, `app/src/lib.rs` starts `terminal.console` and `installer.run` itself, and `app/src/thumbnails.rs` names `preview-office`.
-- **Three form models.** `SettingKind`, `ConnectionFieldKind` and `FieldKind` describe the same fields three times.
+- **Three form models.** Until 2026-12-25 `SettingKind`, `ConnectionFieldKind` and `FieldKind` described the same fields three times. Since then there is `FieldKind` alone.
 - **Contributions that are no extension point.** Virtual locations and connectors are counted as `provider`; settings and commands are counted as nothing.
 
 ## 3. Principles
@@ -175,7 +175,7 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 
 In `ext` itself:
 
-- **One field model** for settings, connections and action forms. The three dialogues keep their look; only the types behind them become one.
+- *(done)* **One field model** for settings, connections and action forms. The three dialogues keep their look; only the types behind them become one.
 - *(done, but for naming an icon)* **A job carries its kind** (copy, move, archive, download, other) and may name an icon. Its title is only for reading.
 - *(done)* **A source's properties** are one structure a provider answers for a location: the preview limit, *Always preview*, and what comes later. It replaces the two `remote_preview_…` methods.
 - *(done)* A provider's section comes from its manifest entry, and the two lists in `vfs-rick` go.

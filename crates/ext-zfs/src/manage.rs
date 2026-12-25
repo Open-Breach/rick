@@ -366,7 +366,7 @@ fn name_form(title: String, ok: String, dataset: &str, name: String, extra: Opti
     let mut form = Form::new(title, ok).field(
         Field::text("name", t!("zfs-snapshot-name"), name, "")
             .mono()
-            .required(t!("zfs-name-empty")),
+            .warning(t!("zfs-name-empty")),
     );
     if let Some(field) = extra {
         form = form.field(field);
