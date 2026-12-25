@@ -72,6 +72,40 @@ fn detects_the_four_kinds_by_signature_then_by_name() {
     assert_eq!(p.score(&dir, &wav[..64]), 0);
 }
 
+/// HEIC and AVIF photos and Canon's CR3 use the container of an MP4 and
+/// begin with the same `ftyp` box; its brand tells them apart.
+#[test]
+fn a_still_picture_in_an_mp4_container_is_not_a_video() {
+    let file = |brand: &[u8; 4]| {
+        let mut bytes = b"\x00\x00\x00\x18ftyp".to_vec();
+        bytes.extend_from_slice(brand);
+        bytes.extend_from_slice(b"\x00\x00\x00\x00mif1miaf");
+        bytes
+    };
+    for brand in [
+        b"avif", b"avis", b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1",
+        b"crx ",
+    ] {
+        for name in ["photo.heic", "photo.bin", "photo.mp4"] {
+            assert_eq!(
+                detect(name, &file(brand)),
+                None,
+                "{name}, {}",
+                brand.escape_ascii()
+            );
+        }
+        assert_eq!(MediaPreviewer.score(&entry("photo.heic"), &file(brand)), 0);
+    }
+    for brand in [b"isom", b"mp42", b"qt  ", b"M4A ", b"new!"] {
+        assert_eq!(
+            detect("clip.bin", &file(brand)),
+            Some((Kind::Mp4, 200)),
+            "{}",
+            brand.escape_ascii()
+        );
+    }
+}
+
 #[test]
 fn mp3_headers_parse() {
     let h = probe::mp3::header(&MP3_FRAME, 0).unwrap_or_else(|| panic!("header"));

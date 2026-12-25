@@ -223,6 +223,8 @@ the pull request that brought the change.
 - The arrow keys reach the entries of the *Group by* menu and of the
   column header's menu (#410).
 - A folder and something in it, both selected, are downloaded once (#410).
+- HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
+  Until Rick can show them they appear in the hex view (#412).
 
 ### Security
 
