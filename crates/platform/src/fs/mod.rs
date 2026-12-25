@@ -609,7 +609,6 @@ pub fn open_disk(path: &Path) -> Option<(u64, File)> {
 }
 
 /// Runs `sync` on every file and folder at and below `path`, links aside.
-#[cfg(not(target_os = "linux"))]
 fn sync_each(path: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.is_dir() {

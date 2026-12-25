@@ -292,25 +292,53 @@ pub(super) fn sync_trees(paths: &[PathBuf], opened: &[Arc<File>]) -> Vec<io::Res
         .filter_map(|file| Some((device(file).ok()?, &**file)))
         .collect();
     let mut disks = HashMap::new();
-    let mut folders: HashMap<&Path, rustix::io::Result<()>> = HashMap::new();
+    let mut folders: HashMap<&Path, (rustix::io::Result<()>, bool)> = HashMap::new();
     let mut sync = |path| {
         let folder = super::folder_of(path);
-        if let Some(done) = folders.get(folder) {
-            return Ok((*done)?);
-        }
-        let done = if let Some(file) = opened_on_its_disk(path)? {
-            let disk = device(&file)?;
-            *disks
-                .entry(disk)
-                .or_insert_with(|| rustix::fs::syncfs(opened.get(&disk).copied().unwrap_or(&file)))
+        let (done, by_file) = if let Some(known) = folders.get(folder) {
+            *known
         } else {
-            rustix::fs::sync();
-            Ok(())
+            let known = if let Some(file) = opened_on_its_disk(path)? {
+                let disk = device(&file)?;
+                *disks.entry(disk).or_insert_with(|| {
+                    let synced = rustix::fs::syncfs(opened.get(&disk).copied().unwrap_or(&file));
+                    (synced, is_fuse(&file))
+                })
+            } else {
+                rustix::fs::sync();
+                (Ok(()), false)
+            };
+            *folders.entry(folder).or_insert(known)
         };
-        folders.insert(folder, done);
-        Ok(done?)
+        done?;
+        if by_file {
+            super::sync_each(path, &sync_file)?;
+        }
+        Ok(())
     };
     paths.iter().map(|path| sync(path)).collect()
+}
+
+/// Whether a program serves the file system the file is on. The kernel does
+/// not pass a `syncfs` on to it, but the `fsync` of a file.
+fn is_fuse(file: &File) -> bool {
+    const FUSE: u32 = 0x6573_5546;
+    // As wide as the machine's words, and no wider value is in use.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    rustix::fs::fstatfs(file).is_ok_and(|fs| fs.f_type as u32 == FUSE)
+}
+
+/// Waits until the file is on the disk. One that may not be read is left to
+/// the system.
+fn sync_file(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    match File::open(path) {
+        Ok(file) => to_disk(&file),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The file system `path` is on, by its device number, held open.
