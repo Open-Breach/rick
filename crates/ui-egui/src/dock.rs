@@ -179,23 +179,23 @@ impl DockSync {
     }
 
     /// Makes the tree match the model's window: its active workspace's
-    /// panes in its splits, with the model's fractions. Returns whether the
-    /// structure changed.
+    /// panes in its splits, with the model's fractions and focus. Returns
+    /// whether the structure changed.
     pub fn rebuild(&mut self, model: &Model) -> bool {
         let target = model_shape(model, self.window);
-        if tree_shape(self.state.main_surface()).map(|s| s.normalised())
-            == Some(target.normalised())
-        {
+        let changed = tree_shape(self.state.main_surface()).map(|s| s.normalised())
+            != Some(target.normalised());
+        if changed {
+            self.state = DockState::new(Vec::new());
+            build(self.state.main_surface_mut(), NodeIndex::root(), &target);
+        } else {
             self.apply_fractions(&target);
-            return false;
         }
-        self.state = DockState::new(Vec::new());
-        build(self.state.main_surface_mut(), NodeIndex::root(), &target);
         let focused = model
             .window(self.window)
             .map_or(model.focused, model::Window::focused);
         self.focus_pane(model, focused);
-        true
+        changed
     }
 
     /// Puts the model's split fractions into the tree, where the trees have
@@ -785,6 +785,10 @@ mod tests {
         assert!(!dock.rebuild(&model), "nothing to do when in step");
         assert_eq!(dock.pane_rects(&model).len(), 3);
         assert_eq!(dock.focused_pane(&model), Some(model.focused));
+        // The focus moved in the model alone: the tree has it too.
+        assert!(model.focus(pane));
+        assert!(!dock.rebuild(&model), "same structure");
+        assert_eq!(dock.focused_pane(&model), Some(pane));
 
         model.close_tab(below);
         assert!(dock.rebuild(&model));

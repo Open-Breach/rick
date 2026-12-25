@@ -145,7 +145,7 @@ fn tab_stop(ui: &egui::Ui, cx: &mut PaneCx<'_>, area: egui::Rect) -> bool {
         return false;
     }
     let cursor = cx.tab_ui.cursor;
-    let at = cursor.and_then(|cursor| cx.tab.rows().position(|e| e.id == cursor));
+    let at = cursor.and_then(|cursor| cx.tab.row_of(cursor));
     if stop.gained && at.is_some() {
         cx.tab_ui.scroll_to = at;
     }

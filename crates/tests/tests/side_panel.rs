@@ -2324,3 +2324,45 @@ fn a_drive_that_is_not_mounted_is_a_card_that_mounts_and_opens_it() {
         "mounts/BACKUP"
     )));
 }
+
+/// The card of a drive goes when the keyboard mounts the drive, and the
+/// keyboard goes to the list: Shift+F10 is the folder's menu then, and no
+/// menu waits for a later key.
+#[test]
+fn the_keyboard_goes_to_the_list_when_its_drive_card_goes() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    fake.set_unmounted(vec![platform::UnmountedVolume {
+        name: "STICK".into(),
+        device: "/dev/sdb1".into(),
+        kind: platform::VolumeKind::Removable,
+        fs_type: "vfat".into(),
+        size: Some(32 << 30),
+    }]);
+    let card = "STICK · Not mounted";
+    assert!(step_until(&mut harness, Duration::from_secs(6), |h| {
+        h.query_by_label(card).is_some()
+    }));
+    harness.get_by_label(card).focus();
+    harness.step();
+    harness.step();
+    assert!(harness.state().side_panel_state().focused());
+    harness.key_press(egui::Key::Space);
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        at(h, "mounts/STICK") && h.query_by_label(card).is_none()
+    }));
+    settle(&mut harness);
+    let menu_open = |h: &Harness<'_, RickUi>| egui::Popup::is_any_open(&h.ctx);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.step();
+    harness.step();
+    assert!(menu_open(&harness));
+    assert!(harness.query_by_label("Refresh").is_some(), "the folder's");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert!(!menu_open(&harness));
+    assert!(!harness.state().side_panel_state().focused());
+}

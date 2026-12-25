@@ -444,6 +444,8 @@ pub struct Tab {
     pub selection: Selection,
     /// The selected rows, as [`Tab::selected_rows`] found them last.
     selected_rows: Memo<SelectedKey, SelectedRows>,
+    /// The row [`Tab::row_of`] found last.
+    row_of: Memo<(RowsKey, EntryId), Option<usize>>,
     /// The folders whose contents are being counted for the Size column;
     /// what the count finds becomes the entry's size. Not saved.
     pub counting: BTreeSet<EntryId>,
@@ -514,6 +516,7 @@ impl Tab {
             listing: Listing::new(),
             selection: Selection::default(),
             selected_rows: Memo::default(),
+            row_of: Memo::default(),
             counting: BTreeSet::new(),
             decorations: HashMap::new(),
             tree: Tree::default(),
@@ -567,6 +570,27 @@ impl Tab {
         } else {
             self.listing.row(index)
         }
+    }
+
+    /// What the visible rows depend on.
+    fn rows_key(&self) -> RowsKey {
+        RowsKey {
+            rows: if self.is_tree() {
+                self.tree.revision()
+            } else {
+                self.listing.revision()
+            },
+            grouping: self.grouping_key(),
+        }
+    }
+
+    /// The visible row of the entry `id`, looked for once per change of the
+    /// rows, so that every frame can ask for one entry's.
+    #[must_use]
+    pub fn row_of(&self, id: EntryId) -> Option<usize> {
+        *self.row_of.get((self.rows_key(), id), || {
+            self.rows().position(|entry| entry.id == id)
+        })
     }
 
     /// The visible rows in display order.
@@ -688,6 +712,7 @@ impl Tab {
             history: self.history.clone(),
             types: self.types.clone(),
             subtree: self.subtree,
+            contents: self.contents,
             media: self.media,
         }
     }
@@ -779,12 +804,7 @@ impl Tab {
     #[must_use]
     pub fn selected_rows(&self) -> Arc<SelectedRows> {
         let key = SelectedKey {
-            rows: if self.is_tree() {
-                self.tree.revision()
-            } else {
-                self.listing.revision()
-            },
-            grouping: self.grouping_key(),
+            rows: self.rows_key(),
             selection: self.selection.revision(),
         };
         self.selected_rows.get(key, || {
@@ -852,12 +872,18 @@ struct GroupingKey {
     collapsed: Revision,
 }
 
-/// What [`Tab::selected_rows`] was worked out for: the rows, how they are
-/// grouped and the selection.
+/// What the visible rows are: the entries and how they are grouped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SelectedKey {
+struct RowsKey {
     rows: Revision,
     grouping: Option<GroupingKey>,
+}
+
+/// What [`Tab::selected_rows`] was worked out for: the rows and the
+/// selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectedKey {
+    rows: RowsKey,
     selection: Revision,
 }
 
@@ -1898,6 +1924,7 @@ impl Model {
                     state.history = saved_tab.unsaved.history.clone();
                     state.types.clone_from(&saved_tab.unsaved.types);
                     state.subtree = saved_tab.unsaved.subtree;
+                    state.contents = saved_tab.unsaved.contents;
                     state.media = saved_tab.unsaved.media;
                     if saved_tab.note.is_some() {
                         // Not the folder it was in: that stay is over.
@@ -1957,20 +1984,36 @@ impl Model {
     #[must_use]
     pub fn from_session(settings: Settings, session: &Session, fallback: &Location) -> Self {
         let mut model = Self::empty(settings);
+        model.open_session(session, fallback);
+        model
+    }
+
+    /// Replaces the windows, their panes and their tabs with those of
+    /// `session`, numbered from one again, as [`Model::from_session`] has
+    /// them. What belongs to no window stays: the jobs, the places, the
+    /// drives, the days, the tabs that can be reopened.
+    pub fn open_session(&mut self, session: &Session, fallback: &Location) {
+        self.windows.clear();
+        self.panes.clear();
+        self.tabs.clear();
+        self.preview_follows = None;
+        self.next_pane = 1;
+        self.next_tab = 1;
+        self.next_window = 1;
+        self.next_workspace = 1;
         let mut windows = Vec::new();
         for saved in &session.windows {
-            windows.push(model.add_window(saved, fallback));
+            windows.push(self.add_window(saved, fallback));
         }
         if windows.is_empty() {
-            model.new_window(fallback.clone());
-            return model;
+            self.new_window(fallback.clone());
+            return;
         }
         let focused = windows
             .get(session.focused_window)
             .copied()
             .unwrap_or(windows[0]);
-        model.focus_window(focused);
-        model
+        self.focus_window(focused);
     }
 
     /// The session this model is: what `session.toml` and a saved layout
@@ -4127,6 +4170,8 @@ mod tests {
         let window = model.focused_window;
         let (pane, _) = model.new_tab(None, loc("/b"));
         assert!(model.set_types(pane, Some(BTreeSet::from(["text/plain".to_owned()]))));
+        assert!(model.set_subtree(pane, true));
+        assert!(model.set_contents(pane, true));
         let (_, id) = model
             .workspace_of(pane)
             .unwrap_or_else(|| panic!("workspace"));
@@ -4145,6 +4190,12 @@ mod tests {
             .active_tab(model.focused)
             .and_then(|(_, tab)| tab.types.clone());
         assert_eq!(types, Some(BTreeSet::from(["text/plain".to_owned()])));
+        let search = |model: &Model| {
+            model
+                .active_tab(model.focused)
+                .map(|(_, tab)| (tab.subtree, tab.contents))
+        };
+        assert_eq!(search(&model), Some((true, true)));
 
         // The last tab of the last window stays, and is not remembered; a
         // console cannot come back.
@@ -4166,6 +4217,16 @@ mod tests {
         assert_eq!(model.closed.len(), CLOSED_KEPT);
         let oldest = &model.closed[0].workspace.panes[0].tabs[0];
         assert_eq!(oldest.location, loc("/1"));
+
+        let (pane, _) = model.new_tab(None, loc("/b"));
+        assert!(model.set_subtree(pane, true));
+        assert!(model.set_contents(pane, true));
+        let (_, id) = model
+            .workspace_of(pane)
+            .unwrap_or_else(|| panic!("workspace"));
+        assert!(model.duplicate_workspace(id, false));
+        assert_ne!(model.focused, pane);
+        assert_eq!(search(&model), Some((true, true)), "in a copy as well");
     }
 
     #[test]
@@ -4586,6 +4647,9 @@ mod tests {
             let tab = active(model, pane);
             assert_eq!(tab.rows().count(), tab.row_count());
             assert_eq!(tab.row_ids().len(), tab.row_count());
+            for (row, entry) in tab.rows().enumerate() {
+                assert_eq!(tab.row_of(entry.id), Some(row));
+            }
             (0..tab.row_count())
                 .filter_map(|i| tab.row(i).map(|e| e.name.clone()))
                 .collect::<Vec<_>>()
@@ -4603,6 +4667,8 @@ mod tests {
         let txt = GroupKey::Type("TXT".to_owned());
         model.collapse_group(pane, txt.clone(), true);
         assert_eq!(names(&model), "b.md");
+        let a = EntryId::new(ProviderId("t"), 1);
+        assert_eq!(active(&model, pane).row_of(a), None, "its group is closed");
         // An entry that arrives under a collapsed header, until something
         // needs to be seen there.
         model.apply_change(pane, FsChange::Created(entry(4, "d.txt")));

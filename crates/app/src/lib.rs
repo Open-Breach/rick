@@ -1687,16 +1687,10 @@ impl App {
     /// Replaces every window and tab with `session`.
     fn switch_to(&mut self, mut session: Session) {
         repair(&self.mounts, &self.home, &mut session);
-        let settings = self.model.settings.clone();
-        let jobs = std::mem::take(&mut self.model.jobs);
-        let closed = std::mem::take(&mut self.model.closed);
-        let mut model = Model::from_session(settings, &session, &self.home);
-        model.jobs = jobs;
-        model.closed = closed;
-        self.model = model;
-        // The new model numbers its panes and tabs from one again: a
-        // listing of the old model under the same numbers would pass for
-        // the new pane's and leave it empty, so every pane lists afresh.
+        self.model.open_session(&session, &self.home);
+        // The panes and tabs are numbered from one again: a listing of the
+        // old ones under the same numbers would pass for the new pane's and
+        // leave it empty, so every pane lists afresh.
         for (_, live) in std::mem::take(&mut self.live) {
             live.cancel.cancel();
             for child in live.children.values() {
@@ -6324,12 +6318,19 @@ impl App {
         if live.generation != generation {
             return;
         }
-        let before = self.selected_ids(pane);
+        // Asked only where the change can touch the selection: the selected
+        // rows of a big folder are a pass over all of it, and grouped they
+        // are its groups made anew, for each of many changes in a frame.
+        let before = self
+            .touches_selection(pane, &change)
+            .then(|| self.selected_ids(pane));
         self.suggest_change(pane, &change);
         if self.model.apply_change(pane, change.clone()) {
-            let after = self.selected_ids(pane);
-            if before != after {
-                events.push(Event::SelectionChanged { pane, ids: after });
+            if let Some(before) = before {
+                let after = self.selected_ids(pane);
+                if before != after {
+                    events.push(Event::SelectionChanged { pane, ids: after });
+                }
             }
             events.push(Event::Changed { pane, change });
             self.schedule_redecorate(pane);
@@ -6525,6 +6526,23 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Whether `change` can change which selected rows the pane shows, or
+    /// their order: it is about a selected entry, or, in Tree view, about a
+    /// folder whose children may be selected.
+    fn touches_selection(&self, pane: PaneId, change: &FsChange) -> bool {
+        let Some((_, tab)) = self.model.active_tab(pane) else {
+            return false;
+        };
+        let is_selected = |id: &EntryId| tab.selection.contains(id);
+        let selected = match change {
+            FsChange::Created(entry) | FsChange::Modified(entry) => is_selected(&entry.id),
+            FsChange::Removed(id) => is_selected(id),
+            FsChange::Renamed { from, to } => is_selected(from) || is_selected(&to.id),
+            FsChange::Rescan => return false,
+        };
+        selected || tab.view == model::ViewMode::Tree && !tab.selection.is_empty()
     }
 
     fn selected_ids(&self, pane: PaneId) -> Vec<EntryId> {

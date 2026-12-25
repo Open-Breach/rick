@@ -130,8 +130,8 @@ pub struct Marquee {
     /// Where the drag began, in the content's points, so that the corner
     /// stays on what it was put on while the list scrolls.
     origin: Pos2,
-    /// What was selected and stays so: everything when the drag began
-    /// with Ctrl/Cmd or Shift held, nothing otherwise.
+    /// What was selected and stays so: everything, out of sight or not,
+    /// when the drag began with Ctrl/Cmd or Shift held, nothing otherwise.
     base: Vec<EntryId>,
     /// What the last frame touched: `None` before the first.
     touched: Option<Vec<Range<usize>>>,
@@ -151,7 +151,7 @@ pub fn follow(ui: &egui::Ui, cx: &mut PaneCx<'_>, empty: &egui::Response) {
     {
         let held = ui.input(|i| i.modifiers);
         let base = if held.command || held.shift {
-            cx.tab.selected().map(|e| e.id).collect()
+            cx.tab.selection.iter().copied().collect()
         } else {
             Vec::new()
         };

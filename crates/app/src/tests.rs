@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ext::{
-    API_VERSION, ActionId, Availability, Capabilities, Extension, Filter, Invocation, Level,
-    Manifest, Platforms, Points, Query, QueryKind, Registry, SearchHit, SearchIndex, SearchScope,
-    UiHost, Version,
+    API_VERSION, ActionId, Availability, Capabilities, Extension, Filter, FsChange, Invocation,
+    Level, Manifest, Platforms, Points, Query, QueryKind, Registry, SearchHit, SearchIndex,
+    SearchScope, UiHost, Version,
 };
 use futures::StreamExt;
 use futures::stream;
@@ -856,6 +856,49 @@ fn spring_loading_pushes_one_step_and_back_restores_the_selection() {
         e,
         Event::SelectionChanged { ids, .. } if ids == &[a]
     )));
+}
+
+/// A change of the folder is a change of the selection only where it is
+/// about a selected entry.
+#[test]
+fn a_change_of_the_folder_tells_of_the_selection_it_changes() {
+    let mut h = harness();
+    h.settle();
+    let pane = h.app.model().focused;
+    let generation = h.app.live[&pane].generation;
+    let entry = |h: &Harness, name: &str| {
+        let tab = h.tab(pane);
+        let mut rows = tab.rows();
+        rows.find(|e| e.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (a, b) = (entry(&h, "a.txt"), entry(&h, "b.txt"));
+    h.send(Command::Select {
+        pane,
+        change: SelectionChange::Set(vec![a.id]),
+    });
+    let mut told = |change: FsChange| {
+        let mut events = Vec::new();
+        h.app.change(pane, generation, change, &mut events);
+        events.into_iter().find_map(|event| match event {
+            Event::SelectionChanged { ids, .. } => Some(ids),
+            _ => None,
+        })
+    };
+    assert_eq!(told(FsChange::Modified(b.clone())), None);
+    assert_eq!(told(FsChange::Removed(b.id)), None);
+    let moved = Entry {
+        id: b.id,
+        name: "z.txt".into(),
+        ..a.clone()
+    };
+    let renamed = FsChange::Renamed {
+        from: a.id,
+        to: moved,
+    };
+    assert_eq!(told(renamed), Some(vec![b.id]));
+    assert_eq!(told(FsChange::Removed(b.id)), Some(Vec::new()));
 }
 
 #[test]

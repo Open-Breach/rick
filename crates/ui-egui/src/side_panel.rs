@@ -750,6 +750,14 @@ pub fn show(
             ui.add_space(drawer_room + 8.0);
             crate::focus::reveal(ui);
         });
+    // No menu waits for a row that is not there, and with its row gone — a
+    // drive that was mounted or ejected — the list has the keyboard again.
+    // A window behind this one may show other rows.
+    state.menu = false;
+    state.focused &= !ui.input(|i| i.focused)
+        || state
+            .focus
+            .is_none_or(|id| state.rows.iter().any(|r| r.id == id));
     edit_dialog(ui.ctx(), app, state, requests);
     connection_dialog(ui.ctx(), app, state, requests);
     share_dialog::show(ui.ctx(), pane, &mut state.share, requests);
