@@ -52,8 +52,8 @@ const HARMLESS: &[&str] = &[
     "pdf", "doc", "docx", "docm", "odt", "rtf", "xls", "xlsx", "xlsm", "ods", "ppt", "pptx",
     "pptm", "odp", "epub", "txt", "md", "markdown", "log", "csv", "tsv", "htm", "html", "png",
     "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico", "heic", "avif", "svg", "mp3",
-    "flac", "wav", "ogg", "m4a", "aac", "opus", "mp4", "mkv", "mov", "avi", "webm", "m4v", "zip",
-    "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "tgz",
+    "flac", "wav", "ogg", "oga", "m4a", "aac", "opus", "mp4", "mkv", "mov", "avi", "webm", "m4v",
+    "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "tgz",
 ];
 
 /// Whether `name` is that of a document, a picture, audio, video or an

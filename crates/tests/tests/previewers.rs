@@ -218,11 +218,19 @@ fn fixtures(dir: &Path) -> Vec<Fixture> {
     }
     #[cfg(feature = "gstreamer")]
     {
-        use ext_preview_media::fixtures::encode;
+        use ext_preview_media::{Kind, fixtures::encode};
+        let clip = |kind, name| encode::clip(kind, &dir.join(name), 30, 160, 120);
+        let tone = |kind, name| encode::tone(kind, &dir.join(name), 2);
         for (name, outcome) in [
             ("tone.mp3", encode::mp3(&dir.join("tone.mp3"), 2)),
             ("clip.mp4", encode::mp4(&dir.join("clip.mp4"), 30, 160, 120)),
             ("clip.avi", encode::avi(&dir.join("clip.avi"), 30, 160, 120)),
+            ("clip.mkv", clip(Kind::Mkv, "clip.mkv")),
+            ("clip.webm", clip(Kind::WebM, "clip.webm")),
+            ("tone.flac", tone(Kind::Flac, "tone.flac")),
+            ("tone.ogg", tone(Kind::Ogg, "tone.ogg")),
+            ("tone.opus", tone(Kind::Opus, "tone.opus")),
+            ("tone.aac", tone(Kind::Aac, "tone.aac")),
         ] {
             match outcome {
                 Ok(()) => out.push(Fixture {
