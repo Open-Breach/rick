@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app::{App, Command, Event, RegistryCommand};
 use egui::{ViewportBuilder, ViewportCommand, ViewportId};
 use egui_dock::{DockArea, TabViewer};
-use ext::{ActionCtx, ActionId, Invocation, Level};
+use ext::{ActionCtx, ActionId, ActionRole, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
@@ -3298,10 +3298,13 @@ impl RickUi {
     /// (QUESTIONS.md 19).
     fn intercept(&mut self, action: ActionId, ctx: &ActionCtx) -> bool {
         match action.0 {
-            // Rename with several selected is the bulk rename, when the
-            // rename plugin is loaded.
-            "core.rename" if ctx.selection.len() > 1 && self.has_action("rename.bulk") => {
-                self.run_action_with(ActionId("rename.bulk"), ctx.clone());
+            // Rename with several selected is another action's, where one is
+            // for that.
+            "core.rename"
+                if ctx.selection.len() > 1
+                    && let Some(several) = self.action_for(ActionRole::RenameSeveral) =>
+            {
+                self.run_action_with(several, ctx.clone());
                 true
             }
             "core.rename" if !self.inline_commit && ctx.selection.len() == 1 => {
@@ -3378,9 +3381,10 @@ impl RickUi {
         values
     }
 
-    /// Whether the registry holds an action with this id.
-    fn has_action(&self, id: &str) -> bool {
-        self.app.registry().actions().iter().any(|a| a.id().0 == id)
+    /// The action Rick hands `role` over to, if one is for it.
+    fn action_for(&self, role: ActionRole) -> Option<ActionId> {
+        let mut actions = self.app.registry().actions_for(role);
+        actions.next().map(|action| action.id())
     }
 
     fn run_action_with(&mut self, action: ActionId, ctx: ActionCtx) {

@@ -110,7 +110,7 @@ use runtime::Prompts;
 use semver::Version;
 use types::{Error, ExtId};
 
-use crate::action::Action;
+use crate::action::{Action, ActionRole};
 use crate::cli::{CliCommand, CommandSpec};
 use crate::connection::Connector;
 use crate::decorator::Decorator;
@@ -246,7 +246,10 @@ use crate::search::SearchIndex;
 /// `ext` no longer re-exports, so what 27 names of `platform` is out of the
 /// contract again. [`Registry::with_host`] and [`Registry::host`] lend it,
 /// and the plain system calls (paths, `fs`, `process`, the 7-Zip binding,
-/// the SSH agent's socket) are the crate `sys`.
+/// the SSH agent's socket) are the crate `sys`; and an action says with
+/// [`Action::role`] what Rick hands over to it, a rename of several
+/// entries, the console of a script or the start of a program, where Rick
+/// looked for it by its id.
 pub const API_VERSION: u32 = 29;
 
 bitflags::bitflags! {
@@ -887,6 +890,13 @@ impl Registry {
     #[must_use]
     pub fn actions(&self) -> &[Arc<dyn Action>] {
         &self.actions
+    }
+
+    /// The actions that are for `role`, in registration order.
+    pub fn actions_for(&self, role: ActionRole) -> impl Iterator<Item = &Arc<dyn Action>> {
+        self.actions
+            .iter()
+            .filter(move |action| action.role() == Some(role))
     }
 
     /// Registered previewers, in registration order.

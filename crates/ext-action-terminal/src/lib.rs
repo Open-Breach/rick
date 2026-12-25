@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use ext::Host;
 use ext::{
-    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
+    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
     Capabilities, Extension, Field, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms,
     Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
 };
@@ -150,6 +150,10 @@ impl Action for OpenConsole {
     }
     fn menu_place(&self) -> Option<MenuPlace> {
         Some(MenuPlace::Folder)
+    }
+
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::Console)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         Some(Shortcut {

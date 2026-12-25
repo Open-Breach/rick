@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, CliCommand, CliCtx,
-    CliOutcome, CommandSpec, Continuation, Field, Form, FormLater, Header, HeaderIcon, JobRunner,
-    PreviewRow, Shortcut, Text, UiHost, Values,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability, CliCommand,
+    CliCtx, CliOutcome, CommandSpec, Continuation, Field, Form, FormLater, Header, HeaderIcon,
+    JobRunner, PreviewRow, Shortcut, Text, UiHost, Values,
 };
 use types::{CancelToken, Entry, EntryKind, Error, Location, Progress, ProviderId};
 
@@ -34,9 +34,9 @@ use crate::{is_view, location};
 
 /// Install the selected archive as an application.
 pub const INSTALL: ActionId = ActionId("installer.install");
-/// Run the selected AppImage as it is. The application names this id: Enter
-/// and a double-click on an AppImage run this action
-/// (specs/ext-installer.md "AppImages").
+/// Run the selected AppImage as it is. It has the role
+/// [`ActionRole::Run`], so Enter and a double-click on an AppImage run it
+/// too (specs/ext-installer.md "AppImages").
 pub const RUN: ActionId = ActionId("installer.run");
 /// Open the Installed Apps view.
 pub const APPS: ActionId = ActionId("installer.apps");
@@ -1577,6 +1577,9 @@ impl Action for Run {
     }
     fn icon(&self) -> &'static str {
         "PLAY"
+    }
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::Run)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None

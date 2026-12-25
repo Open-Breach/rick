@@ -120,10 +120,10 @@ use std::time::Duration;
 
 use config_file::Save;
 use ext::{
-    ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, ConnectionSection,
-    DecorateCtx, Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState,
-    FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query,
-    QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
+    ActionCtx, ActionId, ActionOutcome, ActionRole, Availability, Capabilities, CliCtx, CliOutcome,
+    ConnectionSection, DecorateCtx, Decoration, Decorator, Depth, Extension, Filter, FormLater,
+    FormLaterState, FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer,
+    Prompts, Query, QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
 };
 use futures::StreamExt;
 use model::{
@@ -571,8 +571,8 @@ enum Msg {
 enum Launched {
     /// It is no program: open it by its type.
     ByType,
-    /// The AppImage may run.
-    AppImage,
+    /// The user agreed: this action, which is for running it, may.
+    By(ActionId),
     /// It could not be started.
     Failed(Error),
 }
@@ -609,15 +609,6 @@ const REOPEN_LOOK: Duration = Duration::from_secs(1);
 /// what is there.
 const REVEAL_FOR: Duration = Duration::from_secs(5);
 
-/// The line typed into a console to take its shell to `path`: quoted for
-/// the shell, with a leading space so a shell that ignores such lines
-/// keeps it out of its history, and Enter.
-/// The embedded console's action, `ext-action-terminal`'s *Open console*.
-const EMBEDDED_CONSOLE: ext::ActionId = ext::ActionId("terminal.console");
-/// *Run* on an AppImage, `ext-installer`'s action: what Enter and a
-/// double-click on an AppImage do where the plugin is loaded
-/// (specs/ext-installer.md "AppImages").
-const APPIMAGE_RUN: ext::ActionId = ext::ActionId("installer.run");
 /// Asks before a program starts that goes by the name of a document, a
 /// picture, audio, video or an archive: whether to run it. Cancel is what
 /// Enter picks.
@@ -643,6 +634,9 @@ fn run_line(name: &str) -> Vec<u8> {
     format!("'./{quoted}'\r").into_bytes()
 }
 
+/// The line typed into a console to take its shell to `path`: quoted for
+/// the shell, with a leading space so a shell that ignores such lines
+/// keeps it out of its history, and Enter.
 fn cd_command(path: &Path) -> Vec<u8> {
     if ext::Platforms::current() == ext::Platforms::WINDOWS {
         format!(" cd /d \"{}\"\r", path.display()).into_bytes()
@@ -3456,11 +3450,11 @@ impl App {
         self.internal.insert(handle.id);
     }
 
-    /// Opens an entry that is no folder and leads to none: a local
-    /// AppImage is run by the installer's *Run*, where that plugin is
-    /// loaded; a local archive enters as a read-only location through the
-    /// archive provider, which says in an internal job whether it browses
-    /// the file, unless `archives.on_open` is `system`; every other file
+    /// Opens an entry that is no folder and leads to none: a local file
+    /// that an action is for running ([`ActionRole::Run`]) is run by it, as
+    /// an AppImage is by the installer's; a local archive enters as a
+    /// read-only location through the archive provider, which says in an
+    /// internal job whether it browses the file, unless `archives.on_open` is `system`; every other file
     /// goes to the system default application. Nothing opens a viewer:
     /// the preview pane is the only one. Inside the mount of a running
     /// AppImage nothing is started: a program there opens as a file
@@ -3475,9 +3469,9 @@ impl App {
         // asked (SPEC.md *Executables and scripts*).
         let runs = tab.location.provider == ProviderId::LOCAL && !self.in_app_image_mount(&entry);
         // An AppImage is run as its *Run* does, with the execute bit or
-        // without it: the installer says whether the file is one, sets
-        // the bit and makes its checks. Without the plugin an AppImage is
-        // the binary it is, below.
+        // without it: the action with that role says whether the file is
+        // one, sets the bit and makes its checks. Without such an action
+        // an AppImage is the binary it is, below.
         if runs {
             let ctx = ActionCtx {
                 pane,
@@ -3486,15 +3480,17 @@ impl App {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            let runs = self.registry.actions().iter().any(|action| {
-                action.id() == APPIMAGE_RUN && action.availability(&ctx) == Availability::Enabled
-            });
-            if runs && program::looks_harmless(&entry.name) {
-                self.ask_app_image(pane, tab_id, entry);
-                return;
-            }
-            if runs {
-                self.run(APPIMAGE_RUN, ctx, events);
+            let by = self
+                .registry
+                .actions_for(ActionRole::Run)
+                .find(|action| action.availability(&ctx) == Availability::Enabled)
+                .map(|action| action.id());
+            if let Some(by) = by {
+                if program::looks_harmless(&entry.name) {
+                    self.ask_to_run(pane, tab_id, entry, by);
+                } else {
+                    self.run(by, ctx, events);
+                }
                 return;
             }
         }
@@ -3643,8 +3639,9 @@ impl App {
         self.internal.insert(handle.id);
     }
 
-    /// Asks before an AppImage runs that is named like a document.
-    fn ask_app_image(&mut self, pane: PaneId, tab: TabId, entry: Entry) {
+    /// Asks before the action `by` runs a program that is named like a
+    /// document.
+    fn ask_to_run(&mut self, pane: PaneId, tab: TabId, entry: Entry, by: ActionId) {
         let prompts = Arc::clone(&self.prompts);
         let tx = self.mailbox.clone();
         let handle =
@@ -3655,7 +3652,7 @@ impl App {
                             pane,
                             tab,
                             entry,
-                            what: Launched::AppImage,
+                            what: Launched::By(by),
                         });
                     }
                     Ok(())
@@ -3692,7 +3689,7 @@ impl App {
         else {
             return;
         };
-        if matches!(what, Launched::AppImage) {
+        if let Launched::By(action) = what {
             let ctx = ActionCtx {
                 pane,
                 location: shown.location.clone(),
@@ -3700,7 +3697,7 @@ impl App {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            self.run(APPIMAGE_RUN, ctx, events);
+            self.run(*action, ctx, events);
         } else {
             self.open_by_type(pane, entry, events);
         }
@@ -3708,8 +3705,8 @@ impl App {
 
     /// What the user chose for an executable script: **Run** starts it in
     /// a console in its folder, so that its output is visible — the
-    /// embedded console where `ext-action-terminal` is loaded, the
-    /// system's terminal otherwise — and **Edit** opens it in the editor.
+    /// console of the action that is for one ([`ActionRole::Console`]), the
+    /// system's terminal without one — and **Edit** opens it in the editor.
     fn script(&mut self, pane: PaneId, entry: Entry, run: bool, events: &mut Vec<Event>) {
         let Ok(path) = platform::paths::to_path(&entry.path) else {
             return;
@@ -3727,12 +3724,12 @@ impl App {
             self.run(ext::ActionId("core.open_in_editor"), ctx, events);
             return;
         }
-        let embedded = self
+        let console = self
             .registry
-            .actions()
-            .iter()
-            .any(|action| action.id() == EMBEDDED_CONSOLE);
-        if embedded {
+            .actions_for(ActionRole::Console)
+            .next()
+            .map(|action| action.id());
+        if let Some(console) = console {
             // The console the action opens is handed the line to type.
             self.console_line = Some(run_line(&entry.name));
             let ctx = ActionCtx {
@@ -3742,7 +3739,7 @@ impl App {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            self.run(EMBEDDED_CONSOLE, ctx, events);
+            self.run(console, ctx, events);
             self.console_line = None;
         } else if let Err(error) = self
             .platform

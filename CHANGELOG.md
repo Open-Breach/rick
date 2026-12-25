@@ -109,8 +109,9 @@ the pull request that brought the change.
 - The extension API is 29: a plugin asks the desktop through the short list
   `ext::Host` (`Registry::host`), which takes the place of the whole of
   `platform`; paths, file system calls, helper processes, the 7-Zip binding
-  and the SSH agent's socket are the crate `sys`, which a plugin links
-  (#416).
+  and the SSH agent's socket are the crate `sys`, which a plugin links. An
+  action says with `Action::role` that Rick hands it a rename of several
+  entries, the console of a script or the start of a program (#416).
 
 ### Fixed
 

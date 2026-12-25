@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ext::{
-    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
+    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
     Capabilities, Extension, Field, Form, JobRunner, Key, Manifest, MenuPlace, Modifiers,
     Platforms, Points, PreviewRow, Registry, Shortcut, Text, UiHost, UndoCommand, Values, Version,
 };
@@ -158,6 +158,10 @@ impl Action for BulkRename {
     }
     fn menu_place(&self) -> Option<MenuPlace> {
         Some(MenuPlace::Change)
+    }
+
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::RenameSeveral)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         Some(Shortcut {

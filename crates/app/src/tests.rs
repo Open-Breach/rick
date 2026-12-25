@@ -4407,23 +4407,24 @@ impl ext::Console for FakeConsole {
 struct ConsoleOpener {
     manifest: Manifest,
     console: Arc<FakeConsole>,
-    /// The id its action goes by.
-    action: ActionId,
 }
 
 const OPEN_FAKE_CONSOLE: ActionId = ActionId("fake.console");
 
-struct OpenFakeConsole(Arc<FakeConsole>, ActionId);
+struct OpenFakeConsole(Arc<FakeConsole>);
 
 impl ext::Action for OpenFakeConsole {
     fn id(&self) -> ActionId {
-        self.1
+        OPEN_FAKE_CONSOLE
     }
     fn label(&self) -> ext::Text {
         ext::Text("Fake console")
     }
     fn group(&self) -> ext::ActionGroup {
         ext::ActionGroup::Core
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Console)
     }
     fn default_shortcut(&self) -> Option<ext::Shortcut> {
         None
@@ -4448,10 +4449,7 @@ impl Extension for ConsoleOpener {
         &self.manifest
     }
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.action(Arc::new(OpenFakeConsole(
-            Arc::clone(&self.console),
-            self.action,
-        )));
+        reg.action(Arc::new(OpenFakeConsole(Arc::clone(&self.console))));
         Ok(())
     }
 }
@@ -4752,13 +4750,13 @@ fn an_executable_script_asks_to_run_edit_or_cancel() {
     assert_eq!(h.fake.edited().len(), 1);
 }
 
-/// With the embedded console loaded, Run opens a console in the script's
-/// folder and types the script at its prompt.
+/// Where an action has the role of the console, whatever its id, Run opens
+/// that console in the script's folder and types the script at its prompt.
 #[cfg(unix)]
 #[test]
 fn run_starts_a_script_in_the_embedded_console_where_it_is_loaded() {
     let console = Arc::new(FakeConsole::default());
-    let mut h = harness_with(vec![console_opener(&console, ActionId("terminal.console"))]);
+    let mut h = harness_with(vec![console_opener(&console)]);
     program(&h, "it's a build.sh", b"#!/bin/sh\necho built\n", true);
     h.settle();
     // The shell is busy starting: nothing is typed yet.
@@ -4815,8 +4813,8 @@ fn without_the_execute_bit_a_file_opens_with_the_system_default() {
     assert!(h.fake.ran().is_empty(), "nothing is started");
 }
 
-/// An extension standing in for `ext-installer`: its one action goes by
-/// the id of *Run* on an AppImage, applies to a file named `*.AppImage`,
+/// An extension standing in for `ext-installer`: its one action has the
+/// role of *Run* under an id Rick does not know, applies to a file named `*.AppImage`,
 /// or `AppImage.pdf` for one told by its magic, and records the files it was run on.
 struct AppImageRunner {
     manifest: Manifest,
@@ -4827,7 +4825,10 @@ struct FakeAppImageRun(Arc<Mutex<Vec<String>>>);
 
 impl ext::Action for FakeAppImageRun {
     fn id(&self) -> ActionId {
-        ActionId("installer.run")
+        ActionId("fake.run")
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Run)
     }
     fn label(&self) -> ext::Text {
         ext::Text("Run")
@@ -5155,8 +5156,8 @@ fn open_in_editor_uses_the_systems_editor_or_the_command_the_setting_names() {
     assert_eq!(action.label().get(), "Open in editor");
 }
 
-/// The extension whose action, known as `action`, opens `console`.
-fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Extension> {
+/// The extension whose action opens `console`.
+fn console_opener(console: &Arc<FakeConsole>) -> Arc<dyn Extension> {
     Arc::new(ConsoleOpener {
         manifest: Manifest {
             id: ExtId("fake-console"),
@@ -5174,7 +5175,6 @@ fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Exten
             commands: &[],
         },
         console: Arc::clone(console),
-        action,
     })
 }
 
@@ -5182,7 +5182,7 @@ fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Exten
 /// harness, the console and the pane both are in.
 fn with_fake_console() -> (Harness, Arc<FakeConsole>, model::PaneId) {
     let console = Arc::new(FakeConsole::default());
-    let opener = console_opener(&console, OPEN_FAKE_CONSOLE);
+    let opener = console_opener(&console);
     let mut h = harness_with(vec![opener]);
     h.settle();
     let pane = h.app.model().focused;

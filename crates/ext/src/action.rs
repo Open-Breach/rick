@@ -2,8 +2,8 @@
 //!
 //! An action has an id, a label, a group that decides where it appears
 //! (core menus or an extension's submenu), an icon, an optional place in the
-//! context menu and default shortcut, an availability check against the
-//! current selection, and `run`. All but the last two can be read before the
+//! context menu, role ([`ActionRole`]) and default shortcut, an availability
+//! check against the current selection, and `run`. All but the last two can be read before the
 //! extension's code is loaded: `plugin.toml` lists them. `run` is
 //! called on the app thread and must return quickly: anything long is spawned
 //! as a job through the [`JobRunner`] it receives, and it reports
@@ -170,6 +170,37 @@ impl MenuPlace {
             Self::Folder => "folder",
             Self::Open => "open",
             Self::Change => "change",
+        }
+    }
+}
+
+/// Something Rick does itself, or not at all, unless an action says that it
+/// is the one for it ([`Action::role`]). Where several say so the one
+/// registered first is taken, and of those for [`Run`](Self::Run) the first
+/// that is `Enabled` for the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionRole {
+    /// It renames a selection of several entries: what *Rename* runs then.
+    RenameSeveral,
+    /// It opens a console in the folder it is run in, with nothing selected:
+    /// where an executable script the user chose to run is started. A view
+    /// with a console it returns is handed the line that starts the script.
+    Console,
+    /// It starts a program: what Enter and a double-click do on a local file
+    /// it is `Enabled` for, before Rick looks at the file itself. Rick asks
+    /// first where the file goes by the name of a document.
+    Run,
+}
+
+impl ActionRole {
+    /// The role's name, as `plugin.toml` spells it: `rename-several`,
+    /// `console` or `run`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RenameSeveral => "rename-several",
+            Self::Console => "console",
+            Self::Run => "run",
         }
     }
 }
@@ -664,6 +695,12 @@ pub trait Action: Send + Sync + 'static {
     /// [`availability`]: Action::availability
     fn app_menu(&self) -> bool {
         false
+    }
+
+    /// What Rick hands over to this action, besides its place in the menus
+    /// and the palette; `None` for nothing.
+    fn role(&self) -> Option<ActionRole> {
+        None
     }
 
     /// The shortcut bound unless the user rebinds it.

@@ -416,7 +416,7 @@ fn plugin_toml_lists_what_each_plugin_contributes_and_its_labels_have_their_text
         terminal.contains(
             "\n[[contributions]]\nkind = \"action\"\nid = \"terminal.console\"\n\
              label = \"terminal-open-console\"\nicon = \"TERMINAL_WINDOW\"\n\
-             place = \"folder\"\nshortcut = \"Mod+`\"\n"
+             place = \"folder\"\nrole = \"console\"\nshortcut = \"Mod+`\"\n"
         ),
         "{terminal}"
     );

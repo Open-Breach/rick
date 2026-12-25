@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -209,13 +209,18 @@ fn the_empty_areas_menu_selects_all_refreshes_and_opens_the_folders_properties()
     );
 }
 
-/// An action that is always there and does nothing.
+/// How many entries each run of an action was given, with its id.
+type Ran = Arc<Mutex<Vec<(&'static str, usize)>>>;
+
+/// An action that is always there and only notes that it ran.
 struct Declared {
     id: &'static str,
     label: &'static str,
     icon: &'static str,
     group: ext::ActionGroup,
     place: Option<ext::MenuPlace>,
+    role: Option<ext::ActionRole>,
+    ran: Ran,
 }
 
 impl ext::Action for Declared {
@@ -234,6 +239,9 @@ impl ext::Action for Declared {
     fn menu_place(&self) -> Option<ext::MenuPlace> {
         self.place
     }
+    fn role(&self) -> Option<ext::ActionRole> {
+        self.role
+    }
     fn default_shortcut(&self) -> Option<ext::Shortcut> {
         None
     }
@@ -242,20 +250,25 @@ impl ext::Action for Declared {
     }
     fn run(
         &self,
-        _ctx: ext::ActionCtx,
+        ctx: ext::ActionCtx,
         _jobs: &ext::JobRunner,
         _ui: &dyn ext::UiHost,
     ) -> Result<ext::ActionOutcome, types::Error> {
+        self.ran
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((self.id, ctx.selection.len()));
         Ok(ext::ActionOutcome::Done)
     }
 }
 
-/// A plugin nobody knows, with an action for each place and two submenus.
-struct Stranger(ext::Manifest);
+/// A plugin nobody knows, with an action for each place and two submenus;
+/// the one without a place renames several entries.
+struct Stranger(ext::Manifest, Ran);
 
 impl Stranger {
-    fn new() -> Self {
-        Self(ext::Manifest {
+    fn new(ran: &Ran) -> Self {
+        let manifest = ext::Manifest {
             id: types::ExtId("stranger"),
             name: "Stranger",
             description: "",
@@ -269,7 +282,8 @@ impl Stranger {
             markers: &[],
             connections: &[],
             commands: &[],
-        })
+        };
+        Self(manifest, Arc::clone(ran))
     }
 }
 
@@ -321,6 +335,8 @@ impl ext::Extension for Stranger {
                 icon,
                 group,
                 place,
+                role: (id == "s.unplaced").then_some(ext::ActionRole::RenameSeveral),
+                ran: Arc::clone(&self.1),
             }));
         }
         Ok(())
@@ -353,13 +369,39 @@ fn painted(harness: &Harness<'_, RickUi>, label: &str) -> String {
     found.unwrap_or_else(|| panic!("{label} is not painted"))
 }
 
+/// Issue 391: *Rename* on several entries is the action whose role that is,
+/// by whatever id; on one entry it stays the edit in the list.
+#[test]
+fn renaming_several_entries_is_the_action_that_says_it_does_that() {
+    let dir = tree();
+    let ran = Ran::default();
+    let mut harness = harness_with(dir.path(), vec![Arc::new(Stranger::new(&ran))]);
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Primary);
+    harness.key_press(egui::Key::F2);
+    harness.step();
+    harness.step();
+    let seen = || ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen(), [], "one entry is renamed in the list");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    harness.step();
+    harness.key_press(egui::Key::F2);
+    harness.step();
+    harness.step();
+    assert_eq!(seen(), [("s.unplaced", 3)]);
+}
+
 /// Issue 391: what an extension's actions declare is all Rick needs to list
 /// them. The plugin here is known to no table of Rick's.
 #[test]
 fn a_plugin_nobody_knows_has_its_entries_where_it_asks_for_them() {
     use ui_egui::icons;
     let dir = tree();
-    let mut harness = harness_with(dir.path(), vec![Arc::new(Stranger::new())]);
+    let mut harness = harness_with(dir.path(), vec![Arc::new(Stranger::new(&Ran::default()))]);
     let row = harness.get_by_label("notes.md").rect().center();
     click_at(&mut harness, row, egui::PointerButton::Secondary);
     let order = [

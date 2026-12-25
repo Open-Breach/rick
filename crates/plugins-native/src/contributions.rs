@@ -12,6 +12,7 @@
 //! label = "terminal-open-console"
 //! icon = "TERMINAL_WINDOW"
 //! place = "folder"
+//! role = "console"
 //! shortcut = "Mod+`"
 //! ```
 //!
@@ -117,6 +118,10 @@ pub struct ActionToml {
     /// [`MenuPlace::name`](ext::MenuPlace::name).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub place: String,
+    /// What Rick hands over to it:
+    /// [`ActionRole::name`](ext::ActionRole::name).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
     /// Whether the application menu lists it as well.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub app_menu: bool,
@@ -143,6 +148,7 @@ impl From<&dyn Action> for ActionToml {
             group: group.to_owned(),
             group_icon: group_icon.to_owned(),
             place: place.map_or("", ext::MenuPlace::name).to_owned(),
+            role: action.role().map_or("", ext::ActionRole::name).to_owned(),
             app_menu: action.app_menu(),
             shortcut: action
                 .default_shortcut()
