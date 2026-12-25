@@ -128,7 +128,7 @@ ignore = [
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; transitive via rfd → ashpd" },
     { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc macro; transitive via egui_dock" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads font tables; transitive via winit → sctk-adwaita → ab_glyph" },
-    { id = "RUSTSEC-2025-0141", reason = "bincode 1 decodes syntect's bundled grammar and theme dumps; no alternative without repacking them" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1 decodes two-face's grammar dump and syntect's theme dump; no alternative without repacking them" },
     # The `rsa` crate's Marvin timing side channel has no fixed release; it
     # comes with russh's RSA support (ssh-rsa host keys, RSA user keys) in
     # the SSH plugin, where the only private-key operation is the user's
