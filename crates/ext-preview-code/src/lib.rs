@@ -1,7 +1,7 @@
 //! Source code previews: the spec's language list, highlighted with syntect
 //! into coloured spans the UI lays out, in a theme that follows the request.
 //!
-//! Scores above the text previewer for a known extension or a shebang, so
+//! Scores above the text previewer for a known extension, name or shebang, so
 //! code gets colour and prose stays plain. The text itself comes through the
 //! same bounded window and encoding detection as plain text. JSON, XML and
 //! HTML carry a Pretty print control: a view transformation that reformats
@@ -42,12 +42,13 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("cjs", "js"),
     ("jsx", "js"),
     ("ts", "ts"),
-    ("tsx", "ts"),
+    ("tsx", "tsx"),
     ("java", "java"),
     ("rs", "rs"),
     ("cs", "cs"),
-    ("fs", "fs"),
-    ("fsx", "fs"),
+    // By its name: the token `fs` is GLSL's, a shader language.
+    ("fs", "F#"),
+    ("fsx", "F#"),
     ("vb", "vb"),
     ("c", "c"),
     ("h", "c"),
@@ -75,16 +76,56 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("go", "go"),
     ("css", "css"),
     ("sql", "sql"),
+    ("kt", "kt"),
+    ("kts", "kt"),
+    ("swift", "swift"),
+    ("scss", "scss"),
+    ("less", "less"),
+    ("ini", "ini"),
+    ("tf", "tf"),
+    ("hcl", "tf"),
+    ("cmake", "cmake"),
+    ("vue", "vue"),
+    ("svelte", "svelte"),
+    ("dart", "dart"),
+    ("zig", "zig"),
+    ("nix", "nix"),
+    ("graphql", "graphql"),
+    ("proto", "proto"),
+    ("jl", "jl"),
+    ("ex", "ex"),
+    ("exs", "ex"),
+    ("lua", "lua"),
+    ("r", "r"),
+    ("scala", "scala"),
+    ("groovy", "groovy"),
+    ("hs", "hs"),
+    ("tex", "tex"),
+    ("bat", "bat"),
+    ("cmd", "bat"),
+    ("diff", "diff"),
+    ("patch", "diff"),
+];
+
+/// Files known by their whole name, lower case, mapped like
+/// [`LANGUAGES`].
+const FILE_NAMES: &[(&str, &str)] = &[
+    ("dockerfile", "dockerfile"),
+    ("containerfile", "dockerfile"),
+    ("makefile", "makefile"),
+    ("cmakelists.txt", "cmake"),
 ];
 
 /// The file name extensions the manifest claims: the keys of [`LANGUAGES`].
 const PREVIEWS: &[&str] = &[
     "js", "mjs", "cjs", "jsx", "ts", "tsx", "java", "rs", "cs", "fs", "fsx", "vb", "c", "h", "cpp",
     "cc", "cxx", "hpp", "hh", "pl", "pm", "php", "json", "xml", "yaml", "yml", "html", "htm", "md",
-    "markdown", "toml", "sh", "bash", "py", "rb", "go", "css", "sql",
+    "markdown", "toml", "sh", "bash", "py", "rb", "go", "css", "sql", "kt", "kts", "swift", "scss",
+    "less", "ini", "tf", "hcl", "cmake", "vue", "svelte", "dart", "zig", "nix", "graphql", "proto",
+    "jl", "ex", "exs", "lua", "r", "scala", "groovy", "hs", "tex", "bat", "cmd", "diff", "patch",
 ];
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 /// The Pretty print toggle's id.
@@ -145,41 +186,41 @@ impl Extension for CodePreview {
 #[derive(Debug, Default)]
 pub struct CodePreviewer;
 
-/// The syntect token for a file name's extension, from the spec's list.
+/// The syntect token for a file, by its whole name or its extension, from
+/// the spec's list.
 #[must_use]
 pub fn language_for(name: &str) -> Option<&'static str> {
-    let (stem, ext) = name.rsplit_once('.')?;
-    if stem.is_empty() || ext.is_empty() {
-        return None;
-    }
-    let ext = ext.to_ascii_lowercase();
-    LANGUAGES
-        .iter()
-        .find(|(e, _)| *e == ext)
-        .map(|(_, token)| *token)
+    let find = |list: &[(&str, &'static str)], key: &str| {
+        list.iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(key))
+            .map(|(_, token)| *token)
+    };
+    find(FILE_NAMES, name).or_else(|| {
+        let (stem, ext) = name.rsplit_once('.')?;
+        if stem.is_empty() {
+            return None;
+        }
+        find(LANGUAGES, ext)
+    })
 }
 
-/// Tokens syntect's bundled syntaxes lack, with the nearest syntax that
-/// still colours them sensibly (QUESTIONS.md).
-const FALLBACKS: &[(&str, &str)] = &[("ts", "js"), ("tsx", "js")];
+/// How an HTML page begins.
+const DOCTYPE: &str = "<!DOCTYPE html";
 
 /// The syntax for a token or a first line, if syntect knows it.
 fn syntax_for(token: Option<&str>, first_line: &str) -> Option<&'static SyntaxReference> {
     let set = &*SYNTAXES;
-    let by_token = |t: &str| {
-        set.find_syntax_by_token(t)
-            .or_else(|| set.find_syntax_by_extension(t))
-    };
-    token
-        .and_then(|t| {
-            by_token(t).or_else(|| {
-                FALLBACKS
-                    .iter()
-                    .find(|(from, _)| *from == t)
-                    .and_then(|(_, to)| by_token(to))
-            })
-        })
-        .or_else(|| set.find_syntax_by_first_line(first_line))
+    token.and_then(|t| set.find_syntax_by_token(t)).or_else(|| {
+        // Svelte's grammar claims the first line of every HTML page.
+        let html = first_line
+            .get(..DOCTYPE.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(DOCTYPE));
+        if html {
+            set.find_syntax_by_name("HTML")
+        } else {
+            set.find_syntax_by_first_line(first_line)
+        }
+    })
 }
 
 /// The theme for a light or dark UI.
@@ -722,24 +763,158 @@ mod tests {
         }
     }
 
-    /// syntect's bundled set has no TypeScript, F#, Visual Basic or TOML;
-    /// TypeScript falls back to JavaScript, the others render plain.
+    /// The syntax's name for a file name.
+    fn syntax_name(name: &str) -> Option<&'static str> {
+        syntax_for(language_for(name), "").map(|s| s.name.as_str())
+    }
+
+    /// The set has no Visual Basic; its files render plain (Q35).
     #[test]
     fn every_language_in_the_list_has_a_syntax_or_a_known_gap() {
         let missing: Vec<&str> = LANGUAGES
             .iter()
+            .chain(FILE_NAMES)
             .filter(|(_, token)| syntax_for(Some(token), "").is_none())
             .map(|(ext, _)| *ext)
             .collect();
-        assert_eq!(
-            missing,
-            ["fs", "fsx", "vb", "toml"],
-            "unexpected gaps: {missing:?}"
+        assert_eq!(missing, ["vb"], "unexpected gaps: {missing:?}");
+        let listed: Vec<&str> = LANGUAGES.iter().map(|(ext, _)| *ext).collect();
+        assert_eq!(listed, PREVIEWS, "the manifest claims the list");
+    }
+
+    /// A line or two of each language the set of issue 400 brought, or the
+    /// list left out before: the right syntax, and colours to the end.
+    #[test]
+    fn each_language_is_coloured_by_its_own_syntax() {
+        for (name, syntax, source) in [
+            ("a.js", "JavaScript", "const a = \"b\"; // c\n"),
+            ("a.ts", "TypeScript", "const a: string = \"b\"; // c\n"),
+            (
+                "a.tsx",
+                "TypeScriptReact",
+                "const a = <b c=\"d\">{e}</b>;\n",
+            ),
+            ("a.toml", "TOML", "# a\n[b]\nc = \"d\"\n"),
+            ("a.fs", "F#", "// a\nlet b = \"c\"\n"),
+            ("a.fsx", "F#", "// a\nlet b = \"c\"\n"),
+            ("a.h", "C", "#include <a.h>\nint b; // c\n"),
+            ("a.kt", "Kotlin", "fun a() = \"b\" // c\n"),
+            ("a.kts", "Kotlin", "val a = \"b\" // c\n"),
+            ("a.swift", "Swift", "let a = \"b\" // c\n"),
+            ("a.scss", "SCSS", "$a: 1px; // b\n.c { d { width: $a; } }\n"),
+            ("a.less", "Less", "@a: 1px; // b\n.c { width: @a; }\n"),
+            ("a.ini", "INI", "; a\n[b]\nc = \"d\"\n"),
+            (
+                "a.tf",
+                "Terraform",
+                "# a\nresource \"b\" \"c\" {\n  d = 1\n}\n",
+            ),
+            ("a.hcl", "Terraform", "# a\nb = \"c\"\n"),
+            ("a.cmake", "CMake", "# a\nset(B \"c\")\n"),
+            (
+                "a.vue",
+                "Vue Component",
+                "<template><p class=\"a\">b</p></template>\n<script>\nlet c = 1;\n</script>\n",
+            ),
+            (
+                "a.svelte",
+                "Svelte",
+                "<script>\nlet a = 1;\n</script>\n<p class=\"b\">{a}</p>\n",
+            ),
+            ("a.dart", "Dart", "// a\nvar b = 'c';\n"),
+            ("a.zig", "Zig", "// a\nconst b = \"c\";\n"),
+            ("a.nix", "Nix", "# a\n{ b = \"c\"; }\n"),
+            ("a.graphql", "GraphQL", "# a\ntype B { c: Int }\n"),
+            (
+                "a.proto",
+                "Protocol Buffer",
+                "// a\nmessage B { int32 c = 1; }\n",
+            ),
+            ("a.jl", "Julia", "# a\nb = \"c\"\n"),
+            ("a.ex", "Elixir", "# a\ndef b, do: \"c\"\n"),
+            ("a.exs", "Elixir", "# a\nb = \"c\"\n"),
+            ("a.lua", "Lua", "-- a\nlocal b = \"c\"\n"),
+            ("a.R", "R", "# a\nb <- \"c\"\n"),
+            ("a.scala", "Scala", "// a\nval b = \"c\"\n"),
+            ("a.groovy", "Groovy", "// a\ndef b = \"c\"\n"),
+            ("a.hs", "Haskell", "-- a\nb = \"c\"\n"),
+            ("a.tex", "LaTeX", "% a\n\\section{b}\n"),
+            ("a.bat", "Batch File", "rem a\nset b=%c%\n"),
+            ("a.cmd", "Batch File", "rem a\nset b=%c%\n"),
+            ("a.diff", "Diff", "--- a\n+++ b\n@@ -1 +1 @@\n-c\n+d\n"),
+            ("a.patch", "Diff", "--- a\n+++ b\n@@ -1 +1 @@\n-c\n+d\n"),
+            ("Dockerfile", "Dockerfile", "# a\nFROM b\nRUN c \"d\"\n"),
+            ("Containerfile", "Dockerfile", "# a\nFROM b\nRUN c \"d\"\n"),
+            ("Makefile", "Makefile", "# a\nb: c\n\techo $(D)\n"),
+            ("CMakeLists.txt", "CMake", "# a\nproject(b)\n"),
+        ] {
+            assert_eq!(syntax_name(name), Some(syntax), "{name}");
+            assert_eq!(CodePreviewer.score(&entry(name), source.as_bytes()), 120);
+            let mut doc = CodeDoc::new(name, source.as_bytes(), false, None);
+            for dark in [false, true] {
+                let Ok(Frame::Text(block)) = doc.render(0, req(dark)) else {
+                    panic!("{name}: not text")
+                };
+                let colours: std::collections::BTreeSet<_> =
+                    block.spans.iter().map(|s| s.color).collect();
+                assert!(colours.len() > 1, "{name}: one colour, dark {dark}");
+                let end = block.spans.last().map_or(0, |s| s.end);
+                assert!(end >= source.trim_end().len(), "{name}: stops early");
+            }
+        }
+    }
+
+    /// Whatever the set, the names the formatters and the first lines go by
+    /// stay, and an HTML page without a known name is HTML, not Svelte.
+    #[test]
+    fn a_first_line_names_the_language_where_the_name_does_not() {
+        for (line, syntax) in [
+            ("#!/bin/sh", "Bourne Again Shell (bash)"),
+            ("#!/usr/bin/env python3", "Python"),
+            ("<?xml version=\"1.0\"?>", "XML"),
+            ("<!DOCTYPE html>", "HTML"),
+            ("<!doctype html>", "HTML"),
+        ] {
+            let found = syntax_for(None, line).map(|s| s.name.as_str());
+            assert_eq!(found, Some(syntax), "{line}");
+        }
+        assert!(syntax_for(None, "<!DOCTYPE éé").is_none_or(|s| s.name != "HTML"));
+        for name in ["a.json", "a.xml", "a.html"] {
+            let language = syntax_name(name).unwrap_or_default();
+            assert!(formatter_for(language).is_some(), "{name}: {language}");
+        }
+    }
+
+    /// The licence of every grammar in the set stands in the list of what
+    /// Rick ships, for the version it ships.
+    #[test]
+    fn the_licences_of_the_grammars_are_in_the_bundled_list() {
+        /// The words alone: the list keeps its own line ends.
+        fn words(text: &str) -> String {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+        let list = include_str!("../../../about/bundled.toml");
+        let entry = list
+            .split("[[component]]")
+            .find(|entry| entry.contains("name = \"Syntax grammars of bat\""))
+            .unwrap_or_else(|| panic!("no entry for the grammars"));
+        let version = entry
+            .lines()
+            .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+            .unwrap_or_default();
+        assert!(
+            two_face::acknowledgement::url().contains(&format!("/v{version}/")),
+            "the list has the licences of {version}, the build has {}",
+            two_face::acknowledgement::url()
         );
-        assert_eq!(
-            syntax_for(Some("ts"), "").map(|s| s.name.as_str()),
-            Some("JavaScript")
-        );
+        let entry = words(entry);
+        for license in two_face::acknowledgement::listing().for_syntaxes() {
+            assert!(
+                entry.contains(&words(&license.text)),
+                "the licence of {} is not in about/bundled.toml",
+                license.rel_path.display()
+            );
+        }
     }
 
     #[test]

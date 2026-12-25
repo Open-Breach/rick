@@ -264,8 +264,8 @@ pub fn load_third_party(exe: &Path) -> Option<Vec<Component>> {
     None
 }
 
-/// The bundled runtimes of `about/bundled.toml`: pdfium, GStreamer, 7-Zip
-/// and the fonts. The file is the repository's own and a test parses it;
+/// The bundled runtimes of `about/bundled.toml`: pdfium, GStreamer, 7-Zip,
+/// the fonts and the syntax grammars. The file is the repository's own and a test parses it;
 /// an unreadable one is logged and leaves the section empty.
 #[must_use]
 pub fn bundled() -> Vec<Component> {
@@ -1560,7 +1560,8 @@ mod tests {
                 "Hack",
                 "Noto Emoji",
                 "emoji-icon-font",
-                "Phosphor Icons"
+                "Phosphor Icons",
+                "Syntax grammars of bat"
             ]
         );
         for component in &bundled {
