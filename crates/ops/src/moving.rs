@@ -374,13 +374,21 @@ impl Mover {
         !self.notes.is_empty() || self.waiting.steps.len() >= GROUP
     }
 
-    /// Whether an item that waits is going to be at `to`, or around it.
+    /// Whether an item that waits is going to be at `to`, around it or in
+    /// it.
     fn has_place(&self, to: &Location) -> bool {
         let path = folded_path(to);
-        let mut around = path.match_indices(['/', '\\']).map(|(end, _)| &path[..end]);
+        let separators = ['/', '\\'];
+        let places = &self.waiting.places;
+        let mut around = path.match_indices(separators).map(|(end, _)| &path[..end]);
+        let is_in = |place: &String| {
+            let rest = place.strip_prefix(&path);
+            rest.is_some_and(|rest| rest.starts_with(separators))
+        };
         self.batch.has_name(to)
-            || self.waiting.places.contains(&path)
-            || around.any(|folder| self.waiting.places.contains(folder))
+            || places.contains(&path)
+            || around.any(|folder| places.contains(folder))
+            || places.iter().any(is_in)
     }
 
     /// Says that the job has `done` of `total` items behind it, unless some

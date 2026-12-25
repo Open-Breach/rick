@@ -3435,6 +3435,24 @@ fn what_is_removed_at_the_new_place_meanwhile_stays_at_the_old() {
     }
 }
 
+/// A file that replaces the folder another item was merged into, with one
+/// answer for all: the merge is done before, as on one disk, and nothing is
+/// asked about.
+#[test]
+fn a_file_replaces_a_folder_that_was_just_merged_into() {
+    let h = harness();
+    let store = store_with(&h, &[("/bucket/1/x/f", b"f"), ("/bucket/2/x", b"file")]);
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst.join("x"));
+    let all = types::ConflictAnswer::for_all(types::Resolution::Overwrite);
+    let names = ["1/x", "2/x"];
+    let to = tests_local(&dst);
+    let (_, result, _) = bring_from_store(&h, &names, &to, TransferKind::Move, vec![all]);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(read(&dst.join("x")).as_deref(), Some("file"));
+    assert_eq!(store.paths(), [] as [&str; 0]);
+}
+
 /// An undo that is cancelled while it copies a folder back leaves no half of
 /// it at the old place, where the next undo would take it for somebody
 /// else's.

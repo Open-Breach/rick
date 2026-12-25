@@ -225,8 +225,12 @@ impl Arrived {
         if let Some(there) = listed.get(&place.path) {
             return Ok(self.is_copy(planned, there));
         }
-        let there = at(&*self.dst, &place).await?;
-        Ok(there.is_some_and(|there| self.is_copy(planned, &there)))
+        match at(&*self.dst, &place).await {
+            Ok(there) => Ok(there.is_some_and(|there| self.is_copy(planned, &there))),
+            // A file is where its folder was.
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotADirectory => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 
