@@ -176,7 +176,7 @@ Issues in this order, each merged into `dev` when green; the design refresh of i
 4. Windows integration items (§7.2).
 5. macOS integration items (§7.3).
 6. Notifications and progress; watcher rules verified (§8).
-7. Signing, provenance, plugin security and hygiene (§9).
+7. Signing, provenance, plugin security and hygiene (§9). The approval of a third-party plugin at its first load is built with phase 4 of `specs/plugin-boundary.md`, before the plugin SDK is published.
 8. Linux distribution: the deb, the rpm and the tarball through Trebuchet's workflow, the apt and dnf repositories, the AUR, the flake, uninstall (§10.1).
 9. macOS distribution: DMG, notarisation, Homebrew (§10.2).
 10. Windows distribution: the Inno Setup installer and winget (§10.3). The update notice of §10.4 is built.
