@@ -125,10 +125,10 @@ pub(crate) async fn preview(
         .await
 }
 
-#[test]
-fn the_hex_view_behind_the_interface_shows_what_it_shows_without() {
-    let (_dir, host) = host();
-    let registry = registry(&host, "preview-hex");
+/// Shows files with the hex view of `host` and with the one of this process,
+/// and compares everything they say.
+fn shows_what_it_shows_without(host: &Host) {
+    let registry = registry(host, "preview-hex");
     let there = &registry.previewers()[0];
     let here = ext_preview_hex::HexPreviewer;
     assert_eq!(there.id(), here.id());
@@ -163,6 +163,42 @@ fn the_hex_view_behind_the_interface_shows_what_it_shows_without() {
     // And one that is not there.
     let missing = runtime::block_on(preview(&**there, &files.path().join("missing")));
     assert!(matches!(missing, Err(Error::NotFound)));
+}
+
+#[test]
+fn the_hex_view_behind_the_interface_shows_what_it_shows_without() {
+    let (_dir, host) = host();
+    shows_what_it_shows_without(&host);
+}
+
+/// The commit of the compiler `library` was built with: the standard library
+/// it carries names its own source files by it, `/rustc/<commit>/library/…`.
+fn compiler(library: &Path) -> String {
+    let bytes = std::fs::read(library).unwrap_or_else(|e| panic!("{e}"));
+    let found = bytes.windows(47).find_map(|w| {
+        let commit = w.strip_prefix(b"/rustc/")?;
+        let hex = commit.iter().all(u8::is_ascii_hexdigit);
+        hex.then(|| String::from_utf8_lossy(commit).into_owned())
+    });
+    found.unwrap_or_else(|| panic!("no compiler in {}", library.display()))
+}
+
+/// The proof of issue 392. `.github/scripts/old-plugin.sh` builds the
+/// library from an older commit with an older compiler; nothing here
+/// touches it. CI runs this in tier 2.
+#[test]
+fn a_plugin_of_an_older_commit_and_another_compiler_shows_a_file() {
+    let Some(library) = std::env::var_os("RICK_OLD_PLUGIN").map(PathBuf::from) else {
+        eprintln!("RICK_OLD_PLUGIN is not set; the check is not run here");
+        return;
+    };
+    assert_ne!(compiler(&library), compiler(&libraries()[0]));
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    install_library(dir.path(), &library);
+    let host = load(dir.path());
+    assert_eq!(host.plugins()[0].status, PluginStatus::Loaded);
+    println!("{} loaded", library.display());
+    shows_what_it_shows_without(&host);
 }
 
 #[test]

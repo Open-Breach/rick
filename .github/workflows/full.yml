@@ -98,6 +98,14 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo test --workspace --no-fail-fast ${{ env.RICK_WS_FEATURES }}
         if: runner.os != 'Linux'
+      # Issue 392: a plugin library built from an older commit by an older
+      # compiler loads in this Rick and shows a file.
+      - name: a plugin of an older commit
+        shell: bash
+        run: |
+          RICK_OLD_PLUGIN="$(.github/scripts/old-plugin.sh)"
+          export RICK_OLD_PLUGIN
+          cargo test --workspace ${{ env.RICK_WS_FEATURES }} --test main -- --nocapture boundary::a_plugin_of_an_older_commit
       # Issue 16: the bundle, target/debug/bundle/ with the binary, the kernel
       # dylibs, libstd and plugins/<id>/ per plugin, and the host loading
       # them from it. The same whole-workspace build as the tests: a smaller
