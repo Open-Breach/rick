@@ -6309,12 +6309,19 @@ impl App {
         if live.generation != generation {
             return;
         }
-        let before = self.selected_ids(pane);
+        // Asked only where the change can touch the selection: the selected
+        // rows of a big folder are a pass over all of it, and grouped they
+        // are its groups made anew, for each of many changes in a frame.
+        let before = self
+            .touches_selection(pane, &change)
+            .then(|| self.selected_ids(pane));
         self.suggest_change(pane, &change);
         if self.model.apply_change(pane, change.clone()) {
-            let after = self.selected_ids(pane);
-            if before != after {
-                events.push(Event::SelectionChanged { pane, ids: after });
+            if let Some(before) = before {
+                let after = self.selected_ids(pane);
+                if before != after {
+                    events.push(Event::SelectionChanged { pane, ids: after });
+                }
             }
             events.push(Event::Changed { pane, change });
             self.schedule_redecorate(pane);
@@ -6510,6 +6517,23 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Whether `change` can change which selected rows the pane shows, or
+    /// their order: it is about a selected entry, or, in Tree view, about a
+    /// folder whose children may be selected.
+    fn touches_selection(&self, pane: PaneId, change: &FsChange) -> bool {
+        let Some((_, tab)) = self.model.active_tab(pane) else {
+            return false;
+        };
+        let is_selected = |id: &EntryId| tab.selection.contains(id);
+        let selected = match change {
+            FsChange::Created(entry) | FsChange::Modified(entry) => is_selected(&entry.id),
+            FsChange::Removed(id) => is_selected(id),
+            FsChange::Renamed { from, to } => is_selected(from) || is_selected(&to.id),
+            FsChange::Rescan => return false,
+        };
+        selected || tab.view == model::ViewMode::Tree && !tab.selection.is_empty()
     }
 
     fn selected_ids(&self, pane: PaneId) -> Vec<EntryId> {

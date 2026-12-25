@@ -443,6 +443,8 @@ pub struct Tab {
     pub selection: Selection,
     /// The selected rows, as [`Tab::selected_rows`] found them last.
     selected_rows: Memo<SelectedKey, SelectedRows>,
+    /// The row [`Tab::row_of`] found last.
+    row_of: Memo<(RowsKey, EntryId), Option<usize>>,
     /// The folders whose contents are being counted for the Size column;
     /// what the count finds becomes the entry's size. Not saved.
     pub counting: BTreeSet<EntryId>,
@@ -513,6 +515,7 @@ impl Tab {
             listing: Listing::new(),
             selection: Selection::default(),
             selected_rows: Memo::default(),
+            row_of: Memo::default(),
             counting: BTreeSet::new(),
             decorations: HashMap::new(),
             tree: Tree::default(),
@@ -566,6 +569,27 @@ impl Tab {
         } else {
             self.listing.row(index)
         }
+    }
+
+    /// What the visible rows depend on.
+    fn rows_key(&self) -> RowsKey {
+        RowsKey {
+            rows: if self.is_tree() {
+                self.tree.revision()
+            } else {
+                self.listing.revision()
+            },
+            grouping: self.grouping_key(),
+        }
+    }
+
+    /// The visible row of the entry `id`, looked for once per change of the
+    /// rows, so that every frame can ask for one entry's.
+    #[must_use]
+    pub fn row_of(&self, id: EntryId) -> Option<usize> {
+        *self.row_of.get((self.rows_key(), id), || {
+            self.rows().position(|entry| entry.id == id)
+        })
     }
 
     /// The visible rows in display order.
@@ -779,12 +803,7 @@ impl Tab {
     #[must_use]
     pub fn selected_rows(&self) -> Arc<SelectedRows> {
         let key = SelectedKey {
-            rows: if self.is_tree() {
-                self.tree.revision()
-            } else {
-                self.listing.revision()
-            },
-            grouping: self.grouping_key(),
+            rows: self.rows_key(),
             selection: self.selection.revision(),
         };
         self.selected_rows.get(key, || {
@@ -852,12 +871,18 @@ struct GroupingKey {
     collapsed: Revision,
 }
 
-/// What [`Tab::selected_rows`] was worked out for: the rows, how they are
-/// grouped and the selection.
+/// What the visible rows are: the entries and how they are grouped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SelectedKey {
+struct RowsKey {
     rows: Revision,
     grouping: Option<GroupingKey>,
+}
+
+/// What [`Tab::selected_rows`] was worked out for: the rows and the
+/// selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectedKey {
+    rows: RowsKey,
     selection: Revision,
 }
 
@@ -4603,6 +4628,9 @@ mod tests {
             let tab = active(model, pane);
             assert_eq!(tab.rows().count(), tab.row_count());
             assert_eq!(tab.row_ids().len(), tab.row_count());
+            for (row, entry) in tab.rows().enumerate() {
+                assert_eq!(tab.row_of(entry.id), Some(row));
+            }
             (0..tab.row_count())
                 .filter_map(|i| tab.row(i).map(|e| e.name.clone()))
                 .collect::<Vec<_>>()
@@ -4620,6 +4648,8 @@ mod tests {
         let txt = GroupKey::Type("TXT".to_owned());
         model.collapse_group(pane, txt.clone(), true);
         assert_eq!(names(&model), "b.md");
+        let a = EntryId::new(ProviderId("t"), 1);
+        assert_eq!(active(&model, pane).row_of(a), None, "its group is closed");
         // An entry that arrives under a collapsed header, until something
         // needs to be seen there.
         model.apply_change(pane, FsChange::Created(entry(4, "d.txt")));
