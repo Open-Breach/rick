@@ -288,11 +288,17 @@ enum Current {
 }
 
 /// The longest of `rows` at or above `location`, the first one of several.
+/// What is inside an archive lies under the folders above the archive too:
+/// its path is the archive's in the system with the one inside after it.
 fn nearest<'a>(
     rows: impl Iterator<Item = &'a Location>,
     location: &Location,
 ) -> Option<&'a Location> {
-    rows.filter(|row| row.provider == location.provider && location.path.is_inside(&row.path))
+    let above = |provider: ProviderId| {
+        provider == location.provider
+            || location.provider == ProviderId::ARCHIVE && provider == ProviderId::LOCAL
+    };
+    rows.filter(|row| above(row.provider) && location.path.is_inside(&row.path))
         .fold(None, |best: Option<&Location>, row| match best {
             Some(best) if best.path.len() >= row.path.len() => Some(best),
             _ => Some(row),
@@ -302,8 +308,7 @@ fn nearest<'a>(
 /// Which row the pane `pane` is in, of those the panel shows: the nearest
 /// one at or above its folder, a place before a drive with the same path.
 /// An overview marks the header of its section. A preview pane is where
-/// the pane it follows is, and what is inside an archive where the archive
-/// lies.
+/// the pane it follows is, and a console where its shell is.
 fn current(app: &App, pane: PaneId, panel: &SidePanel) -> Option<Current> {
     let model = app.model();
     let pane = if crate::dock::shows_preview(model, pane) {
@@ -311,11 +316,12 @@ fn current(app: &App, pane: PaneId, panel: &SidePanel) -> Option<Current> {
     } else {
         pane
     };
-    let mut location = model.active_tab(pane)?.1.location.clone();
-    if location.provider == ProviderId::ARCHIVE {
-        // The path in the system with the path in the archive after it.
-        location.provider = ProviderId::LOCAL;
-    }
+    let (tab, shown) = model.active_tab(pane)?;
+    let mut location = app
+        .console_folder(tab)
+        .unwrap_or_else(|| shown.location.clone());
+    // A folder opened from the command line may be spelled otherwise.
+    location.path = platform::paths::without_verbatim_prefix(&location.path);
     let sections = sections_shown(app);
     let overview = Virtual::of(&location).and_then(|which| match which {
         Virtual::Machine => Some(Section::Machine),
@@ -3346,5 +3352,12 @@ mod tests {
         assert_eq!(of("/home/me/Music"), Some(at("/home/me")));
         assert_eq!(of("/srv"), Some(at("/")));
         assert_eq!(nearest(rows[1..].iter(), &at("/srv")), None);
+        // In an archive: a place inside it, else the folder it lies in.
+        let inside = |path: &str| Location::new(ProviderId::ARCHIVE, path);
+        let zip = "/home/me/Downloads/a.zip";
+        let with_docs = [at("/home/me/Downloads"), inside(&format!("{zip}/docs"))];
+        let of = |path: &str| nearest(with_docs.iter(), &inside(&format!("{zip}{path}")));
+        assert_eq!(of("/src"), Some(&with_docs[0]));
+        assert_eq!(of("/docs/api"), Some(&with_docs[1]));
     }
 }

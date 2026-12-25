@@ -6643,6 +6643,16 @@ impl App {
         self.internal.insert(handle.id);
     }
 
+    /// The folder the shell of the console in `tab` is in, as it last
+    /// reported it; `None` for any other tab, and for a shell that reports
+    /// none.
+    #[must_use]
+    pub fn console_folder(&self, tab: TabId) -> Option<Location> {
+        let folder = self.console_links.get(&tab)?.console.cwd()?;
+        let path = platform::paths::from_path(&folder);
+        Some(Location::new(ProviderId::LOCAL, path))
+    }
+
     /// Keeps each console and the explorer tab it was opened from in step
     /// (specs/system-integration.md §4): a working directory the shell
     /// reported (OSC 7) since the last look moves the explorer tab there,
