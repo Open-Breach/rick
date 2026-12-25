@@ -7,7 +7,6 @@
 //! crates of this build do not replace those of the other.
 
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,55 +19,24 @@ pub const CRATES: [&str; 2] = ["ext-preview-hex", "plugin-probe"];
 /// The kernel libraries such a plugin must not share.
 const SHARED: [&str; 3] = ["types", "runtime", "ext"];
 
-/// How to build.
-#[derive(Debug, Clone, Default)]
-pub struct Options {
-    /// Optimised, like the plugins of a release.
-    pub release: bool,
-    /// The workspace, when it is not the one in the current folder.
-    pub workspace: Option<PathBuf>,
-    /// Where the build goes; `boundary` in the target folder of the
-    /// workspace otherwise.
-    pub target_dir: Option<PathBuf>,
-    /// Variables the crates read while they are built.
-    pub env: Vec<(OsString, OsString)>,
-    /// Another toolchain, by its name in rustup.
-    pub toolchain: Option<String>,
-}
-
-/// Builds the plugins of `crates`, some of [`CRATES`], and gives their
-/// libraries, in the same order.
+/// Builds [`CRATES`] of the workspace in the folder `workspace` and gives
+/// their libraries, in the same order; with `release` optimised, like the
+/// plugins of a release.
 ///
 /// # Errors
 ///
 /// When the build fails, or a library links what it should have a copy of.
-pub fn build(crates: &[&str], options: &Options) -> Result<Vec<PathBuf>> {
-    let mut command = match &options.toolchain {
-        Some(toolchain) => {
-            let mut command = Command::new("rustup");
-            command.args(["run", toolchain, "cargo"]);
-            // Those of the toolchain this runs under.
-            command.env_remove("CARGO").env_remove("RUSTC");
-            command
-        }
-        None => Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())),
-    };
-    let workspace = options.workspace.clone().unwrap_or_default();
-    let target = options
-        .target_dir
-        .clone()
-        .unwrap_or_else(|| workspace.join("target").join("boundary"));
-    let target = std::path::absolute(target)?;
-    if options.workspace.is_some() {
-        command.current_dir(&workspace);
-    }
+pub fn build(workspace: &Path, release: bool) -> Result<Vec<PathBuf>> {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let target = std::path::absolute(workspace.join("target").join("boundary"))?;
     command
+        .current_dir(workspace)
         .args(["build", "--lib", "--target-dir"])
         .arg(&target);
-    if options.release {
+    if release {
         command.arg("--release");
     }
-    for name in crates {
+    for name in CRATES {
         command.args(["-p", name]);
         command.args(["--features", &format!("{name}/boundary")]);
     }
@@ -76,14 +44,13 @@ pub fn build(crates: &[&str], options: &Options) -> Result<Vec<PathBuf>> {
     // says what holds anyway. An encoded list would win over it.
     command
         .env("RUSTFLAGS", "-C rpath=no")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .envs(options.env.iter().cloned());
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
     let status = command.status()?;
     if !status.success() {
         return Err(format!("the plugins behind the C interface were not built: {status}").into());
     }
-    let dir = target.join(if options.release { "release" } else { "debug" });
-    crates
+    let dir = target.join(if release { "release" } else { "debug" });
+    CRATES
         .iter()
         .map(|name| {
             let file = format!("{DLL_PREFIX}{}{DLL_SUFFIX}", name.replace('-', "_"));

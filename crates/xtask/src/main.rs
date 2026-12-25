@@ -128,11 +128,7 @@ fn behind_the_boundary(args: &[String]) -> Result<()> {
         [arg] if arg == "--release" => true,
         _ => return Err("cargo xtask boundary takes --release and nothing else".into()),
     };
-    let options = boundary::Options {
-        release,
-        ..boundary::Options::default()
-    };
-    for library in boundary::build(&boundary::CRATES, &options)? {
+    for library in boundary::build(Path::new("."), release)? {
         println!("{}", library.display());
     }
     Ok(())

@@ -34,12 +34,8 @@ use crate::plugins::{install, settle, wait_for};
 pub(crate) fn libraries() -> &'static [PathBuf] {
     static LIBRARIES: OnceLock<Vec<PathBuf>> = OnceLock::new();
     LIBRARIES.get_or_init(|| {
-        let options = boundary::Options {
-            release: !cfg!(debug_assertions),
-            workspace: Some(workspace()),
-            ..boundary::Options::default()
-        };
-        boundary::build(&boundary::CRATES, &options).unwrap_or_else(|e| panic!("{e}"))
+        let release = !cfg!(debug_assertions);
+        boundary::build(&workspace(), release).unwrap_or_else(|e| panic!("{e}"))
     })
 }
 
@@ -61,7 +57,7 @@ pub(crate) fn install_library(plugins_dir: &Path, library: &Path) -> PathBuf {
 }
 
 /// A host with both, from a folder of their own.
-fn host() -> (tempfile::TempDir, Host) {
+pub(crate) fn host() -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     for library in libraries() {
         install_library(dir.path(), library);
@@ -80,7 +76,7 @@ fn load(plugins_dir: &Path) -> Host {
     })
 }
 
-fn registry(host: &Host, id: &str) -> ext::Registry {
+pub(crate) fn registry(host: &Host, id: &str) -> ext::Registry {
     let mut registry = ext::Registry::new();
     for plugin in host.loaded() {
         if plugin.manifest().id.0 == id {
@@ -91,16 +87,16 @@ fn registry(host: &Host, id: &str) -> ext::Registry {
     registry
 }
 
-fn action(registry: &ext::Registry, id: &str) -> Arc<dyn Action> {
+pub(crate) fn action(registry: &ext::Registry, id: &str) -> Arc<dyn Action> {
     let found = registry.actions().iter().find(|a| a.id().0 == id);
     Arc::clone(found.unwrap_or_else(|| panic!("no action {id}")))
 }
 
-fn at(path: &str) -> Location {
+pub(crate) fn at(path: &str) -> Location {
     Location::new(stand_in::PROVIDER, path)
 }
 
-fn ctx(selected: u64) -> ActionCtx {
+pub(crate) fn ctx(selected: u64) -> ActionCtx {
     ActionCtx {
         pane: PaneId(1),
         location: at("/n/100"),
@@ -118,7 +114,10 @@ const REQUEST: RenderRequest = RenderRequest {
 };
 
 /// What a previewer makes of the local file `path`.
-async fn preview(previewer: &dyn Previewer, path: &Path) -> Result<Box<dyn PreviewDoc>, Error> {
+pub(crate) async fn preview(
+    previewer: &dyn Previewer,
+    path: &Path,
+) -> Result<Box<dyn PreviewDoc>, Error> {
     let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
     let provider = Arc::new(vfs_local::LocalProvider::new(Arc::new(fake)));
     previewer
@@ -214,7 +213,7 @@ fn a_folder_of_a_plugin_lists_and_reads_as_it_does_without_the_interface() {
 
 /// A user who answers every question, and what they were shown.
 #[derive(Default)]
-struct User {
+pub(crate) struct User {
     answers: Option<String>,
     shown: Mutex<Vec<String>>,
 }
