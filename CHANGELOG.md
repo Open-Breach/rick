@@ -218,7 +218,7 @@ the pull request that brought the change.
 - A copy or move that is cancelled while it waits no longer blocks the
   later ones on the same disk (#396).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
-  Until Rick can show them they appear in the hex view.
+  Until Rick can show them they appear in the hex view (#412).
 
 ### Security
 
