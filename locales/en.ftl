@@ -697,6 +697,7 @@ ops-reason-changed = it was added or changed while the rest was moved, and was n
 ops-undo-not-empty = “{ $name }” is no longer empty; nothing was removed
 ops-undo-gone = “{ $name }” is no longer where it was moved to
 ops-undo-other-item = “{ $name }” is not the item that was moved there; it stays
+ops-undo-other-link = “{ $name }” is no longer the link that was made; it stays
 ops-undo-place-taken = “{ $name }” was not moved back: its old place is taken
 ops-undo-and-more = { $count ->
     [one] { $first } (and { $count } more was not undone)

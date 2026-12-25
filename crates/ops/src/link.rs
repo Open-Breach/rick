@@ -15,6 +15,10 @@ use runtime::JobRunner;
 use types::{Entry, EntryKind, Error, Location, Progress};
 use vfs::Mounts;
 
+use crate::conflict::name_of;
+use crate::moving::Seen;
+use crate::place::{is_refusal, refusal};
+use crate::track::{Track, nothing, whole};
 use crate::{State, describe, file_name, inside, is_trash, location_of, needs_entries};
 
 /// The link kinds a provider offers, in the order the choice lists them.
@@ -87,68 +91,105 @@ fn plan(
     Ok(links)
 }
 
-/// Creates links forward, removes them back.
+/// Creates links forward, removes them back: those it created, and only as
+/// long as they are the links it created.
 struct LinkCommand {
     mounts: Arc<Mounts>,
     /// (target, link) pairs.
     links: Vec<(Location, Location)>,
     kind: LinkKind,
     label: String,
+    /// The links that are there, by this command, with their places.
+    made: Track<Vec<(Location, Entry)>>,
+}
+
+/// Whether `now` is the link that was `made`.
+fn is_that_link(made: &Entry, now: &Entry) -> bool {
+    match (&made.kind, &now.kind) {
+        (EntryKind::Symlink { target: a, .. }, EntryKind::Symlink { target: b, .. }) => a == b,
+        // A shortcut is a file.
+        _ => Seen::of(made).is(now),
+    }
+}
+
+/// Removes the link that was `made` at `at`; anything else there stays.
+async fn remove_link(mounts: &Mounts, at: &Location, made: &Entry) -> Result<(), Error> {
+    let provider = mounts.resolve(at)?;
+    match provider.stat(at).await {
+        Ok(now) if is_that_link(made, &now) => {}
+        Ok(_) => return Err(refusal(t!("ops-undo-other-link", name = name_of(at)))),
+        Err(Error::NotFound) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match provider.remove(at, ext::RemoveMode::Permanent).await {
+        Err(Error::NotFound) => Ok(()),
+        result => result,
+    }
 }
 
 impl UndoCommand for LinkCommand {
     fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        let mounts = Arc::clone(&self.mounts);
-        let links = self.links.clone();
-        jobs.spawn_named(format!("Undo {}", self.label), move |job| async move {
-            let total = links.len() as u64;
-            for (done, (_, at)) in links.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                match mounts
-                    .resolve(at)?
-                    .remove(at, ext::RemoveMode::Permanent)
-                    .await
-                {
-                    Ok(()) | Err(Error::NotFound) => {}
-                    // A directory link on Windows is removed as a folder.
-                    Err(error) => {
-                        let path = crate::local_path(at);
-                        match path {
-                            Ok(path) if std::fs::remove_dir(&path).is_ok() => {}
-                            _ => return Err(error),
-                        }
+        if self.made.idle() && self.made.state().is_empty() {
+            return Err(nothing());
+        }
+        let (mounts, made) = (Arc::clone(&self.mounts), self.made.clone());
+        jobs.spawn_named(format!("Undo {}", self.label), move |job| {
+            whole(async move {
+                let _turn = made.turn().await;
+                let links = made.state().clone();
+                let total = links.len() as u64;
+                let mut failed = None;
+                for (done, (at, link)) in links.iter().enumerate() {
+                    job.progress.report(Progress::Items {
+                        done: done as u64,
+                        total: Some(total),
+                    });
+                    if job.cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let result = remove_link(&mounts, at, link).await;
+                    // What is no longer the link is none of this step's.
+                    if result.as_ref().map_or_else(is_refusal, |()| true) {
+                        made.state().retain(|(kept, _)| kept != at);
+                    }
+                    if let Err(error) = result {
+                        failed.get_or_insert(error);
                     }
                 }
-            }
-            Ok(())
+                failed.map_or(Ok(()), Err)
+            })
         });
         Ok(())
     }
 
     fn redo(&self, jobs: &JobRunner) -> Result<(), Error> {
         let mounts = Arc::clone(&self.mounts);
-        let links = self.links.clone();
-        let kind = self.kind;
-        jobs.spawn_named(self.label.clone(), move |job| async move {
-            let total = links.len() as u64;
-            for (done, (target, at)) in links.iter().enumerate() {
+        let (links, kind, made) = (self.links.clone(), self.kind, self.made.clone());
+        jobs.spawn_named(self.label.clone(), move |job| {
+            whole(async move {
+                let _turn = made.turn().await;
+                let total = links.len() as u64;
+                for (done, (target, at)) in links.iter().enumerate() {
+                    job.progress.report(Progress::Items {
+                        done: done as u64,
+                        total: Some(total),
+                    });
+                    if job.cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    // After an undo that was refused some are there still.
+                    if made.state().iter().any(|(there, _)| there == at) {
+                        continue;
+                    }
+                    let link = mounts.resolve(at)?.link(target, at, kind).await?;
+                    made.state().push((at.clone(), link));
+                }
                 job.progress.report(Progress::Items {
-                    done: done as u64,
+                    done: total,
                     total: Some(total),
                 });
-                if job.cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                mounts.resolve(at)?.link(target, at, kind).await?;
-            }
-            job.progress.report(Progress::Items {
-                done: total,
-                total: Some(total),
-            });
-            Ok(())
+                Ok(())
+            })
         });
         Ok(())
     }
@@ -170,13 +211,10 @@ fn link_items(
     let links = plan(&state.mounts, items, folder, kind)?;
     let command = LinkCommand {
         mounts: Arc::clone(&state.mounts),
-        label: format!(
-            "Link {} into {}",
-            describe(items),
-            crate::conflict::name_of(folder)
-        ),
+        label: format!("Link {} into {}", describe(items), name_of(folder)),
         links,
         kind,
+        made: Track::default(),
     };
     command.redo(jobs)?;
     Ok(ActionOutcome::Undoable(Box::new(command)))
@@ -321,10 +359,11 @@ impl Action for CreateLink {
             label: format!(
                 "Link {} into {}",
                 describe(&ctx.selection),
-                crate::conflict::name_of(&folder)
+                name_of(&folder)
             ),
             links,
             kind,
+            made: Track::default(),
         };
         command.redo(jobs)?;
         Ok(ActionOutcome::Undoable(Box::new(command)))

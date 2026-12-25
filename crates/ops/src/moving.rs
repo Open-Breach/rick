@@ -88,7 +88,7 @@ struct Done {
 
 /// Enough of an entry to know it again.
 #[derive(Debug, Clone)]
-struct Seen {
+pub(crate) struct Seen {
     id: EntryId,
     is_dir: bool,
     created: Option<SystemTime>,
@@ -97,7 +97,7 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(entry: &Entry) -> Self {
+    pub(crate) fn of(entry: &Entry) -> Self {
         Self {
             id: entry.id,
             is_dir: entry.kind == EntryKind::Dir,
@@ -112,7 +112,7 @@ impl Seen {
     /// removed file's id to the next one. The creation time, which an edit
     /// leaves alone, or else size and time tell. Those also stand in where
     /// ids do not last, as on FAT.
-    fn is(&self, entry: &Entry) -> bool {
+    pub(crate) fn is(&self, entry: &Entry) -> bool {
         let now = Self::of(entry);
         let same_id = self.id == now.id && self.created == now.created;
         let same_content = self.size == now.size && self.modified == now.modified;

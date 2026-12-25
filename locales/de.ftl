@@ -782,6 +782,7 @@ ops-reason-changed = es kam hinzu oder wurde geändert, während der Rest versch
 ops-undo-not-empty = „{ $name }“ ist nicht mehr leer; nichts wurde entfernt
 ops-undo-gone = „{ $name }“ ist nicht mehr dort, wohin es verschoben wurde
 ops-undo-other-item = „{ $name }“ ist nicht das Element, das dorthin verschoben wurde; es bleibt
+ops-undo-other-link = „{ $name }“ ist nicht mehr die angelegte Verknüpfung; es bleibt
 ops-undo-place-taken = „{ $name }“ wurde nicht zurückverschoben: Der alte Platz ist belegt
 ops-undo-and-more = { $count ->
     [one] { $first } (und { $count } weiteres nicht rückgängig gemacht)

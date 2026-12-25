@@ -1797,6 +1797,42 @@ fn paste_as_link_makes_symlinks_and_undo_removes_them() {
     );
 }
 
+/// The undo of links removes the links it made and nothing else: what has
+/// the place of one by then stays, with what is in it, and so does what was
+/// there all along where no link could be made.
+#[test]
+fn undo_of_links_removes_nothing_but_the_links() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src);
+    mkdir(&dst);
+    for name in ["a", "b"] {
+        write(&src.join(name), name);
+    }
+    h.run("core.copy", h.ctx(&src, &[&src.join("a"), &src.join("b")]));
+    let outcome = h.run("core.paste_link", h.ctx(&dst, &[]));
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("not undoable: {outcome:?}");
+    };
+    fs::remove_file(dst.join("a")).unwrap_or_else(|e| panic!("{e}"));
+    mkdir(&dst.join("a"));
+    write(&dst.join("a/work"), "work");
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert_eq!(read(&dst.join("a/work")).as_deref(), Some("work"));
+    assert!(fs::symlink_metadata(dst.join("b")).is_err(), "b was a link");
+    assert!(
+        matches!(&result, Some(Err(error)) if super::place::is_refusal(error)),
+        "{result:?}"
+    );
+
+    // Done again it stops at what is in the way, and that is not its own.
+    let result = last_result(&h, |jobs| command.redo(jobs));
+    assert!(matches!(result, Some(Err(_))), "{result:?}");
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(())) | None), "{result:?}");
+    assert_eq!(read(&dst.join("a/work")).as_deref(), Some("work"));
+}
+
 #[test]
 fn select_by_pattern_matches_globs_and_regular_expressions() {
     let h = harness();
