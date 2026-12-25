@@ -65,6 +65,16 @@ the pull request that brought the change.
 
 ### Changed
 
+- The columns of the file list are as wide as their usual content, with
+  room between a size and a type, and the names get everything else. No
+  column hides itself in a narrow pane any more: the names become shorter
+  instead, and you choose which columns show (#PR).
+- A long name loses its middle, not its end, so its extension and the
+  characters before it stay in view (#PR).
+- Folders are filled and blue in the file list, in search results and on
+  the active tab (#PR).
+- The column header has no tint, and its dividers show while the pointer
+  is over it (#PR).
 - Merging two folders goes on when a file in one meets a folder of the
   same name in the other: both stay, and the item is named at the end
   (#396).
@@ -160,9 +170,6 @@ the pull request that brought the change.
   longer toggles the selection (#396).
 - Clicks between two rows no longer miss, and a click on empty space
   clears the selection (#396).
-- Names stay readable in a narrow pane: the Type, Modified and Size
-  columns give way in that order and return when there is room. Columns
-  you sized yourself stay as they are (#396).
 - In a narrow pane the filter field shrinks before the selection and the
   counts in the footer are cut (#396).
 - Shift+click in Tree view selects the rows between the two clicks, the
