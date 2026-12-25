@@ -173,7 +173,8 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
         t.api_version = 25;
     });
     // Built for 0.6.2, before a plugin declared its icon and a job its
-    // kind (issue 391): API 26.
+    // kind (issue 391), and before files on the system's clipboard and
+    // network shares (pull request 396): API 26.
     install(&plugins, "plugin_probe", |t| {
         t.id = "probe-api-26".into();
         t.api_version = 26;
@@ -202,7 +203,7 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     refused_with(&host, "probe-api", "API version");
     assert_eq!(
         API_VERSION, 27,
-        "the contract of the declared icon and kind"
+        "the contract of the declared icon and kind, and of files on the clipboard"
     );
     refused_with(&host, "probe-api-26", "API version");
     refused_with(&host, "probe-api-25", "API version");

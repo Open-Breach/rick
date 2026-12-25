@@ -192,6 +192,38 @@ fn the_view_options_group_the_list_under_headers_that_collapse() {
     assert!(harness.query_by_label("TXT, 3").is_none());
 }
 
+/// The arrows go into the *Group by* submenu and through its entries, and
+/// Enter picks the one they are on.
+#[test]
+fn the_keyboard_picks_an_entry_of_the_group_by_submenu() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(Some(dir.path()), &fake);
+    let focused = |harness: &Harness<'_, RickUi>, label: &str| {
+        let id = harness.ctx.memory(egui::Memory::focused);
+        id.and_then(|id| harness.ctx.read_response(id))
+            .is_some_and(|focus| {
+                harness
+                    .query_all_by_label_contains(label)
+                    .any(|node| node.rect().center().distance(focus.rect.center()) < 2.0)
+            })
+    };
+    click(&mut harness, "View options");
+    for _ in 0..20 {
+        if focused(&harness, "Group by") {
+            break;
+        }
+        press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    }
+    assert!(focused(&harness, "Group by"));
+    press(&mut harness, Modifiers::NONE, Key::ArrowRight);
+    assert!(focused(&harness, "None"));
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(tab(&harness).group, Some(Column::Size));
+}
+
 /// By date: today's entries first, the old ones last, told by the user's
 /// own days; in a view without headers the list is not grouped at all.
 #[test]

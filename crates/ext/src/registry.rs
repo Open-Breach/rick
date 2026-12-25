@@ -229,7 +229,15 @@ use crate::search::SearchIndex;
 /// `icon` and `menu_place`, its `label` is a [`Text`](crate::Text) key, and
 /// [`ActionGroup::Extension`](crate::ActionGroup::Extension) carries the
 /// submenu's label and icon; and `plugin.toml` lists everything a plugin
-/// contributes, by the [`CONTRIBUTION_KINDS`].
+/// contributes, by the [`CONTRIBUTION_KINDS`]. 27 also has files on the
+/// system's clipboard, network shares and an item that fails (#396):
+/// `platform::Clipboard` gained `set_files`, `files`, `holds_files` and
+/// `clear_files`, `platform::Volumes` gained `unmounted_volumes`,
+/// `mount_volume`, `connect_share` and `disconnect_share`,
+/// `platform::SystemFonts` gained `fallback_fonts`, and `types::Conflict`
+/// gained `failure`, what a job asks about an item it could not copy, move
+/// or delete; and [`Provider::rename`] has to refuse a target that is taken
+/// with an `AlreadyExists` I/O error.
 pub const API_VERSION: u32 = 27;
 
 bitflags::bitflags! {
