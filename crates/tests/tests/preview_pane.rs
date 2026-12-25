@@ -2158,6 +2158,58 @@ fn a_missing_pdfium_shows_the_message_and_browsing_to_it_stores_the_setting() {
     assert!(written.is_file(), "{}", written.display());
 }
 
+/// The checkerboard: behind a picture that is transparent somewhere, fitted
+/// and at actual pixels, and behind no other.
+#[test]
+fn a_transparent_picture_shows_over_the_checkerboard() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ext-preview-image/tests/fixtures");
+    for (from, to) in [("alpha.avif", "clear.avif"), ("plain.avif", "solid.avif")] {
+        fs::copy(fixtures.join(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for (name, alpha) in [("clear.png", 0), ("solid.png", 255)] {
+        let picture = image::RgbaImage::from_pixel(48, 32, image::Rgba([200, 30, 30, alpha]));
+        picture
+            .save(dir.path().join(name))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1100.0, 700.0),
+        340.0,
+        previewers(),
+    );
+    // The squares of the darker colour: every second one of 6×4.
+    let squares = |harness: &Harness<'_, RickUi>| -> usize {
+        let dark = ui_egui::theme::scheme_of(&harness.ctx).bg_track;
+        let shapes = &harness.output().shapes;
+        let meshes = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        });
+        meshes
+            .filter(|m| m.vertices.iter().all(|v| v.color == dark))
+            .map(|m| m.vertices.len() / 4)
+            .sum()
+    };
+    for (name, expected) in [
+        ("clear.avif", 12),
+        ("solid.avif", 0),
+        ("clear.png", 12),
+        ("solid.png", 0),
+    ] {
+        select(&mut harness, name);
+        assert_eq!(squares(&harness), expected, "{name}");
+    }
+    select(&mut harness, "clear.avif");
+    click_in_pane(&mut harness, icons::for_icon(ext::Icon::ActualSize));
+    settle(&mut harness);
+    assert_eq!(squares(&harness), 12, "at actual pixels");
+}
+
 /// Issue 83, *Vector images*: an SVG fills the pane in Fit, rasterised at
 /// the pane's size rather than its own 64 px, is rasterised again when the
 /// pane gets wider, carries the *Rendered* toggle to its highlighted

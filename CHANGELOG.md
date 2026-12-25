@@ -73,6 +73,8 @@ the pull request that brought the change.
   `Makefile` and `CMakeLists.txt` are known by their name (#420).
 - AVIF pictures show in the preview, with transparency, upright and with
   their camera data. Of an animated one the first picture shows.
+- Pictures and icons that are transparent somewhere show over a
+  checkerboard.
 
 ### Changed
 
