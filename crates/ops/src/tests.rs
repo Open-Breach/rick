@@ -3328,6 +3328,27 @@ fn only_rick_s_own_cut_is_cleared_after_the_paste() {
     );
 }
 
+/// Copied while a paste of cut files is still looking at them: the paste
+/// goes on with those, and what was copied stays on the clipboard.
+#[test]
+fn what_is_copied_while_a_cut_is_read_stays_on_the_clipboard() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src);
+    mkdir(&dst);
+    write(&src.join("a.txt"), "A");
+    write(&src.join("b.txt"), "B");
+    h.run("core.cut", h.ctx(&src, &[&src.join("a.txt")]));
+    h.fake.copy_after_reading(platform::ClipboardFiles {
+        paths: vec![src.join("b.txt")],
+        ..platform::ClipboardFiles::default()
+    });
+    h.run("core.paste", h.ctx(&dst, &[]));
+    assert!(dst.join("a.txt").exists() && !src.join("a.txt").exists());
+    let held = (h.core_clipboard)().map(|c| c.items[0].name.clone());
+    assert_eq!(held.as_deref(), Some("b.txt"));
+}
+
 #[test]
 fn entries_from_the_clipboard_name_mounted_providers_and_plain_names_only() {
     let h = harness();

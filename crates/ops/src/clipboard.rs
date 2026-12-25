@@ -166,7 +166,7 @@ impl State {
         };
         if mode == ClipMode::Cut
             && brings(&places)
-            && let Err(error) = self.platform.clear_files()
+            && let Err(error) = self.clear_if_still(&files)
         {
             tracing::warn!(%error, "the clipboard was not cleared after a cut");
         }
@@ -175,6 +175,15 @@ impl State {
             mode,
             places,
         }))
+    }
+
+    /// Empties the clipboard of `read`. Looking at every item took a while,
+    /// and what the user copied in Rick meanwhile stays.
+    fn clear_if_still(&self, read: &ClipboardFiles) -> Result<(), Error> {
+        if self.platform.files()?.as_ref() == Some(read) {
+            self.platform.clear_files()?;
+        }
+        Ok(())
     }
 
     /// The locations `files` name. Another program may have written them:

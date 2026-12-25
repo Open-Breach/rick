@@ -113,6 +113,9 @@ pub struct Fake {
     /// The next [`Clipboard::files`] waits: a test holds it back, as a
     /// program that is slow to answer would.
     clipboard_held: (Mutex<bool>, Condvar),
+    /// What Rick puts on the clipboard once the next [`Clipboard::files`]
+    /// has read it.
+    clipboard_next: Mutex<Option<ClipboardFiles>>,
     /// Whether [`Permissions::permissions`] waits: a test holds the
     /// Properties dialogue's read back with it, as a slow volume would.
     permissions_held: (Mutex<bool>, Condvar),
@@ -238,6 +241,7 @@ impl Fake {
             clipboard: Mutex::new(Vec::new()),
             clipboard_own: Mutex::new(false),
             clipboard_held: (Mutex::new(false), Condvar::new()),
+            clipboard_next: Mutex::new(None),
             permissions_held: (Mutex::new(false), Condvar::new()),
             dragged: Mutex::new(Vec::new()),
             drag_running: Mutex::new(false),
@@ -391,6 +395,12 @@ impl Fake {
     pub fn hold_clipboard(&self, held: bool) {
         *lock(&self.clipboard_held.0) = held;
         self.clipboard_held.1.notify_all();
+    }
+
+    /// Has the user copy `files` in Rick as soon as the next
+    /// [`Clipboard::files`] has read the clipboard.
+    pub fn copy_after_reading(&self, files: ClipboardFiles) {
+        *lock(&self.clipboard_next) = Some(files);
     }
 
     /// The file URIs of every drag handed to [`DragSource::start_drag`],
@@ -1069,6 +1079,10 @@ impl Clipboard for Fake {
             .unwrap_or_else(PoisonError::into_inner);
         drop(held);
         let offered = self.clipboard_formats();
+        let next = lock(&self.clipboard_next).take();
+        if let Some(next) = next {
+            self.set_files(&next)?;
+        }
         let names: Vec<&str> = offered.iter().map(|(name, _)| &**name).collect();
         formats::read_linux(&names, |name| {
             let found = offered.iter().find(|(n, _)| n == name);
