@@ -5670,15 +5670,16 @@ impl TabViewer for Viewer<'_> {
         let dragging = self.pane_drag.is_some();
         let mark = crate::drag::mark(ui);
         let rect = ui.max_rect();
+        let first = crate::focus::drawn(ui);
         self.pane(ui, *tab);
         // The keys follow the focus into another pane, except into the
-        // preview, which never takes them from the explorer.
-        if let Some(control) = crate::focus::gained(ui.ctx())
+        // preview, which never takes them from the explorer. The pane is the
+        // one that drew the control: one too narrow for its toolbar draws
+        // past its edge.
+        if crate::focus::gained_since(ui, first)
             && let Some(pane) = self.app.model().pane_of(*tab)
             && pane != self.focused
             && !crate::dock::shows_preview(self.app.model(), pane)
-            && control.layer_id == ui.layer_id()
-            && rect.contains_rect(control.rect)
         {
             self.requests.push(Request::FocusPane(pane));
         }

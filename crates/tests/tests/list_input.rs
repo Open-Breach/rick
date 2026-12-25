@@ -19,6 +19,11 @@ use ui_egui::{EguiHost, RickUi};
 
 /// A window of 1200 × 700 on `start`, at one pixel per point.
 fn window(start: &Path) -> Harness<'static, RickUi> {
+    window_of(start, egui::vec2(1200.0, 700.0))
+}
+
+/// [`window`] of another size.
+fn window_of(start: &Path, size: egui::Vec2) -> Harness<'static, RickUi> {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
@@ -29,7 +34,7 @@ fn window(start: &Path) -> Harness<'static, RickUi> {
         start: Some(local(start)),
     });
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(1200.0, 700.0))
+        .with_size(size)
         .with_pixels_per_point(1.0)
         .with_step_dt(0.05)
         .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
@@ -763,6 +768,43 @@ fn the_keys_act_in_the_pane_that_shows_the_focus() {
     let y = row(&harness, "y.txt").center();
     click(&mut harness, y, PointerButton::Primary, Modifiers::NONE);
     assert_eq!(pane(&harness), right);
+}
+
+/// A pane too narrow for its toolbar draws buttons past its edge: they are
+/// its own all the same, and the keys go where the focus is.
+#[test]
+fn a_button_past_the_edge_of_a_narrow_pane_gives_that_pane_the_keys() {
+    let dir = folder(&["a.txt"]);
+    let mut harness = window_of(dir.path(), egui::vec2(480.0, 700.0));
+    let left = pane(&harness);
+    command(
+        &mut harness,
+        app::Command::Split {
+            pane: left,
+            dir: model::SplitDir::Right,
+        },
+    );
+    let right = pane(&harness);
+    let ups = |harness: &Harness<'_, RickUi>| {
+        let mut ups: Vec<Rect> = harness
+            .query_all_by_label("Parent directory")
+            .map(|n| n.rect())
+            .collect();
+        ups.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        ups
+    };
+    let shown = ups(&harness);
+    assert_eq!(shown.len(), 2);
+    for (up, wanted) in [(shown[0], left), (shown[1], right)] {
+        let mut tabs = 0;
+        while focus(&harness).is_none_or(|(_, rect)| rect != up) {
+            press(&mut harness, Key::Tab);
+            harness.step();
+            tabs += 1;
+            assert!(tabs < 100, "Tab never comes to {up:?}");
+        }
+        assert_eq!(pane(&harness), wanted, "{up:?}");
+    }
 }
 
 /// The buttons of a dialogue show which one Enter will press.
