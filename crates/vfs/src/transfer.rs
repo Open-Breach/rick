@@ -355,6 +355,37 @@ impl Transfer<'_> {
         })
     }
 
+    /// [`bring`](Self::bring) to a free place, with nothing left there when
+    /// it is cut short: a folder gets its name once it is complete, where the
+    /// provider can rename it, as every file does.
+    ///
+    /// # Errors
+    ///
+    /// As for [`copy`](Self::copy).
+    pub async fn bring_whole(&self, from: &Location, to: &Location) -> Result<Arrived, Error> {
+        let ends = Ends::of(self.mounts, from, to)?;
+        let dst = &*ends.dst;
+        let folder = is_dir(&ends.src.stat(from).await?);
+        if !folder || !dst.capabilities(to).contains(Capabilities::RENAME) {
+            return self.bring(from, to).await;
+        }
+        let staged = hidden(dst, to, "part");
+        let result = async {
+            let mut arrived = self.bring(from, &staged).await?;
+            if !arrived.left_out {
+                dst.rename(&staged, to).await?;
+                arrived.on_disk = dst.local_path(to);
+                arrived.to = to.clone();
+            }
+            Ok(arrived)
+        }
+        .await;
+        if result.is_err() {
+            discard(dst, &staged).await;
+        }
+        result
+    }
+
     /// Waits for the copies to reach the disk, for all of them at once. For
     /// each `false` when it did not and its source is to stay. What is to be
     /// tried again is copied again: a disk says once that it lost something,

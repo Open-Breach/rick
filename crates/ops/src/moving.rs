@@ -826,7 +826,12 @@ impl At {
         };
         let transfer = transfer(&self.env.mounts, &self.job, overwrite, failures);
         let bring = || async {
-            let arrived = transfer.bring(&from, &to).await;
+            let arrived = match note {
+                Note::Did => transfer.bring(&from, &to).await,
+                // Half an entry at its old place would be in the way of the
+                // next undo.
+                Note::Undid(_) => transfer.bring_whole(&from, &to).await,
+            };
             arrived.map_err(|e| taken(overlapping(e, &from), &to))
         };
         let arrived = attempt(failures, &from, bring).await?;
@@ -835,7 +840,9 @@ impl At {
 
     /// Removes the sources of a group and the folders that are empty then,
     /// adding to `errors`. Once the job is cancelled nobody is asked any
-    /// more, and only an entry as large as a group keeps its source.
+    /// more, and only an entry as large as a group keeps its source; in an
+    /// undo none does, since what is at the old place keeps the next undo
+    /// from bringing it.
     async fn settle(
         &self,
         failures: &dyn Failures,
@@ -877,7 +884,11 @@ impl At {
             }
             let mut last = transfer(mounts, job, false, ask(errors));
             let over = job.cancel.is_cancelled() || errors.iter().any(is_cancelled);
-            if over && arrived.entries() < GROUP {
+            let to_its_end = match note {
+                Note::Did => over && arrived.entries() < GROUP,
+                Note::Undid(_) => true,
+            };
+            if to_its_end {
                 last.cancel = CancelToken::new();
             }
             let moved = last.let_go(*arrived).await;

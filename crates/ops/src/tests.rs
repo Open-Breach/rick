@@ -3435,6 +3435,52 @@ fn what_is_removed_at_the_new_place_meanwhile_stays_at_the_old() {
     }
 }
 
+/// An undo that is cancelled while it copies a folder back leaves no half of
+/// it at the old place, where the next undo would take it for somebody
+/// else's.
+#[test]
+fn a_cancelled_undo_can_be_done_again() {
+    let h = harness();
+    let store = store_with(&h, &[("/bucket/old", b"old")]);
+    let proj = h.dir.path().join("proj");
+    mkdir(&proj.join("sub"));
+    write(&proj.join("a"), "a");
+    write(&proj.join("sub/b"), "b");
+    let (_, result, outcome) = move_into_store(&h, &proj, Vec::new());
+    assert!(result.is_ok(), "{result:?}");
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let (jobs, _events) = JobRunner::with_events();
+    let runner = jobs.clone();
+    let read_files = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&read_files);
+    store.when_read(move |_| {
+        let mut count = count.lock().unwrap_or_else(PoisonError::into_inner);
+        *count += 1;
+        if *count == 2 {
+            runner.running().into_iter().for_each(|id| {
+                runner.cancel(id);
+            });
+        }
+    });
+    command.undo(&jobs).unwrap_or_else(|e| panic!("{e}"));
+    while !jobs.running().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The next one waits until the first is out of the way.
+    let undone = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(undone, Some(Ok(()))), "{undone:?}");
+    let read_files = *read_files.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(read_files, 4, "two before the cancel, and all again");
+    assert!(proj.join("a").exists() && proj.join("sub/b").exists());
+    assert_eq!(
+        fs::read_dir(h.dir.path()).map(Iterator::count).ok(),
+        Some(1)
+    );
+    assert_eq!(store.paths(), ["/bucket/old"]);
+}
+
 /// Two folders of one name merged into a third, from another disk and with
 /// one answer: the second one finds what the first one brought, as it does on
 /// one disk, and the undo gives neither a file of the other.
