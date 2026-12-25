@@ -243,7 +243,8 @@ const SLOW_LINES: &[&str] = &["Elixir", "Less", "SCSS"];
 const LONG_LINE: usize = 1024;
 
 /// Highlights `text` with `syntax` into spans, in the theme for `dark`.
-/// Very long lines of a few languages are left without ([`LONG_LINE`]).
+/// Lines over a kilobyte of a few languages, those slow on them, are left
+/// without.
 #[must_use]
 pub fn highlight(text: &str, syntax: &SyntaxReference, dark: bool) -> Vec<TextSpan> {
     let mut highlighter = HighlightLines::new(syntax, theme(dark));
