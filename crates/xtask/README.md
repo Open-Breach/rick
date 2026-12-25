@@ -38,12 +38,15 @@ the release the workspace's version names (specs/readme.md): it runs the
 `tests` crate's `readme` test with `RICK_README_WRITE`, which writes the
 version, the Features list and the Install section, renders the README's
 two screenshots through the screenshot harness into `docs/screenshots/`,
-and runs the test again as a check. It depends on `serde_json`, `toml`,
+and runs the test again as a check. `cargo xtask boundary [--release]`
+builds the plugins behind the C interface (specs/plugin-boundary.md) into
+`target/boundary/`, each with a copy of the kernel crates of its own, and
+fails when a library links a shared one. It depends on `serde_json`, `toml`,
 `zip`, `flate2` and `sha2` and on no kernel crate: it
 drives `cargo build --workspace --exclude xtask --lib --bins --examples`
 and the workspace's own
 `rick-plugin-manifest` helper, since a build of a smaller package set would
 rewrite the shared libraries for another feature set (QUESTIONS.md 81).
-`tests` may depend on its library, `xtask::package`, to run the packaging
-on real plugins; nothing else does. It
+`tests` may depend on its library, `xtask::package` and `xtask::boundary`,
+to run the packaging and those builds on real plugins; nothing else does. It
 is a developer tool, not part of Rick, and prints to the terminal.

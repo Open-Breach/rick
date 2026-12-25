@@ -50,6 +50,10 @@
 //! `docs/screenshots/`, and the same test then checks the page. The
 //! pictures need a wgpu adapter; a software one will do.
 //!
+//! `boundary [--release]` builds the plugins behind the C interface
+//! (specs/plugin-boundary.md) into `target/boundary/` and prints their
+//! libraries; see [`xtask::boundary`].
+//!
 //! The bundle task builds with `--workspace --exclude xtask --lib --bins
 //! --examples` (every library, binary and example of every member but this
 //! one: the one build flavour the tests use too, QUESTIONS.md 81) and runs the workspace's own
@@ -61,7 +65,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use xtask::{Result, package};
+use xtask::{Result, boundary, package};
 
 /// The list of what is Rick's in the folder it runs from, the installer's
 /// own file: the bundle is held against it.
@@ -98,10 +102,12 @@ fn main() -> ExitCode {
     let outcome = match args.first().map(String::as_str) {
         Some("bundle") => bundle(&args[1..]),
         Some("package") => packages(&args[1..]),
+        Some("boundary") => behind_the_boundary(&args[1..]),
         Some("readme") if args.len() == 1 => readme(),
         _ => Err(
             "usage: cargo xtask bundle [--release] [--features <spec>]\n       \
-             cargo xtask package [--release]\n       cargo xtask readme"
+             cargo xtask package [--release]\n       \
+             cargo xtask boundary [--release]\n       cargo xtask readme"
                 .into(),
         ),
     };
@@ -113,6 +119,23 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Builds the plugins behind the C interface and prints their libraries.
+fn behind_the_boundary(args: &[String]) -> Result<()> {
+    let release = match args {
+        [] => false,
+        [arg] if arg == "--release" => true,
+        _ => return Err("cargo xtask boundary takes --release and nothing else".into()),
+    };
+    let options = boundary::Options {
+        release,
+        ..boundary::Options::default()
+    };
+    for library in boundary::build(&boundary::CRATES, &options)? {
+        println!("{}", library.display());
+    }
+    Ok(())
 }
 
 fn bundle(args: &[String]) -> Result<()> {
