@@ -235,13 +235,26 @@ fn theme(dark: bool) -> &'static Theme {
         })
 }
 
+/// Syntaxes whose time for a line grows with the square of its length: a
+/// style sheet of 16 KB on one line would take seconds.
+const SLOW_LINES: &[&str] = &["Elixir", "Less", "SCSS"];
+
+/// A longer line of a [`SLOW_LINES`] syntax stays plain, in bytes.
+const LONG_LINE: usize = 1024;
+
 /// Highlights `text` with `syntax` into spans, in the theme for `dark`.
+/// Very long lines of a few languages are left without ([`LONG_LINE`]).
 #[must_use]
 pub fn highlight(text: &str, syntax: &SyntaxReference, dark: bool) -> Vec<TextSpan> {
     let mut highlighter = HighlightLines::new(syntax, theme(dark));
     let mut spans = Vec::new();
     let mut offset = 0;
+    let slow = SLOW_LINES.contains(&syntax.name.as_str());
     for line in text.split_inclusive('\n') {
+        if slow && line.len() > LONG_LINE {
+            offset += line.len();
+            continue;
+        }
         let Ok(ranges) = highlighter.highlight_line(line, &SYNTAXES) else {
             break;
         };
@@ -855,6 +868,29 @@ mod tests {
                 assert!(end >= source.trim_end().len(), "{name}: stops early");
             }
         }
+    }
+
+    /// A style sheet on one line shows at once, without colours; the lines
+    /// around it keep theirs, and other languages have no such limit.
+    #[test]
+    fn a_very_long_line_of_a_slow_syntax_stays_plain() {
+        for name in SLOW_LINES {
+            assert!(SYNTAXES.find_syntax_by_name(name).is_some(), "{name}");
+        }
+        let long = ".a{color:red}".repeat(LONG_LINE / 13 + 1) + "\n";
+        let first = ".b { color: red; }\n";
+        let text = format!("{first}{long}.c {{ color: red; }}\n");
+        let (from, to) = (first.len(), first.len() + long.len());
+        let spans = |name: &str| {
+            let syntax = syntax_for(language_for(name), "").unwrap_or_else(|| panic!("{name}"));
+            highlight(&text, syntax, true)
+        };
+        let scss = spans("a.scss");
+        assert!(scss.iter().any(|s| s.end <= from), "the line before");
+        assert!(scss.iter().any(|s| s.start >= to), "the line after");
+        assert!(!scss.iter().any(|s| s.end > from && s.start < to));
+        let css = spans("a.css");
+        assert!(css.iter().any(|s| s.end > from && s.start < to));
     }
 
     /// Whatever the set, the names the formatters and the first lines go by
