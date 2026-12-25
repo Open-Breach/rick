@@ -231,7 +231,7 @@ fn texts(harness: &egui_kittest::Harness<'_, ui_egui::RickUi>) -> Vec<(String, e
 }
 
 /// The file list and its menus say in German what they have German words
-/// for.
+/// for, and a label longer than its menu row ends before the switch.
 #[test]
 fn the_file_list_and_its_menus_are_in_german() {
     use egui_kittest::kittest::Queryable as _;
@@ -296,4 +296,23 @@ fn the_file_list_and_its_menus_are_in_german() {
             "{entry} in the menu"
         );
     }
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+
+    harness.get_by_label("Ansichtsoptionen").click();
+    harness.run_steps(3);
+    let label = "Versteckte Dateien anzeigen";
+    let row = harness
+        .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+        .rect();
+    let painted = texts(&harness);
+    let (_, text) = painted
+        .iter()
+        .find(|(text, rect)| text == label && row.contains(rect.center()))
+        .unwrap_or_else(|| panic!("{painted:?}"));
+    // The switch is 32 px wide and 10 px from the row's end.
+    assert!(
+        text.right() < row.right() - 10.0 - 32.0,
+        "{text:?} in {row:?}"
+    );
 }

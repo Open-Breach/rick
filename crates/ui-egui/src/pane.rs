@@ -609,6 +609,9 @@ fn menu_row(
     menu_row_with(ui, icon, label, active, None, right)
 }
 
+/// The room between a label and what is at the right of its row.
+const LABEL_GAP: f32 = 8.0;
+
 /// [`menu_row`] whose accessible node is a checkbox in state `toggled`
 /// when that is given, a button otherwise.
 fn menu_row_with(
@@ -652,13 +655,6 @@ fn menu_row_with(
             scheme.icon_default
         },
     );
-    ui.painter().text(
-        egui::pos2(rect.left() + 36.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(TEXT_BODY),
-        colour,
-    );
     let mut side = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_min_max(
@@ -668,6 +664,18 @@ fn menu_row_with(
             .layout(egui::Layout::right_to_left(Align::Center)),
     );
     right(&mut side);
+    // The label has the room the right side leaves; a longer one is cut
+    // with an ellipsis, and whole in its tooltip.
+    let left = rect.left() + 36.0;
+    let room = side.min_rect().left() - LABEL_GAP - left;
+    let font = egui::FontId::proportional(TEXT_BODY);
+    let galley = crate::widgets::elided(ui, label, font, colour, room);
+    let cut = galley.elided;
+    let at = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, colour);
+    if cut {
+        return response.on_hover_text(label);
+    }
     response
 }
 
