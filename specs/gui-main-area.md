@@ -35,7 +35,7 @@ Up, hidden files and refresh have no buttons of their own in the toolbar's group
 - **Copy path** is the *Copy path* action, as the copy button.
 - **Edit path** enters edit mode, as Mod+L does.
 
-**View options menu.** One button in the toolbar's right group replaces the view-mode dropdown, the hidden-files toggle and the refresh button. Its menu, a card at least 260 px wide, has ten entries in four groups, set apart by hairlines and without titles. It is the same length in every folder: what grows with the folder is in a submenu.
+**View options menu.** One button in the toolbar's right group replaces the view-mode dropdown, the hidden-files toggle and the refresh button. Its menu, a card at least 260 px wide, has nine entries in four groups, set apart by hairlines and without titles. It is the same length in every folder: what grows with the folder is in a submenu.
 
 - **Details**, **List** and **Icons**, with a segmented control of three icon sizes (small, medium, large) at the right of the row, the current mode as the active entry.
 - Two switches, **Show hidden files** (Mod+H) and **Folders first** (folders always on top regardless of sort).
