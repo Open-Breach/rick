@@ -9,9 +9,11 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Statx, StatxFlags, Uid, XattrFlags};
+use rustix::io::retry_on_intr;
 use types::Attrs;
 
 use super::names::{Longest, NameRules};
@@ -148,7 +150,7 @@ pub(super) fn copy_new(
     let dst = unix::create_private(to)?;
 
     let result = (|| {
-        match rustix::fs::ioctl_ficlone(&dst, &src) {
+        match retry_on_intr(|| rustix::fs::ioctl_ficlone(&dst, &src)) {
             Ok(()) => {
                 if !progress(total, total) {
                     return Err(unix::cancelled());
@@ -284,27 +286,67 @@ pub(super) fn to_disk(file: &File) -> io::Result<()> {
 /// opened; where neither the folder, which one may write to but not list,
 /// nor the entry itself is that, every disk is waited for, which anybody may
 /// ask for.
-pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+pub(super) fn sync_trees(paths: &[PathBuf], opened: &[Arc<File>]) -> Vec<io::Result<()>> {
+    let device = |file: &File| Ok::<_, io::Error>(file.metadata()?.dev());
+    let opened: HashMap<u64, &File> = opened
+        .iter()
+        .filter_map(|file| Some((device(file).ok()?, &**file)))
+        .collect();
     let mut disks = HashMap::new();
-    let mut folders: HashMap<&Path, rustix::io::Result<()>> = HashMap::new();
+    let mut folders: HashMap<&Path, (rustix::io::Result<()>, bool)> = HashMap::new();
     let mut sync = |path| {
         let folder = super::folder_of(path);
-        if let Some(done) = folders.get(folder) {
-            return Ok((*done)?);
-        }
-        let done = if let Some(file) = opened_on_its_disk(path)? {
-            let disk = file.metadata()?.dev();
-            *disks
-                .entry(disk)
-                .or_insert_with(|| rustix::fs::syncfs(&file))
+        let (done, by_file) = if let Some(known) = folders.get(folder) {
+            *known
         } else {
-            rustix::fs::sync();
-            Ok(())
+            let known = if let Some(file) = opened_on_its_disk(path)? {
+                let disk = device(&file)?;
+                *disks.entry(disk).or_insert_with(|| {
+                    let synced = rustix::fs::syncfs(opened.get(&disk).copied().unwrap_or(&file));
+                    (synced, is_fuse(&file))
+                })
+            } else {
+                rustix::fs::sync();
+                (Ok(()), false)
+            };
+            *folders.entry(folder).or_insert(known)
         };
-        folders.insert(folder, done);
-        Ok(done?)
+        done?;
+        if by_file {
+            super::sync_each(path, &sync_file)?;
+        }
+        Ok(())
     };
     paths.iter().map(|path| sync(path)).collect()
+}
+
+/// Whether a program serves the file system the file is on. The kernel does
+/// not pass a `syncfs` on to it, but the `fsync` of a file.
+fn is_fuse(file: &File) -> bool {
+    const FUSE: u32 = 0x6573_5546;
+    // As wide as the machine's words, and no wider value is in use.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    rustix::fs::fstatfs(file).is_ok_and(|fs| fs.f_type as u32 == FUSE)
+}
+
+/// Waits until the file is on the disk. One that may not be read is left to
+/// the system.
+fn sync_file(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    match File::open(path) {
+        Ok(file) => to_disk(&file),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The file system `path` is on, by its device number, held open.
+pub(super) fn open_disk(path: &Path) -> Option<(u64, File)> {
+    let folder = File::open(super::folder_of(path)).ok()?;
+    let device = folder.metadata().ok()?.dev();
+    Some((device, folder))
 }
 
 /// The folder `path` is in, or else the entry itself; `None` when the user
@@ -336,7 +378,10 @@ fn copy_range(
     while done < end {
         let (mut off_in, mut off_out) = (done, done);
         let want = usize::try_from(end - done).unwrap_or(usize::MAX);
-        match rustix::fs::copy_file_range(src, Some(&mut off_in), dst, Some(&mut off_out), want) {
+        let copied = retry_on_intr(|| {
+            rustix::fs::copy_file_range(src, Some(&mut off_in), dst, Some(&mut off_out), want)
+        });
+        match copied {
             Ok(0) => break, // the source shrank under us
             Ok(n) => {
                 done += n as u64;
@@ -580,5 +625,89 @@ mod tests {
             assert_eq!(fs_type(mounts, device), found);
             assert_eq!(is_of_windows(found.unwrap_or_default()), windows);
         }
+    }
+
+    /// A disk's error is told once to whoever asks, so the one that had it
+    /// open before is asked, and not a file opened after everybody else.
+    #[test]
+    fn a_disk_is_waited_for_where_it_was_opened_before() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
+        let (_, disk) = open_disk(&file).unwrap_or_else(|| panic!("a folder opens"));
+        let paths = [file];
+        let done = sync_trees(&paths, &[Arc::new(disk)]);
+        assert!(done.iter().all(Result::is_ok), "{done:?}");
+        // Of the same disk, and nothing can be waited for through it.
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let deaf = rustix::fs::open(dir.path(), flags, Mode::empty());
+        let deaf = deaf.unwrap_or_else(|e| panic!("{e}"));
+        let done = sync_trees(&paths, &[Arc::new(File::from(deaf))]);
+        assert!(done.iter().all(Result::is_err), "{done:?}");
+    }
+
+    /// From now on this thread is told that closing a file ended with an
+    /// I/O error, as on a server that has run full.
+    fn fail_to_close() {
+        let step = |code: u32, jf, k| libc::sock_filter {
+            code: u16::try_from(code).unwrap_or_else(|e| panic!("{e}")),
+            jt: 0,
+            jf,
+            k,
+        };
+        let call = u32::try_from(libc::SYS_close).unwrap_or_else(|e| panic!("{e}"));
+        let error = libc::EIO.unsigned_abs();
+        let mut steps = [
+            // The number of the call is what the kernel's data begins with.
+            step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+            step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+            step(
+                libc::BPF_RET | libc::BPF_K,
+                0,
+                libc::SECCOMP_RET_ERRNO | error,
+            ),
+            step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let filter = libc::sock_fprog {
+            len: 4,
+            filter: steps.as_mut_ptr(),
+        };
+        // SAFETY: both calls concern this thread alone, and `filter` with the
+        // `steps` it points to outlives the second.
+        let set = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const filter,
+                ) == 0
+        };
+        assert!(set, "{}", io::Error::last_os_error());
+    }
+
+    /// Some file systems say only when a file is closed that they could not
+    /// store what it was given: that is a failed copy, of which nothing
+    /// stays.
+    #[test]
+    fn a_copy_is_only_whole_when_it_was_closed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::write(&from, b"content").unwrap_or_else(|e| panic!("{e}"));
+        let streamed = dir.path().join("streamed");
+        let paths = (from.clone(), to.clone(), streamed.clone());
+        let results = std::thread::spawn(move || {
+            let (from, to, streamed) = paths;
+            fail_to_close();
+            let copied = super::super::copy_file(&from, &to, false, &mut |_, _| true).map(drop);
+            let placed = super::super::NewFile::create(&streamed, false)
+                .and_then(|(file, new)| new.place(file));
+            [copied, placed]
+        });
+        let results = results.join().unwrap_or_else(|_| panic!("it panicked"));
+        for result in results {
+            let code = result.map_err(|e| e.raw_os_error());
+            assert_eq!(code, Err(Some(libc::EIO)));
+        }
+        assert!(from.exists() && !to.exists() && !streamed.exists());
     }
 }

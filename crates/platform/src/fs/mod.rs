@@ -21,6 +21,7 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use types::Attrs;
@@ -392,7 +393,8 @@ pub enum CopyMethod {
 /// `AlreadyExists` when `to` exists and `overwrite` is `false`, and when
 /// `to` is `from` itself, under whatever name, which is left as it is;
 /// `IsADirectory` when `to` is a folder; `InvalidInput` when `from` is not a
-/// regular file; `Interrupted` when cancelled; otherwise the I/O error.
+/// regular file; `Interrupted` without an error of the system behind it when
+/// cancelled; otherwise the I/O error.
 pub fn copy_file(
     from: &Path,
     to: &Path,
@@ -529,9 +531,13 @@ impl NewFile {
     /// The I/O error, after which the new file is gone and the old one is
     /// as it was.
     pub fn place(mut self, file: File) -> io::Result<()> {
-        if let Some(to) = &self.replaces {
+        if self.replaces.is_some() {
             imp::to_disk(&file)?;
-            drop(file);
+        }
+        #[cfg(unix)]
+        unix::closed(&file)?;
+        drop(file);
+        if let Some(to) = &self.replaces {
             rename_over(&self.at, to)?;
         }
         self.placed = true;
@@ -572,15 +578,16 @@ pub fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Waits until what is at `path`, and everything below it, has reached the
-/// disk: before a source is removed whose only copy it is.
+/// disk: before a source is removed whose only copy it is. `opened` are
+/// disks that were [opened](open_disk) before it was written.
 ///
 /// That says nothing of what is no longer in its folder, which is no error.
 ///
 /// # Errors
 ///
 /// The I/O error from writing it out.
-pub fn sync_tree(path: &Path) -> io::Result<()> {
-    let mut done = imp::sync_trees(&[path.to_owned()]);
+pub fn sync_tree(path: &Path, opened: &[Arc<File>]) -> io::Result<()> {
+    let mut done = imp::sync_trees(&[path.to_owned()], opened);
     done.pop().unwrap_or(Ok(()))
 }
 
@@ -589,15 +596,25 @@ pub fn sync_tree(path: &Path) -> io::Result<()> {
 /// in their order; an error that nobody can put down to one of them is told
 /// of all on that disk.
 #[must_use]
-pub fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
-    imp::sync_trees(paths)
+pub fn sync_trees(paths: &[PathBuf], opened: &[Arc<File>]) -> Vec<io::Result<()>> {
+    imp::sync_trees(paths, opened)
+}
+
+/// Opens the disk `path` is on, or is going to be on, before something is
+/// written to it, and tells which disk it is. Linux says once that a disk
+/// could not write out what it had taken, to whichever program asks first,
+/// and after that only to those that had the disk open before. `None` where
+/// the folder cannot be opened, and on macOS and Windows, where the files
+/// themselves are waited for.
+#[must_use]
+pub fn open_disk(path: &Path) -> Option<(u64, File)> {
+    imp::open_disk(path)
 }
 
 /// Runs `sync` on every file and folder at and below `path`, links aside.
 /// What has gone by then from a folder that is there, which another program
 /// may have removed, has nothing left to write out and holds up nothing
 /// beside it.
-#[cfg(not(target_os = "linux"))]
 fn sync_each(path: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let written = || {
         let meta = std::fs::symlink_metadata(path)?;
@@ -1057,8 +1074,8 @@ mod tests {
         let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
         assert_eq!(modified(&to), modified(&from));
         assert!(to.join("inner").exists());
-        sync_tree(&to).unwrap_or_else(|e| panic!("{e}"));
-        sync_tree(&to.join("inner")).unwrap_or_else(|e| panic!("{e}"));
+        sync_tree(&to, &[]).unwrap_or_else(|e| panic!("{e}"));
+        sync_tree(&to.join("inner"), &[]).unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// A folder one may put things into but not list, as a shared drop box
@@ -1074,7 +1091,7 @@ mod tests {
         fs::write(&file, b"x").unwrap_or_else(|e| panic!("{e}"));
         symlink(Path::new("nowhere"), &link).unwrap_or_else(|e| panic!("{e}"));
         set_unix_mode(&shared, 0o333).unwrap_or_else(|e| panic!("{e}"));
-        let done = [sync_tree(&file), sync_tree(&link)];
+        let done = [sync_tree(&file, &[]), sync_tree(&link, &[])];
         let holds = fs::read_dir(&shared).is_err();
         set_unix_mode(&shared, 0o755).unwrap_or_else(|e| panic!("{e}"));
         if !holds {
@@ -1090,13 +1107,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let there = dir.path().join("there");
         fs::write(&there, b"x").unwrap_or_else(|e| panic!("{e}"));
-        let done = sync_trees(&[dir.path().join("gone"), there]);
+        let done = sync_trees(&[dir.path().join("gone"), there], &[]);
         assert!(
             done.len() == 2 && done.iter().all(Result::is_ok),
             "{done:?}"
         );
         // Without its folder nothing tells what became of it.
-        assert!(sync_tree(&dir.path().join("no folder/gone")).is_err());
+        assert!(sync_tree(&dir.path().join("no folder/gone"), &[]).is_err());
     }
 
     /// A file written through [`NewFile`] is there when it is placed, and

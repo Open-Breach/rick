@@ -3,10 +3,12 @@
 //! size on disk.
 
 use std::ffi::{OsStr, OsString, c_void};
+use std::fs::File;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use types::Attrs;
@@ -310,7 +312,7 @@ pub(super) fn copy_new(
     }
 }
 
-pub(super) fn to_disk(file: &std::fs::File) -> io::Result<()> {
+pub(super) fn to_disk(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
@@ -324,7 +326,11 @@ fn sync_file(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+pub(super) fn open_disk(_path: &Path) -> Option<(u64, File)> {
+    None
+}
+
+pub(super) fn sync_trees(paths: &[PathBuf], _opened: &[Arc<File>]) -> Vec<io::Result<()>> {
     let sync = |path: &Path| {
         // Folders have nothing of their own to write out here.
         if path.is_dir() {

@@ -404,3 +404,53 @@ fn rename_replaces_nothing() {
     let entry = runtime::block_on(provider.rename(&loc(&a), &loc(&b)));
     assert_eq!(entry.map(|e| e.name).ok().as_deref(), Some("b"));
 }
+
+/// A call of the system that a signal interrupted is an error like others,
+/// not somebody's cancel.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_call_is_no_cancel() {
+    // `EINTR` on Linux and macOS.
+    let error = std::io::Error::from_raw_os_error(4);
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    let error = super::copy_error(error);
+    assert!(matches!(error, Error::Io(_)), "{error:?}");
+    let error = super::copy_error(std::io::ErrorKind::Interrupted.into());
+    assert!(matches!(error, Error::Cancelled), "{error:?}");
+}
+
+/// A rename that was done is not reported as failed because the entry could
+/// not be looked at afterwards: whoever asked for it would take the entry
+/// for being where it was.
+#[test]
+fn a_rename_that_was_done_does_not_fail() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    fs::write(&a, b"content").unwrap_or_else(|e| panic!("{e}"));
+    let before = platform::fs::stat(&a).unwrap_or_else(|e| panic!("{e}"));
+    let look = |path: &Path| {
+        if path == b {
+            return Err(std::io::Error::other("the disk does not answer"));
+        }
+        platform::fs::stat(path)
+    };
+    let entry = super::renamed(&a, &b, &loc(&b).path, &look).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((entry.name.as_str(), entry.size), ("b", Some(7)));
+    assert_eq!((entry.id.key, entry.path), (before.id, loc(&b).path));
+    assert!(b.exists() && !a.exists());
+}
+
+/// A folder or link that is reported as failed is not there.
+#[test]
+fn what_was_made_and_cannot_be_looked_at_goes_again() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let new = dir.path().join("new");
+    let blind = |_: &Path| Err(std::io::Error::other("the disk does not answer"));
+    fs::create_dir(&new).unwrap_or_else(|e| panic!("{e}"));
+    let take_away = platform::fs::remove_empty_dir;
+    let failed = super::made(&new, &loc(&new).path, &blind, take_away);
+    assert!(failed.is_err() && !new.exists());
+    fs::create_dir(&new).unwrap_or_else(|e| panic!("{e}"));
+    let made = super::made(&new, &loc(&new).path, &platform::fs::stat, take_away);
+    assert!(made.is_ok() && new.exists());
+}

@@ -1797,6 +1797,23 @@ fn paste_as_link_makes_symlinks_and_undo_removes_them() {
     );
 }
 
+/// Two items of one name, from two folders, each get a link.
+#[test]
+fn paste_as_link_gives_items_of_one_name_a_number() {
+    let h = harness();
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst);
+    let items = ["1", "2"].map(|dir| h.dir.path().join(dir).join("x.txt"));
+    for item in &items {
+        mkdir(item.parent().unwrap_or(item));
+        write(item, "x");
+    }
+    h.run("core.copy", h.ctx(h.dir.path(), &[&items[0], &items[1]]));
+    h.run("core.paste_link", h.ctx(&dst, &[]));
+    let links = ["x.txt", "x (2).txt"].map(|name| fs::read_link(dst.join(name)).ok());
+    assert_eq!(links, items.map(Some));
+}
+
 /// The undo of links removes the links it made and nothing else: what has
 /// the place of one by then stays, with what is in it, and so does what was
 /// there all along where no link could be made.
@@ -2950,6 +2967,53 @@ fn a_replacement_that_fails_leaves_what_was_there() {
     }
 }
 
+/// The hidden copy of a folder that nobody may write to is cleared away like
+/// any other when it does not get to its end.
+#[cfg(unix)]
+#[test]
+fn a_half_copy_of_a_read_only_folder_is_cleared_away() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("d/in"));
+    mkdir(&dst);
+    write(&src.join("d/in/x"), "x");
+    write(&src.join("d/unread"), "secret");
+    write(&dst.join("d"), "the old one");
+    let mode = |name: &str, mode| {
+        platform::fs::set_unix_mode(&src.join(name), mode).unwrap_or_else(|e| panic!("{e}"));
+    };
+    mode("d/unread", 0);
+    let holds = fs::read(src.join("d/unread")).is_err();
+    mode("d/in", 0o555);
+    mode("d", 0o555);
+    h.run("core.copy", h.ctx(&src, &[&src.join("d")]));
+    let action = h.action("core.paste");
+    action
+        .run(h.ctx(&dst, &[]), &h.jobs, &h.ui)
+        .unwrap_or_else(|e| panic!("{e}"));
+    answer_conflict(&h, once(types::Resolution::Overwrite));
+    if holds {
+        answer_conflict(&h, types::FailedAnswer::Cancel.into());
+    }
+    // The job ends at once, and clears up behind itself.
+    let there = || fs::read_dir(&dst).map(Iterator::count).ok();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while there() != Some(1) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.settle();
+    let left = there();
+    for name in ["d", "d/in"] {
+        mode(name, 0o755);
+    }
+    if !holds {
+        eprintln!("permissions do not hold this user; nothing is tested");
+        return;
+    }
+    assert_eq!(left, Some(1), "something was left beside it");
+    assert_eq!(read(&dst.join("d")).as_deref(), Some("the old one"));
+}
+
 /// A provider that stops in the middle of a transfer of its own: what it
 /// had brought stays brought, the item it stopped at is asked about, and
 /// the ones after it follow. The undo takes back what was moved.
@@ -3267,6 +3331,84 @@ fn a_move_whose_source_cannot_all_be_removed_names_what_stays() {
     mode(0o755);
     assert!(matches!(result, Some(Ok(()))), "{result:?}");
     assert!(proj.join("a/x").exists() && proj.join("top").exists());
+}
+
+/// A folder and a file that were moved, and then moved on in a way that
+/// leaves another entry when it is undone: merged into a folder, and to
+/// another provider. Both steps can be undone, and done and undone again;
+/// what somebody else puts at that place meanwhile is no part of it.
+#[test]
+fn a_move_is_undone_after_the_move_that_followed_it() {
+    let undo = |h: &Harness, command: &dyn ext::UndoCommand| {
+        let result = last_result(h, |jobs| command.undo(jobs));
+        assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    };
+    let h = harness();
+    let _store = store_with(&h, &[("/bucket/old", b"old")]);
+    let at = |path: &str| h.dir.path().join(path);
+    for folder in ["1/d", "1/e", "2", "3/d"] {
+        mkdir(&at(folder));
+    }
+    for file in ["1/d/f", "1/e/x", "1/g", "3/d/there"] {
+        write(&at(file), file);
+    }
+    let items = [at("1/d"), at("1/e"), at("1/g")];
+    let items: Vec<&Path> = items.iter().map(AsRef::as_ref).collect();
+    let first = cut_and_paste(&h, &at("1"), &items, &at("2"), Vec::new());
+    let second = cut_and_paste(
+        &h,
+        &at("2"),
+        &[&at("2/d")],
+        &at("3"),
+        vec![once(types::Resolution::Overwrite)],
+    );
+    let mut third = Vec::new();
+    for name in ["2/e", "2/g"] {
+        // The store keeps neither times nor content, which would tell that
+        // it is the same.
+        let (_, result, outcome) = move_into_store(&h, &at(name), Vec::new());
+        assert!(result.is_ok(), "{result:?}");
+        let ActionOutcome::Undoable(command) = outcome else {
+            panic!("{outcome:?}");
+        };
+        third.push(command);
+    }
+    for command in &third {
+        undo(&h, &**command);
+    }
+    for _ in 0..2 {
+        undo(&h, &*second);
+        assert!(at("2/d/f").exists() && !at("3/d/f").exists());
+        let result = last_result(&h, |jobs| second.redo(jobs));
+        assert!(matches!(result, Some(Ok(()))), "{result:?}");
+        assert!(!at("2/d").exists() && at("3/d/f").exists());
+    }
+    undo(&h, &*second);
+    undo(&h, &*first);
+    assert!(at("1/d/f").exists() && at("1/e/x").exists() && at("1/g").exists());
+    assert_eq!(fs::read_dir(at("2")).map(Iterator::count).ok(), Some(0));
+}
+
+/// A folder somebody made where one was that a later step had taken away is
+/// not the one the step before had moved.
+#[test]
+fn a_folder_of_somebody_else_is_not_the_one_that_was_moved() {
+    let h = harness();
+    let at = |path: &str| h.dir.path().join(path);
+    for folder in ["1/d", "2", "3/d"] {
+        mkdir(&at(folder));
+    }
+    write(&at("1/d/f"), "f");
+    let first = cut_and_paste(&h, &at("1"), &[&at("1/d")], &at("2"), Vec::new());
+    let merge = vec![once(types::Resolution::Overwrite)];
+    let second = cut_and_paste(&h, &at("2"), &[&at("2/d")], &at("3"), merge);
+    mkdir(&at("2/d"));
+    write(&at("2/d/other"), "other");
+    let result = last_result(&h, |jobs| second.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    let result = last_result(&h, |jobs| first.undo(jobs)).unwrap_or(Ok(()));
+    assert_eq!(sentence(&result), "ops-undo-other-item");
+    assert!(at("2/d/other").exists() && at("2/d/f").exists());
 }
 
 /// What is at `path` of the store whenever one of its files is read.

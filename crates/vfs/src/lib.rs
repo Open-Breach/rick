@@ -22,8 +22,9 @@ mod overlap;
 mod transfer;
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use ext::{CopyOptions, Provider, Registry};
 use runtime::{PauseGate, ProgressSink};
@@ -40,6 +41,9 @@ pub struct Mounts {
     /// so once, to the first who waits for it, and what others wait for may
     /// be lost with it.
     lost: AtomicU64,
+    /// The disks that what is being moved was written to, held open since
+    /// before that.
+    disks: Mutex<HashMap<u64, Weak<File>>>,
 }
 
 impl Mounts {
@@ -90,6 +94,18 @@ impl Mounts {
             self.lost.fetch_add(1, Ordering::SeqCst);
         }
         error
+    }
+
+    /// Shares the disk `id`, just opened, among all that write to it at one
+    /// time: what the first of them had open hears of every error since.
+    fn share_disk(&self, id: u64, disk: File) -> Arc<File> {
+        let mut disks = self.disks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(open) = disks.get(&id).and_then(Weak::upgrade) {
+            return open;
+        }
+        let disk = Arc::new(disk);
+        disks.insert(id, Arc::downgrade(&disk));
+        disk
     }
 
     /// The provider with this id, if mounted.

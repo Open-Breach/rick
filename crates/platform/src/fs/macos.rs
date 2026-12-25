@@ -9,6 +9,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rustix::fs::{Mode, OFlags, fcntl_fullfsync, fsync};
 use rustix::io::{Errno, retry_on_intr};
@@ -477,7 +478,11 @@ pub(super) fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+pub(super) fn open_disk(_path: &Path) -> Option<(u64, File)> {
+    None
+}
+
+pub(super) fn sync_trees(paths: &[PathBuf], _opened: &[Arc<File>]) -> Vec<io::Result<()>> {
     // The drive each is on, unless it is a link or has gone.
     let handed_over = |path: &PathBuf| {
         super::sync_each(path, &|path| hand_over(&File::open(path)?))?;

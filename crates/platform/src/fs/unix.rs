@@ -3,11 +3,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
+use std::os::fd::IntoRawFd as _;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use rustix::fs::SeekFrom;
+use rustix::io::retry_on_intr;
 use types::Attrs;
 
 use super::{RawEntry, RawKind, SpecialKind};
@@ -253,7 +255,7 @@ pub(super) fn copy_range_buffered(
     let end = offset + len;
     while done < end {
         let want = usize::try_from((end - done).min(buffer.len() as u64)).unwrap_or(buffer.len());
-        let read = src.read_at(&mut buffer[..want], done)?;
+        let read = retry_on_intr(|| rustix::io::pread(src, &mut buffer[..want], done))?;
         if read == 0 {
             break; // the source shrank under us
         }
@@ -270,10 +272,25 @@ pub(super) fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "copy cancelled")
 }
 
+/// What the file system says to `file` being closed. One that hands on what
+/// it is given (`sshfs`, NFS) says only then what it could not store, and a
+/// `File` that is dropped passes that over, so a second descriptor of it is
+/// closed here.
+pub(super) fn closed(file: &File) -> io::Result<()> {
+    let second = file.try_clone()?.into_raw_fd();
+    // SAFETY: the descriptor was given up right above, so it is open and
+    // nobody else closes it.
+    if unsafe { libc::close(second) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Ends the copy into `dst`, which [`create_private`] made at `to`: gives it
-/// the source's metadata through `keep` and, for one that is to take another
-/// file's place, waits until it is on the disk. A copy that failed is
-/// removed.
+/// the source's metadata through `keep`, asks whether all of it was taken
+/// and, for one that is to take another file's place, waits until it is on
+/// the disk. A copy that failed is removed.
 pub(super) fn finish(
     copied: io::Result<super::CopyMethod>,
     (src, dst): (&File, &File),
@@ -287,6 +304,7 @@ pub(super) fn finish(
             if sync {
                 super::imp::to_disk(dst)?;
             }
+            closed(dst)?;
             Ok(method)
         })
         .inspect_err(|_| {
