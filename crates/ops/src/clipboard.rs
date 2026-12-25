@@ -14,7 +14,7 @@ use platform::{ClipboardEntry, ClipboardFiles};
 use types::{Attrs, Entry, EntryId, EntryKind, Error, Location};
 use vfs_local::PROVIDER_ID as LOCAL;
 
-use crate::place::{Destination, Place};
+use crate::place::{Destination, Place, outermost};
 use crate::{State, file_name, local_path, location_of};
 
 /// *Paste*.
@@ -34,7 +34,8 @@ pub enum ClipMode {
 /// The files a paste found on the clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clipboard {
-    /// The entries, with their locations. They are made from the paths on
+    /// The entries, with their locations; for Paste without those that lie
+    /// in another one. They are made from the paths on
     /// the clipboard: only the location, the name and the kind are known.
     pub items: Vec<Entry>,
     /// Copy or move.
@@ -152,6 +153,11 @@ impl State {
             }
             Ok::<_, Error>(items)
         })?;
+        let items = if action == PASTE {
+            outermost(items, location_of)
+        } else {
+            items
+        };
         let mode = if files.cut {
             ClipMode::Cut
         } else {

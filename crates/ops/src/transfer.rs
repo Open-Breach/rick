@@ -19,7 +19,7 @@ use crate::conflict::Conflicts;
 use crate::edit::spawn_copies;
 use crate::inside;
 use crate::moving::MoveCommand;
-use crate::place::{Destination, Place, local};
+use crate::place::{Destination, Place, local, outermost};
 use crate::schedule::Scheduler;
 
 /// Move or copy.
@@ -59,21 +59,23 @@ pub fn needs_look(mounts: &Mounts, sources: &[Location], to: &Location) -> bool 
 }
 
 /// Those of `sources` that a drop into `to` brings: a source that is in `to`
-/// already, or that holds it, is left out (*No-ops and cancel*). Looks at
-/// the file system for each and blocks as long as that takes, so it is not
-/// for the application's thread.
+/// already, or that holds it, is left out (*No-ops and cancel*), and so is
+/// one that lies in another. Looks at the file system for each and blocks as
+/// long as that takes, so it is not for the application's thread.
 #[must_use]
-pub fn to_bring(mounts: &Mounts, mut sources: Vec<Location>, to: &Location) -> Vec<Location> {
+pub fn to_bring(mounts: &Mounts, sources: Vec<Location>, to: &Location) -> Vec<Location> {
+    let mut sources = outermost(sources, Location::clone);
     let mut destination = Destination::new(mounts, to);
     sources.retain(|source| destination.place_of(source) == Place::Elsewhere);
     sources
 }
 
 /// Starts the job that moves or copies `sources` into `to`, each under its
-/// own name, asking about existing names through `conflicts` and waiting
-/// its turn on its volumes through `scheduler`. A move returns the undoable
-/// command, already running; a copy returns the job it started. The sources
-/// are those [`to_bring`] left; nothing here waits for a file system.
+/// own name and one that lies in another as a part of that one, asking about
+/// existing names through `conflicts` and waiting its turn on its volumes
+/// through `scheduler`. A move returns the undoable command, already
+/// running; a copy returns the job it started. The sources are those
+/// [`to_bring`] left; nothing here waits for a file system.
 ///
 /// # Errors
 ///
@@ -91,6 +93,7 @@ pub fn transfer(
     if sources.is_empty() {
         return Err(Error::Unsupported("nothing to transfer"));
     }
+    let sources = &*outermost(sources.to_vec(), Location::clone);
     let mut pairs = Vec::with_capacity(sources.len());
     for source in sources {
         let name = source

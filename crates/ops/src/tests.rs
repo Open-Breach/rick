@@ -3451,6 +3451,40 @@ fn two_folders_of_one_name_merge_into_one() {
     assert!(dst.join("d/sub/1").exists() && dst.join("d/sub/2").exists());
 }
 
+/// A folder and what is in it, as Select all in a list with an expanded
+/// folder selects them: they arrive as the folder, once, and nothing is left
+/// after the undo.
+#[test]
+fn a_folder_selected_with_what_is_in_it_arrives_once() {
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let h = harness();
+        let files: &[(&str, &[u8])] = &[("/bucket/d/x", b"x"), ("/bucket/f", b"f")];
+        let store = store_with(&h, files);
+        let dst = h.dir.path().join("dst");
+        mkdir(&dst);
+        let names = ["d", "d/x", "f"];
+        let (_, result, outcome) =
+            bring_from_store(&h, &names, &tests_local(&dst), kind, Vec::new());
+        assert!(result.is_ok(), "{result:?}");
+        assert!(dst.join("d/x").exists() && dst.join("f").exists());
+        assert!(!dst.join("x").exists(), "{kind:?}");
+        if let ActionOutcome::Undoable(command) = outcome {
+            let undone = last_result(&h, |jobs| command.undo(jobs));
+            assert!(matches!(undone, Some(Ok(()))), "{undone:?}");
+            assert_eq!(store.paths(), ["/bucket/d/x", "/bucket/f"]);
+            assert_eq!(fs::read_dir(&dst).map(Iterator::count).ok(), Some(0));
+        }
+    }
+    // Cut and pasted where the folder is already: what is in it stays there.
+    let h = harness();
+    let d = h.dir.path().join("d");
+    mkdir(&d);
+    write(&d.join("x"), "x");
+    h.run("core.cut", h.ctx(h.dir.path(), &[&d, &d.join("x")]));
+    assert!(matches!(paste(&h, h.dir.path()), ActionOutcome::Done));
+    assert!(d.join("x").exists() && !h.dir.path().join("x").exists());
+}
+
 /// *Keep both* for all of several items of one name: each gets a number of
 /// its own, also while the one before is still on its way.
 #[test]
