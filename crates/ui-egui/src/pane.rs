@@ -18,12 +18,10 @@ use crate::dnd::{self, Spring, Target, Zone};
 use crate::keys::Intent;
 use crate::shell::{PaneCx, PaneDrag, Request};
 use crate::theme::{self, FOOTER_CONTROL, ICON, TEXT_BODY, TEXT_CAPS, TEXT_SECONDARY};
-use crate::widgets::{divider, switch};
+use crate::widgets::{divider, switch, tool_button};
 use crate::{format, icons, paths, views};
 
 pub use crate::widgets::HANDLE_WIDTH;
-/// The view options button's width: the sliders and the caret.
-const VIEW_OPTIONS_WIDTH: f32 = 48.0;
 /// The view options menu card's width.
 const MENU_WIDTH: f32 = 260.0;
 /// A row of the view options menu.
@@ -34,8 +32,6 @@ const UP: egui::Vec2 = egui::vec2(28.0, 26.0);
 const BAR_PAD: (f32, f32) = (6.0, 8.0);
 /// The room between two things on the breadcrumb bar.
 const BAR_GAP: f32 = 6.0;
-/// The height of the divider after the Up button.
-const BAR_DIVIDER: f32 = 18.0;
 /// What a segment's highlight has at each side of its text: inside the
 /// gap, so the texts stand [`BAR_GAP`] from their carets.
 const CRUMB_PAD: f32 = 4.0;
@@ -260,16 +256,11 @@ fn toolbar(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     right_group(&mut right, cx);
 }
 
-/// A tool button that is an icon alone; `name` is its accessible name and
-/// its tooltip.
+/// A tool button of the toolbar: an icon alone, `button/size` square;
+/// `name` is its accessible name and its tooltip.
 fn icon_button(ui: &mut egui::Ui, glyph: &str, enabled: bool, name: &str) -> egui::Response {
     let size = button_size(ui);
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new(glyph).min_size(egui::vec2(size, size)),
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    response.on_hover_text(name)
+    tool_button(ui, glyph, size, enabled, None, name).on_hover_text(name)
 }
 
 fn remember(cx: &mut PaneCx<'_>, group: &'static str, rect: egui::Rect) {
@@ -301,7 +292,7 @@ fn left_group(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
 
 /// The width of [`right_group`].
 fn right_group_width(ui: &egui::Ui) -> f32 {
-    crate::widgets::HANDLE_WIDTH + 1.0 + VIEW_OPTIONS_WIDTH + 2.0 * ui.spacing().item_spacing.x
+    crate::widgets::HANDLE_WIDTH + 1.0 + button_size(ui) + 2.0 * ui.spacing().item_spacing.x
 }
 
 /// The grab handle, a hairline and the view options button, right to left
@@ -336,18 +327,17 @@ pub fn view_mode_icon(mode: ViewMode) -> &'static str {
     }
 }
 
-/// The view options button — the sliders with a caret, a 7 px
-/// `accent/focus` dot at the top right while a type filter is on — and its
-/// menu (SPEC.md *View options menu*).
+/// The view options button — the sliders, a 7 px `accent/focus` dot at
+/// their top right while a type filter is on — and its menu (SPEC.md *View
+/// options menu*).
 fn view_options(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
-    let size = button_size(ui);
     let scheme = theme::scheme(ui);
-    let label = egui::RichText::new(format!("{} {}", icons::VIEW_OPTIONS, icons::DROPDOWN))
+    let label = egui::RichText::new(icons::VIEW_OPTIONS)
+        .size(ICON)
         .color(scheme.icon_default);
-    // A ghost button: no frame at rest, the hover frame when hovered.
-    let button = egui::Button::new(label)
-        .frame_when_inactive(false)
-        .min_size(egui::vec2(VIEW_OPTIONS_WIDTH, size));
+    let button = egui::Button::new(label).min_size(egui::Vec2::splat(button_size(ui)));
+    let before = std::sync::Arc::clone(ui.style());
+    crate::widgets::ghost(ui);
     let response = egui::containers::menu::MenuButton::from_button(button)
         // The switches and the type checkboxes flip without closing the
         // menu; a view pick or Refresh closes it themselves.
@@ -358,13 +348,14 @@ fn view_options(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         )
         .ui(ui, |ui| view_options_menu(ui, cx))
         .0;
+    ui.set_style(before);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t!("pane-view-options"))
     });
     remember(cx, "right", response.rect);
     if cx.tab.types.is_some() {
         // The filter-active dot, over the icon's top right corner.
-        let at = egui::pos2(response.rect.left() + 8.0 + ICON, response.rect.top() + 8.0);
+        let at = response.rect.center() + egui::vec2(ICON / 2.0, -ICON / 2.0);
         ui.painter().circle_filled(at, 3.5, scheme.accent_focus);
     }
     response.on_hover_text(t!("pane-view-options"));
@@ -925,9 +916,11 @@ fn fit_segments(widths: &[f32], separator_w: f32, chevron_w: f32, available: f32
 
 /// The breadcrumb bar at rest (SPEC.md *Path bar*): one rounded surface,
 /// `button/size` tall on the line of Back and Forward, `bg/subtle` with
-/// `radius/control` corners, 6 px of padding at its left and 8 px at its
-/// right, and a 1 px `border/strong` border while the pointer is over it.
-/// On it: the Up button, a divider, the segments from the right as far as
+/// `radius/control` corners in the focused pane, 6 px of padding at its
+/// left and 8 px at its right, and a 1 px `border/strong` border while the
+/// pointer is over it. In a pane without focus it has no fill and its path
+/// is `text/secondary`, all in the same place.
+/// On it: the Up button, the segments from the right as far as
 /// they fit — the rest folded into a chevron with a dropdown, the last
 /// one cut when even it does not fit — and the copy button. A click on
 /// the empty part edits the path; a right-click anywhere on the bar opens
@@ -942,7 +935,9 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         egui::vec2(rect.width(), button_size(ui).min(rect.height())),
     );
     remember(cx, "middle", rect);
-    ui.painter().rect_filled(bar, radius, scheme.bg_subtle);
+    if cx.focused {
+        ui.painter().rect_filled(bar, radius, scheme.bg_subtle);
+    }
     if ui.rect_contains_pointer(bar) {
         ui.painter().rect_stroke(
             bar,
@@ -988,15 +983,12 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         .map(|crumb| text_width(ui, &crumb.label) + 2.0 * CRUMB_PAD)
         .collect();
 
-    // The Up button and its divider come first and take their room off
-    // the segments', and so does the copy button at the other end.
-    let lead = UP.x + BAR_GAP + 1.0 + beside;
+    // The Up button comes first and takes its room off the segments', and
+    // so does the copy button at the other end.
+    let lead = UP.x + beside;
     let available = (inner.width() - lead - BAR_COPY).max(0.0);
     let (first_shown, used) = fit_segments(&widths, separator_w, chevron_w, available);
     up_button(ui, cx);
-    ui.add_space(BAR_GAP);
-    let (line, _) = ui.allocate_exact_size(egui::vec2(1.0, BAR_DIVIDER), egui::Sense::hover());
-    ui.painter().rect_filled(line, 0.0, scheme.border_strong);
     ui.add_space(beside);
 
     let height = UP.y.min(bar.height() - 2.0);
@@ -1072,7 +1064,9 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         } else {
             widths[i]
         };
-        let colour = if i == last {
+        let colour = if !cx.focused {
+            scheme.text_secondary
+        } else if i == last {
             ui.visuals().strong_text_color()
         } else {
             ui.visuals().text_color()

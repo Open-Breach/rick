@@ -1305,23 +1305,38 @@ fn button(
         label: label.to_owned(),
         on: None,
     });
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(egui::RichText::new(glyph).size(15.0))
-            .frame(false)
-            .min_size(vec2(24.0, 24.0)),
-    )
-    .on_hover_text(label)
-    .clicked()
+    ui.add_enabled_ui(enabled, |ui| icon_button(ui, glyph, label, None))
+        .inner
+        .clicked()
 }
 
-/// A frameless icon button; a toggle is highlighted when on.
+/// A ghost button with an icon; a toggle that is on has the tint of an
+/// active one, `accent/focus` on `bg/selected-soft`.
 fn icon_button(ui: &mut egui::Ui, glyph: &str, label: &str, on: Option<bool>) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(glyph).size(15.0))
+    let scheme = theme::scheme(ui);
+    let active = on == Some(true);
+    let mut text = egui::RichText::new(glyph).size(15.0);
+    if active {
+        text = text.color(scheme.accent_focus);
+    }
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let response = ui.add(
+        egui::Button::new(text)
             .frame(false)
-            .selected(on == Some(true))
+            .selected(active)
             .min_size(vec2(24.0, 24.0)),
-    )
-    .on_hover_text(label)
+    );
+    let fill = if active {
+        Some(scheme.bg_selected_soft)
+    } else {
+        (response.enabled() && response.hovered()).then_some(scheme.bg_subtle)
+    };
+    if let Some(fill) = fill {
+        let radius = theme::metrics(ui.ctx()).corner_radius();
+        ui.painter().set(
+            behind,
+            egui::epaint::RectShape::filled(response.rect, radius, fill),
+        );
+    }
+    response.on_hover_text(label)
 }

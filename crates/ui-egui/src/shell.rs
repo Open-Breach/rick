@@ -1208,8 +1208,9 @@ const WINDOW_GROUP_GAP: f32 = 25.0;
 /// 16 px icon in a step of the icon and its 12 px gap, as tall as a tool
 /// button, which answers over the whole of it — so the controls are
 /// neither crowded nor small to hit. It is drawn on the band, in the
-/// band's colours; `on` makes it a toggle, which on a band that agrees with
-/// the scheme is `accent/focus` while it is active.
+/// band's colours; `on` makes it a toggle, which has a tint while it is
+/// active: `accent/focus` on `bg/selected-soft` on a band that agrees with
+/// the scheme, the band's own hover under its icon on another.
 /// `name` is its accessible name and its tooltip.
 fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) -> egui::Response {
     use crate::theme::ICON;
@@ -1220,11 +1221,24 @@ fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) 
         egui::vec2(ICON + WINDOW_ICON_GAP, metrics.button_size),
         egui::Sense::click(),
     );
-    if response.hovered() {
+    let active = on == Some(true);
+    if active {
+        // Smaller than what answers, so that two tints do not touch.
+        let tile = egui::Rect::from_center_size(
+            rect.center(),
+            egui::Vec2::splat(crate::theme::FOOTER_CONTROL),
+        );
+        let fill = if band.contrary {
+            band.hover
+        } else {
+            scheme.bg_selected_soft
+        };
+        ui.painter()
+            .rect_filled(tile, metrics.corner_radius(), fill);
+    } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, metrics.corner_radius(), band.hover);
     }
-    let active = on == Some(true);
     let colour = if active && !band.contrary {
         scheme.accent_focus
     } else {

@@ -288,6 +288,20 @@ fn the_toolbar_and_the_column_header_share_the_panes_background() {
     );
 }
 
+/// An active toggle has the tint `bg/selected-soft` behind its icon, one
+/// that is off has none: the layout toggles of the title row.
+#[test]
+fn an_active_toggle_has_a_tint() {
+    let dir = tree();
+    let mut harness = harness(dir.path(), egui::vec2(1200.0, 700.0));
+    let scheme = ui_egui::theme::scheme_of(&harness.ctx);
+    let at = harness.get_by_label("Toggle side panel").rect().center();
+    assert_eq!(fill_under(&harness, at), Some(scheme.bg_selected_soft));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    settle(&mut harness);
+    assert_ne!(fill_under(&harness, at), Some(scheme.bg_selected_soft));
+}
+
 /// Issue 79 item 5: in edit mode the path field has the control height of
 /// Back and Forward, sits on their line and fills the breadcrumb's width.
 #[test]
