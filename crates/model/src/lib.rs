@@ -1989,18 +1989,17 @@ impl Model {
     }
 
     /// Replaces the windows, their panes and their tabs with those of
-    /// `session`, numbered from one again, as [`Model::from_session`] has
-    /// them. What belongs to no window stays: the jobs, the places, the
-    /// drives, the days, the tabs that can be reopened.
+    /// `session`. The windows are numbered from one again, so that the one
+    /// on the screen stays the first; the panes, the tabs and the workspaces
+    /// go on counting, so that nothing still on its way to an old one
+    /// reaches a new one. What belongs to no window stays: the jobs, the
+    /// places, the drives, the days, the tabs that can be reopened.
     pub fn open_session(&mut self, session: &Session, fallback: &Location) {
         self.windows.clear();
         self.panes.clear();
         self.tabs.clear();
         self.preview_follows = None;
-        self.next_pane = 1;
-        self.next_tab = 1;
         self.next_window = 1;
-        self.next_workspace = 1;
         let mut windows = Vec::new();
         for saved in &session.windows {
             windows.push(self.add_window(saved, fallback));

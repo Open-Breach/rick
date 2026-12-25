@@ -6142,8 +6142,11 @@ impl RickUi {
         self.handle_keys(ctx, window);
         self.apply_requests(ctx);
         // A closed console or comparison takes its view with it; dropping a
-        // console ends its shell.
+        // console ends its shell. A tab's view state and a pane's preview,
+        // which may be playing, go with them too.
         let model = self.app.model();
+        self.tabs.retain(|tab, _| model.tab(*tab).is_some());
+        self.previews.retain(|pane| model.pane(pane).is_some());
         self.views.retain(|tab, _| model.tab(*tab).is_some());
         self.consoles.retain(|tab, _| model.tab(*tab).is_some());
 

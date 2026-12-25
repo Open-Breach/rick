@@ -861,6 +861,9 @@ pub struct App {
     mailbox: Mailbox,
     rx: mpsc::UnboundedReceiver<Msg>,
     live: BTreeMap<PaneId, Live>,
+    /// Numbers the listings, so that what a stopped one still sends is told
+    /// from the pane's next one's.
+    list_generation: u64,
     /// Listing jobs, kept out of the job table.
     internal: BTreeSet<JobId>,
     /// Jobs an action or an undo started, by the pane to refresh when they
@@ -1327,6 +1330,7 @@ impl App {
             mailbox,
             rx,
             live: BTreeMap::new(),
+            list_generation: 0,
             internal: BTreeSet::new(),
             pane_jobs: BTreeMap::new(),
             last_drop: None,
@@ -1748,15 +1752,6 @@ impl App {
     fn switch_to(&mut self, mut session: Session) {
         repair(&self.mounts, &self.home, &mut session);
         self.model.open_session(&session, &self.home);
-        // The panes and tabs are numbered from one again: a listing of the
-        // old ones under the same numbers would pass for the new pane's and
-        // leave it empty, so every pane lists afresh.
-        for (_, live) in std::mem::take(&mut self.live) {
-            live.cancel.cancel();
-            for child in live.children.values() {
-                child.cancel.cancel();
-            }
-        }
     }
 
     fn save_layout(&mut self, name: &str, events: &mut Vec<Event>) {
@@ -4599,10 +4594,7 @@ impl App {
             .copied()
             .collect();
         for pane in gone {
-            self.stop_sizes(pane);
-            if let Some(live) = self.live.remove(&pane) {
-                live.cancel.cancel();
-            }
+            self.stop_listing(pane);
         }
         for pane in panes {
             // A pane that moved to where nothing can be searched beneath
@@ -4635,12 +4627,19 @@ impl App {
                     }
                 }
                 Some(_) => {}
-                None => {
-                    self.stop_sizes(pane);
-                    if let Some(live) = self.live.remove(&pane) {
-                        live.cancel.cancel();
-                    }
-                }
+                None => self.stop_listing(pane),
+            }
+        }
+    }
+
+    /// Cancels the pane's listing and watch, those of its expanded folders
+    /// and the counts of its folders' sizes.
+    fn stop_listing(&mut self, pane: PaneId) {
+        self.stop_sizes(pane);
+        if let Some(live) = self.live.remove(&pane) {
+            live.cancel.cancel();
+            for child in live.children.values() {
+                child.cancel.cancel();
             }
         }
     }
@@ -4669,14 +4668,9 @@ impl App {
     /// step when done; otherwise the listing is cleared and streams in.
     #[allow(clippy::too_many_lines)]
     fn relist(&mut self, pane: PaneId, key: ListKey, reconcile: bool) {
-        let generation = self.live.get(&pane).map_or(0, |l| l.generation) + 1;
-        self.stop_sizes(pane);
-        if let Some(old) = self.live.remove(&pane) {
-            old.cancel.cancel();
-            for child in old.children.values() {
-                child.cancel.cancel();
-            }
-        }
+        self.list_generation += 1;
+        let generation = self.list_generation;
+        self.stop_listing(pane);
         // Search results never reconcile: the walk streams in afresh.
         let reconcile = reconcile && key.search.is_none();
         self.suggest_listing(pane, &key, reconcile);

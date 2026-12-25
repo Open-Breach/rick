@@ -176,6 +176,38 @@ fn start_lists_the_start_location_and_reports_done() {
     assert!(!h.app.is_busy());
 }
 
+/// A layout loaded while a folder is still being listed shows its own
+/// folder and nothing of the other, whose rows are on their way.
+#[test]
+fn a_layout_takes_no_rows_of_a_listing_it_ended() {
+    let mut h = harness();
+    let big = h.root.path().join("sub");
+    for i in 0..3000 {
+        fs::write(big.join(format!("{i}")), "").unwrap_or_else(|e| panic!("{e}"));
+    }
+    h.settle();
+    let pane = h.app.model().focused;
+    h.send(Command::SaveLayout("Small".into()));
+    h.send(Command::Navigate {
+        pane,
+        to: local(&big),
+    });
+    h.settle();
+    h.send(Command::SaveLayout("Big".into()));
+    for wait in [0, 5, 50, 200] {
+        h.send(Command::SwitchLayout(Some("Big".into())));
+        // Its rows arrive, and are not read yet.
+        std::thread::sleep(Duration::from_millis(wait));
+        h.send(Command::SwitchLayout(Some("Small".into())));
+        h.settle();
+        assert_eq!(
+            h.names(),
+            ["sub", "a.txt", "b.txt", "c.txt"],
+            "after {wait} ms"
+        );
+    }
+}
+
 #[test]
 fn navigation_relists_and_clears_the_selection() {
     let mut h = harness();
@@ -5120,6 +5152,30 @@ fn explorer_at(h: &Harness, pane: model::PaneId) -> Location {
         || panic!("the explorer tab"),
         |(_, tab)| tab.location.clone(),
     )
+}
+
+/// A layout that is loaded ends the link: its tabs are others than the one
+/// the console was opened from, and the shell moves none of them.
+#[test]
+fn a_console_moves_no_tab_of_a_layout_loaded_after_it() {
+    let (mut h, console, _) = with_fake_console();
+    let sub = h.root.path().join("sub");
+    for _ in 0..3 {
+        h.send(Command::NewTab(local(h.root.path())));
+    }
+    h.send(Command::SaveLayout("Tabs".into()));
+    h.send(Command::SwitchLayout(Some("Tabs".into())));
+    h.settle();
+    *console.cwd.lock().unwrap_or_else(PoisonError::into_inner) = Some(sub);
+    h.app.poll(&mut h.events);
+    h.settle();
+    let locations: Vec<Location> = h
+        .app
+        .model()
+        .panes()
+        .map(|(pane, _)| explorer_at(&h, pane))
+        .collect();
+    assert_eq!(locations, vec![local(h.root.path()); 4]);
 }
 
 /// The console follows the tab and the tab follows the console
