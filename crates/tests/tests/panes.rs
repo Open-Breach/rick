@@ -171,20 +171,9 @@ fn the_view_options_menu_switches_views_flips_switches_and_filters_types() {
     assert_eq!(tab(&harness).view, ViewMode::List);
     assert!(harness.query_by_label("Refresh now").is_none(), "closed");
 
-    // The menu: three titled groups with their rows.
+    // The menu and, a click further, the file types.
     click(&mut harness, "View options");
-    for label in [
-        "Details",
-        "List",
-        "Icons",
-        "Folders first",
-        "Refresh now",
-        "Show all",
-        "Folders",
-        "SVG",
-        "PNG",
-        "TOML",
-    ] {
+    for label in ["Details", "List", "Icons", "Folders first", "Refresh now"] {
         harness.get_by_label(label);
     }
     // The footer's toggle carries the same name; the menu's row is a switch.
@@ -202,11 +191,14 @@ fn the_view_options_menu_switches_views_flips_switches_and_filters_types() {
     assert!(harness.state().app().model().settings.folders_first);
 
     // The type filter: SVG only, then folders too, then everything.
+    click(&mut harness, "File types ⏵");
+    harness.step();
+    click(&mut harness, "Show the types of Images");
     click(&mut harness, "SVG");
     settle(&mut harness);
     assert_eq!(names(&harness), ["a.svg", "b.svg"]);
     assert!(tab(&harness).types.is_some());
-    click(&mut harness, "Folders");
+    click(&mut harness, "Folders, 1");
     settle(&mut harness);
     assert_eq!(names(&harness), ["sub", "a.svg", "b.svg"]);
     click(&mut harness, "Show all");
@@ -218,8 +210,10 @@ fn the_view_options_menu_switches_views_flips_switches_and_filters_types() {
     click(&mut harness, "PNG");
     settle(&mut harness);
     assert_eq!(names(&harness), ["c.png"]);
-    harness.key_press(egui::Key::Escape);
-    harness.step();
+    for _ in 0..2 {
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+    }
     // The hidden file of the last part is there before the folder is
     // listed, so the listing has it from its read of the folder and not
     // from the watcher's report, which `settle` does not wait for.

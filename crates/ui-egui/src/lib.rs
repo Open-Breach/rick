@@ -53,6 +53,7 @@ pub mod inline;
 pub mod inspector;
 pub mod integration;
 pub mod keys;
+mod kinds;
 pub mod licences;
 pub mod marquee;
 mod menu_key;
@@ -80,6 +81,7 @@ pub mod table;
 pub mod theme;
 pub mod thumbs;
 pub mod timeline_bar;
+mod view_options;
 pub mod views;
 pub mod widgets;
 

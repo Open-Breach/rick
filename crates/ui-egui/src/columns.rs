@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use egui::Sense;
 use ext::{ColumnDef, t};
-use model::{Column, SortDir, Tab};
+use model::{Column, SortDir, Tab, TabId};
 
 use crate::menus;
 use crate::shell::{PaneCx, Request};
@@ -61,7 +61,7 @@ pub(crate) fn title(id: &str, extra: &[ColumnDef]) -> String {
 
 /// The ids of every column there is, shown or not, in the tab's order. One
 /// the order does not name, as a plugin's added since, is at the end.
-fn all(tab: &Tab, extra: &[ColumnDef]) -> Vec<&'static str> {
+pub(crate) fn all(tab: &Tab, extra: &[ColumnDef]) -> Vec<&'static str> {
     let mut ids: Vec<&'static str> = OWN.into_iter().map(key).collect();
     ids.extend(extra.iter().map(|def| def.id.0));
     ids.sort_by_key(|id| {
@@ -87,6 +87,24 @@ pub(crate) fn wanted(tab: &Tab, extra: &[ColumnDef]) -> Vec<&'static str> {
                     .unwrap_or(!matches!(*id, "created" | "accessed"))
         })
         .collect()
+}
+
+/// The title of a column as an entry of a menu: a plugin's is a name from
+/// outside.
+pub(crate) fn entry_label<'a>(id: &str, title: &'a str) -> menus::Label<'a> {
+    if own(id).is_some() {
+        title.into()
+    } else {
+        menus::outside(title)
+    }
+}
+
+/// Shows or hides one column of a tab.
+pub(crate) fn show(tab: TabId, id: &str, on: bool) -> Request {
+    Request::Command(app::Command::ShowColumns {
+        tab,
+        columns: BTreeMap::from([(id.to_owned(), on)]),
+    })
 }
 
 /// A column being dragged by its title.
@@ -282,12 +300,8 @@ fn menu(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, shown: &[&'static str], extra: &
             continue;
         }
         let on = shown.contains(&id);
-        if menus::check_item(ui, &label, on).clicked() {
-            cx.requests
-                .push(Request::Command(app::Command::ShowColumns {
-                    tab: cx.tab_id,
-                    columns: BTreeMap::from([(id.to_owned(), !on)]),
-                }));
+        if menus::check_item(ui, entry_label(id, &label), on).clicked() {
+            cx.requests.push(show(cx.tab_id, id, !on));
         }
     }
 }

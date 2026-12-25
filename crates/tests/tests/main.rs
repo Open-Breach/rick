@@ -102,6 +102,7 @@ mod titlebar;
 mod tracker_missing;
 mod trash;
 mod ui;
+mod view_options;
 mod vpath;
 mod window_geometry;
 mod workspaces;
