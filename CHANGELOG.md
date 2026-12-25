@@ -106,7 +106,7 @@ the pull request that brought the change.
   with the reason and have to be rebuilt.
 - The extension API is 28: a preview can have several parts, such as the
   sheets of a workbook, and a menu button in the preview's toolbar to pick
-  one (`PreviewControl::Choice`). No previewer of Rick uses it yet.
+  one (`PreviewControl::Choice`). No previewer of Rick uses it yet (#415).
 
 ### Fixed
 
