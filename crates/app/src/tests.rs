@@ -3926,7 +3926,24 @@ fn a_folder_that_changes_while_it_is_counted_takes_no_old_date() {
     let generation = h.app.live[&pane].generation;
     h.app
         .change(pane, generation, FsChange::Modified(entry), &mut h.events);
-    h.settle();
+    // The watch knows the real date of the folder, which Windows tells of
+    // late: its word is kept away from the one above.
+    runtime::block_on(async {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), h.app.rx.recv()).await;
+            match msg {
+                Ok(Some(crate::Msg::Change { .. })) => {}
+                Ok(Some(msg)) => {
+                    let counted = matches!(msg, crate::Msg::FolderSized { .. });
+                    h.app.on_msg(msg, &mut h.events);
+                    if counted {
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => panic!("the count does not end"),
+            }
+        }
+    });
     let row = h.tab(pane).listing.rows().find(|e| e.id == id);
     assert_eq!(row.map(|e| (e.size, e.modified)), Some((None, Some(later))));
     assert!(h.tab(pane).counting.is_empty());
