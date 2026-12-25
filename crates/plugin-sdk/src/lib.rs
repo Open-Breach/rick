@@ -1,0 +1,91 @@
+//! What a Rick plugin is built with.
+//!
+//! A plugin implements the traits of `ext`, like a part of Rick, and ends
+//! with one line that puts its [`Extension`](ext::Extension) behind the C
+//! interface of `plugin-abi`:
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use ext::{Extension, Manifest, Registry};
+//! use types::Error;
+//!
+//! struct Nothing;
+//!
+//! impl Extension for Nothing {
+//!     fn manifest(&self) -> &Manifest {
+//!         unimplemented!("see `ext::Manifest`")
+//!     }
+//!     fn register(&self, _: &mut Registry) -> Result<(), Error> {
+//!         Ok(())
+//!     }
+//! }
+//!
+//! plugin_sdk::plugin!(|| Arc::new(Nothing) as Arc<dyn Extension>);
+//! # fn main() {}
+//! ```
+//!
+//! The library then has its own copy of `ext`, `runtime` and everything
+//! else, and loads in any Rick that speaks a protocol both know
+//! (`specs/plugin-boundary.md`). What the plugin's code takes for the
+//! process's own reaches Rick through this crate:
+//!
+//! - what it logs through `tracing` goes to Rick's log;
+//! - `t!` asks Rick, which knows the language in use;
+//! - a job started with the [`JobRunner`](ext::JobRunner) an action or a
+//!   decorator is given stands in Rick's job list;
+//! - `runtime::blocking` and `runtime::compute` use Rick's threads. The
+//!   plugin's own runtime has one, started when it is first needed;
+//! - a panic in a call ends that call and is reported, no more.
+//!
+//! Protocol 1 carries previewers, actions, decorators, providers that are
+//! read, and views. An extension that registers anything else is refused
+//! when it loads, and the message says what it was.
+
+#![deny(unsafe_code)]
+
+mod action;
+mod console;
+mod decorator;
+mod entry;
+mod hooks;
+mod jobs;
+mod plugin;
+mod preview;
+
+#[doc(hidden)]
+pub use entry::{enter, serve};
+#[doc(hidden)]
+pub use plugin_abi::raw::RickPeer;
+
+/// Declares the plugin's entry point.
+///
+/// Takes an expression that builds the extension, `|| Arc::new(…) as
+/// Arc<dyn Extension>`, and captures nothing. Use it once, at the top level
+/// of the plugin crate, in a library that is a plugin and nothing else: the
+/// name it exports is the same for every plugin.
+///
+/// `protocol_min = N` after it says that the plugin does not work with a
+/// Rick that speaks an older protocol than `N`; without it any will do.
+#[macro_export]
+macro_rules! plugin {
+    ($ctor:expr) => {
+        $crate::plugin!($ctor, protocol_min = 1);
+    };
+    ($ctor:expr, protocol_min = $min:expr) => {
+        /// The plugin's entry point; Rick calls it with its own table.
+        ///
+        /// # Safety
+        ///
+        /// `host` is null or the table of a Rick, which lives as long as the
+        /// process.
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rick_plugin_entry_v1(
+            host: *const $crate::RickPeer,
+        ) -> *const $crate::RickPeer {
+            // SAFETY: as the function's own.
+            unsafe { $crate::enter(host, $min, $ctor) }
+        }
+    };
+}

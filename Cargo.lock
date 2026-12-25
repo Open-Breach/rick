@@ -2342,6 +2342,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "platform",
+ "plugin-sdk",
  "runtime",
  "sys",
  "tempfile",
@@ -6691,6 +6692,20 @@ name = "plugin-probe"
 version = "0.6.2"
 dependencies = [
  "ext",
+ "futures",
+ "plugin-sdk",
+ "tokio",
+ "tracing",
+ "types",
+]
+
+[[package]]
+name = "plugin-sdk"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "plugin-abi",
+ "tokio",
  "tracing",
  "types",
 ]
@@ -6702,12 +6717,14 @@ dependencies = [
  "ext",
  "libloading",
  "platform",
+ "plugin-abi",
  "plugin-panic",
  "plugin-probe",
  "runtime",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
@@ -8498,6 +8515,7 @@ dependencies = [
  "model",
  "ops",
  "platform",
+ "plugin-abi",
  "plugin-panic",
  "plugin-probe",
  "plugins-native",
@@ -10334,6 +10352,7 @@ dependencies = [
  "flate2",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "zip",
 ]

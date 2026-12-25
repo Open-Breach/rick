@@ -1,0 +1,32 @@
+# plugin-sdk
+
+`plugin-sdk` is what a plugin behind the C interface is built with
+(specs/plugin-boundary.md): the macro `plugin!` declares its entry point and
+puts an `ext::Extension` as it is behind the calls of `plugin-abi`, with its
+jobs, logging, translations and panics carried over to Rick. Such a plugin
+has its own copy of the standard library, `types`, `runtime` and `ext`, so a
+library built once keeps working in later releases of Rick. The crate may
+depend on `types`, `ext` and `plugin-abi`; plugins depend on it, and nothing
+of Rick itself does. `unsafe` is in one module, `entry`, each block with a
+`// SAFETY:` comment.
+
+## A plugin with it
+
+The code is that of any plugin (`crates/plugins-native/README.md`); the last
+line is another one:
+
+```rust
+plugin_sdk::plugin!(|| Arc::new(Hello::new()) as Arc<dyn Extension>);
+```
+
+It is built apart from the workspace, by `cargo xtask boundary`, since the
+libraries of a workspace build share the kernel crates.
+
+What differs for the plugin:
+
+- A question to the user (`UiHost::confirm`, `prompt`) is answered
+  while the plugin waits; it holds no lock that Rick may need meanwhile.
+- Its jobs run on a runtime of its own with one thread, `rick-plugin`. Long
+  computing belongs on the compute pool, as before.
+- What the interface has no call for yet is refused when the plugin
+  registers, with the name of the contribution.
