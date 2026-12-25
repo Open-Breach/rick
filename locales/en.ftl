@@ -733,6 +733,7 @@ menu-copy-as = Copy as
 menu-select-all = Select all
 menu-refresh = Refresh
 menu-calculate-size = Calculate size
+menu-compress = Compress
 # Why "Calculate size" is grey in the command box.
 calculate-size-no-folder = No folder on this computer is selected
 menu-folder-properties = Folder properties

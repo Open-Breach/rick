@@ -514,7 +514,7 @@ fn type_filter_rows(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         let label = if type_name == folder {
             t!("pane-type-folders")
         } else {
-            type_name.clone()
+            crate::format::type_label(type_name.clone())
         };
         let row = check_row(ui, on, Some(icon), &label, Some(*count));
         if row.clicked() {

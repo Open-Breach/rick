@@ -210,3 +210,90 @@ fn switching_the_language_relabels_the_settings_screen_and_the_menus_live() {
     harness.step();
     assert!(harness.query_by_label("Appearance").is_some());
 }
+
+/// Every text the last frame painted, with the rectangle it covers.
+fn texts(harness: &egui_kittest::Harness<'_, ui_egui::RickUi>) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, found: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                found.push((text.galley.job.text.clone(), rect));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, &mut found);
+    }
+    found
+}
+
+/// The file list and its menus say in German what they have German words
+/// for.
+#[test]
+fn the_file_list_and_its_menus_are_in_german() {
+    use egui_kittest::kittest::Queryable as _;
+
+    if !tests::alone("locales::the_file_list_and_its_menus_are_in_german") {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir(dir.path().join("sub")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("Makefile"), "all:\n").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Arc::new(ui_egui::EguiHost::new());
+    let app = App::new(Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions: vec![Arc::new(ext_action_compress::CompressExtension::new())],
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(dir.path())),
+    });
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(0.05)
+        .build_eframe(move |cc| ui_egui::RickUi::new(app, host, &cc.egui_ctx));
+    harness.state_mut().app_mut().handle(
+        app::Command::Settings(SettingsChange::Language(Some("de".to_owned()))),
+        &mut Vec::new(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while harness.state().app().is_busy() || harness.query_by_label("Makefile").is_none() {
+        harness.step();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    harness.step();
+    let painted = texts(&harness);
+    let shows = |text: &str| painted.iter().any(|(t, _)| t.starts_with(text));
+    for text in ["Ordner", "Datei", "Heute "] {
+        assert!(shows(text), "{text}: {painted:?}");
+    }
+    assert!(!shows("Today") && !shows("Folder"), "{painted:?}");
+    // As the paste-conflict dialogue writes a date.
+    let now = std::time::SystemTime::now();
+    assert!(ui_egui::format::brief(Some(now), now).starts_with("Heute "));
+
+    let row = harness.get_by_label("Makefile").rect().center();
+    harness.event(egui::Event::PointerMoved(row));
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.step();
+    }
+    harness.run_steps(3);
+    for entry in ["Im Editor öffnen", "Komprimieren"] {
+        assert!(
+            harness.query_by_label_contains(entry).is_some(),
+            "{entry} in the menu"
+        );
+    }
+}

@@ -2000,7 +2000,7 @@ fn context_entries(
     let compress = available(actions, COMPRESS, action_ctx);
     if !compress.is_empty() {
         group_start(ui, &mut any, &mut shown);
-        submenu(ui, group_icon("Compress"), "Compress", |ui| {
+        submenu(ui, group_icon("Compress"), &t!("menu-compress"), |ui| {
             for action in compress {
                 action_entry(ui, cx, action_ctx, &**action);
             }

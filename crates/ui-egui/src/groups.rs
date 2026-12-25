@@ -38,7 +38,7 @@ pub(crate) fn label(group: &Group) -> String {
             DateBand::ThisMonth => t!("group-date-month"),
             DateBand::Earlier => t!("group-date-earlier"),
         },
-        GroupKey::Type(name) => name.clone(),
+        GroupKey::Type(name) => crate::format::type_label(name.clone()),
         GroupKey::Unknown => t!("group-unknown"),
     }
 }
