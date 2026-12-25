@@ -237,8 +237,11 @@ use crate::search::SearchIndex;
 /// `platform::SystemFonts` gained `fallback_fonts`, and `types::Conflict`
 /// gained `failure`, what a job asks about an item it could not copy, move
 /// or delete; and [`Provider::rename`] has to refuse a target that is taken
-/// with an `AlreadyExists` I/O error.
-pub const API_VERSION: u32 = 27;
+/// with an `AlreadyExists` I/O error; 28 a preview can have several parts
+/// (#401): `PreviewControl` gained `Choice`, one of a list by name, and may
+/// gain more (`#[non_exhaustive]`), and `ControlValue` gained `Choice` with
+/// the part picked and a cancel token, so it is no longer `Copy`.
+pub const API_VERSION: u32 = 28;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares

@@ -204,6 +204,8 @@ enum Act {
     Page(isize),
     ActualSize(bool),
     Control(ext::ControlId, ControlValue),
+    /// Show the part of the document at this position.
+    Choose(ext::ControlId, usize),
     /// The transport: play or pause.
     PlayPause,
     /// The transport: jump to a position.
@@ -685,6 +687,7 @@ fn apply_acts(
             (Act::Control(id, value), Some(pane)) => {
                 previews.get_mut(pane).set_control(id, value);
             }
+            (Act::Choose(id, index), Some(pane)) => previews.get_mut(pane).choose(id, index),
             (Act::PlayPause, Some(pane)) => {
                 if let Some(transport) = previews.get_mut(pane).transport() {
                     if transport.playing() {
@@ -716,6 +719,7 @@ fn apply_acts(
                 Act::Page(_)
                 | Act::ActualSize(_)
                 | Act::Control(..)
+                | Act::Choose(..)
                 | Act::PlayPause
                 | Act::Seek(_)
                 | Act::Volume(_)
@@ -1171,10 +1175,112 @@ fn previewer_controls(
                     acts.push(Act::Control(*id, ControlValue::Pressed));
                 }
             }
-            // Pointer gestures are the frame's, not the toolbar's.
-            PreviewControl::Pointer { .. } => {}
+            PreviewControl::Choice {
+                id,
+                label,
+                names,
+                current,
+            } => {
+                if let Some(index) = choice(ui, state, *id, &label.get(), names, *current) {
+                    acts.push(Act::Choose(*id, index));
+                }
+            }
+            // Pointer gestures are the frame's, not the toolbar's, and a
+            // control this pane does not know is left out.
+            _ => {}
         }
     }
+}
+
+/// The widest the button of a [`choice`] gets, and the narrowest.
+const CHOICE_WIDTH: std::ops::RangeInclusive<f32> = 48.0..=180.0;
+
+/// What a [`choice`] leaves of the toolbar's room: the copy button beside
+/// it.
+const CHOICE_BESIDE: f32 = 40.0;
+
+/// A choice of one of `names` in the toolbar: a button with the name of the
+/// `current` one, cut with an ellipsis where it does not fit, and a caret,
+/// which opens the menu card with all of them. Returns the one picked.
+fn choice(
+    ui: &mut egui::Ui,
+    state: &mut PaneState,
+    id: ext::ControlId,
+    label: &str,
+    names: &[String],
+    current: usize,
+) -> Option<usize> {
+    const PAD: f32 = 8.0;
+    let name = names.get(current).map_or("", String::as_str);
+    state.toolbar.push(ToolbarItem {
+        label: label.to_owned(),
+        on: None,
+    });
+    let scheme = theme::scheme(ui);
+    let around = PAD + 4.0 + theme::ICON + PAD / 2.0;
+    let most =
+        (ui.available_width() - CHOICE_BESIDE).clamp(*CHOICE_WIDTH.start(), *CHOICE_WIDTH.end());
+    let galley = crate::widgets::elided(
+        ui,
+        name,
+        FontId::proportional(TEXT_SECONDARY),
+        scheme.text_primary,
+        most - around,
+    );
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(galley.size().x + around, 24.0), egui::Sense::hover());
+    let response = ui.interact(rect, ui.id().with(("choice", id)), egui::Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let fill = if response.hovered() || open {
+        scheme.bg_active
+    } else {
+        scheme.bg_subtle
+    };
+    let radius = theme::metrics(ui.ctx()).corner_radius();
+    ui.painter().rect_filled(rect, radius, fill);
+    ui.painter().galley(
+        pos2(rect.left() + PAD, rect.center().y - galley.size().y / 2.0),
+        galley,
+        scheme.text_primary,
+    );
+    ui.painter().text(
+        pos2(
+            rect.right() - PAD / 2.0 - theme::ICON / 2.0,
+            rect.center().y,
+        ),
+        Align2::CENTER_CENTER,
+        icons::DROPDOWN,
+        FontId::proportional(theme::ICON),
+        scheme.icon_default,
+    );
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label);
+        info.current_text_value = Some(name.to_owned());
+        info
+    });
+    let mut picked = None;
+    crate::menus::card_under(&response, |ui| {
+        for (index, name) in names.iter().enumerate() {
+            let entry = crate::menus::check_item(ui, name, index == current);
+            if entry.clicked() {
+                picked = Some((index, entry.has_focus()));
+                ui.close();
+            }
+        }
+    });
+    if let Some((_, keyboard)) = picked {
+        // The part is read from the pane's next frame on. A keyboard that
+        // picked it goes back to the control; the pointer takes nothing
+        // from the file list.
+        if keyboard {
+            crate::focus::take(ui.ctx(), response.id);
+        }
+        ui.ctx().request_repaint();
+    }
+    if !open {
+        response.on_hover_text(format!("{label}: {name}"));
+    }
+    picked.map(|(index, _)| index)
 }
 
 /// A toggle in the toolbar: records itself for tests, returns whether it
