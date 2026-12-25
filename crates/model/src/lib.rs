@@ -1989,18 +1989,17 @@ impl Model {
     }
 
     /// Replaces the windows, their panes and their tabs with those of
-    /// `session`, numbered from one again, as [`Model::from_session`] has
-    /// them. What belongs to no window stays: the jobs, the places, the
-    /// drives, the days, the tabs that can be reopened.
+    /// `session`. The windows are numbered from one again, so that the one
+    /// on the screen stays the first; the panes, the tabs and the workspaces
+    /// go on counting, so that nothing still on its way to an old one
+    /// reaches a new one. What belongs to no window stays: the jobs, the
+    /// places, the drives, the days, the tabs that can be reopened.
     pub fn open_session(&mut self, session: &Session, fallback: &Location) {
         self.windows.clear();
         self.panes.clear();
         self.tabs.clear();
         self.preview_follows = None;
-        self.next_pane = 1;
-        self.next_tab = 1;
         self.next_window = 1;
-        self.next_workspace = 1;
         let mut windows = Vec::new();
         for saved in &session.windows {
             windows.push(self.add_window(saved, fallback));
@@ -3118,7 +3117,9 @@ impl Model {
     /// Gives a folder of the pane's active tab the size that was counted
     /// for it: the list shows it, sums it and sorts by it, until the folder
     /// changes or is listed again. `modified` is when the folder was changed
-    /// last as the count began. Returns whether the tab has the folder.
+    /// last as the count began: where the tab knows of a later change, the
+    /// size is an old one and is left out. Returns whether the folder took
+    /// the size.
     pub fn folder_sized(
         &mut self,
         pane: PaneId,
@@ -4623,6 +4624,11 @@ mod tests {
         assert_eq!(size(&model, 1), Some(Some(70)), "nothing new");
         model.apply_change(pane, FsChange::Modified(told(at(6))));
         assert_eq!(size(&model, 1), Some(None));
+        // Changed while it was counted.
+        assert!(!model.folder_sized(pane, id(1), 70, at(5)));
+        assert_eq!(size(&model, 1), Some(None));
+        let row = active(&model, pane).rows().find(|e| e.id == id(1));
+        assert_eq!(row.and_then(|e| e.modified), at(6));
 
         model.set_view(pane, ViewMode::Tree);
         model.tree_expand(pane, id(1));

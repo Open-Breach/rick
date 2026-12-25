@@ -840,6 +840,11 @@ pub struct Previews {
 }
 
 impl Previews {
+    /// Drops what is shown for the panes `keep` says no to.
+    pub fn retain(&mut self, keep: impl Fn(PaneId) -> bool) {
+        self.slots.retain(|pane, _| keep(*pane));
+    }
+
     fn slot(&mut self, pane: PaneId) -> &mut Slot {
         self.slots.entry(pane).or_default()
     }

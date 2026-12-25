@@ -102,6 +102,20 @@ pub(crate) fn gained(ctx: &egui::Context) -> Option<egui::WidgetRect> {
     holder(ctx).filter(|control| before != Some(control.id))
 }
 
+/// How many controls the layer of `ui` has in this pass so far.
+pub(crate) fn drawn(ui: &egui::Ui) -> usize {
+    ui.ctx()
+        .viewport(|v| v.this_pass.widgets.get_layer(ui.layer_id()).count())
+}
+
+/// Whether the control that got the focus in this pass was drawn into the
+/// layer of `ui` after the `first` ones ([`drawn`]).
+pub(crate) fn gained_since(ui: &egui::Ui, first: usize) -> bool {
+    gained(ui.ctx())
+        .and_then(|control| ui.ctx().viewport(|v| v.this_pass.widgets.order(control.id)))
+        .is_some_and(|(layer, at)| layer == ui.layer_id() && at >= first)
+}
+
 fn per_window(ctx: &egui::Context, what: &str) -> Id {
     Id::new((what, ctx.viewport_id()))
 }

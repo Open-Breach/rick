@@ -918,11 +918,11 @@ fn with_the_panel_focused_up_down_enter_and_mod_enter_navigate() {
     click_row(&mut harness, "Home", egui::PointerButton::Primary);
     settle(&mut harness);
     assert_eq!(local_location(&harness), fake.home_dir());
-    assert!(harness.state().side_panel_state().focused());
+    assert!(harness.state().side_panel_focused());
     harness.key_press(egui::Key::ArrowDown);
     harness.step();
     assert_eq!(
-        harness.state().side_panel_state().focused_location(),
+        harness.state().side_panel_location(),
         Some(local(&fake.home_dir().join("Documents")))
     );
     harness.key_press(egui::Key::Enter);
@@ -941,12 +941,62 @@ fn with_the_panel_focused_up_down_enter_and_mod_enter_navigate() {
     harness.key_press(egui::Key::ArrowUp);
     harness.step();
     assert_eq!(
-        harness.state().side_panel_state().focused_location(),
+        harness.state().side_panel_location(),
         Some(local(&fake.home_dir()))
     );
     harness.key_press(egui::Key::Escape);
     harness.step();
-    assert!(!harness.state().side_panel_state().focused());
+    assert!(!harness.state().side_panel_focused());
+}
+
+/// Every window has rows of its own: the keyboard on a row of one is not
+/// lost to the other, whose panel is drawn after it, and does not come up
+/// in that other's panel.
+#[test]
+fn the_panels_of_two_windows_have_the_keyboard_each_for_itself() {
+    let dir = tree();
+    let (mut harness, fake) = harness(dir.path());
+    let first = harness.state().app().model().focused_window;
+    command(&mut harness, app::Command::NewWindow);
+    settle(&mut harness);
+    command(&mut harness, app::Command::FocusWindow(first));
+    // The second window is drawn inside the first, away from its edge.
+    harness
+        .query_all_by_label("Home")
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap_or_else(|| panic!("no Home row"))
+        .focus();
+    for _ in 0..3 {
+        harness.step();
+        assert!(harness.state().side_panel_focused());
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert_eq!(
+        harness.state().side_panel_location(),
+        Some(local(&fake.home_dir().join("Documents")))
+    );
+    assert!(harness.state().side_panel_focused());
+    assert_eq!(tab(&harness).selected().count(), 0, "not the list's key");
+}
+
+/// The panel hidden while the keyboard is in it leaves the list its keys.
+#[test]
+fn a_hidden_panel_has_no_keyboard() {
+    let dir = tree();
+    let (mut harness, _fake) = harness(dir.path());
+    click_row(&mut harness, "Home", egui::PointerButton::Primary);
+    settle(&mut harness);
+    assert!(harness.state().side_panel_focused());
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    harness.step();
+    harness.step();
+    assert!(!harness.state().side_panel_focused());
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert_eq!(tab(&harness).selected().count(), 1);
 }
 
 #[test]
@@ -973,7 +1023,7 @@ fn the_trash_view_lists_restores_undoes_and_empties() {
     harness.get_by_label("b.txt").click();
     harness.step();
     harness.step();
-    assert!(!harness.state().side_panel_state().focused());
+    assert!(!harness.state().side_panel_focused());
     harness.key_press(egui::Key::Enter);
     harness.step();
     settle(&mut harness);
@@ -2346,7 +2396,7 @@ fn the_keyboard_goes_to_the_list_when_its_drive_card_goes() {
     harness.get_by_label(card).focus();
     harness.step();
     harness.step();
-    assert!(harness.state().side_panel_state().focused());
+    assert!(harness.state().side_panel_focused());
     harness.key_press(egui::Key::Space);
     assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
         at(h, "mounts/STICK") && h.query_by_label(card).is_none()
@@ -2364,5 +2414,5 @@ fn the_keyboard_goes_to_the_list_when_its_drive_card_goes() {
     harness.step();
     harness.step();
     assert!(!menu_open(&harness));
-    assert!(!harness.state().side_panel_state().focused());
+    assert!(!harness.state().side_panel_focused());
 }

@@ -39,7 +39,7 @@ use crate::operations::Operations;
 use crate::preview::Previews;
 use crate::search::{Pick, SearchBox};
 use crate::shortcuts::ShortcutsScreen;
-use crate::side_panel::SidePanelState;
+use crate::side_panel::{PanelRows, SidePanelState};
 use crate::tab_row::{NEW_TAB_WIDTH, TAB_GAP};
 use crate::thumbs::Thumbnails;
 use crate::{compare, console};
@@ -433,6 +433,8 @@ pub struct WindowUi {
     /// Rick's own window frame as the last frame drew it, if it did; around
     /// a shadow frame the window is then cleared to transparent.
     window_frame: Option<frame::Frame>,
+    /// Where the keyboard is in the side panel.
+    panel_rows: PanelRows,
     /// Drag and drop of entries.
     dnd: Dnd,
     /// The pane being dragged by its handle, with its tab.
@@ -492,6 +494,7 @@ impl WindowUi {
             hovered_tab: None,
             tab_headers: HashMap::new(),
             window_frame: None,
+            panel_rows: PanelRows::default(),
             dnd: Dnd::default(),
             pane_drag: None,
             pane_ghost: None,
@@ -1062,8 +1065,7 @@ pub struct RickUi {
     consoles: HashMap<TabId, ConsoleUi>,
     /// The operations area's rows: rates and when each job ended.
     operations: Operations,
-    /// The side panel's own state: the keyboard focus, a reorder, the
-    /// Edit… dialogue.
+    /// The side panel's dialogues.
     side: SidePanelState,
     /// The conflict dialogue's text field and checkbox.
     conflict: conflict::DialogState,
@@ -1627,10 +1629,27 @@ impl RickUi {
         self.tabs.get(&tab).and_then(|t| t.edit.as_ref())
     }
 
-    /// The side panel's state, for tests.
+    /// The side panel's dialogues, for tests.
     #[must_use]
     pub fn side_panel_state(&self) -> &SidePanelState {
         &self.side
+    }
+
+    /// Whether the keyboard is in the root window's side panel, for tests.
+    #[must_use]
+    pub fn side_panel_focused(&self) -> bool {
+        self.windows
+            .get(&self.root)
+            .is_some_and(|w| w.panel_rows.focused())
+    }
+
+    /// The row of the root window's side panel the keyboard is on, for
+    /// tests: its location.
+    #[must_use]
+    pub fn side_panel_location(&self) -> Option<Location> {
+        self.windows
+            .get(&self.root)
+            .and_then(|w| w.panel_rows.focused_location())
     }
 
     /// The operations area, for tests: how often it was drawn.
@@ -2529,8 +2548,9 @@ impl RickUi {
     /// While no control has the focus the list has the keyboard, or the
     /// side panel after a click there: Tab goes on from that, not from the
     /// window's first control.
-    fn tab_from_list(&self, ctx: &egui::Context, list: Option<egui::Id>) {
-        if let Some(from) = self.side.stop().or(list)
+    fn tab_from_list(&self, ctx: &egui::Context, window: WindowId, list: Option<egui::Id>) {
+        let row = self.windows.get(&window).and_then(|w| w.panel_rows.stop());
+        if let Some(from) = row.or(list)
             && ctx.memory(egui::Memory::focused).is_none()
             && ctx.input(|i| i.key_pressed(egui::Key::Tab) && !i.modifiers.command)
         {
@@ -2562,11 +2582,15 @@ impl RickUi {
         if self.escape_calls_off(ctx) {
             return;
         }
-        if let Some(focused) = ctx.memory(egui::Memory::focused) {
-            self.side.follow(focused);
-        }
-        if self.side.focused() && self.side.handle_keys(ctx, &self.app, &mut self.requests) {
-            return;
+        if let Some(w) = self.windows.get_mut(&window) {
+            if let Some(focused) = ctx.memory(egui::Memory::focused) {
+                w.panel_rows.follow(focused);
+            }
+            if w.panel_rows.focused()
+                && w.panel_rows.handle_keys(ctx, &self.app, &mut self.requests)
+            {
+                return;
+            }
         }
         let strip = self.focused_in(window);
         let list = self
@@ -2664,10 +2688,13 @@ impl RickUi {
         if control.is_some() && (backspace || !typed.is_empty() || !intents.is_empty()) {
             crate::focus::release(ctx);
         }
-        self.tab_from_list(ctx, list);
+        self.tab_from_list(ctx, window, list);
         for intent in intents {
-            if intent == Intent::ContextMenu && self.side.focused() {
-                self.side.open_menu();
+            if intent == Intent::ContextMenu
+                && let Some(w) = self.windows.get_mut(&window)
+                && w.panel_rows.focused()
+            {
+                w.panel_rows.open_menu();
                 continue;
             }
             if intent == Intent::ContextMenu
@@ -4983,6 +5010,8 @@ impl RickUi {
             return;
         };
         if !side.visible {
+            // Hidden, the panel has no row to hold the keyboard.
+            w.panel_rows = PanelRows::default();
             if jobs {
                 let mut collapsed = w.drawer_collapsed;
                 let height = self.operations.height(self.app.model(), collapsed);
@@ -5027,6 +5056,7 @@ impl RickUi {
                     &self.app,
                     window,
                     &side,
+                    &mut w.panel_rows,
                     &mut self.side,
                     &mut self.requests,
                     &mut w.dnd,
@@ -5640,15 +5670,16 @@ impl TabViewer for Viewer<'_> {
         let dragging = self.pane_drag.is_some();
         let mark = crate::drag::mark(ui);
         let rect = ui.max_rect();
+        let first = crate::focus::drawn(ui);
         self.pane(ui, *tab);
         // The keys follow the focus into another pane, except into the
-        // preview, which never takes them from the explorer.
-        if let Some(control) = crate::focus::gained(ui.ctx())
+        // preview, which never takes them from the explorer. The pane is the
+        // one that drew the control: one too narrow for its toolbar draws
+        // past its edge.
+        if crate::focus::gained_since(ui, first)
             && let Some(pane) = self.app.model().pane_of(*tab)
             && pane != self.focused
             && !crate::dock::shows_preview(self.app.model(), pane)
-            && control.layer_id == ui.layer_id()
-            && rect.contains_rect(control.rect)
         {
             self.requests.push(Request::FocusPane(pane));
         }
@@ -6142,8 +6173,11 @@ impl RickUi {
         self.handle_keys(ctx, window);
         self.apply_requests(ctx);
         // A closed console or comparison takes its view with it; dropping a
-        // console ends its shell.
+        // console ends its shell. A tab's view state and a pane's preview,
+        // which may be playing, go with them too.
         let model = self.app.model();
+        self.tabs.retain(|tab, _| model.tab(*tab).is_some());
+        self.previews.retain(|pane| model.pane(pane).is_some());
         self.views.retain(|tab, _| model.tab(*tab).is_some());
         self.consoles.retain(|tab, _| model.tab(*tab).is_some());
 
