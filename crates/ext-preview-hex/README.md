@@ -11,6 +11,9 @@ line (so only the visible rows cost anything), and exposes the dump as the
 text layer for find. It ships as a plugin: the crate builds as a `cdylib`
 that `plugins-native` loads from `plugins/preview-hex/` through the entry
 point `ext::plugin!` declares, and as an `rlib` for the binary's opt-in
-`preview-hex` feature and the tests. It depends on `ext` and `types` only;
+`preview-hex` feature and the tests. With the feature `boundary` it is the
+first plugin behind the C interface (specs/plugin-boundary.md), built by
+`cargo xtask boundary` and not in the bundle. It depends on `ext` and `types`
+only, and for that feature on `plugin-sdk`;
 `rick` (behind `preview-hex`) and `tests` link it, and the plugin host loads
 it.
