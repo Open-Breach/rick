@@ -1607,7 +1607,7 @@ mod tests {
             }],
             ..build()
         });
-        assert_eq!(dialog.component_count(), Some(2 + 9 + 1));
+        assert_eq!(dialog.component_count(), Some(2 + 10 + 1));
     }
 
     /// A plugin from outside the release's folder contributes the entries
