@@ -269,6 +269,12 @@ pub struct InfoSection { pub id: &'static str, pub title: &'static str, pub icon
 pub enum PreviewControl {
     Toggle { id: ControlId, icon: Icon, label: &'static str, on: bool },
     Button { id: ControlId, icon: Icon, label: &'static str, enabled: bool },
+    /// One of a list by name: the document's part that is shown (a sheet, a
+    /// table, a chapter). Picking one sends `ControlValue::Choice { index, cancel }`,
+    /// the only value set on a worker thread, where the document may read; a
+    /// cancelled or failed choice leaves it on the part it had.
+    Choice { id: ControlId, label: Text, names: Arc<[String]>, current: usize },
+    // A pane leaves out a control it does not know.
 }
 
 pub enum Frame { Rgba { width: u32, height: u32, data: Arc<[u8]> }, Text(TextBlock), External(TextureId) }

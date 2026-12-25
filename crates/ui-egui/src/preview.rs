@@ -26,6 +26,12 @@
 //! the gesture through `set_control` instead of the pane's pan, scroll or
 //! 1:1, and a control change keeps the last frame on screen, marked stale,
 //! until the next render lands, so an orbit never drops to a spinner.
+//!
+//! Another part of a document (a sheet, a chapter:
+//! [`PreviewControl::Choice`]) is read on the same blocking pool: the
+//! document goes to the task and comes back on the new part, and the pane
+//! shows the loading state meanwhile. A choice made while one is being read
+//! cancels it, and only the last is shown.
 
 use ext::t;
 use std::collections::HashMap;
@@ -41,12 +47,26 @@ use ext::{
 use model::{PaneId, TextPreview};
 use platform::fs::SpecialKind;
 use runtime::oneshot;
-use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId};
+use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Error, ExtId};
 
 use crate::info_card::{self, Action, Card, Row};
 use crate::{content, format, icons, portal, theme};
 
 type Rendered = (Box<dyn PreviewDoc>, Result<Frame, Error>);
+
+/// A part of the document being read, after a choice in the toolbar.
+struct Choosing {
+    cancel: CancelToken,
+    rx: oneshot::Receiver<(Box<dyn PreviewDoc>, Result<(), Error>)>,
+}
+
+impl Drop for Choosing {
+    /// Nobody waits for the part any more: another file was selected, or
+    /// the pane closed.
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
 
 /// Requests are rounded up to this many pixels so a slow resize does not
 /// re-render on every frame.
@@ -299,6 +319,14 @@ pub struct Slot {
     card: info_card::State,
     /// Control changes made while the document was out rendering.
     queued: Vec<(ControlId, ControlValue)>,
+    /// The part being read.
+    choosing: Option<Choosing>,
+    /// The part to read next, by its control and its position: the last
+    /// one picked, until the document is there to read it.
+    wanted: Option<(ControlId, usize)>,
+    /// The pass a picked part was first shown in. What scrolls in it is
+    /// remembered under this number, so every part starts at its top.
+    part: Option<u64>,
     /// Rasters at actual pixels instead of fitted to the pane.
     pub actual_size: bool,
     /// How far the picture is panned at actual size.
@@ -362,6 +390,9 @@ impl Slot {
         self.textures.clear();
         self.text = None;
         self.content_state = content::State::default();
+        self.choosing = None;
+        self.wanted = None;
+        self.part = None;
         self.doc = Some(doc);
     }
 
@@ -439,7 +470,18 @@ impl Slot {
     /// Whether a document is open or on its way.
     #[must_use]
     pub fn has_doc(&self) -> bool {
-        self.doc.is_some() || self.pending.is_some()
+        self.doc.is_some() || self.out()
+    }
+
+    /// Whether the document is with a task and comes back.
+    fn out(&self) -> bool {
+        self.pending.is_some() || self.choosing.is_some()
+    }
+
+    /// Whether a picked part of the document is being read or waits for it.
+    #[must_use]
+    pub fn choosing(&self) -> bool {
+        self.choosing.is_some() || self.wanted.is_some()
     }
 
     /// The document's page count, when it has pages.
@@ -577,8 +619,110 @@ impl Slot {
                 self.content = doc.content();
                 self.outdate();
             }
-            None if self.pending.is_some() => self.queued.push((id, value)),
+            None if self.pending.is_some() || self.choosing.is_some() => {
+                self.queued.push((id, value));
+            }
             None => {}
+        }
+    }
+
+    /// Picks the part at `index` of the document's [`PreviewControl::Choice`]
+    /// `id`. The toolbar names it from now on and what was shown goes; the
+    /// pane's next frame has it read. A part that is still being
+    /// read for an earlier choice is given up.
+    pub fn choose(&mut self, id: ControlId, index: usize) {
+        if !self.has_doc() {
+            return;
+        }
+        let failed = self.error.is_some();
+        let Some(current) = self.controls.iter_mut().find_map(|control| match control {
+            PreviewControl::Choice {
+                id: this, current, ..
+            } if *this == id => Some(current),
+            _ => None,
+        }) else {
+            return;
+        };
+        // The current part again is read again only when it could not be.
+        if *current == index && !failed {
+            return;
+        }
+        *current = index;
+        self.wanted = Some((id, index));
+        if let Some(choosing) = &self.choosing {
+            choosing.cancel.cancel();
+        }
+        self.clear_shown();
+    }
+
+    /// Drops what is shown of the document.
+    fn clear_shown(&mut self) {
+        self.content = None;
+        self.text = None;
+        self.textures.clear();
+        self.error = None;
+    }
+
+    /// Hands the document to a task that reads the wanted part, when there
+    /// is one and the document is here.
+    fn read_wanted(&mut self, ctx: &egui::Context) {
+        if self.doc.is_none() {
+            return;
+        }
+        let Some((id, index)) = self.wanted.take() else {
+            return;
+        };
+        let Some(mut doc) = self.doc.take() else {
+            return;
+        };
+        let cancel = CancelToken::new();
+        let value = ControlValue::Choice {
+            index,
+            cancel: cancel.clone(),
+        };
+        let (tx, rx) = oneshot::channel();
+        runtime::handle().spawn_blocking(move || {
+            let result = doc.set_control(id, value);
+            let _ = tx.send((doc, result));
+        });
+        self.choosing = Some(Choosing { cancel, rx });
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    /// Takes the document back from the task that read a part, if it is
+    /// done, and shows the part, unless another one was picked meanwhile.
+    fn poll_choice(&mut self, ctx: &egui::Context) {
+        let Some(choosing) = self.choosing.as_mut() else {
+            return;
+        };
+        match choosing.rx.try_recv() {
+            Ok((mut doc, result)) => {
+                self.choosing = None;
+                set_queued(&mut *doc, std::mem::take(&mut self.queued));
+                if self.wanted.is_none() {
+                    match result {
+                        Ok(()) => {
+                            self.clear_shown();
+                            self.pages = None;
+                            self.text_layer = None;
+                            self.page = 0;
+                            self.content_state = content::State::default();
+                            self.part = Some(ctx.cumulative_pass_nr());
+                            self.take_facts(&*doc);
+                        }
+                        Err(error) => self.error = Some(error.to_string()),
+                    }
+                }
+                self.doc = Some(doc);
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            Err(oneshot::error::TryRecvError::Closed) => {
+                self.choosing = None;
+                self.wanted = None;
+                self.error = Some("the task ended without the part".to_owned());
+            }
         }
     }
 
@@ -668,8 +812,16 @@ impl Slot {
         source
     }
 
-    /// Takes a finished render back, if any.
+    /// Takes a finished render or a part that was read back, if any, and
+    /// has the wanted part read.
     fn poll(&mut self, ctx: &egui::Context, pane: PaneId) {
+        self.poll_choice(ctx);
+        self.poll_render(ctx, pane);
+        self.read_wanted(ctx);
+    }
+
+    /// Takes a finished render back, if any.
+    fn poll_render(&mut self, ctx: &egui::Context, pane: PaneId) {
         let Some((key, rx)) = self.pending.as_mut() else {
             return;
         };
@@ -679,10 +831,11 @@ impl Slot {
                 self.pending = None;
                 let queued = std::mem::take(&mut self.queued);
                 let changed = !queued.is_empty();
-                for (id, value) in queued {
-                    if let Err(error) = doc.set_control(id, value) {
-                        tracing::warn!(%error, control = id.0, "control not set");
-                    }
+                set_queued(&mut *doc, queued);
+                if self.wanted.is_some() {
+                    // A frame of the part before.
+                    self.doc = Some(doc);
+                    return;
                 }
                 self.take_facts(&*doc);
                 self.doc = Some(doc);
@@ -809,6 +962,15 @@ impl Slot {
             .max_by_key(|c| c.used)?;
         cached.used = tick;
         Some((cached.texture.clone(), cached.size))
+    }
+}
+
+/// Sets the control changes that waited for the document.
+fn set_queued(doc: &mut dyn PreviewDoc, queued: Vec<(ControlId, ControlValue)>) {
+    for (id, value) in queued {
+        if let Err(error) = doc.set_control(id, value) {
+            tracing::warn!(%error, control = id.0, "control not set");
+        }
     }
 }
 
@@ -1027,6 +1189,11 @@ impl Previews {
     ) -> Option<PreviewAct> {
         let slot = self.slot(pane);
         let shown = entry.filter(|e| Some(e.id) == target);
+        // A picked part under an id of its own: it starts at its top.
+        let mut part = slot
+            .part
+            .map(|part| ui.new_child(egui::UiBuilder::new().id_salt(("preview-part", part))));
+        let ui = part.as_mut().unwrap_or(ui);
         if let Some((size, cap)) = slot.capped
             && let Some(entry) = shown
         {
