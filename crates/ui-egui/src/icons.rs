@@ -348,7 +348,7 @@ pub fn by_extension(name: &str) -> &'static str {
         "pdf" => ph::FILE_PDF,
         "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => ph::FILE_ZIP,
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" => ph::FILE_VIDEO,
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => ph::FILE_AUDIO,
+        "mp3" | "flac" | "wav" | "ogg" | "oga" | "m4a" | "aac" | "opus" => ph::FILE_AUDIO,
         "txt" | "log" | "rtf" => ph::FILE_TEXT,
         "md" | "markdown" => ph::MARKDOWN_LOGO,
         "csv" | "tsv" => ph::FILE_CSV,

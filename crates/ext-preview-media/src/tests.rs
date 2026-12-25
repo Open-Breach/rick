@@ -2,6 +2,8 @@ use super::*;
 use crate::fixtures::sample_wav;
 use types::{Attrs, EntryId, ProviderId};
 
+mod containers;
+
 fn entry(name: &str) -> Entry {
     Entry {
         id: EntryId::new(ProviderId("t"), 1),
@@ -40,7 +42,7 @@ fn fake_mp3() -> Vec<u8> {
 }
 
 #[test]
-fn detects_the_four_kinds_by_signature_then_by_name() {
+fn detects_mp3_wav_mp4_and_avi_by_signature_then_by_name() {
     assert_eq!(
         detect("x.bin", b"ID3\x04\x00\x00\x00\x00\x00\x00"),
         Some((Kind::Mp3, 200))
@@ -881,6 +883,134 @@ mod with_gstreamer {
                 panic!("not the waveform");
             };
             assert!(doc.transport().is_some());
+        }
+    }
+
+    /// The row `key` of a document's File info.
+    fn fact(doc: &dyn PreviewDoc, key: &str) -> Option<String> {
+        let sections = doc.sections();
+        let row = sections.first()?.rows.iter().find(|(k, _)| k == key)?;
+        Some(row.1.clone())
+    }
+
+    /// A file as `probe` sees it when it is given all of it.
+    fn probed(path: &Path) -> (Kind, Probe) {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{e}"));
+        let (kind, _) =
+            detect("x.bin", &bytes).unwrap_or_else(|| panic!("{} unknown", path.display()));
+        (kind, probe::read(kind, &bytes, bytes.len() as u64))
+    }
+
+    /// A document whose file was cut in half: it opened, and either plays
+    /// what is there or says why not.
+    fn assert_cut_is_told(kind: Kind, path: &Path) {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{e}"));
+        for keep in [bytes.len() / 2, 200] {
+            std::fs::write(path, &bytes[..keep]).unwrap_or_else(|e| panic!("{e}"));
+            let mut doc = open(path);
+            doc.render(0, req(100, 60))
+                .unwrap_or_else(|e| panic!("{kind:?} cut to {keep}: {e}"));
+            let playback = fact(&*doc, "Playback").unwrap_or_default();
+            eprintln!("{kind:?} cut to {keep}: {playback}");
+            assert!(playback.contains("GStreamer"), "{kind:?}: {playback}");
+            assert_eq!(
+                doc.transport().is_some(),
+                playback.starts_with("GStreamer 1"),
+                "{kind:?} cut to {keep}: {playback}"
+            );
+        }
+    }
+
+    #[test]
+    fn flac_ogg_opus_and_aac_open_with_their_facts_and_a_waveform() {
+        if !gstreamer_or_skip() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        for (kind, codec) in [
+            (Kind::Flac, "FLAC 16-bit"),
+            (Kind::Ogg, "Vorbis"),
+            (Kind::Opus, "Opus"),
+            (Kind::Aac, "AAC"),
+        ] {
+            // Under a wrong name: the content says what it is.
+            let path = dir.path().join(format!("{kind:?}.bin"));
+            if !encoder_or_skip(encode::tone(kind, &path, 2), kind.name()) {
+                continue;
+            }
+            let (found, probe) = probed(&path);
+            assert_eq!(found, kind);
+            assert_eq!(probe.audio_codec.as_deref(), Some(codec));
+            assert_eq!(probe.sample_rate, Some(48_000), "{kind:?}");
+            assert_eq!(probe.channels, Some(2), "{kind:?}");
+            let headers = probe.duration.map_or(0.0, |d| d.as_secs_f64());
+            assert!((headers - 2.0).abs() < 0.1, "{kind:?}: {headers}");
+
+            let mut doc = open(&path);
+            assert_eq!(doc.status()[..2], [kind.name(), "0:02"], "{kind:?}");
+            assert!(doc.transport().is_some(), "{kind:?}: {:?}", doc.status());
+            assert!(
+                matches!(doc.render(0, req(200, 60)), Ok(Frame::Rgba { .. })),
+                "{kind:?}: no waveform"
+            );
+            if kind != Kind::Aac {
+                for row in [("Title", "Test tone"), ("Artist", "Rick fixtures")] {
+                    let row = (row.0.to_owned(), row.1.to_owned());
+                    assert!(probe.tags.contains(&row), "{kind:?}: {:?}", probe.tags);
+                }
+            }
+            let (waveform, played) = crate::gst::waveform(&path, &CancelToken::new())
+                .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert!(
+                (played.as_secs_f64() - headers).abs() < 0.1,
+                "{kind:?}: {headers} in the headers, {played:?} decoded"
+            );
+            assert!(waveform.peaks.iter().any(|&(lo, hi)| hi > 0.1 && lo < -0.1));
+            drop(doc);
+            assert_cut_is_told(kind, &path);
+        }
+    }
+
+    #[test]
+    fn mkv_webm_and_ogg_videos_show_a_frame_and_play() {
+        if !gstreamer_or_skip() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        for (kind, codecs) in [
+            (Kind::Mkv, "VP8 + Opus"),
+            (Kind::WebM, "VP8 + Opus"),
+            (Kind::OggVideo, "Theora + Vorbis"),
+        ] {
+            let path = dir.path().join(format!("{kind:?}.bin"));
+            if !encoder_or_skip(encode::clip(kind, &path, 60, 160, 120), kind.name()) {
+                continue;
+            }
+            let (found, probe) = probed(&path);
+            assert_eq!(found, kind);
+            assert_eq!(probe.codec_line().as_deref(), Some(codecs));
+            assert_eq!(probe.dimensions, Some((160, 120)), "{kind:?}");
+            assert_eq!(probe.sample_rate, Some(48_000), "{kind:?}");
+            assert_eq!(probe.channels, Some(2), "{kind:?}");
+            let headers = probe.duration.map_or(0.0, |d| d.as_secs_f64());
+            assert!((headers - 2.0).abs() < 0.1, "{kind:?}: {headers}");
+
+            let mut doc = open(&path);
+            assert_eq!(doc.status()[..2], [kind.name(), "0:02"], "{kind:?}");
+            assert_eq!(fact(&*doc, "Frame rate").as_deref(), Some("30 fps"));
+            let Ok(Frame::Rgba { width, height, .. }) = doc.render(0, req(50, 50)) else {
+                panic!("{kind:?}: no frame");
+            };
+            assert_eq!((width, height), (160, 120), "{kind:?}");
+            let transport = doc
+                .transport()
+                .unwrap_or_else(|| panic!("{kind:?}: no transport"));
+            transport.play();
+            wait_until("the clip to play", || {
+                transport.position() > Duration::from_millis(200)
+            });
+            drop(doc);
+            assert_cut_is_told(kind, &path);
         }
     }
 
