@@ -3465,7 +3465,8 @@ fn screenshots_of_the_small_items() {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use ext::{
         API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-        Capabilities, Extension, Manifest, Platforms, Points, Registry, Shortcut, UiHost, Version,
+        Capabilities, Extension, Manifest, Platforms, Points, Registry, Shortcut, Text, UiHost,
+        Version,
     };
     use types::Error;
 
