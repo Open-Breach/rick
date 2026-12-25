@@ -644,3 +644,87 @@ fn every_plugin_declares_the_icon_and_the_section_it_had() {
         ]
     );
 }
+
+/// An action's looks as its extension declares them: its icon, its place in
+/// the context menu, and its submenu with that one's icon.
+type Looks = (
+    Option<&'static str>,
+    Option<ext::MenuPlace>,
+    Option<(String, Option<&'static str>)>,
+);
+
+/// Issue 391, items 3 and 7: Rick gave the plugins' actions their icons,
+/// their places in the context menu and their submenus' icons by id and by
+/// name. The plugins declare them now, and each has what it had.
+#[test]
+fn every_action_declares_the_look_and_the_place_it_had() {
+    use ext::{ActionGroup, MenuPlace};
+    use ui_egui::icons;
+    let expected = |id: &str| -> Looks {
+        let icon = match id {
+            "terminal.console" => Some(icons::TERMINAL),
+            "compare.compare" => Some(icons::COMPARE),
+            "rename.bulk" => Some(icons::RENAME),
+            "installer.install" => Some(icons::INSTALL),
+            "installer.run" => Some(icons::PLAY),
+            _ => None,
+        };
+        let place = match id {
+            "terminal.console" => Some(MenuPlace::Folder),
+            "compare.compare" => Some(MenuPlace::Open),
+            "rename.bulk" => Some(MenuPlace::Change),
+            _ => None,
+        };
+        let submenu = match id.split('.').next().unwrap_or_default() {
+            "git" => Some(("Git", Some(icons::BRANCH))),
+            "svn" => Some(("SVN", Some(icons::BRANCH))),
+            "compress" => Some(("Compress", Some(icons::ARCHIVE))),
+            "installer" => Some(("Installer", Some(icons::INSTALL))),
+            "trash" => Some(("Trash", Some(icons::TRASH))),
+            "ssh" => Some(("SSH", None)),
+            "zfs" => Some(("ZFS", None)),
+            "terminal" | "compare" | "rename" => None,
+            other => panic!("{other} is new: say here how its actions look"),
+        };
+        (
+            icon,
+            place,
+            submenu.map(|(name, icon)| (name.to_owned(), icon)),
+        )
+    };
+    // English, whatever another test has the process speak meanwhile.
+    let english: String = tests::readme::extensions()
+        .iter()
+        .filter_map(|(name, _)| {
+            let file = format!("{}/../{name}/locales/en.ftl", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(file).ok()
+        })
+        .collect();
+    let text = |key: ext::Text| {
+        english
+            .lines()
+            .find_map(|line| line.strip_prefix(key.key())?.strip_prefix(" = "))
+            .unwrap_or_else(|| panic!("no English for {key:?}"))
+            .to_owned()
+    };
+    let mut seen = 0;
+    for (name, extension) in tests::readme::extensions() {
+        let mut registry = ext::Registry::with_platform(Arc::new(
+            platform::Fake::new().unwrap_or_else(|e| panic!("{e}")),
+        ));
+        registry
+            .load(extension.as_ref())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        for action in registry.actions() {
+            let submenu = match action.group() {
+                ActionGroup::Core => None,
+                ActionGroup::Extension { label, icon } => Some((text(label), icons::in_menu(icon))),
+            };
+            let looks = (icons::in_menu(action.icon()), action.menu_place(), submenu);
+            assert_eq!(looks, expected(action.id().0), "{}", action.id().0);
+            text(action.label());
+            seen += 1;
+        }
+    }
+    assert!(seen > 40, "only {seen} actions looked at");
+}

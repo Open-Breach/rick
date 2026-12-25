@@ -29,8 +29,8 @@ use std::time::SystemTime;
 use ext::platform::fs::rename_no_replace;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Extension, Field, Form, JobRunner, Key, Manifest, Modifiers, Platforms, Points,
-    PreviewRow, Registry, Shortcut, UiHost, UndoCommand, Values, Version,
+    Capabilities, Extension, Field, Form, JobRunner, Key, Manifest, MenuPlace, Modifiers,
+    Platforms, Points, PreviewRow, Registry, Shortcut, Text, UiHost, UndoCommand, Values, Version,
 };
 use types::{Entry, Error, ExtId, Location, Progress, ProviderId};
 
@@ -147,11 +147,17 @@ impl Action for BulkRename {
     fn id(&self) -> ActionId {
         BULK
     }
-    fn label(&self) -> String {
-        t!("rename-bulk-rename")
+    fn label(&self) -> Text {
+        Text("rename-bulk-rename")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
+    }
+    fn icon(&self) -> &'static str {
+        "PENCIL_SIMPLE"
+    }
+    fn menu_place(&self) -> Option<MenuPlace> {
+        Some(MenuPlace::Change)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         Some(Shortcut {

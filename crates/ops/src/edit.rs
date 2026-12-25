@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities,
-    CopyOptions, Key, Modifiers, Shortcut, TransferMode, UiHost, UndoCommand as _,
+    CopyOptions, Key, Modifiers, Shortcut, Text, TransferMode, UiHost, UndoCommand as _,
 };
 use runtime::{JobCtx, JobKind, JobRunner, JobTitle};
 use types::{EntryKind, Error, FailedStep, Location, Progress, VPath};
@@ -32,8 +32,8 @@ impl Action for Copy {
     fn id(&self) -> ActionId {
         ActionId("core.copy")
     }
-    fn label(&self) -> String {
-        t!("action-copy")
+    fn label(&self) -> Text {
+        Text("action-copy")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -65,8 +65,8 @@ impl Action for Cut {
     fn id(&self) -> ActionId {
         ActionId("core.cut")
     }
-    fn label(&self) -> String {
-        t!("action-cut")
+    fn label(&self) -> Text {
+        Text("action-cut")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -98,8 +98,8 @@ impl Action for Paste {
     fn id(&self) -> ActionId {
         clipboard::PASTE
     }
-    fn label(&self) -> String {
-        t!("action-paste")
+    fn label(&self) -> Text {
+        Text("action-paste")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -589,8 +589,8 @@ impl Action for Duplicate {
     fn id(&self) -> ActionId {
         ActionId("core.duplicate")
     }
-    fn label(&self) -> String {
-        t!("action-duplicate")
+    fn label(&self) -> Text {
+        Text("action-duplicate")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

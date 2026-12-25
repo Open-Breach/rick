@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, JobCtx,
-    JobKind, JobRunner, JobTitle, PreviewRow, Shortcut, UiHost, Values,
+    JobKind, JobRunner, JobTitle, PreviewRow, Shortcut, Text, UiHost, Values,
 };
 use ext_vfs_archive::create::{self, CREATABLE, Source};
 use ext_vfs_archive::extract::{self, Extracting, Skipped, Target, Why};
@@ -23,6 +23,12 @@ pub const EXTRACT_HERE: ActionId = ActionId("compress.extract_here");
 pub const EXTRACT_FOLDER: ActionId = ActionId("compress.extract_folder");
 /// Extract the selected archives into a chosen folder.
 pub const EXTRACT_TO: ActionId = ActionId("compress.extract_to");
+
+/// The submenu every action is in.
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("compress-menu"),
+    icon: "FILE_ARCHIVE",
+};
 
 /// The five actions.
 pub fn all() -> Vec<Arc<dyn Action>> {
@@ -182,11 +188,11 @@ impl Action for Compress {
     fn id(&self) -> ActionId {
         COMPRESS
     }
-    fn label(&self) -> String {
-        t!("compress-compress")
+    fn label(&self) -> Text {
+        Text("compress-compress")
     }
     fn group(&self) -> ActionGroup {
-        ActionGroup::Core
+        GROUP
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -246,11 +252,11 @@ impl Action for CompressAs {
     fn id(&self) -> ActionId {
         COMPRESS_AS
     }
-    fn label(&self) -> String {
-        t!("compress-compress-to")
+    fn label(&self) -> Text {
+        Text("compress-compress-to")
     }
     fn group(&self) -> ActionGroup {
-        ActionGroup::Core
+        GROUP
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -552,15 +558,15 @@ impl Action for Extract {
             Self::To => EXTRACT_TO,
         }
     }
-    fn label(&self) -> String {
+    fn label(&self) -> Text {
         match self {
-            Self::Here => t!("compress-extract-here"),
-            Self::Folder => t!("compress-extract-to-folder"),
-            Self::To => t!("compress-extract-to"),
+            Self::Here => Text("compress-extract-here"),
+            Self::Folder => Text("compress-extract-to-folder"),
+            Self::To => Text("compress-extract-to"),
         }
     }
     fn group(&self) -> ActionGroup {
-        ActionGroup::Core
+        GROUP
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None

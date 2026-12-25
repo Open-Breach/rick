@@ -62,8 +62,8 @@ pub mod view;
 
 pub use action::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, FormLater,
-    FormLaterSender, FormLaterState, Invocation, Key, Level, Modifiers, PaneId, Selector, Shortcut,
-    ShortcutParseError, UiHost, UndoCommand,
+    FormLaterSender, FormLaterState, Invocation, Key, Level, MenuPlace, Modifiers, PaneId,
+    Selector, Shortcut, ShortcutParseError, UiHost, UndoCommand,
 };
 pub use async_trait::async_trait;
 pub use cli::{CliCommand, CliCtx, CliOutcome, CommandSpec};

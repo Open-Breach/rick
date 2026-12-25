@@ -1,5 +1,6 @@
 # ext-git — English, the fallback language.
 
+git-menu = Git
 git-commit = Git commit
 git-stash = Stash
 git-stash-pop = Stash pop

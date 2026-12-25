@@ -18,7 +18,7 @@ use std::sync::Arc;
 use ext::platform::{Elevate, ElevatedOutput};
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, Field,
-    Form, FormLater, JobRunner, PreviewRow, Shortcut, UiHost, Values, t,
+    Form, FormLater, JobRunner, PreviewRow, Shortcut, Text, UiHost, Values, t,
 };
 use types::{Error, Progress};
 
@@ -421,8 +421,8 @@ impl Action for Create {
         CREATE
     }
 
-    fn label(&self) -> String {
-        t!("zfs-create-snapshot")
+    fn label(&self) -> Text {
+        Text("zfs-create-snapshot")
     }
 
     fn group(&self) -> ActionGroup {
@@ -485,8 +485,8 @@ impl Action for Rename {
         RENAME
     }
 
-    fn label(&self) -> String {
-        t!("zfs-rename-snapshot")
+    fn label(&self) -> Text {
+        Text("zfs-rename-snapshot")
     }
 
     fn group(&self) -> ActionGroup {
@@ -558,8 +558,8 @@ impl Action for Destroy {
         DESTROY
     }
 
-    fn label(&self) -> String {
-        t!("zfs-destroy-snapshot")
+    fn label(&self) -> Text {
+        Text("zfs-destroy-snapshot")
     }
 
     fn group(&self) -> ActionGroup {

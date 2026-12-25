@@ -1,5 +1,6 @@
 # ext-installer — English, the fallback language.
 
+installer-menu = Installer
 installer-version = Version
 installer-kind = Kind
 installer-scope = Scope

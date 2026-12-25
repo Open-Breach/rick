@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use app::{App, Command, ConnectionOp, Remedy, SuggestedConnection};
 use ext::{
-    ActionCtx, ActionGroup, Availability, ConnectionField, ConnectionFieldKind, ConnectionForm,
-    ConnectionSection, Connector, Invocation, Level,
+    ActionCtx, ConnectionField, ConnectionFieldKind, ConnectionForm, ConnectionSection, Connector,
+    Invocation, Level,
 };
 use model::{
     PaneId, Place, Section, SidePanel, SidePanelChange, UnmountedVolume, Volume, VolumeKind,
@@ -1511,29 +1511,9 @@ fn preview_always_item(
 /// location, as the context menu of a folder would list them: *Open console
 /// here* and *Open in external terminal* on an SSH host.
 fn row_actions(ui: &mut egui::Ui, app: &App, requests: &mut Vec<Request>, ctx: &ActionCtx) {
-    let actions = app.registry().actions();
-    let mut groups: Vec<&'static str> = actions
-        .iter()
-        .filter_map(|a| match a.group() {
-            ActionGroup::Extension(name) => Some(name),
-            ActionGroup::Core => None,
-        })
-        .collect();
-    groups.sort_unstable();
-    groups.dedup();
-    for group in groups {
-        let members: Vec<_> = actions
-            .iter()
-            .filter(|a| {
-                a.group() == ActionGroup::Extension(group)
-                    && a.availability(ctx) == Availability::Enabled
-            })
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
+    for group in menus::extension_groups(app.registry().actions(), ctx) {
         menus::divider(ui);
-        for action in members {
+        for action in group.members {
             if menus::item_of(ui, &**action).clicked() {
                 requests.push(Request::RunAction {
                     action: action.id(),

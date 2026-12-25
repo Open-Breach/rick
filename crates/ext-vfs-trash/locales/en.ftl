@@ -1,5 +1,6 @@
 # ext-vfs-trash — English, the fallback language.
 
+trash-menu = Trash
 trash-original-location = Original location
 trash-trash = Trash
 trash-restore = Restore

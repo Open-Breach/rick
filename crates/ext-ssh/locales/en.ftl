@@ -1,5 +1,6 @@
 # ext-ssh — English, the fallback language.
 
+ssh-menu = SSH
 ssh-open-console-here = Open console here
 ssh-open-in-external-terminal = Open in external terminal
 ssh-identity-file-passphrase = Key passphrase

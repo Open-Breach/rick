@@ -4428,8 +4428,8 @@ impl ext::Action for OpenFakeConsole {
     fn id(&self) -> ActionId {
         self.1
     }
-    fn label(&self) -> String {
-        "Fake console".to_owned()
+    fn label(&self) -> ext::Text {
+        ext::Text("Fake console")
     }
     fn group(&self) -> ext::ActionGroup {
         ext::ActionGroup::Core
@@ -4838,11 +4838,14 @@ impl ext::Action for FakeAppImageRun {
     fn id(&self) -> ActionId {
         ActionId("installer.run")
     }
-    fn label(&self) -> String {
-        "Run".to_owned()
+    fn label(&self) -> ext::Text {
+        ext::Text("Run")
     }
     fn group(&self) -> ext::ActionGroup {
-        ext::ActionGroup::Extension("Installer")
+        ext::ActionGroup::Extension {
+            label: ext::Text("installer-menu"),
+            icon: "DOWNLOAD_SIMPLE",
+        }
     }
     fn default_shortcut(&self) -> Option<ext::Shortcut> {
         None
@@ -5158,7 +5161,7 @@ fn open_in_editor_uses_the_systems_editor_or_the_command_the_setting_names() {
         action.default_shortcut().map(|s| s.to_string()),
         Some("F4".to_owned())
     );
-    assert_eq!(action.label(), "Open in editor");
+    assert_eq!(action.label().get(), "Open in editor");
 }
 
 /// The extension whose action, known as `action`, opens `console`.
@@ -6145,8 +6148,8 @@ mod timeline {
         fn id(&self) -> ActionId {
             ActionId("sources.snapshot")
         }
-        fn label(&self) -> String {
-            "Take snapshot".to_owned()
+        fn label(&self) -> ext::Text {
+            ext::Text("Take snapshot")
         }
         fn group(&self) -> ext::ActionGroup {
             ext::ActionGroup::Core

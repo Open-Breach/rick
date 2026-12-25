@@ -408,6 +408,6 @@ fn the_extension_registers_five_actions() {
     assert_eq!(h.registry.extensions(), &[ID]);
     for action in h.registry.actions() {
         assert!(action.id().0.starts_with("compress."));
-        assert_eq!(action.group(), ext::ActionGroup::Core);
+        assert_eq!(action.group(), actions::GROUP);
     }
 }

@@ -45,8 +45,8 @@
 //! struct Hello;
 //! impl Action for Hello {
 //!     fn id(&self) -> ActionId { ActionId("demo.hello") }
-//!     fn label(&self) -> String { t!("hello-say") }
-//!     fn group(&self) -> ActionGroup { ActionGroup::Extension("Demo") }
+//!     fn label(&self) -> Text { Text("hello-say") }
+//!     fn group(&self) -> ActionGroup { ActionGroup::Core }
 //!     fn default_shortcut(&self) -> Option<Shortcut> { None }
 //!     fn availability(&self, _ctx: &ActionCtx) -> Availability { Availability::Enabled }
 //!     fn run(&self, _ctx: ActionCtx, _jobs: &JobRunner, _ui: &dyn UiHost) -> Result<ActionOutcome, Error> {
@@ -225,7 +225,10 @@ use crate::search::SearchIndex;
 /// [`JobKind`](crate::JobKind) through [`JobTitle`](crate::JobTitle); and
 /// `Provider::source_properties` with
 /// [`SourceProperties`](crate::SourceProperties) took the place of
-/// `remote_preview_cap` and `remote_preview_always`.
+/// `remote_preview_cap` and `remote_preview_always`; an [`Action`] gained
+/// `icon` and `menu_place`, its `label` is a [`Text`](crate::Text) key, and
+/// [`ActionGroup::Extension`](crate::ActionGroup::Extension) carries the
+/// submenu's label and icon.
 pub const API_VERSION: u32 = 27;
 
 bitflags::bitflags! {

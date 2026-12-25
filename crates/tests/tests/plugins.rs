@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use app::{App, Command, Config, Event};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use ext::{API_VERSION, ActionGroup, ActionId, Invocation, Platforms};
+use ext::{API_VERSION, ActionId, Invocation, Platforms};
 use model::{JobState, SettingsChange};
 use platform::{ConfigDir, Fake};
 use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, PluginToml, Source};
@@ -811,7 +811,7 @@ fn the_git_plugin_brings_the_badges_and_the_git_group_like_the_compiled_in_exten
         .registry()
         .actions()
         .iter()
-        .filter(|a| a.group() == ActionGroup::Extension("Git"))
+        .filter(|a| a.group() == ext_git::actions::GROUP)
         .map(|a| a.id().0)
         .collect();
     assert!(git_actions.contains(&"git.commit"), "{git_actions:?}");
@@ -1069,7 +1069,7 @@ fn the_search_and_svn_plugins_load_on_their_platforms() {
         .registry()
         .actions()
         .iter()
-        .filter(|a| a.group() == ActionGroup::Extension("SVN"))
+        .filter(|a| a.group() == ext_svn::actions::GROUP)
         .map(|a| a.id().0)
         .collect();
     assert_eq!(

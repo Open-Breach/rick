@@ -24,8 +24,8 @@ use std::sync::Arc;
 
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Compare, Extension, JobRunner, Manifest, Platforms, Points, Registry, Shortcut,
-    UiHost, Version, View,
+    Capabilities, Compare, Extension, JobRunner, Manifest, MenuPlace, Platforms, Points, Registry,
+    Shortcut, Text, UiHost, Version, View,
 };
 use types::{Entry, EntryKind, Error, ExtId, Location, ProviderId};
 
@@ -151,11 +151,17 @@ impl Action for CompareAction {
     fn id(&self) -> ActionId {
         COMPARE
     }
-    fn label(&self) -> String {
-        t!("compare-compare")
+    fn label(&self) -> Text {
+        Text("compare-compare")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
+    }
+    fn icon(&self) -> &'static str {
+        "ARROWS_LEFT_RIGHT"
+    }
+    fn menu_place(&self) -> Option<MenuPlace> {
+        Some(MenuPlace::Open)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None

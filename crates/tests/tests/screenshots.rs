@@ -3475,8 +3475,8 @@ fn screenshots_of_the_small_items() {
         fn id(&self) -> ActionId {
             ActionId("test.sync")
         }
-        fn label(&self) -> String {
-            "Sync photos".to_owned()
+        fn label(&self) -> Text {
+            Text("Sync photos")
         }
         fn group(&self) -> ActionGroup {
             ActionGroup::Core

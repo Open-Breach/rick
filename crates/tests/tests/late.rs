@@ -644,8 +644,8 @@ impl Action for Greet {
     fn id(&self) -> ActionId {
         ActionId("late.greet")
     }
-    fn label(&self) -> String {
-        "Greet".to_owned()
+    fn label(&self) -> Text {
+        Text("Greet")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

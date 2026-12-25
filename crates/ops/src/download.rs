@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Shortcut,
-    UiHost,
+    Text, UiHost,
 };
 use platform::{Platform, StandardFolder};
 use runtime::{JobKind, JobRunner};
@@ -72,8 +72,8 @@ impl Action for Download {
     fn id(&self) -> ActionId {
         ActionId("core.download")
     }
-    fn label(&self) -> String {
-        t!("action-download")
+    fn label(&self) -> Text {
+        Text("action-download")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

@@ -10,14 +10,17 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost,
+    Text, UiHost,
 };
 use types::{Entry, Error, Progress};
 
 use crate::repo::{GitError, Repos, to_error};
 
 /// The group every action belongs to.
-pub const GROUP: ActionGroup = ActionGroup::Extension("Git");
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("git-menu"),
+    icon: "GIT_BRANCH",
+};
 
 /// What every Git action shares.
 pub struct Shared {
@@ -176,8 +179,8 @@ macro_rules! impl_action {
             fn id(&self) -> ActionId {
                 Self::id_label().0
             }
-            fn label(&self) -> String {
-                ext::t!(Self::id_label().1)
+            fn label(&self) -> Text {
+                Text(Self::id_label().1)
             }
             fn group(&self) -> ActionGroup {
                 GROUP

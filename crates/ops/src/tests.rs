@@ -612,9 +612,12 @@ fn mount_shows_on_the_images_this_platform_mounts_and_goes_through_it() {
 fn every_action_has_an_id_label_and_core_group() {
     let h = harness();
     assert_eq!(h.registry.actions().len(), 27);
+    // The application has the texts of the labels, not this crate.
+    let english = include_str!("../../../locales/en.ftl");
     for action in h.registry.actions() {
         assert!(action.id().0.starts_with("core."), "{}", action.id().0);
-        assert_ne!(action.label(), "");
+        let text = format!("\n{} = ", action.label().key());
+        assert!(english.contains(&text), "no English for{text}");
         assert_eq!(action.group(), ext::ActionGroup::Core);
         // Pin, Unpin, Open containing folder, Compute hash, Mount and Set
         // as desktop background have no shortcut in the spec's tables; New file lost Mod+N to New

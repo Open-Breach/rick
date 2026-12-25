@@ -544,7 +544,6 @@ menu-copy-as = Kopieren als
 menu-select-all = Alles auswählen
 menu-refresh = Aktualisieren
 menu-calculate-size = Größe berechnen
-menu-compress = Komprimieren
 # Warum „Calculate size“ in der Befehlssuche ausgegraut ist.
 calculate-size-no-folder = Kein Ordner auf diesem Computer ist ausgewählt
 menu-folder-properties = Ordnereigenschaften

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, UiHost, t,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Shortcut, Text, UiHost,
 };
 use runtime::JobRunner;
 use types::{EntryKind, Error};
@@ -40,8 +40,8 @@ impl Action for SetDesktopBackground {
     fn id(&self) -> ActionId {
         ActionId("core.set_desktop_background")
     }
-    fn label(&self) -> String {
-        t!("action-set-desktop-background")
+    fn label(&self) -> Text {
+        Text("action-set-desktop-background")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

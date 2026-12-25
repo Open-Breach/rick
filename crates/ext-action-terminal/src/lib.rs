@@ -19,15 +19,14 @@
 
 pub mod session;
 
-use ext::t;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::platform::Platform;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Extension, JobRunner, Key, Manifest, Modifiers, Platforms, Points, Registry,
-    SettingField, SettingKind, SettingsSchema, Shortcut, Text, UiHost, Version, View,
+    Capabilities, Extension, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms, Points,
+    Registry, SettingField, SettingKind, SettingsSchema, Shortcut, Text, UiHost, Version, View,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -142,11 +141,17 @@ impl Action for OpenConsole {
     fn id(&self) -> ActionId {
         CONSOLE
     }
-    fn label(&self) -> String {
-        t!("terminal-open-console")
+    fn label(&self) -> Text {
+        Text("terminal-open-console")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
+    }
+    fn icon(&self) -> &'static str {
+        "TERMINAL_WINDOW"
+    }
+    fn menu_place(&self) -> Option<MenuPlace> {
+        Some(MenuPlace::Folder)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         Some(Shortcut {

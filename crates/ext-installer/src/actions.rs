@@ -19,7 +19,7 @@ use std::time::SystemTime;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, CliCommand, CliCtx,
     CliOutcome, CommandSpec, Continuation, Field, Form, FormLater, Header, HeaderIcon, JobRunner,
-    PreviewRow, Shortcut, UiHost, Values,
+    PreviewRow, Shortcut, Text, UiHost, Values,
 };
 use types::{CancelToken, Entry, EntryKind, Error, Location, Progress, ProviderId};
 
@@ -59,7 +59,10 @@ pub const FORGET: ActionId = ActionId("installer.forget");
 /// Delete an orphaned staging folder.
 pub const REMOVE_STAGING: ActionId = ActionId("installer.remove_staging");
 
-const GROUP: ActionGroup = ActionGroup::Extension("Installer");
+const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("installer-menu"),
+    icon: "DOWNLOAD_SIMPLE",
+};
 
 /// The form's field keys.
 const K_NAME: &str = "name";
@@ -1511,11 +1514,14 @@ impl Action for Install {
     fn id(&self) -> ActionId {
         INSTALL
     }
-    fn label(&self) -> String {
-        t!("installer-install-as-application")
+    fn label(&self) -> Text {
+        Text("installer-install-as-application")
     }
     fn group(&self) -> ActionGroup {
         GROUP
+    }
+    fn icon(&self) -> &'static str {
+        "DOWNLOAD_SIMPLE"
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -1563,11 +1569,14 @@ impl Action for Run {
     fn id(&self) -> ActionId {
         RUN
     }
-    fn label(&self) -> String {
-        t!("installer-run")
+    fn label(&self) -> Text {
+        Text("installer-run")
     }
     fn group(&self) -> ActionGroup {
         GROUP
+    }
+    fn icon(&self) -> &'static str {
+        "PLAY"
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -1611,8 +1620,8 @@ impl Action for Apps {
     fn id(&self) -> ActionId {
         APPS
     }
-    fn label(&self) -> String {
-        t!("installer-installed-apps")
+    fn label(&self) -> Text {
+        Text("installer-installed-apps")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1659,8 +1668,8 @@ impl Action for OpenFolder {
     fn id(&self) -> ActionId {
         OPEN_FOLDER
     }
-    fn label(&self) -> String {
-        t!("installer-open-install-folder")
+    fn label(&self) -> Text {
+        Text("installer-open-install-folder")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1696,8 +1705,8 @@ impl Action for Launch {
     fn id(&self) -> ActionId {
         LAUNCH
     }
-    fn label(&self) -> String {
-        t!("installer-launch")
+    fn label(&self) -> Text {
+        Text("installer-launch")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1731,8 +1740,8 @@ impl Action for Update {
     fn id(&self) -> ActionId {
         UPDATE
     }
-    fn label(&self) -> String {
-        t!("installer-update-from-archive")
+    fn label(&self) -> Text {
+        Text("installer-update-from-archive")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1788,8 +1797,8 @@ impl Action for Revert {
     fn id(&self) -> ActionId {
         REVERT
     }
-    fn label(&self) -> String {
-        t!("installer-revert-to-previous-version")
+    fn label(&self) -> Text {
+        Text("installer-revert-to-previous-version")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1834,8 +1843,8 @@ impl Action for EditLauncher {
     fn id(&self) -> ActionId {
         EDIT_LAUNCHER
     }
-    fn label(&self) -> String {
-        t!("installer-edit-launcher")
+    fn label(&self) -> Text {
+        Text("installer-edit-launcher")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1926,8 +1935,8 @@ impl Action for Uninstall {
     fn id(&self) -> ActionId {
         UNINSTALL
     }
-    fn label(&self) -> String {
-        t!("installer-uninstall")
+    fn label(&self) -> Text {
+        Text("installer-uninstall")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -2001,8 +2010,8 @@ impl Action for Repair {
     fn id(&self) -> ActionId {
         REPAIR
     }
-    fn label(&self) -> String {
-        t!("installer-repair")
+    fn label(&self) -> Text {
+        Text("installer-repair")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -2046,8 +2055,8 @@ impl Action for Forget {
     fn id(&self) -> ActionId {
         FORGET
     }
-    fn label(&self) -> String {
-        t!("installer-forget")
+    fn label(&self) -> Text {
+        Text("installer-forget")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -2091,8 +2100,8 @@ impl Action for RemoveStaging {
     fn id(&self) -> ActionId {
         REMOVE_STAGING
     }
-    fn label(&self) -> String {
-        t!("installer-remove-staging-folder")
+    fn label(&self) -> Text {
+        Text("installer-remove-staging-folder")
     }
     fn group(&self) -> ActionGroup {
         GROUP

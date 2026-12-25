@@ -386,6 +386,7 @@ const DECLARABLE: &[(&str, &str)] = &[
     ("GIT_BRANCH", ph::GIT_BRANCH),
     ("MAGNIFYING_GLASS", ph::MAGNIFYING_GLASS),
     ("PENCIL_SIMPLE", ph::PENCIL_SIMPLE),
+    ("PLAY", ph::PLAY),
     ("PUZZLE_PIECE", ph::PUZZLE_PIECE),
     ("TERMINAL_WINDOW", ph::TERMINAL_WINDOW),
 ];
@@ -401,6 +402,13 @@ pub fn declared(name: &str) -> &'static str {
         .chain(DECLARABLE)
         .find(|(known, _)| *known == name)
         .map_or(PLUGIN, |(_, glyph)| glyph)
+}
+
+/// The icon a menu entry or a submenu declares, by the same names; `None`
+/// for one that names none, whose slot stays empty.
+#[must_use]
+pub fn in_menu(name: &str) -> Option<&'static str> {
+    (!name.is_empty()).then(|| declared(name))
 }
 
 #[cfg(test)]

@@ -953,7 +953,7 @@ pub fn rows(registry: &Registry, plugin_of: &dyn Fn(ActionId) -> Option<Category
         let plugin = plugin_of(action.id());
         let row = Row {
             intent: Intent::Action(action.id()),
-            label: action.label(),
+            label: action.label().get(),
             category: plugin.unwrap_or(Category::FileOperations),
             defaults: action.default_shortcut().into_iter().collect(),
         };
@@ -1373,8 +1373,8 @@ mod tests {
         fn id(&self) -> ActionId {
             ActionId(self.0)
         }
-        fn label(&self) -> String {
-            self.0.to_owned()
+        fn label(&self) -> ext::Text {
+            ext::Text(self.0)
         }
         fn group(&self) -> ext::ActionGroup {
             ext::ActionGroup::Core

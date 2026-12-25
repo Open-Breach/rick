@@ -4361,7 +4361,7 @@ impl App {
             Availability::Disabled(why) => {
                 events.push(Event::Notify {
                     level: Level::Warning,
-                    text: format!("{}: {why}", action.label()),
+                    text: format!("{}: {why}", action.label().get()),
                 });
                 return;
             }
@@ -4420,7 +4420,7 @@ impl App {
         };
         events.push(Event::Notify {
             level,
-            text: format!("{}: {why}", action.label()),
+            text: format!("{}: {why}", action.label().get()),
         });
     }
 
@@ -4428,7 +4428,7 @@ impl App {
     fn perform(&mut self, action: &dyn ext::Action, ctx: ActionCtx, events: &mut Vec<Event>) {
         let pane = ctx.pane;
         let location = ctx.location.clone();
-        let label = action.label();
+        let label = action.label().get();
         let result = action.run(ctx, &self.jobs, &*self.ui);
         self.outcome(pane, location, &label, result, events);
         // A detection kept from an earlier look fills the form at once.

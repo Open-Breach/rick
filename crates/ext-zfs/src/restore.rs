@@ -22,7 +22,7 @@ use ext::platform::Trash;
 use ext::platform::fs as pfs;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost, t,
+    Text, UiHost, t,
 };
 use types::{CancelToken, Error, Location, Progress};
 
@@ -288,8 +288,8 @@ impl Action for Restore {
         RESTORE
     }
 
-    fn label(&self) -> String {
-        t!("zfs-restore")
+    fn label(&self) -> Text {
+        Text("zfs-restore")
     }
 
     fn group(&self) -> ActionGroup {

@@ -43,7 +43,7 @@ pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<
             };
             Some(Item {
                 intent,
-                label: action.label(),
+                label: action.label().get(),
                 shortcut: keys.text_for(intent),
                 disabled,
                 recency: recency(intent),

@@ -194,12 +194,15 @@ impl Action for Wait {
         WAIT
     }
 
-    fn label(&self) -> String {
-        "Wait until cancelled".to_owned()
+    fn label(&self) -> Text {
+        Text("Wait until cancelled")
     }
 
     fn group(&self) -> ActionGroup {
-        ActionGroup::Extension("Probe")
+        ActionGroup::Extension {
+            label: Text("Probe"),
+            icon: "",
+        }
     }
 
     fn default_shortcut(&self) -> Option<Shortcut> {

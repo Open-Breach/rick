@@ -21,7 +21,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Extension, Level, Manifest, Platforms, Points, Registry, Shortcut, UiHost,
+    Capabilities, Extension, Level, Manifest, Platforms, Points, Registry, Shortcut, Text, UiHost,
     Version,
 };
 use model::SelectionChange;
@@ -47,8 +47,8 @@ impl Action for Sync {
     fn id(&self) -> ActionId {
         SYNC
     }
-    fn label(&self) -> String {
-        "Sync photos".to_owned()
+    fn label(&self) -> Text {
+        Text("Sync photos")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
