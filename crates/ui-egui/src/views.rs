@@ -1346,7 +1346,7 @@ fn details_row(
                     });
                 }
                 "type" => {
-                    let text = model::type_of(entry);
+                    let text = format::type_text(entry);
                     cell(ui, egui::RichText::new(text).color(secondary));
                 }
                 "modified" | "created" | "accessed" => {
@@ -1713,7 +1713,7 @@ fn fit_width(ui: &egui::Ui, cx: &PaneCx<'_>, id: &str, extra: &[ColumnDef]) -> f
                     + measure(&shown_name(cx.tab, entry, show_extensions), &body)
             }
             "size" => measure(&size_text(cx.tab, entry), &body),
-            "type" => measure(&model::type_of(entry), &body),
+            "type" => measure(&format::type_text(entry), &body),
             "modified" | "created" | "accessed" => measure(
                 &format::date(
                     date_of(entry, id),

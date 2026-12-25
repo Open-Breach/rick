@@ -462,6 +462,9 @@ fn is_dir(entry: &Entry) -> bool {
 
 /// The type text of a folder, as [`type_of`] names it.
 pub const FOLDER_TYPE: &str = "Folder";
+/// The type text of a file without an extension, as [`type_of`] names it.
+/// An extension is written in capitals, so no other type reads like it.
+pub const FILE_TYPE: &str = "File";
 
 /// The type text of an entry, as the Type column shows it.
 #[must_use]
@@ -474,7 +477,7 @@ pub fn type_of(entry: &Entry) -> String {
             .name
             .rsplit_once('.')
             .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
-            .map_or_else(|| "File".to_owned(), |(_, ext)| ext.to_uppercase()),
+            .map_or_else(|| FILE_TYPE.to_owned(), |(_, ext)| ext.to_uppercase()),
     }
 }
 

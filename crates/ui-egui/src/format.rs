@@ -114,8 +114,7 @@ pub fn brief(time: Option<SystemTime>, now: SystemTime) -> String {
         return String::new();
     };
     match days_ago(&time, &now) {
-        0 => format!("Today {}", write(&time, "%H:%M")),
-        1 => format!("Yesterday {}", write(&time, "%H:%M")),
+        0 | 1 => format!("{} {}", smart_day(&time, &now), write(&time, "%H:%M")),
         2..=6 => write(&time, "%a %H:%M"),
         _ if time.year() == now.year() => write(&time, "%b %-d"),
         _ => write(&time, "%Y-%m-%d"),
@@ -175,8 +174,8 @@ fn written(time: &Zoned, now: &Zoned, format: DateFormat, locale: Locale) -> Str
 /// written as a date, never as a weekday.
 fn smart_day(time: &Zoned, now: &Zoned) -> String {
     match days_ago(time, now) {
-        0 => "Today".to_owned(),
-        1 => "Yesterday".to_owned(),
+        0 => t!("group-date-today"),
+        1 => t!("group-date-yesterday"),
         2..=6 => write(time, "%a"),
         _ if time.year() == now.year() => write(time, "%b %-d"),
         _ => write(time, "%b %-d %Y"),
@@ -334,6 +333,23 @@ pub fn stamp(time: SystemTime) -> String {
     local_time(time, "%Y-%m-%d %H:%M")
 }
 
+/// What the Type column says of `entry`: [`model::type_of`] in the user's
+/// language where it is a word.
+#[must_use]
+pub fn type_text(entry: &types::Entry) -> String {
+    type_label(model::type_of(entry))
+}
+
+/// [`type_text`] for the type text of a model.
+#[must_use]
+pub fn type_label(type_name: String) -> String {
+    match type_name.as_str() {
+        model::FOLDER_TYPE => t!("type-folder"),
+        model::FILE_TYPE => t!("type-file"),
+        _ => type_name,
+    }
+}
+
 /// The type of an entry in words, as the head of a dialogue names it:
 /// *Folder*, *Symbolic link*, *JPEG image*, *PDF document*, *Executable
 /// file*. A file is named after the family of its extension; one in no
@@ -448,6 +464,7 @@ mod tests {
 
     #[test]
     fn dates_are_relative_when_recent() {
+        crate::english();
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + 12 * 3600);
         let smart = DateFormat::SmartTime;
         assert_eq!(date(None, now, smart), (String::new(), String::new()));
@@ -503,6 +520,7 @@ mod tests {
     /// Issue 149: the four date formats, as SPEC.md *Dates* writes them.
     #[test]
     fn the_four_date_formats_write_a_date_as_the_spec_does() {
+        crate::english();
         // Today is Thursday 2026-08-27.
         let now = at(2026, 8, 27, 16, 30);
         let cases = [

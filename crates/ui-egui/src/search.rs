@@ -495,7 +495,7 @@ impl SearchBox {
             .map(|e| Row {
                 icon: Some(crate::icons::for_entry(e)),
                 label: e.name.clone(),
-                hint: Some(Hint::Text(model::type_of(e))),
+                hint: Some(Hint::Text(crate::format::type_text(e))),
                 disabled: None,
                 pick: Some(Pick::Entry(e.id)),
             })

@@ -905,7 +905,7 @@ fn status_bar(ui: &mut egui::Ui, width: f32, height: f32, view: &View<'_>, state
         .hline(status.x_range(), status.top() + 0.5, scheme.hairline());
     let text = if view.status.is_empty() {
         match (view.entry, view.selected) {
-            (Some(entry), _) => model::type_of(entry).clone(),
+            (Some(entry), _) => crate::format::type_text(entry),
             // Nothing selected: the footer is empty.
             (None, 0) => String::new(),
             (None, n) => format!("{n} items selected"),

@@ -251,6 +251,7 @@ action-open-containing-folder-in-new-tab = Enthaltenden Ordner in neuem Tab öff
 action-pin = An die Seitenleiste anheften
 action-unpin = Von der Seitenleiste lösen
 action-open-with = Öffnen mit…
+action-open-in-editor = Im Editor öffnen
 action-set-desktop-background = Als Desktophintergrund festlegen
 action-paste-as-link = Als Verknüpfung einfügen
 action-create-link = Verknüpfung erstellen…
@@ -543,6 +544,7 @@ menu-copy-as = Kopieren als
 menu-select-all = Alles auswählen
 menu-refresh = Aktualisieren
 menu-calculate-size = Größe berechnen
+menu-compress = Komprimieren
 # Warum „Calculate size“ in der Befehlssuche ausgegraut ist.
 calculate-size-no-folder = Kein Ordner auf diesem Computer ist ausgewählt
 menu-folder-properties = Ordnereigenschaften

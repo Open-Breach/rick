@@ -2203,12 +2203,9 @@ fn a_network_share_is_added_by_its_address_opened_and_disconnected() {
             "{address}"
         );
         assert!(harness.query_by_label_contains("se cret").is_none());
-        // Enter took the keyboard out of the field.
-        let field = harness.query_all_by_value(address).next().map_or_else(
-            || panic!("the field lost {address}"),
-            |node| node.rect().center(),
-        );
-        click_at(&mut harness, field, egui::PointerButton::Primary);
+        // The field has the address and, with it, the keyboard: what is
+        // typed next takes its place.
+        assert!(harness.query_all_by_value(address).next().is_some());
     }
     assert_eq!(fake.shares_connected(), Vec::<String>::new());
 
