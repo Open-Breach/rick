@@ -32,6 +32,9 @@ const PAGE_PAD: f32 = 32.0;
 /// A setting row without a description, and with one.
 const ROW: f32 = 44.0;
 const ROW_DESCRIBED: f32 = 58.0;
+/// The least air over and under a row's text, for a description of more
+/// than one line.
+const ROW_PAD: f32 = 11.0;
 /// The width of a page's control column, which its dropdowns, text fields
 /// and segmented controls fill, where their options need no more: in
 /// Inter at the default font size the longest option of the built-in
@@ -344,17 +347,7 @@ impl SettingsWindow {
             }
             if matches!(page, Page::Plugin(_)) && !plugins_header {
                 plugins_header = true;
-                ui.add_space(14.0);
-                let mut header = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_size(
-                            pos2(ui.max_rect().left() + COLUMN_INSET, ui.cursor().top()),
-                            vec2(COLUMN - 2.0 * COLUMN_INSET, 18.0),
-                        ))
-                        .layout(egui::Layout::left_to_right(Align::Center)),
-                );
-                widgets::caps_heading(&mut header, &t!("settings-plugins"));
-                ui.add_space(18.0 + 6.0);
+                plugins_header_row(ui);
             }
             let (row, response) =
                 ui.allocate_exact_size(vec2(COLUMN, metrics.sidebar_item_height), Sense::click());
@@ -778,6 +771,30 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
     }
 }
 
+/// The header over the plugins' rows of the category list: 12 px
+/// `text/secondary` in sentence case.
+fn plugins_header_row(ui: &mut egui::Ui) {
+    let scheme = theme::scheme(ui);
+    ui.add_space(14.0);
+    let mut header = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                pos2(ui.max_rect().left() + COLUMN_INSET, ui.cursor().top()),
+                vec2(COLUMN - 2.0 * COLUMN_INSET, 18.0),
+            ))
+            .layout(egui::Layout::left_to_right(Align::Center)),
+    );
+    header.add(
+        egui::Label::new(
+            egui::RichText::new(t!("settings-plugins"))
+                .size(theme::TEXT_SECONDARY)
+                .color(scheme.text_secondary),
+        )
+        .selectable(false),
+    );
+    ui.add_space(18.0 + 6.0);
+}
+
 /// A group: its title in `text/secondary` over a `bg/card` card whose rows
 /// are separated by hairlines; `draw` adds the rows through the card.
 fn group_ui(
@@ -919,14 +936,23 @@ impl Card<'_> {
             return;
         };
         let scheme = theme::scheme(self.ui);
+        let text = row::Text::new(&spec.label, spec.description.as_deref()).wrapped_description();
+        let width = self.ui.available_width();
+        // The description wraps beside the control, whose width is known
+        // once it is drawn: the row is as tall as the width of the frame
+        // before asks for.
+        let id = self.ui.id().with(("settings-row", &spec.label));
+        let before = self.ui.data(|d| d.get_temp::<f32>(id));
         let height = if spec.description.is_some() {
-            ROW_DESCRIBED
+            let inner = width - ROW_LEFT - ROW_RIGHT;
+            let room = slot.text_width(inner, before.unwrap_or_default());
+            ROW_DESCRIBED.max(text.height(self.ui, room) + 2.0 * ROW_PAD)
         } else {
             ROW
         };
         let (rect, _) = self
             .ui
-            .allocate_exact_size(vec2(self.ui.available_width(), height), Sense::hover());
+            .allocate_exact_size(vec2(width, height), Sense::hover());
         if self.drawn > 0 {
             self.ui.painter().hline(
                 (rect.left() + 1.0)..=(rect.right() - 1.0),
@@ -935,16 +961,23 @@ impl Card<'_> {
             );
         }
         self.drawn += 1;
-        row::trailing(
+        let ((), control) = row::trailing(
             self.ui,
             Rect::from_min_max(
                 pos2(rect.left() + ROW_LEFT, rect.top()),
                 pos2(rect.right() - ROW_RIGHT, rect.bottom()),
             ),
-            &row::Text::new(&spec.label, spec.description.as_deref()),
+            &text,
             slot,
             control,
         );
+        if slot == Slot::End
+            && spec.description.is_some()
+            && before.is_none_or(|before| (before - control).abs() > 0.5)
+        {
+            self.ui.data_mut(|d| d.insert_temp(id, control));
+            self.ui.ctx().request_discard("the control's width");
+        }
     }
 }
 

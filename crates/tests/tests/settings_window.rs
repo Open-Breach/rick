@@ -420,13 +420,13 @@ fn every_row_centres_its_text_on_its_control_and_a_pages_controls_are_one_column
             .collect();
         for control in rows {
             let middle = control.center().y;
-            // A row is 44 px at least and its text 19 px from its middle
-            // at most, so the lines this near are the row's own.
+            // A row is 44 px at least and grows with its text, so the lines
+            // this near are the row's own: up to four of a description.
             let mut text: Vec<egui::Rect> = labels
                 .iter()
                 .copied()
                 .filter(|label| {
-                    label.right() <= control.left() && (label.center().y - middle).abs() < 20.0
+                    label.right() <= control.left() && (label.center().y - middle).abs() < 34.0
                 })
                 .collect();
             text.sort_by(|a, b| a.top().total_cmp(&b.top()));
@@ -497,7 +497,7 @@ fn the_window_has_the_columns_the_pages_the_search_and_a_working_switch() {
     for page in ["General", "View", "Appearance"] {
         harness.get_by_role_and_label(Role::RadioButton, page);
     }
-    harness.get_by_label("PLUGINS");
+    harness.get_by_label("Plugins");
     harness.get_by_role_and_label(Role::RadioButton, "PDF preview");
     harness.get_by_label("Interface");
     harness.get_by_label("Session");
@@ -591,4 +591,54 @@ fn the_window_has_the_columns_the_pages_the_search_and_a_working_switch() {
     click_role(&mut harness, Role::Button, "Close");
     harness.step();
     assert!(!harness.state().settings_open());
+}
+
+/// The description of a setting is wrapped over as many lines as it needs
+/// and never cut, and its row grows with it
+/// (specs/gui-dialogues.md *Settings window*).
+#[test]
+fn a_long_description_is_wrapped_and_its_row_grows() {
+    fn walk(shape: &egui::Shape, found: &mut Vec<(egui::Rect, usize, bool, String)>) {
+        match shape {
+            egui::Shape::Text(text) => found.push((
+                text.galley.rect.translate(text.pos.to_vec2()),
+                text.galley.rows.len(),
+                text.galley.elided,
+                text.galley.text().to_owned(),
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, found)),
+            _ => {}
+        }
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path());
+    harness.state_mut().open_settings();
+    harness.run_steps(3);
+    let mut wrapped = 0;
+    for page in ["General", "View", "Appearance", "Behaviour"] {
+        click_role(&mut harness, Role::RadioButton, page);
+        harness.run_steps(3);
+        let left = harness
+            .query_all_by_role_and_label(Role::Label, page)
+            .map(|node| node.rect())
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .map_or_else(|| panic!("no title on {page}"), |rect| rect.left() + 17.0);
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            walk(&clipped.shape, &mut found);
+        }
+        found.retain(|(rect, ..)| (rect.left() - left).abs() < 0.5);
+        found.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+        for (_, _, elided, text) in &found {
+            assert!(!elided, "{page}: {text} is cut");
+        }
+        for pair in found.windows(2) {
+            assert!(
+                pair[0].0.bottom() <= pair[1].0.top() + 0.5,
+                "{page}: {pair:?} overlap"
+            );
+        }
+        wrapped += found.iter().filter(|(_, lines, ..)| *lines > 1).count();
+    }
+    assert!(wrapped > 0, "no description needed a second line");
 }
