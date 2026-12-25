@@ -1,0 +1,635 @@
+//! Plugins behind the C interface (specs/plugin-boundary.md, issue 392).
+//!
+//! The hex preview and the probe are built apart, each with its own copy of
+//! the kernel crates, and loaded by the host like any plugin. What crosses
+//! is compared with what the same code answers when it is asked directly.
+//! A plugin that fails is an error where it was asked and no more, and one
+//! that speaks no protocol of this Rick is refused before its library is
+//! opened. Both kinds load side by side.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use app::{App, Command, Config};
+use ext::{
+    Action, ActionCtx, ActionId, ActionOutcome, Capabilities, Console, DecorateCtx, Decorator,
+    Form, Frame, Invocation, JobRunner, Level, ListOptions, PaneId, PreviewDoc, Previewer,
+    Provider, RenderRequest, UiHost, Values, View,
+};
+use futures::StreamExt as _;
+use model::JobState;
+use platform::{ConfigDir as _, Fake};
+use plugin_probe::stand_in::{self, Badges, COLUMN, Folders, Many, entry};
+use plugins_native::{Host, MANIFEST_FILE, Options, PluginStatus, Source};
+use tests::local;
+use types::{CancelToken, Entry, Error, Location, Progress};
+use ui_egui::EguiHost;
+use xtask::boundary;
+
+use crate::plugins::{install, settle, wait_for};
+
+/// The libraries behind the C interface, built once in a process, in the
+/// profile of this one.
+pub(crate) fn libraries() -> &'static [PathBuf] {
+    static LIBRARIES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    LIBRARIES.get_or_init(|| {
+        let options = boundary::Options {
+            release: !cfg!(debug_assertions),
+            workspace: Some(workspace()),
+            ..boundary::Options::default()
+        };
+        boundary::build(&boundary::CRATES, &options).unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+fn workspace() -> PathBuf {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent();
+    let root = crates.and_then(Path::parent);
+    root.unwrap_or_else(|| panic!("no workspace")).to_owned()
+}
+
+/// Installs `library`, one of [`libraries`], into `plugins_dir`.
+pub(crate) fn install_library(plugins_dir: &Path, library: &Path) -> PathBuf {
+    let toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
+    let dir = plugins_dir.join(&toml.id);
+    toml.write(&dir.join(MANIFEST_FILE))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let file = library.file_name().unwrap_or_default();
+    std::fs::copy(library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    dir
+}
+
+/// A host with both, from a folder of their own.
+fn host() -> (tempfile::TempDir, Host) {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for library in libraries() {
+        install_library(dir.path(), library);
+    }
+    let host = load(dir.path());
+    for plugin in host.plugins() {
+        assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
+    }
+    (dir, host)
+}
+
+fn load(plugins_dir: &Path) -> Host {
+    Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, plugins_dir.to_owned())],
+        ..Options::default()
+    })
+}
+
+fn registry(host: &Host, id: &str) -> ext::Registry {
+    let mut registry = ext::Registry::new();
+    for plugin in host.loaded() {
+        if plugin.manifest().id.0 == id {
+            registry.load(&**plugin).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+    assert_eq!(registry.extensions().len(), 1, "{id}");
+    registry
+}
+
+fn action(registry: &ext::Registry, id: &str) -> Arc<dyn Action> {
+    let found = registry.actions().iter().find(|a| a.id().0 == id);
+    Arc::clone(found.unwrap_or_else(|| panic!("no action {id}")))
+}
+
+fn at(path: &str) -> Location {
+    Location::new(stand_in::PROVIDER, path)
+}
+
+fn ctx(selected: u64) -> ActionCtx {
+    ActionCtx {
+        pane: PaneId(1),
+        location: at("/n/100"),
+        selection: (0..selected).map(entry).collect(),
+        invoked_from: Invocation::ContextMenu,
+        other: None,
+    }
+}
+
+const REQUEST: RenderRequest = RenderRequest {
+    width: 64,
+    height: 32,
+    scale: 1.0,
+    dark: true,
+};
+
+/// What a previewer makes of the local file `path`.
+async fn preview(previewer: &dyn Previewer, path: &Path) -> Result<Box<dyn PreviewDoc>, Error> {
+    let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
+    let provider = Arc::new(vfs_local::LocalProvider::new(Arc::new(fake)));
+    previewer
+        .open(&local(path), provider, CancelToken::new())
+        .await
+}
+
+#[test]
+fn the_hex_view_behind_the_interface_shows_what_it_shows_without() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "preview-hex");
+    let there = &registry.previewers()[0];
+    let here = ext_preview_hex::HexPreviewer;
+    assert_eq!(there.id(), here.id());
+    assert_eq!(there.reads(), here.reads());
+    assert_eq!(there.score(&entry(1), b"\0"), here.score(&entry(1), b"\0"));
+
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    // More than the view shows, so that it is cut, and none at all: a file
+    // whose size is 0 and not unknown.
+    let large: Vec<u8> = (0..1_500_000_u32).map(|n| (n % 253) as u8).collect();
+    for (name, bytes) in [("large", large.as_slice()), ("empty", b"")] {
+        let path = files.path().join(name);
+        std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{e}"));
+        runtime::block_on(async {
+            let mut there = preview(&**there, &path)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            let mut here = preview(&here, &path)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            for _ in 0..2 {
+                assert_eq!(there.pages(), here.pages());
+                assert_eq!(there.sections(), here.sections());
+                assert_eq!(there.status(), here.status());
+                let text = |doc: &dyn PreviewDoc| doc.text_layer().map(|l| l.pages.clone());
+                assert!(text(&*there) == text(&*here), "{name}");
+                let frame = there.render(0, REQUEST).unwrap_or_else(|e| panic!("{e}"));
+                assert!(Some(frame) == here.render(0, REQUEST).ok(), "{name}");
+            }
+        });
+    }
+    // And one that is not there.
+    let missing = runtime::block_on(preview(&**there, &files.path().join("missing")));
+    assert!(matches!(missing, Err(Error::NotFound)));
+}
+
+#[test]
+fn a_folder_of_a_plugin_lists_and_reads_as_it_does_without_the_interface() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let there = &registry.providers()[0];
+    assert_eq!(there.id(), Folders.id());
+    // What the interface has no call for yet is not promised.
+    assert_eq!(there.capabilities(&at("/")), Capabilities::SEEK);
+
+    let list = |provider: &dyn Provider, path: &str| {
+        let batches = provider.list(&at(path), ListOptions::default(), CancelToken::new());
+        runtime::block_on(batches.collect::<Vec<_>>())
+    };
+    let entries = |batches: Vec<Result<Vec<Entry>, Error>>| -> Vec<Entry> {
+        let batches = batches.into_iter();
+        batches
+            .flat_map(|batch| batch.unwrap_or_else(|e| panic!("{e}")))
+            .collect()
+    };
+    for path in ["/n/0", "/n/2500", "/sizes"] {
+        let listed = entries(list(&**there, path));
+        assert!(listed == entries(list(&Folders, path)), "{path}");
+    }
+    let sizes: Vec<_> = entries(list(&**there, "/sizes"))
+        .iter()
+        .map(|e| e.size)
+        .collect();
+    assert_eq!(sizes, [Some(0), None], "empty is not unknown");
+
+    let half = list(&**there, "/half");
+    assert_eq!(half.len(), 2);
+    assert!(half[0].is_ok() && matches!(half[1], Err(Error::NotFound)));
+
+    let text = runtime::block_on(ext::read_bytes(
+        &**there,
+        &at("/x"),
+        None,
+        &CancelToken::new(),
+    ));
+    assert_eq!(text.ok().as_deref(), Some(b"this is /x".as_slice()));
+    assert!(matches!(
+        runtime::block_on(there.stat(&at("/missing"))),
+        Err(Error::NotFound)
+    ));
+}
+
+/// A user who answers every question, and what they were shown.
+#[derive(Default)]
+struct User {
+    answers: Option<String>,
+    shown: Mutex<Vec<String>>,
+}
+
+impl UiHost for User {
+    fn notify(&self, level: Level, text: &str) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.push(format!("{level:?} {text}"));
+    }
+
+    fn confirm(&self, title: &str, text: &str) -> bool {
+        (title, Some(text)) == ("Greet?", self.answers.as_deref())
+    }
+
+    fn prompt(&self, _: &str, default: &str) -> Option<String> {
+        assert_eq!(default, "nobody");
+        self.answers.clone()
+    }
+
+    fn show(&self, _: &str, _: &str) {}
+
+    fn form(&self, _: Form) -> Option<Values> {
+        None
+    }
+}
+
+#[test]
+fn the_actions_of_a_plugin_answer_together_and_ask_the_user() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let there: Vec<_> = registry
+        .actions()
+        .iter()
+        .filter(|a| a.id().0.starts_with("probe.many."))
+        .cloned()
+        .collect();
+    let here: Vec<Arc<dyn Action>> = Many::all().map(|a| Arc::new(a) as _).collect();
+    assert_eq!(there.len(), stand_in::ACTIONS);
+    for (there, here) in there.iter().zip(&here) {
+        assert_eq!(there.id(), here.id());
+        assert_eq!(there.label(), here.label());
+        assert_eq!(there.group(), here.group());
+    }
+    for selected in [0, 30, 3000] {
+        assert_eq!(
+            ext::availabilities(&there, &ctx(selected)),
+            ext::availabilities(&here, &ctx(selected)),
+        );
+    }
+
+    let ask = action(&registry, "probe.ask");
+    let jobs = JobRunner::new();
+    assert!(ask.default_shortcut().is_some());
+    let user = User {
+        answers: Some("Ada".to_owned()),
+        ..User::default()
+    };
+    let done = ask.run(ctx(1), &jobs, &user);
+    assert!(matches!(done, Ok(ActionOutcome::Done)), "{done:?}");
+    let shown = user.shown.lock().unwrap_or_else(PoisonError::into_inner);
+    // Rick looked the text up, in its own language and with its plurals.
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].starts_with("Warning ") && shown[0].contains("hellos"));
+    assert!(shown[0].contains("Ada"), "{shown:?}");
+    // A question that will be answered later comes back as one that was not.
+    let later = ask.run(ctx(1), &jobs, &User::default());
+    assert!(matches!(later, Err(Error::Cancelled)), "{later:?}");
+}
+
+#[test]
+fn a_job_of_a_plugin_is_a_job_of_rick() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let (jobs, mut events) = JobRunner::with_events();
+    let start = |id: &str| {
+        let outcome = action(&registry, id).run(ctx(0), &jobs, &User::default());
+        match outcome {
+            Ok(ActionOutcome::Started(id)) => id,
+            other => panic!("{other:?}"),
+        }
+    };
+    let id = start("probe.count");
+    assert_eq!(jobs.running(), [id]);
+    assert!(jobs.pause(id));
+    runtime::block_on(async {
+        let mut said = Vec::new();
+        // The probe takes 50 ms for each step, so it has stopped by now.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        while let Ok(event) = events.try_recv() {
+            said.push(event);
+        }
+        assert!(
+            matches!(&said[0], runtime::JobEvent::Started { name, pausable: true, .. } if name == "Probe: count"),
+            "{said:?}"
+        );
+        assert_eq!(jobs.running(), [id], "paused, not ended: {said:?}");
+        assert!(jobs.resume(id));
+        loop {
+            let event = events.recv().await.unwrap_or_else(|| panic!("no more"));
+            let ended = matches!(&event, runtime::JobEvent::Finished { result: Ok(()), .. });
+            said.push(event);
+            if ended {
+                break;
+            }
+        }
+        let last = said.iter().rev().find_map(|event| match event {
+            runtime::JobEvent::Progress { progress, .. } => Some(progress.clone()),
+            _ => None,
+        });
+        let all = Progress::Items {
+            done: 3,
+            total: Some(3),
+        };
+        assert_eq!(last, Some(all));
+
+        let id = start("probe.lose");
+        let ended = loop {
+            match events.recv().await {
+                Some(runtime::JobEvent::Finished { id: ended, result }) => break (ended, result),
+                Some(_) => {}
+                None => panic!("no more"),
+            }
+        };
+        assert!(ended.0 == id && ended.1.is_err(), "{ended:?}");
+    });
+}
+
+#[test]
+fn a_job_of_a_plugin_shows_in_the_job_table_and_cancels_from_it() {
+    let (dir, host) = host();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut events = Vec::new();
+    let mut app = App::new(Config {
+        platform: fake.clone(),
+        ui: Arc::new(EguiHost::new()),
+        extensions: host.extensions(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(dir.path())),
+    });
+    settle(&mut app, &mut events);
+    let pane = app.model().focused;
+    let ctx = app
+        .action_ctx(pane, Invocation::Palette)
+        .unwrap_or_else(|| panic!("no context"));
+    let action = ActionId("probe.wait");
+    app.handle(Command::Run { action, ctx }, &mut events);
+    let job = |app: &App| {
+        let mut jobs = app.model().jobs.iter();
+        let found = jobs.find(|(_, j)| j.name == "Probe: wait until cancelled");
+        found.map(|(id, j)| (*id, j.state.clone()))
+    };
+    wait_for(&mut app, &mut events, "the job in the table", |app| {
+        matches!(job(app), Some((_, JobState::Running(_))))
+    });
+    let (id, _) = job(&app).unwrap_or_else(|| panic!("job gone"));
+    app.handle(Command::CancelJob(id), &mut events);
+    wait_for(&mut app, &mut events, "the job cancelled", |app| {
+        matches!(job(app), Some((_, JobState::Cancelled)))
+    });
+    drop(app);
+    drop(host);
+}
+
+#[test]
+fn a_plugin_decorates_at_once_and_later() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let decorate = |decorator: &dyn Decorator| {
+        let entries: Vec<Entry> = (0..2500).map(entry).collect();
+        let later = Arc::new(Mutex::new(Vec::new()));
+        let published = Arc::clone(&later);
+        let ctx = DecorateCtx::new(
+            at("/n/2500"),
+            CancelToken::new(),
+            JobRunner::new(),
+            move |some| {
+                let mut later = later.lock().unwrap_or_else(PoisonError::into_inner);
+                later.extend(some);
+            },
+        );
+        let now = decorator.decorate(&entries, &ctx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut later = published
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if later.len() == 1250 {
+                later.sort_by_key(|(id, _)| id.key);
+                return (now, later);
+            }
+            assert!(std::time::Instant::now() < deadline, "{}", later.len());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let there = &registry.decorators()[0];
+    assert!(there.applies_to(&at("/")) && !there.applies_to(&local(Path::new("/"))));
+    assert_eq!(there.columns(), Badges.columns());
+    assert_eq!(there.columns()[0].id, COLUMN);
+    assert_eq!(
+        there.invalidates_on(&at("/a")),
+        Badges.invalidates_on(&at("/a"))
+    );
+    there.invalidate(&at("/"));
+    assert_eq!(decorate(&**there), decorate(&Badges));
+}
+
+#[test]
+fn a_terminal_of_a_plugin_shows_types_and_says_when_it_changed() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let open = action(&registry, "probe.console");
+    let outcome = open.run(ctx(0), &JobRunner::new(), &User::default());
+    let Ok(ActionOutcome::View(View::Console(console))) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let woken = Arc::new(Mutex::new(0));
+    let waker = Arc::clone(&woken);
+    console.set_waker(Arc::new(move || {
+        *waker.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    }));
+    assert_eq!(console.title(), "Probe");
+    assert_eq!(console.screen(0), stand_in::Grid::default().screen(0));
+    assert_eq!(console.screen(7).scrollback, 7);
+    assert_eq!(console.exit_status(), None);
+    let before = console.generation();
+    console.write("héllo, exit".as_bytes());
+    assert!(console.generation() > before);
+    assert_eq!(*woken.lock().unwrap_or_else(PoisonError::into_inner), 1);
+    assert_eq!(console.exit_status(), Some(0));
+    let screen = console.screen(0);
+    let typed: String = screen.cells[..11].iter().map(|cell| cell.ch).collect();
+    assert_eq!(typed, "héllo, exit");
+    console.resize(20, 3);
+    assert_eq!((console.screen(0).cols, console.screen(0).rows), (20, 3));
+}
+
+#[test]
+fn a_picture_of_a_plugin_arrives_whole() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let previewer = &registry.previewers()[1];
+    let mut doc = runtime::block_on(preview(&**previewer, Path::new("/x.film")))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(doc.pages(), Some(1));
+    let frame = doc.render(0, REQUEST).unwrap_or_else(|e| panic!("{e}"));
+    let Frame::Rgba {
+        width,
+        height,
+        data,
+    } = frame
+    else {
+        panic!("{frame:?}");
+    };
+    assert_eq!((width, height), (64, 32));
+    assert_eq!(&*data, vec![127_u8; 64 * 32 * 4]);
+    // The pixels outlive the document they came from.
+    drop(doc);
+    assert_eq!(data[64 * 32 * 4 - 1], 127);
+}
+
+/// Everything the process logs.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        log.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What the process has once: its log and its attention reports.
+#[test]
+fn a_plugin_logs_to_rick_and_a_panic_in_it_is_reported_and_no_more() {
+    if !tests::alone("boundary::a_plugin_logs_to_rick_and_a_panic_in_it_is_reported_and_no_more") {
+        return;
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || writer.clone())
+        .init();
+    let logged = || {
+        let log = log.0.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&log).into_owned()
+    };
+
+    let (dir, host) = host();
+    let registry = registry(&host, "probe");
+    let probe = &registry.previewers()[0];
+    let path = dir.path().join("a.probe");
+    std::fs::write(&path, "text").unwrap_or_else(|e| panic!("{e}"));
+    let doc = runtime::block_on(preview(&**probe, &path)).unwrap_or_else(|e| panic!("{e}"));
+    // The plugin's job ran on the one thread of its own.
+    assert_eq!(doc.status(), ["job ran on rick-plugin"]);
+    let lines = logged();
+    for wanted in [
+        "INFO plugin: probe: registering",
+        "INFO plugin: probe: opening path=",
+        "INFO plugin: probe: read in a job thread=rick-plugin",
+        "plugin=\"probe\"",
+        "from=\"plugin_probe\"",
+    ] {
+        assert!(lines.contains(wanted), "{wanted}: {lines}");
+    }
+
+    assert_eq!(ext::attention::of("probe"), None);
+    let mut failures = vec![
+        runtime::block_on(preview(&*registry.previewers()[2], &path)).err(),
+        action(&registry, "probe.panic")
+            .run(ctx(0), &JobRunner::new(), &User::default())
+            .err(),
+    ];
+    let listing =
+        registry.providers()[0].list(&at("/panics"), ListOptions::default(), CancelToken::new());
+    let batches = runtime::block_on(listing.collect::<Vec<_>>());
+    failures.extend(batches.into_iter().map(Result::err));
+    assert_eq!(failures.len(), 3);
+    for (failure, from) in failures.iter().zip(["a preview", "an action", "a listing"]) {
+        let failure = failure.as_ref().unwrap_or_else(|| panic!("{from}"));
+        let text = format!("{failure} {failure:?}");
+        assert!(
+            text.contains(&format!("the probe panics in {from}")),
+            "{text}"
+        );
+    }
+    let reported = ext::attention::of("probe").unwrap_or_default();
+    assert!(reported.contains("the probe panics in"), "{reported}");
+    assert!(logged().contains("a plugin panicked"));
+    // And Rick, and the plugin, go on.
+    assert_eq!(probe.score(&entry(1), b""), 0);
+    assert!(runtime::block_on(preview(&**probe, &path)).is_ok());
+}
+
+#[test]
+fn both_kinds_load_side_by_side() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    // The hex view behind the interface and the probe not, and then the
+    // other way round.
+    for (behind, not) in [(0, "plugin_probe"), (1, "ext_preview_hex")] {
+        let plugins = dir.path().join(not);
+        let library = &libraries()[behind];
+        install_library(&plugins, library);
+        install(&plugins, not, |_| {});
+        let host = load(&plugins);
+        let speaks: Vec<_> = host
+            .loaded()
+            .iter()
+            .map(|p| (p.manifest().id.0, p.protocols().is_some()))
+            .collect();
+        assert_eq!(
+            speaks,
+            [("preview-hex", behind == 0), ("probe", behind == 1)]
+        );
+        let files = dir.path().join("a.probe");
+        std::fs::write(&files, "text").unwrap_or_else(|e| panic!("{e}"));
+        for id in ["preview-hex", "probe"] {
+            let registry = registry(&host, id);
+            let doc = runtime::block_on(preview(&*registry.previewers()[0], &files));
+            let mut doc = doc.unwrap_or_else(|e| panic!("{e}"));
+            let frame = doc.render(0, REQUEST).unwrap_or_else(|e| panic!("{e}"));
+            assert!(matches!(frame, Frame::Text(text) if text.text.contains("text")));
+        }
+    }
+}
+
+#[test]
+fn a_plugin_that_speaks_no_protocol_of_this_rick_is_refused_unopened() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let library = &libraries()[1];
+    let mut toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
+    let now = plugin_abi::contract::PROTOCOL;
+    assert_eq!(toml.protocols(), Some((now, 1)));
+    // Not a library: opening it would be another reason.
+    let file = library.file_name().unwrap_or_default();
+    let mut write = |id: &str, protocol, oldest, extra: &str| {
+        toml.id = id.to_owned();
+        (toml.protocol, toml.protocol_min) = (Some(protocol), oldest);
+        // Neither of them decides for this kind.
+        (toml.rick, toml.toolchain) = ("9.9.9".to_owned(), "rustc 9".to_owned());
+        toml.api_version = 1;
+        toml.points = vec!["previewer".to_owned(), "hologram".to_owned()];
+        let folder = dir.path().join(id);
+        let path = folder.join(MANIFEST_FILE);
+        toml.write(&path).unwrap_or_else(|e| panic!("{e}"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&path, format!("{extra}{text}")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(folder.join(file), "no library").unwrap_or_else(|e| panic!("{e}"));
+    };
+    write("a-newer", now + 2, Some(now + 1), "");
+    write("b-newest", now + 1, None, "");
+    write("c-older", 0, Some(0), "");
+    write("d-fits", now + 5, Some(now), "later = [1]\n");
+    let host = load(dir.path());
+    let reasons: Vec<_> = host
+        .plugins()
+        .iter()
+        .map(|p| match &p.status {
+            PluginStatus::Refused(reason) => reason.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        reasons[..3],
+        [
+            "Needs a newer Rick",
+            "Needs a newer Rick",
+            "Built for an older Rick"
+        ]
+    );
+    assert!(reasons[3].contains("could not be loaded"), "{reasons:?}");
+}

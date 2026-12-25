@@ -691,7 +691,7 @@ fn a_per_user_plugin_wins_over_the_one_beside_the_binary() {
 }
 
 /// Runs the app's loop until nothing has arrived for a while.
-fn settle(app: &mut App, events: &mut Vec<Event>) {
+pub(crate) fn settle(app: &mut App, events: &mut Vec<Event>) {
     let deadline = Instant::now() + Duration::from_secs(30);
     runtime::block_on(async {
         loop {
@@ -707,7 +707,12 @@ fn settle(app: &mut App, events: &mut Vec<Event>) {
 }
 
 /// Waits until `check` holds, driving the app meanwhile.
-fn wait_for(app: &mut App, events: &mut Vec<Event>, what: &str, check: impl Fn(&App) -> bool) {
+pub(crate) fn wait_for(
+    app: &mut App,
+    events: &mut Vec<Event>,
+    what: &str,
+    check: impl Fn(&App) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !check(app) {
         assert!(Instant::now() < deadline, "{what} did not happen: {app:?}");
