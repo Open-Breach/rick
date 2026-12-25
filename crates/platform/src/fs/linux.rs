@@ -1,13 +1,14 @@
 //! Linux: `getdents` + `statx` through a directory fd, `FICLONE`,
 //! `copy_file_range`, `FIEMAP`.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Statx, StatxFlags, Uid, XattrFlags};
@@ -283,20 +284,41 @@ pub(super) fn to_disk(file: &File) -> io::Result<()> {
 /// opened; where neither the folder, which one may write to but not list,
 /// nor the entry itself is that, every disk is waited for, which anybody may
 /// ask for.
-pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
-    let on_it = match File::open(super::folder_of(path)) {
+pub(super) fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    let mut disks = HashMap::new();
+    let mut folders: HashMap<&Path, rustix::io::Result<()>> = HashMap::new();
+    let mut sync = |path| {
+        let folder = super::folder_of(path);
+        if let Some(done) = folders.get(folder) {
+            return Ok((*done)?);
+        }
+        let done = if let Some(file) = opened_on_its_disk(path)? {
+            let disk = file.metadata()?.dev();
+            *disks
+                .entry(disk)
+                .or_insert_with(|| rustix::fs::syncfs(&file))
+        } else {
+            rustix::fs::sync();
+            Ok(())
+        };
+        folders.insert(folder, done);
+        Ok(done?)
+    };
+    paths.iter().map(|path| sync(path)).collect()
+}
+
+/// The folder `path` is in, or else the entry itself; `None` when the user
+/// may open neither.
+fn opened_on_its_disk(path: &Path) -> io::Result<Option<File>> {
+    match File::open(super::folder_of(path)) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             // Not what a link points to, which may be on another disk.
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            let Ok(entry) = rustix::fs::open(path, flags, Mode::empty()) else {
-                rustix::fs::sync();
-                return Ok(());
-            };
-            File::from(entry)
+            let entry = rustix::fs::open(path, flags, Mode::empty());
+            Ok(entry.ok().map(File::from))
         }
-        folder => folder?,
-    };
-    Ok(rustix::fs::syncfs(on_it)?)
+        folder => folder.map(Some),
+    }
 }
 
 /// Copies a range with `copy_file_range`, falling back to buffered I/O when

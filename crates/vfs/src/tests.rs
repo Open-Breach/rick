@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -43,6 +44,8 @@ struct Memory {
     denied: Mutex<BTreeSet<String>>,
     /// Paths that are not removed, while what is beside them is.
     kept: Mutex<BTreeSet<String>>,
+    /// The folder of this machine its entries are said to be in.
+    disk: Mutex<Option<PathBuf>>,
 }
 
 impl Memory {
@@ -55,6 +58,7 @@ impl Memory {
             native_copies: AtomicUsize::new(0),
             denied: Mutex::default(),
             kept: Mutex::default(),
+            disk: Mutex::default(),
         })
     }
 
@@ -161,6 +165,12 @@ impl Provider for Memory {
 
     fn capabilities(&self, _loc: &Location) -> Capabilities {
         Capabilities::WRITE | Capabilities::RENAME
+    }
+
+    fn local_path(&self, loc: &Location) -> Option<PathBuf> {
+        let disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = loc.path.to_string();
+        Some(disk.as_ref()?.join(path.trim_start_matches('/')))
     }
 
     fn list(&self, loc: &Location, _opts: ListOptions, _cancel: CancelToken) -> EntryStream {
@@ -681,6 +691,51 @@ fn what_a_removal_leaves_is_not_said_to_have_moved() {
     assert_eq!(*failures.asked(), ["/src"]);
     assert_eq!(a.paths(), ["/src", "/src/sub", "/src/sub/b.bin"]);
     assert_eq!(moved, ["/src/sub/empty", "/src/a.txt"]);
+}
+
+/// Several copies are waited for at once: one that does not reach the disk
+/// is asked about by itself and keeps its source, the others go.
+#[test]
+fn a_copy_that_is_not_on_the_disk_keeps_its_source() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    b.put("/gone", Node::Dir);
+    // Which has a README.md and no folder of the other name.
+    let disk = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    *b.disk.lock().unwrap_or_else(PoisonError::into_inner) = Some(disk);
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let (gate, failures) = (PauseGate::open(), Answers::default());
+    let transfer = Transfer {
+        mounts: &mounts,
+        opts: CopyOptions::default(),
+        progress: ProgressSink::channel().0,
+        cancel: CancelToken::new(),
+        pause: &gate,
+        failures: &failures,
+    };
+    let reached = runtime::block_on(async {
+        let mut arrived = Vec::new();
+        for (from, to) in [("/src/sub", "/gone/sub"), ("/src/a.txt", "/README.md")] {
+            let (from, to) = (loc("a", from), loc("b", to));
+            assert!(matches!(transfer.rename_entry(&from, &to).await, Ok(false)));
+            arrived.push(transfer.bring(&from, &to).await?);
+        }
+        let refs: Vec<_> = arrived.iter().collect();
+        let reached: Result<Vec<bool>, Error> =
+            transfer.reached_the_disk(&refs).await.into_iter().collect();
+        let file = arrived.pop().unwrap_or_else(|| panic!("two were brought"));
+        assert!(transfer.let_go(file).await.ended.is_none());
+        reached
+    });
+    assert_eq!(
+        reached.unwrap_or_else(|e| panic!("{e}")),
+        [false, true],
+        "the folder's copy is nowhere on the disk"
+    );
+    assert_eq!(*failures.asked(), ["/src/sub"]);
+    assert_eq!(a.get("/src/a.txt"), None);
+    assert!(a.get("/src/sub/b.bin").is_some());
 }
 
 /// What came into the source, or changed in it, while it was copied stays.

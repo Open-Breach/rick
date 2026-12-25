@@ -29,7 +29,7 @@ use runtime::{PauseGate, ProgressSink};
 use types::{CancelToken, Error, Location, ProviderId};
 
 pub use overlap::{Overlap, overlap};
-pub use transfer::{Failures, LeftOut, Moved, Stop, Transfer, Verdict, relocate};
+pub use transfer::{Arrived, Failures, LeftOut, Moved, Stop, Transfer, Verdict, relocate};
 
 /// The provider table.
 #[derive(Default)]

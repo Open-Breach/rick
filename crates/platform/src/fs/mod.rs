@@ -578,7 +578,17 @@ pub fn copy_folder_metadata(from: &Path, to: &Path) -> io::Result<()> {
 ///
 /// The I/O error from writing it out.
 pub fn sync_tree(path: &Path) -> io::Result<()> {
-    imp::sync_tree(path)
+    let mut done = imp::sync_trees(&[path.to_owned()]);
+    done.pop().unwrap_or(Ok(()))
+}
+
+/// [`sync_tree`] for many at once, which costs little more than for one
+/// where the system empties a disk's cache as a whole. What became of each,
+/// in their order; an error that nobody can put down to one of them is told
+/// of all on that disk.
+#[must_use]
+pub fn sync_trees(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    imp::sync_trees(paths)
 }
 
 /// Runs `sync` on every file and folder at and below `path`, links aside.

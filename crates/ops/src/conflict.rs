@@ -73,6 +73,11 @@ impl Policy {
         }
     }
 
+    /// Whether a name that is taken is asked about, as far as is known.
+    pub(crate) fn asks(&self) -> bool {
+        self.all.is_none()
+    }
+
     /// Decides where `from` lands when going to `to`, asking through
     /// `conflicts` when `to` is taken and no standing answer applies. The
     /// question carries both sides, the first free numbered name for

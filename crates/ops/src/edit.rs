@@ -192,7 +192,7 @@ async fn free_copy_name(mounts: &Mounts, from: &Location) -> Result<Location, Er
 }
 
 /// How `job` brings an entry, asking `failures` about what fails in it.
-fn transfer<'a>(
+pub(crate) fn transfer<'a>(
     mounts: &'a Mounts,
     job: &'a JobCtx,
     overwrite: bool,
@@ -229,7 +229,7 @@ async fn copy_one(
 }
 
 /// All of one item that has moved.
-fn moved_whole(from: &Location, to: Location) -> Moved {
+pub(crate) fn moved_whole(from: &Location, to: Location) -> Moved {
     Moved {
         parts: vec![(from.clone(), to)],
         ended: None,

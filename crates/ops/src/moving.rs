@@ -13,26 +13,34 @@
 //!   back and what was in the target folder before, or came since, stays; a
 //!   folder the target did not have is one item, with whatever is in it by
 //!   then. A replaced file does not come back.
+//! - What goes to another disk is copied in groups ([`cross`]), since the
+//!   sources wait until the copies are on the disk, and waiting for it may
+//!   take as long for one item as for many.
 //! - Undo asks nothing and replaces nothing: an item whose old place is
 //!   taken, or whose new place holds another item by now, stays where it
 //!   is, and the job says so once the others are back.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use ext::{Capabilities, RemoveMode, TransferMode, UndoCommand, t};
 use runtime::{JobCtx, JobRunner};
 use tokio::sync::OwnedMutexGuard;
-use types::{Entry, EntryId, EntryKind, Error, FailedStep, Location, Progress};
-use vfs::{Failures, LeftOut, Mounts, Moved, Stop};
+use types::{CancelToken, Entry, EntryId, EntryKind, Error, FailedStep, Location, Progress};
+use vfs::{Arrived, Failures, LeftOut, Mounts, Moved, Stop};
 
 use crate::conflict::{self, Conflicts, Landing, Policy, name_of};
-use crate::edit::{Batch, move_alone, move_one, native_target};
+use crate::edit::{Batch, move_alone, moved_whole, native_target, transfer};
 use crate::failed::{Failed, attempt};
-use crate::place::{children, overlapping, refusal, remove_empty};
+use crate::place::{children, overlapping, refusal, remove_empty, taken};
 use crate::schedule::{self, Scheduler};
 use crate::track::{Track, nothing, whole};
+
+/// How many entries are copied to another disk before their sources go.
+const GROUP: usize = 256;
+/// How long they are copied for, at most, before no more join them.
+const GROUP_TIME: Duration = Duration::from_secs(2);
 
 /// Moves a set of items forward, or what it moved back again.
 pub(crate) struct MoveCommand {
@@ -170,6 +178,11 @@ impl MoveCommand {
                 },
                 batch: Batch::default(),
                 notes: Vec::new(),
+                waiting: Waiting::default(),
+                stands: Progress::Items {
+                    done: 0,
+                    total: None,
+                },
                 failures: Arc::new(Stop),
             })
             .await
@@ -279,14 +292,54 @@ impl At {
     }
 }
 
+/// One thing that waits its turn to be done with others.
+enum Next {
+    /// To copy an entry to another disk or provider, over what is there
+    /// with `overwrite`, and to remove it from its source.
+    Bring {
+        from: Location,
+        to: Location,
+        overwrite: bool,
+        note: Note,
+        /// How far the job is when it comes to this one.
+        stands: Progress,
+    },
+    /// To remove a folder a merge has emptied by then.
+    Clear(Location),
+}
+
+/// What waits, in order.
+#[derive(Default)]
+struct Waiting {
+    steps: Vec<Next>,
+    /// The [`folded_path`]s the entries are going to have.
+    places: HashSet<String>,
+}
+
+/// The path of `loc` with upper and lower case taken for one, as they are
+/// on some hosts.
+fn folded_path(loc: &Location) -> String {
+    loc.path.to_string_lossy().to_lowercase()
+}
+
+/// One thing of a group after everything in it was copied.
+enum Copied {
+    Arrived(Box<Arrived>, Note),
+    Clear(Location),
+}
+
 /// Moves entries one after the other and writes each down once it is
 /// moved, collecting those the provider moves by itself into one call per
-/// target folder.
+/// target folder, and those that have to be copied into groups. Only one of
+/// the two collections has something in it at a time.
 struct Mover {
     at: At,
     batch: Batch,
     /// What to write down for each item of `batch`.
     notes: Vec<Note>,
+    waiting: Waiting,
+    /// How far the job is.
+    stands: Progress,
     /// What is to become of an item that fails. An undo asks nothing.
     failures: Arc<dyn Failures>,
 }
@@ -295,8 +348,30 @@ impl Mover {
     /// Whether `from` to `to` cannot join the items that wait.
     fn must_flush(&self, from: &Location, to: &Location) -> bool {
         match native_target(&self.at.env.mounts, from, to) {
-            Some((_, dir)) => !self.batch.takes(&dir),
-            None => true,
+            Some((_, dir)) => !self.waiting.steps.is_empty() || !self.batch.takes(&dir),
+            None => self.must_flush_to_cross(),
+        }
+    }
+
+    /// The same for one that the provider does not move by itself.
+    fn must_flush_to_cross(&self) -> bool {
+        !self.notes.is_empty() || self.waiting.steps.len() >= GROUP
+    }
+
+    /// Whether an item that waits is going to be at `to`.
+    fn has_place(&self, to: &Location) -> bool {
+        self.batch.has_name(to) || self.waiting.places.contains(&folded_path(to))
+    }
+
+    /// Says that the job has `done` of `total` items behind it, unless some
+    /// that wait are not done yet: those say it themselves.
+    fn stands(&mut self, done: u64, total: u64) {
+        self.stands = Progress::Items {
+            done,
+            total: Some(total),
+        };
+        if self.waiting.steps.is_empty() {
+            self.at.job.progress.report(self.stands.clone());
         }
     }
 
@@ -310,28 +385,69 @@ impl Mover {
             self.notes.push(note);
             return Ok(());
         }
-        self.alone(from, to, note, false).await
+        self.cross(from, to, note, false).await
     }
 
-    /// Moves `from` to `to` by itself, over what is there with `overwrite`.
-    async fn alone(
-        &self,
+    /// Moves `from` to `to`, over what is there with `overwrite`: at once
+    /// where a rename does it, and otherwise with the items that wait to be
+    /// copied.
+    async fn cross(
+        &mut self,
         from: Location,
         to: Location,
         note: Note,
         overwrite: bool,
     ) -> Result<(), Error> {
         let (at, failures) = (self.at.clone(), Arc::clone(&self.failures));
-        whole(async move {
-            let (mounts, job) = (&at.env.mounts, &at.job);
-            let moved = move_one(mounts, job, &from, &to, overwrite, &*failures).await?;
-            at.note(note, moved).await
-        })
-        .await
+        let pair = (from.clone(), to.clone());
+        let settled = whole(async move {
+            let (from, to) = pair;
+            let transfer = transfer(&at.env.mounts, &at.job, overwrite, &*failures);
+            let rename = || async {
+                let renamed = transfer.rename_entry(&from, &to).await;
+                renamed.map_err(|e| taken(overlapping(e, &from), &to))
+            };
+            match attempt(&*failures, &from, rename).await? {
+                Some(true) => at.note(note, moved_whole(&from, to)).await.map(|()| true),
+                Some(false) => Ok(false),
+                None => Ok(true),
+            }
+        });
+        if !settled.await? {
+            self.waiting.places.insert(folded_path(&to));
+            self.waiting.steps.push(Next::Bring {
+                from,
+                to,
+                overwrite,
+                note,
+                stands: self.stands.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// Moves the items that wait.
     async fn flush(&mut self) -> Result<(), Error> {
+        let first = self.flush_each().await.into_iter().next();
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Moves the items that wait, and returns every error of those that did
+    /// not.
+    async fn flush_each(&mut self) -> Vec<Error> {
+        let mut errors = Vec::new();
+        errors.extend(self.flush_batch().await.err());
+        let steps = std::mem::take(&mut self.waiting).steps;
+        if !steps.is_empty() {
+            let (at, failures) = (self.at.clone(), Arc::clone(&self.failures));
+            let crossed = whole(async move { Ok(cross(&at, &*failures, steps).await) });
+            errors.extend(crossed.await.unwrap_or_else(|error| vec![error]));
+        }
+        errors
+    }
+
+    /// Hands the items of `batch` to their provider.
+    async fn flush_batch(&mut self) -> Result<(), Error> {
         let mut batch = std::mem::take(&mut self.batch);
         let notes = std::mem::take(&mut self.notes);
         if notes.is_empty() {
@@ -356,12 +472,15 @@ impl Mover {
     /// Moves `from` over what is at `to`, which goes for good once the new
     /// entry is in its place.
     async fn replace(&mut self, from: Location, to: Location) -> Result<(), Error> {
-        self.flush().await?;
         let native = native_target(&self.at.env.mounts, &from, &to)
             .filter(|(provider, _)| !provider.capabilities(&to).contains(Capabilities::RENAME));
         let Some((provider, _)) = native else {
-            return self.alone(from, to, Note::Did, true).await;
+            if self.must_flush_to_cross() {
+                self.flush().await?;
+            }
+            return self.cross(from, to, Note::Did, true).await;
         };
+        self.flush().await?;
         // An object store has no names to exchange: its own transfer
         // replaces an object, and only what is of another kind goes first.
         let (at, failures) = (self.at.clone(), Arc::clone(&self.failures));
@@ -416,23 +535,59 @@ impl Mover {
                 _ => failures.left_out(&source, LeftOut::Mismatch)?,
             }
         }
-        self.flush().await?;
         self.clear(from).await
     }
 
-    /// Removes `dir` if a merge left it empty; something that came into it
-    /// meanwhile keeps it.
+    /// Removes `dir` if a merge has left it empty, once the items that wait
+    /// are out of it.
     async fn clear(&mut self, dir: Location) -> Result<(), Error> {
+        if !self.waiting.steps.is_empty() {
+            self.waiting.steps.push(Next::Clear(dir));
+            return Ok(());
+        }
+        self.flush().await?;
         let at = self.at.clone();
         whole(async move {
-            match remove_empty(&at.env.mounts, &dir, EntryKind::Dir).await {
-                // An object store's folder goes with the last object in it.
-                Ok(()) | Err(Error::NotFound) => at.did(Step::Clear(dir), None),
-                Err(error) => tracing::debug!(%error, %dir, "the merged folder stays"),
-            }
+            at.clear(dir).await;
             Ok(())
         })
         .await
+    }
+
+    /// Where `from` lands on its way to `to`. What waits is brought first
+    /// where that could change the answer, or where somebody is asked.
+    async fn land(
+        &mut self,
+        policy: &mut Policy,
+        failed: &Failed,
+        from: &Location,
+        to: &Location,
+    ) -> Result<Landing, Error> {
+        let at = self.at.clone();
+        let (mounts, conflicts) = (&at.env.mounts, &at.env.conflicts);
+        let waits = !self.waiting.steps.is_empty();
+        if self.has_place(to) || waits && policy.asks() && !at.is_free(to).await.unwrap_or(false) {
+            self.flush().await?;
+        }
+        loop {
+            let landing = policy.land_or_ask(conflicts, &at.job, mounts, from, to, failed);
+            let landing = match landing.await {
+                Ok(landing) => landing,
+                Err(error) => {
+                    // Cancel stops the operation; what was accepted before
+                    // it is brought.
+                    self.flush().await?;
+                    return Err(error);
+                }
+            };
+            match &landing {
+                // A numbered name that is free, but not for long.
+                Landing::At { to: found, .. } if found != to && self.has_place(found) => {
+                    self.flush().await?;
+                }
+                _ => return Ok(landing),
+            }
+        }
     }
 
     /// The job of the move, and of its redo: everything the log has to do,
@@ -459,43 +614,17 @@ impl Mover {
             let (from, to) = match step {
                 Step::Move { from, to } => (from, to),
                 Step::Clear(dir) => {
-                    self.flush().await?;
                     self.clear(dir).await?;
                     continue;
                 }
             };
-            at.job.progress.report(Progress::Items {
-                done,
-                total: Some(total),
-            });
+            self.stands(done, total);
             done += 1;
-            if self.batch.has_name(&to) {
-                self.flush().await?;
-            }
-            let landing = match policy
-                .land_or_ask(
-                    &at.env.conflicts,
-                    &at.job,
-                    &at.env.mounts,
-                    &from,
-                    &to,
-                    &failed,
-                )
-                .await
-            {
-                Ok(landing) => landing,
-                Err(error) => {
-                    // Cancel stops the operation; what was accepted before
-                    // it is brought.
-                    self.flush().await?;
-                    return Err(error);
-                }
-            };
+            let landing = self.land(&mut policy, &failed, &from, &to).await?;
             let Landing::At { to, overwrite } = landing else {
                 continue;
             };
             if overwrite {
-                self.flush().await?;
                 self.over(from, to).await?;
             } else {
                 self.queue(from, to, Note::Did).await?;
@@ -538,13 +667,11 @@ impl Mover {
         let mut left = Left::default();
         for (n, (slot, done)) in done.into_iter().enumerate() {
             at.check().await?;
-            at.job.progress.report(Progress::Items {
-                done: n as u64,
-                total: Some(total),
-            });
+            self.stands(n as u64, total);
             match done.step {
                 Step::Clear(dir) => {
-                    left.keep(self.flush().await)?;
+                    // Nothing that waits to be copied needs to be back.
+                    left.keep(self.flush_batch().await)?;
                     let at = at.clone();
                     let restored = whole(async move {
                         restore_folder(&at.env.mounts, &dir).await?;
@@ -559,13 +686,13 @@ impl Mover {
                         continue;
                     }
                     if self.must_flush(&to, &from) {
-                        left.keep(self.flush().await)?;
+                        left.keep_all(self.flush_each().await)?;
                     }
                     left.keep(self.queue(to, from, Note::Undid(slot)).await)?;
                 }
             }
         }
-        left.keep(self.flush().await)?;
+        left.keep_all(self.flush_each().await)?;
         at.job.progress.report(Progress::Items {
             done: total,
             total: Some(total),
@@ -611,6 +738,133 @@ impl At {
     }
 }
 
+/// Copies the entries of `steps` a group at a time; a group's sources go once
+/// all of it is on the disk, and each entry is written down. Returns the
+/// errors of the entries that did not move. After a cancel nothing more is
+/// copied, and what has arrived is moved to its end.
+async fn cross(at: &At, failures: &dyn Failures, steps: Vec<Next>) -> Vec<Error> {
+    let mut errors = Vec::new();
+    let mut group = Vec::new();
+    let (mut entries, mut since) = (0, Instant::now());
+    for step in steps {
+        if group.is_empty() {
+            (entries, since) = (0, Instant::now());
+        }
+        let copied = match at.check().await {
+            Ok(()) => at.copy(failures, step).await,
+            Err(error) => Err(error),
+        };
+        match copied {
+            Ok(None) => {}
+            Ok(Some(copied)) => {
+                entries += match &copied {
+                    Copied::Arrived(arrived, _) => arrived.entries(),
+                    Copied::Clear(_) => 1,
+                };
+                group.push(copied);
+            }
+            Err(error) => errors.push(error),
+        }
+        let cancelled = errors.iter().any(is_cancelled);
+        if cancelled || entries >= GROUP || since.elapsed() >= GROUP_TIME {
+            at.settle(failures, std::mem::take(&mut group), &mut errors)
+                .await;
+            if errors.iter().any(is_cancelled) {
+                return errors;
+            }
+        }
+    }
+    at.settle(failures, group, &mut errors).await;
+    errors
+}
+
+fn is_cancelled(error: &Error) -> bool {
+    matches!(error, Error::Cancelled)
+}
+
+impl At {
+    /// Copies the entry of `step`; `None` when it was left out.
+    async fn copy(&self, failures: &dyn Failures, step: Next) -> Result<Option<Copied>, Error> {
+        let (from, to, overwrite, note) = match step {
+            Next::Clear(dir) => return Ok(Some(Copied::Clear(dir))),
+            Next::Bring {
+                from,
+                to,
+                overwrite,
+                note,
+                stands,
+            } => {
+                self.job.progress.report(stands);
+                (from, to, overwrite, note)
+            }
+        };
+        let transfer = transfer(&self.env.mounts, &self.job, overwrite, failures);
+        let bring = || async {
+            let arrived = transfer.bring(&from, &to).await;
+            arrived.map_err(|e| taken(overlapping(e, &from), &to))
+        };
+        let arrived = attempt(failures, &from, bring).await?;
+        Ok(arrived.map(|arrived| Copied::Arrived(Box::new(arrived), note)))
+    }
+
+    /// Removes the sources of a group and the folders that are empty then,
+    /// adding to `errors`. Once the job is cancelled nobody is asked any
+    /// more, and only an entry as large as a group keeps its source.
+    async fn settle(&self, failures: &dyn Failures, group: Vec<Copied>, errors: &mut Vec<Error>) {
+        let arrived: Vec<&Arrived> = group
+            .iter()
+            .filter_map(|copied| match copied {
+                Copied::Arrived(arrived, _) => Some(&**arrived),
+                Copied::Clear(_) => None,
+            })
+            .collect();
+        let ask = |errors: &[Error]| -> &dyn Failures {
+            if errors.iter().any(is_cancelled) {
+                &Stop
+            } else {
+                failures
+            }
+        };
+        let (mounts, job) = (&self.env.mounts, &self.job);
+        let waiting = transfer(mounts, job, false, ask(errors));
+        let mut reached = waiting.reached_the_disk(&arrived).await.into_iter();
+        for copied in group {
+            let (arrived, note) = match copied {
+                Copied::Arrived(arrived, note) => (arrived, note),
+                Copied::Clear(dir) => {
+                    self.clear(dir).await;
+                    continue;
+                }
+            };
+            match reached.next() {
+                Some(Ok(true)) => {}
+                Some(Err(error)) => {
+                    errors.push(error);
+                    continue;
+                }
+                _ => continue,
+            }
+            let mut last = transfer(mounts, job, false, ask(errors));
+            let over = job.cancel.is_cancelled() || errors.iter().any(is_cancelled);
+            if over && arrived.entries() < GROUP {
+                last.cancel = CancelToken::new();
+            }
+            let moved = last.let_go(*arrived).await;
+            errors.extend(self.note(note, moved).await.err());
+        }
+    }
+
+    /// Removes `dir` if a merge left it empty; something that came into it
+    /// meanwhile keeps it.
+    async fn clear(&self, dir: Location) {
+        match remove_empty(&self.env.mounts, &dir, EntryKind::Dir).await {
+            // An object store's folder goes with the last object in it.
+            Ok(()) | Err(Error::NotFound) => self.did(Step::Clear(dir), None),
+            Err(error) => tracing::debug!(%error, %dir, "the merged folder stays"),
+        }
+    }
+}
+
 /// Makes the folder a merge had emptied and removed again; one that is
 /// there by now serves as well.
 async fn restore_folder(mounts: &Mounts, dir: &Location) -> Result<(), Error> {
@@ -641,6 +895,12 @@ impl Left {
             Ok(()) => {}
         }
         Ok(())
+    }
+
+    fn keep_all(&mut self, errors: Vec<Error>) -> Result<(), Error> {
+        errors
+            .into_iter()
+            .try_for_each(|error| self.keep(Err(error)))
     }
 
     fn finish(self) -> Result<(), Error> {
