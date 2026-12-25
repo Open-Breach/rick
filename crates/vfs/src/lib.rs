@@ -22,6 +22,7 @@ mod overlap;
 mod transfer;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use ext::{CopyOptions, Provider, Registry};
@@ -35,6 +36,10 @@ pub use transfer::{Arrived, Failures, LeftOut, Moved, Stop, Transfer, Verdict, r
 #[derive(Default)]
 pub struct Mounts {
     providers: RwLock<HashMap<ProviderId, Arc<dyn Provider>>>,
+    /// How often a disk has said that it lost something it had taken. It says
+    /// so once, to the first who waits for it, and what others wait for may
+    /// be lost with it.
+    lost: AtomicU64,
 }
 
 impl Mounts {
@@ -72,6 +77,19 @@ impl Mounts {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(provider.id(), provider);
+    }
+
+    fn lost(&self) -> u64 {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Notes that waiting for a disk ended with `error`, unless what was
+    /// waited for is not there or not for this user.
+    fn note_lost(&self, error: Error) -> Error {
+        if !matches!(error, Error::NotFound | Error::PermissionDenied) {
+            self.lost.fetch_add(1, Ordering::SeqCst);
+        }
+        error
     }
 
     /// The provider with this id, if mounted.

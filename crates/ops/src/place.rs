@@ -2,12 +2,13 @@
 //! whether the folder lies in the item, and the sentences for what is
 //! refused.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ext::t;
 use futures::StreamExt as _;
-use types::{Entry, EntryKind, Error, ExtId, Location, VPath};
+use types::{Entry, EntryKind, Error, ExtId, Location, ProviderId, VPath};
 use vfs::{Mounts, Overlap};
+use vfs_local::PROVIDER_ID as LOCAL;
 
 use crate::conflict::name_of;
 use crate::edit::parent;
@@ -154,6 +155,34 @@ impl<'a> Destination<'a> {
     }
 }
 
+/// `items` without those that lie in another one of them, which brings them:
+/// selecting everything in a list with an expanded folder selects the folder
+/// and what is in it.
+pub(crate) fn outermost<T>(items: Vec<T>, place: impl Fn(&T) -> Location) -> Vec<T> {
+    let mut places: HashMap<ProviderId, HashSet<Vec<u8>>> = HashMap::new();
+    for item in &items {
+        let place = place(item);
+        let path = place.path.as_bytes();
+        let path = path.strip_suffix(b"/").unwrap_or(path).to_vec();
+        places.entry(place.provider).or_default().insert(path);
+    }
+    let lies_in_another = |item: &T| {
+        let place = place(item);
+        let path = place.path.as_bytes();
+        // Only a path of a Windows drive has backslashes between its names.
+        let backslash = place.provider == LOCAL && !path.starts_with(b"/");
+        let ends = path.iter().enumerate().skip(1);
+        let mut folders = ends
+            .filter(|&(end, b)| end + 1 < path.len() && (*b == b'/' || backslash && *b == b'\\'))
+            .map(|(end, _)| &path[..end]);
+        let others = places.get(&place.provider);
+        others.is_some_and(|others| folders.any(|folder| others.contains(folder)))
+    };
+    let inner: Vec<bool> = items.iter().map(lies_in_another).collect();
+    let kept = items.into_iter().zip(inner).filter(|(_, inner)| !inner);
+    kept.map(|(item, _)| item).collect()
+}
+
 pub(crate) fn local(mounts: &Mounts, loc: &Location) -> Option<std::path::PathBuf> {
     mounts.resolve(loc).ok()?.local_path(loc)
 }
@@ -226,6 +255,29 @@ pub(crate) async fn children(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_lies_in_another_item_goes_with_it() {
+        let left = |provider, paths: &[&str]| {
+            let items = paths.iter().map(|p| Location::new(provider, *p)).collect();
+            let left = outermost(items, Location::clone).into_iter();
+            left.map(|item| item.path.to_string()).collect::<Vec<_>>()
+        };
+        let items = [
+            "/a/d/x",
+            "/a/d",
+            "/a/d.txt",
+            "/a/d\\x",
+            "/a/d/sub/y",
+            "/b/x",
+        ];
+        assert_eq!(left(LOCAL, &items), ["/a/d", "/a/d.txt", "/a/d\\x", "/b/x"]);
+        let items = ["C:\\d", "C:\\d\\x", "C:\\dx"];
+        assert_eq!(left(LOCAL, &items), ["C:\\d", "C:\\dx"]);
+        let items = ["bucket/d/", "bucket/d/x", "bucket/d\\x"];
+        let left = left(ProviderId("store"), &items);
+        assert_eq!(left, ["bucket/d/", "bucket/d\\x"]);
+    }
 
     #[test]
     fn a_sentence_is_said_without_the_id_or_the_kind_before_it() {

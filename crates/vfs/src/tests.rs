@@ -721,9 +721,9 @@ fn a_copy_that_is_not_on_the_disk_keeps_its_source() {
             assert!(matches!(transfer.rename_entry(&from, &to).await, Ok(false)));
             arrived.push(transfer.bring(&from, &to).await?);
         }
-        let refs: Vec<_> = arrived.iter().collect();
-        let reached: Result<Vec<bool>, Error> =
-            transfer.reached_the_disk(&refs).await.into_iter().collect();
+        let mut refs: Vec<_> = arrived.iter_mut().collect();
+        let reached = transfer.reached_the_disk(&mut refs).await;
+        let reached: Result<Vec<bool>, Error> = reached.into_iter().collect();
         let file = arrived.pop().unwrap_or_else(|| panic!("two were brought"));
         assert!(transfer.let_go(file).await.ended.is_none());
         reached
@@ -736,6 +736,84 @@ fn a_copy_that_is_not_on_the_disk_keeps_its_source() {
     assert_eq!(*failures.asked(), ["/src/sub"]);
     assert_eq!(a.get("/src/a.txt"), None);
     assert!(a.get("/src/sub/b.bin").is_some());
+}
+
+/// A disk that could not write out what it had taken says so once, and has
+/// forgotten it: what is tried again is copied again, not only waited for.
+#[test]
+fn what_a_disk_lost_is_copied_again() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    b.put("/new", Node::Dir);
+    let disk = std::env::temp_dir().join(format!("rick-vfs-lost-{}", std::process::id()));
+    *b.disk.lock().unwrap_or_else(PoisonError::into_inner) = Some(disk.clone());
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let (copy, there) = (b.clone(), disk.clone());
+    let failures = Answers {
+        // The folder it can be waited for in is there from now on.
+        before: Some(Box::new(move |_| {
+            copy.put("/new/src/sub/b.bin", Node::File(vec![0; 3_000_000]));
+            std::fs::create_dir_all(there.join("new/src")).unwrap_or_else(|e| panic!("{e}"));
+        })),
+        verdicts: vec![Verdict::Retry],
+        ..Answers::default()
+    };
+    let gate = PauseGate::open();
+    let transfer = Transfer {
+        mounts: &mounts,
+        opts: CopyOptions::default(),
+        progress: ProgressSink::channel().0,
+        cancel: CancelToken::new(),
+        pause: &gate,
+        failures: &failures,
+    };
+    let moved = runtime::block_on(transfer.move_entry(&loc("a", "/src"), &loc("b", "/new/src")));
+    let _ = std::fs::remove_dir_all(&disk);
+    let moved = moved.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(*failures.asked(), ["/src"]);
+    assert_eq!(moved.parts.len(), 1);
+    assert_eq!(a.get("/src"), None);
+    assert_eq!(
+        b.get("/new/src/sub/b.bin"),
+        Some(Node::File(vec![7u8; 3_000_000]))
+    );
+}
+
+/// The disk says to one of two who wait that it lost something: what the
+/// other waits for may be lost as well.
+#[cfg(unix)]
+#[test]
+fn what_a_disk_lost_may_be_what_others_wait_for() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    // Nothing can be waited for in what is a file on the disk.
+    b.put("/README.md", Node::Dir);
+    b.put("/README.md/in", Node::Dir);
+    let disk = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    *b.disk.lock().unwrap_or_else(PoisonError::into_inner) = Some(disk);
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let (gate, failures) = (PauseGate::open(), Answers::default());
+    let transfer = Transfer {
+        mounts: &mounts,
+        opts: CopyOptions::default(),
+        progress: ProgressSink::channel().0,
+        cancel: CancelToken::new(),
+        pause: &gate,
+        failures: &failures,
+    };
+    let reached = runtime::block_on(async {
+        let (from, to) = (loc("a", "/src/a.txt"), loc("b", "/first"));
+        let mut first = transfer.bring(&from, &to).await?;
+        let (from, to) = (loc("a", "/src/sub"), loc("b", "/README.md/in/sub"));
+        let mut other = transfer.bring(&from, &to).await?;
+        let mut reached = transfer.reached_the_disk(&mut [&mut other]).await;
+        reached.extend(transfer.reached_the_disk(&mut [&mut first]).await);
+        reached.into_iter().collect::<Result<Vec<bool>, Error>>()
+    });
+    assert_eq!(reached.unwrap_or_else(|e| panic!("{e}")), [false, false]);
+    assert_eq!(*failures.asked(), ["/src/sub", "/src/a.txt"]);
 }
 
 /// What came into the source, or changed in it, while it was copied stays.

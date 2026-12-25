@@ -2608,6 +2608,32 @@ fn undo_of_a_merge_takes_back_what_the_merge_brought() {
     merged("the redo");
 }
 
+/// The folder that a merge emptied and removed was closed to others: so is
+/// the one that the undo makes.
+#[cfg(unix)]
+#[test]
+fn undo_of_a_merge_keeps_a_private_folder_private() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("p"));
+    mkdir(&dst.join("p"));
+    write(&src.join("p/mine"), "mine");
+    platform::fs::set_unix_mode(&src.join("p"), 0o700).unwrap_or_else(|e| panic!("{e}"));
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("p")],
+        &dst,
+        vec![once(types::Resolution::Overwrite)],
+    );
+    assert!(!src.join("p").exists());
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(read(&src.join("p/mine")).as_deref(), Some("mine"));
+    let mode = platform::fs::unix_mode(&src.join("p")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(mode.map(|mode| mode & 0o777), Some(0o700));
+}
+
 /// An undo puts an item back only where its place is free, moves only the
 /// item it moved, and says what it left; the others still go back.
 #[test]
@@ -3378,6 +3404,213 @@ fn what_has_arrived_is_moved_when_the_job_is_cancelled() {
     assert_eq!(store.paths(), files.iter().map(|f| f.0).collect::<Vec<_>>());
 }
 
+/// What was copied to be moved may be removed at the new place while the job
+/// asks about another item, and before the old place is cleared: it stays
+/// there then, whatever the answer.
+#[test]
+fn what_is_removed_at_the_new_place_meanwhile_stays_at_the_old() {
+    for answer in [types::FailedAnswer::Skip, types::FailedAnswer::Cancel] {
+        let h = harness();
+        let files: &[(&str, &[u8])] = &[
+            ("/bucket/a", b"aa"),
+            ("/bucket/d/kept", b"kept"),
+            ("/bucket/d/sub/x", b"xx"),
+            ("/bucket/e", b"ee"),
+            ("/bucket/f", b"ff"),
+        ];
+        let store = store_with(&h, files);
+        store.refuse(&["/bucket/f"]);
+        let dst = h.dir.path().join("dst");
+        mkdir(&dst);
+        let (jobs, mut events) = JobRunner::with_events();
+        let sources = ["a", "d", "e", "f"].map(|n| format!("/bucket/{n}"));
+        let sources = sources.map(|path| Location::new(native::ID, path.as_str()));
+        let outcome = super::transfer(
+            &jobs,
+            Arc::clone(&h.mounts),
+            Arc::clone(&h.conflicts),
+            Arc::clone(&h.scheduler),
+            &sources,
+            &tests_local(&dst),
+            TransferKind::Move,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let question = loop {
+            if let Some(question) = h.conflicts.take_new().pop() {
+                break question;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        fs::remove_file(dst.join("a")).unwrap_or_else(|e| panic!("{e}"));
+        fs::remove_dir_all(dst.join("d/sub")).unwrap_or_else(|e| panic!("{e}"));
+        h.conflicts.answer(question.id, answer.into());
+        let _ = finished(&h, &mut events);
+        // A cancelled job names nothing more, and ends the folder there.
+        let left: &[&str] = match answer {
+            types::FailedAnswer::Skip => &["/bucket/a", "/bucket/d/sub/x", "/bucket/f"],
+            _ => &[
+                "/bucket/a",
+                "/bucket/d/kept",
+                "/bucket/d/sub/x",
+                "/bucket/f",
+            ],
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while store.paths() != left && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(store.paths(), left, "{answer:?}");
+        assert_eq!(read(&dst.join("d/kept")).as_deref(), Some("kept"));
+        assert_eq!(read(&dst.join("e")).as_deref(), Some("ee"));
+        let ActionOutcome::Undoable(command) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let undone = last_result(&h, |jobs| command.undo(jobs));
+        assert!(matches!(undone, Some(Ok(()))), "{undone:?}");
+        assert_eq!(store.paths(), files.iter().map(|f| f.0).collect::<Vec<_>>());
+    }
+}
+
+/// A file that replaces the folder another item was merged into, with one
+/// answer for all: the merge is done before, as on one disk, and nothing is
+/// asked about.
+#[test]
+fn a_file_replaces_a_folder_that_was_just_merged_into() {
+    let h = harness();
+    let store = store_with(&h, &[("/bucket/1/x/f", b"f"), ("/bucket/2/x", b"file")]);
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst.join("x"));
+    let all = types::ConflictAnswer::for_all(types::Resolution::Overwrite);
+    let names = ["1/x", "2/x"];
+    let to = tests_local(&dst);
+    let (_, result, _) = bring_from_store(&h, &names, &to, TransferKind::Move, vec![all]);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(read(&dst.join("x")).as_deref(), Some("file"));
+    assert_eq!(store.paths(), [] as [&str; 0]);
+}
+
+/// An undo that is cancelled while it copies a folder back leaves no half of
+/// it at the old place, where the next undo would take it for somebody
+/// else's.
+#[test]
+fn a_cancelled_undo_can_be_done_again() {
+    let h = harness();
+    let store = store_with(&h, &[("/bucket/old", b"old")]);
+    let proj = h.dir.path().join("proj");
+    mkdir(&proj.join("sub"));
+    write(&proj.join("a"), "a");
+    write(&proj.join("sub/b"), "b");
+    let (_, result, outcome) = move_into_store(&h, &proj, Vec::new());
+    assert!(result.is_ok(), "{result:?}");
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let (jobs, _events) = JobRunner::with_events();
+    let runner = jobs.clone();
+    let read_files = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&read_files);
+    store.when_read(move |_| {
+        let mut count = count.lock().unwrap_or_else(PoisonError::into_inner);
+        *count += 1;
+        if *count == 2 {
+            runner.running().into_iter().for_each(|id| {
+                runner.cancel(id);
+            });
+        }
+    });
+    command.undo(&jobs).unwrap_or_else(|e| panic!("{e}"));
+    while !jobs.running().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The next one waits until the first is out of the way.
+    let undone = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(undone, Some(Ok(()))), "{undone:?}");
+    let read_files = *read_files.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(read_files, 4, "two before the cancel, and all again");
+    assert!(proj.join("a").exists() && proj.join("sub/b").exists());
+    assert_eq!(
+        fs::read_dir(h.dir.path()).map(Iterator::count).ok(),
+        Some(1)
+    );
+    assert_eq!(store.paths(), ["/bucket/old"]);
+}
+
+/// Two folders of one name merged into a third, from another disk and with
+/// one answer: the second one finds what the first one brought, as it does on
+/// one disk, and the undo gives neither a file of the other.
+#[test]
+fn two_folders_of_one_name_merge_into_one() {
+    let h = harness();
+    let files: &[(&str, &[u8])] = &[
+        ("/bucket/1/d/f", b"f of 1"),
+        ("/bucket/1/d/sub/1", b"1"),
+        ("/bucket/2/d/f", b"f of 2"),
+        ("/bucket/2/d/sub/2", b"2"),
+    ];
+    let store = store_with(&h, files);
+    let dst = h.dir.path().join("dst");
+    mkdir(&dst.join("d"));
+    let all = types::ConflictAnswer::for_all(types::Resolution::Overwrite);
+    let (_, result, outcome) = bring_from_store(
+        &h,
+        &["1/d", "2/d"],
+        &tests_local(&dst),
+        TransferKind::Move,
+        vec![all],
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(store.paths(), [] as [&str; 0]);
+    for (name, text) in [("d/f", "f of 2"), ("d/sub/1", "1"), ("d/sub/2", "2")] {
+        assert_eq!(read(&dst.join(name)).as_deref(), Some(text));
+    }
+    let ActionOutcome::Undoable(command) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let undone = last_result(&h, |jobs| command.undo(jobs));
+    let undone = undone.unwrap_or_else(|| panic!("nothing to undo"));
+    assert_eq!(sentence(&undone), "ops-undo-gone");
+    let back = ["/bucket/1/d/sub/1", "/bucket/2/d/f", "/bucket/2/d/sub/2"];
+    assert_eq!(store.paths(), back);
+    let redone = last_result(&h, |jobs| command.redo(jobs));
+    assert!(matches!(redone, Some(Ok(()))), "{redone:?}");
+    assert_eq!(store.paths(), [] as [&str; 0]);
+    assert!(dst.join("d/sub/1").exists() && dst.join("d/sub/2").exists());
+}
+
+/// A folder and what is in it, as Select all in a list with an expanded
+/// folder selects them: they arrive as the folder, once, and nothing is left
+/// after the undo.
+#[test]
+fn a_folder_selected_with_what_is_in_it_arrives_once() {
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let h = harness();
+        let files: &[(&str, &[u8])] = &[("/bucket/d/x", b"x"), ("/bucket/f", b"f")];
+        let store = store_with(&h, files);
+        let dst = h.dir.path().join("dst");
+        mkdir(&dst);
+        let names = ["d", "d/x", "f"];
+        let (_, result, outcome) =
+            bring_from_store(&h, &names, &tests_local(&dst), kind, Vec::new());
+        assert!(result.is_ok(), "{result:?}");
+        assert!(dst.join("d/x").exists() && dst.join("f").exists());
+        assert!(!dst.join("x").exists(), "{kind:?}");
+        if let ActionOutcome::Undoable(command) = outcome {
+            let undone = last_result(&h, |jobs| command.undo(jobs));
+            assert!(matches!(undone, Some(Ok(()))), "{undone:?}");
+            assert_eq!(store.paths(), ["/bucket/d/x", "/bucket/f"]);
+            assert_eq!(fs::read_dir(&dst).map(Iterator::count).ok(), Some(0));
+        }
+    }
+    // Cut and pasted where the folder is already: what is in it stays there.
+    let h = harness();
+    let d = h.dir.path().join("d");
+    mkdir(&d);
+    write(&d.join("x"), "x");
+    h.run("core.cut", h.ctx(h.dir.path(), &[&d, &d.join("x")]));
+    assert!(matches!(paste(&h, h.dir.path()), ActionOutcome::Done));
+    assert!(d.join("x").exists() && !h.dir.path().join("x").exists());
+}
+
 /// *Keep both* for all of several items of one name: each gets a number of
 /// its own, also while the one before is still on its way.
 #[test]
@@ -3387,20 +3620,24 @@ fn keep_both_for_items_on_their_way_gives_each_a_number() {
         ("/bucket/1/a", b"11"),
         ("/bucket/2/a", b"22"),
         ("/bucket/3/a", b"33"),
+        ("/bucket/d/x", b"xx"),
     ];
     let store = store_with(&h, files);
     let dst = h.dir.path().join("dst");
-    mkdir(&dst);
+    mkdir(&dst.join("d"));
     write(&dst.join("a"), "theirs");
     let all = types::ConflictAnswer::for_all(types::Resolution::Rename("a (2)".to_owned()));
-    let (_, result, _) = bring_from_store(
+    let (asked, result, _) = bring_from_store(
         &h,
-        &["1/a", "2/a", "3/a"],
+        &["1/a", "2/a", "3/a", "d"],
         &tests_local(&dst),
         TransferKind::Move,
-        vec![all],
+        vec![all, once(types::Resolution::Overwrite)],
     );
     assert!(result.is_ok(), "{result:?}");
+    // Two folders are asked about; each item before them counts once.
+    let position = asked[1].position;
+    assert_eq!(position, Some((4, 4)));
     assert_eq!(store.paths(), [] as [&str; 0]);
     for (name, text) in [
         ("a", "theirs"),

@@ -33,7 +33,7 @@ use vfs::{Arrived, Failures, LeftOut, Mounts, Moved, Stop};
 use crate::conflict::{self, Conflicts, Landing, Policy, name_of};
 use crate::edit::{Batch, move_alone, moved_whole, native_target, transfer};
 use crate::failed::{Failed, attempt};
-use crate::place::{children, overlapping, refusal, remove_empty, taken};
+use crate::place::{children, local, overlapping, refusal, remove_empty, taken};
 use crate::schedule::{self, Scheduler};
 use crate::track::{Track, nothing, whole};
 
@@ -74,8 +74,9 @@ struct Log {
 enum Step {
     /// Moves an entry.
     Move { from: Location, to: Location },
-    /// Removes a folder a merge emptied.
-    Clear(Location),
+    /// Removes a folder a merge emptied; once done, with the Unix mode the
+    /// folder had, where it had one.
+    Clear(Location, Option<u32>),
 }
 
 /// One thing a move did.
@@ -316,6 +317,21 @@ struct Waiting {
     places: HashSet<String>,
 }
 
+impl Waiting {
+    /// Whether an entry that waits is `from`, lies in it or holds it: what
+    /// is in the one is to be copied before or after the other has gone, not
+    /// with both.
+    fn brings_part_of(&self, from: &Location) -> bool {
+        self.steps.iter().any(|step| match step {
+            Next::Bring { from: waits, .. } => {
+                waits.provider == from.provider
+                    && (waits.path.is_inside(&from.path) || from.path.is_inside(&waits.path))
+            }
+            Next::Clear(_) => false,
+        })
+    }
+}
+
 /// The path of `loc` with upper and lower case taken for one, as they are
 /// on some hosts.
 fn folded_path(loc: &Location) -> String {
@@ -349,7 +365,7 @@ impl Mover {
     fn must_flush(&self, from: &Location, to: &Location) -> bool {
         match native_target(&self.at.env.mounts, from, to) {
             Some((_, dir)) => !self.waiting.steps.is_empty() || !self.batch.takes(&dir),
-            None => self.must_flush_to_cross(),
+            None => self.must_flush_to_cross() || self.waiting.brings_part_of(from),
         }
     }
 
@@ -358,9 +374,21 @@ impl Mover {
         !self.notes.is_empty() || self.waiting.steps.len() >= GROUP
     }
 
-    /// Whether an item that waits is going to be at `to`.
+    /// Whether an item that waits is going to be at `to`, around it or in
+    /// it.
     fn has_place(&self, to: &Location) -> bool {
-        self.batch.has_name(to) || self.waiting.places.contains(&folded_path(to))
+        let path = folded_path(to);
+        let separators = ['/', '\\'];
+        let places = &self.waiting.places;
+        let mut around = path.match_indices(separators).map(|(end, _)| &path[..end]);
+        let is_in = |place: &String| {
+            let rest = place.strip_prefix(&path);
+            rest.is_some_and(|rest| rest.starts_with(separators))
+        };
+        self.batch.has_name(to)
+            || places.contains(&path)
+            || around.any(|folder| places.contains(folder))
+            || places.iter().any(is_in)
     }
 
     /// Says that the job has `done` of `total` items behind it, unless some
@@ -518,6 +546,10 @@ impl Mover {
             let source = Location::new(from.provider, child.path.clone());
             let target = vfs::relocate(&child.path, &from.path, &to.path);
             let target = Location::new(to.provider, target);
+            // Of two folders merged into one, both may bring it.
+            if self.has_place(&target) {
+                self.flush().await?;
+            }
             let there = || async {
                 match dst.stat(&target).await {
                     Ok(there) => Ok(Some(there.kind == EntryKind::Dir)),
@@ -583,6 +615,7 @@ impl Mover {
             match &landing {
                 // A numbered name that is free, but not for long.
                 Landing::At { to: found, .. } if found != to && self.has_place(found) => {
+                    policy.uncount();
                     self.flush().await?;
                 }
                 _ => return Ok(landing),
@@ -600,7 +633,7 @@ impl Mover {
             .iter()
             .filter_map(|step| match step {
                 Step::Move { from, to } => Some((from.clone(), to.clone())),
-                Step::Clear(_) => None,
+                Step::Clear(..) => None,
             })
             .collect();
         let at = self.at.clone();
@@ -613,7 +646,7 @@ impl Mover {
             at.check().await?;
             let (from, to) = match step {
                 Step::Move { from, to } => (from, to),
-                Step::Clear(dir) => {
+                Step::Clear(dir, _) => {
                     self.clear(dir).await?;
                     continue;
                 }
@@ -669,24 +702,25 @@ impl Mover {
             at.check().await?;
             self.stands(n as u64, total);
             match done.step {
-                Step::Clear(dir) => {
+                Step::Clear(dir, mode) => {
                     // Nothing that waits to be copied needs to be back.
                     left.keep(self.flush_batch().await)?;
                     let at = at.clone();
                     let restored = whole(async move {
-                        restore_folder(&at.env.mounts, &dir).await?;
+                        restore_folder(&at.env.mounts, &dir, mode).await?;
                         at.undid(slot);
                         Ok(())
                     });
                     left.keep(restored.await)?;
                 }
                 Step::Move { from, to } => {
+                    // First, since two items may have had one new place.
+                    if self.must_flush(&to, &from) {
+                        left.keep_all(self.flush_each().await)?;
+                    }
                     if let Err(error) = at.can_go_back(&from, &to, done.seen.as_ref()).await {
                         left.keep(Err(error))?;
                         continue;
-                    }
-                    if self.must_flush(&to, &from) {
-                        left.keep_all(self.flush_each().await)?;
                     }
                     left.keep(self.queue(to, from, Note::Undid(slot)).await)?;
                 }
@@ -800,7 +834,12 @@ impl At {
         };
         let transfer = transfer(&self.env.mounts, &self.job, overwrite, failures);
         let bring = || async {
-            let arrived = transfer.bring(&from, &to).await;
+            let arrived = match note {
+                Note::Did => transfer.bring(&from, &to).await,
+                // Half an entry at its old place would be in the way of the
+                // next undo.
+                Note::Undid(_) => transfer.bring_whole(&from, &to).await,
+            };
             arrived.map_err(|e| taken(overlapping(e, &from), &to))
         };
         let arrived = attempt(failures, &from, bring).await?;
@@ -809,12 +848,19 @@ impl At {
 
     /// Removes the sources of a group and the folders that are empty then,
     /// adding to `errors`. Once the job is cancelled nobody is asked any
-    /// more, and only an entry as large as a group keeps its source.
-    async fn settle(&self, failures: &dyn Failures, group: Vec<Copied>, errors: &mut Vec<Error>) {
-        let arrived: Vec<&Arrived> = group
-            .iter()
+    /// more, and only an entry as large as a group keeps its source; in an
+    /// undo none does, since what is at the old place keeps the next undo
+    /// from bringing it.
+    async fn settle(
+        &self,
+        failures: &dyn Failures,
+        mut group: Vec<Copied>,
+        errors: &mut Vec<Error>,
+    ) {
+        let mut arrived: Vec<&mut Arrived> = group
+            .iter_mut()
             .filter_map(|copied| match copied {
-                Copied::Arrived(arrived, _) => Some(&**arrived),
+                Copied::Arrived(arrived, _) => Some(&mut **arrived),
                 Copied::Clear(_) => None,
             })
             .collect();
@@ -827,7 +873,7 @@ impl At {
         };
         let (mounts, job) = (&self.env.mounts, &self.job);
         let waiting = transfer(mounts, job, false, ask(errors));
-        let mut reached = waiting.reached_the_disk(&arrived).await.into_iter();
+        let mut reached = waiting.reached_the_disk(&mut arrived).await.into_iter();
         for copied in group {
             let (arrived, note) = match copied {
                 Copied::Arrived(arrived, note) => (arrived, note),
@@ -846,7 +892,11 @@ impl At {
             }
             let mut last = transfer(mounts, job, false, ask(errors));
             let over = job.cancel.is_cancelled() || errors.iter().any(is_cancelled);
-            if over && arrived.entries() < GROUP {
+            let to_its_end = match note {
+                Note::Did => over && arrived.entries() < GROUP,
+                Note::Undid(_) => true,
+            };
+            if to_its_end {
                 last.cancel = CancelToken::new();
             }
             let moved = last.let_go(*arrived).await;
@@ -857,20 +907,36 @@ impl At {
     /// Removes `dir` if a merge left it empty; something that came into it
     /// meanwhile keeps it.
     async fn clear(&self, dir: Location) {
+        let mode = match local(&self.env.mounts, &dir) {
+            Some(path) => runtime::handle()
+                .spawn_blocking(move || platform::fs::unix_mode(&path).ok().flatten())
+                .await
+                .unwrap_or_default(),
+            None => None,
+        };
         match remove_empty(&self.env.mounts, &dir, EntryKind::Dir).await {
             // An object store's folder goes with the last object in it.
-            Ok(()) | Err(Error::NotFound) => self.did(Step::Clear(dir), None),
+            Ok(()) | Err(Error::NotFound) => self.did(Step::Clear(dir, mode), None),
             Err(error) => tracing::debug!(%error, %dir, "the merged folder stays"),
         }
     }
 }
 
-/// Makes the folder a merge had emptied and removed again; one that is
-/// there by now serves as well.
-async fn restore_folder(mounts: &Mounts, dir: &Location) -> Result<(), Error> {
+/// Makes the folder a merge had emptied and removed again, as open to others
+/// as it was; one that is there by now serves as well.
+async fn restore_folder(mounts: &Mounts, dir: &Location, mode: Option<u32>) -> Result<(), Error> {
     let provider = mounts.resolve(dir)?;
     match provider.create_dir(dir).await {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            if let (Some(mode), Some(path)) = (mode, provider.local_path(dir)) {
+                let set = move || platform::fs::set_unix_mode(&path, mode);
+                let set = runtime::handle().spawn_blocking(set).await;
+                if !matches!(set, Ok(Ok(()))) {
+                    tracing::warn!(?set, %dir, "the folder has other permissions than before");
+                }
+            }
+            Ok(())
+        }
         Err(error) => match provider.stat(dir).await {
             Ok(entry) if entry.kind == EntryKind::Dir => Ok(()),
             _ => Err(error),
