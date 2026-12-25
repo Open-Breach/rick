@@ -628,7 +628,7 @@ impl Slot {
 
     /// Picks the part at `index` of the document's [`PreviewControl::Choice`]
     /// `id`. The toolbar names it from now on and what was shown goes; the
-    /// next [`poll`](Self::poll) has it read. A part that is still being
+    /// pane's next frame has it read. A part that is still being
     /// read for an earlier choice is given up.
     pub fn choose(&mut self, id: ControlId, index: usize) {
         if !self.has_doc() {
