@@ -2572,6 +2572,32 @@ fn undo_of_a_merge_takes_back_what_the_merge_brought() {
     merged("the redo");
 }
 
+/// The folder that a merge emptied and removed was closed to others: so is
+/// the one that the undo makes.
+#[cfg(unix)]
+#[test]
+fn undo_of_a_merge_keeps_a_private_folder_private() {
+    let h = harness();
+    let (src, dst) = (h.dir.path().join("src"), h.dir.path().join("dst"));
+    mkdir(&src.join("p"));
+    mkdir(&dst.join("p"));
+    write(&src.join("p/mine"), "mine");
+    platform::fs::set_unix_mode(&src.join("p"), 0o700).unwrap_or_else(|e| panic!("{e}"));
+    let command = cut_and_paste(
+        &h,
+        &src,
+        &[&src.join("p")],
+        &dst,
+        vec![once(types::Resolution::Overwrite)],
+    );
+    assert!(!src.join("p").exists());
+    let result = last_result(&h, |jobs| command.undo(jobs));
+    assert!(matches!(result, Some(Ok(()))), "{result:?}");
+    assert_eq!(read(&src.join("p/mine")).as_deref(), Some("mine"));
+    let mode = platform::fs::unix_mode(&src.join("p")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(mode.map(|mode| mode & 0o777), Some(0o700));
+}
+
 /// An undo puts an item back only where its place is free, moves only the
 /// item it moved, and says what it left; the others still go back.
 #[test]

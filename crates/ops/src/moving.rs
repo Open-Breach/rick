@@ -33,7 +33,7 @@ use vfs::{Arrived, Failures, LeftOut, Mounts, Moved, Stop};
 use crate::conflict::{self, Conflicts, Landing, Policy, name_of};
 use crate::edit::{Batch, move_alone, moved_whole, native_target, transfer};
 use crate::failed::{Failed, attempt};
-use crate::place::{children, overlapping, refusal, remove_empty, taken};
+use crate::place::{children, local, overlapping, refusal, remove_empty, taken};
 use crate::schedule::{self, Scheduler};
 use crate::track::{Track, nothing, whole};
 
@@ -74,8 +74,9 @@ struct Log {
 enum Step {
     /// Moves an entry.
     Move { from: Location, to: Location },
-    /// Removes a folder a merge emptied.
-    Clear(Location),
+    /// Removes a folder a merge emptied; once done, with the Unix mode the
+    /// folder had, where it had one.
+    Clear(Location, Option<u32>),
 }
 
 /// One thing a move did.
@@ -624,7 +625,7 @@ impl Mover {
             .iter()
             .filter_map(|step| match step {
                 Step::Move { from, to } => Some((from.clone(), to.clone())),
-                Step::Clear(_) => None,
+                Step::Clear(..) => None,
             })
             .collect();
         let at = self.at.clone();
@@ -637,7 +638,7 @@ impl Mover {
             at.check().await?;
             let (from, to) = match step {
                 Step::Move { from, to } => (from, to),
-                Step::Clear(dir) => {
+                Step::Clear(dir, _) => {
                     self.clear(dir).await?;
                     continue;
                 }
@@ -693,12 +694,12 @@ impl Mover {
             at.check().await?;
             self.stands(n as u64, total);
             match done.step {
-                Step::Clear(dir) => {
+                Step::Clear(dir, mode) => {
                     // Nothing that waits to be copied needs to be back.
                     left.keep(self.flush_batch().await)?;
                     let at = at.clone();
                     let restored = whole(async move {
-                        restore_folder(&at.env.mounts, &dir).await?;
+                        restore_folder(&at.env.mounts, &dir, mode).await?;
                         at.undid(slot);
                         Ok(())
                     });
@@ -887,20 +888,36 @@ impl At {
     /// Removes `dir` if a merge left it empty; something that came into it
     /// meanwhile keeps it.
     async fn clear(&self, dir: Location) {
+        let mode = match local(&self.env.mounts, &dir) {
+            Some(path) => runtime::handle()
+                .spawn_blocking(move || platform::fs::unix_mode(&path).ok().flatten())
+                .await
+                .unwrap_or_default(),
+            None => None,
+        };
         match remove_empty(&self.env.mounts, &dir, EntryKind::Dir).await {
             // An object store's folder goes with the last object in it.
-            Ok(()) | Err(Error::NotFound) => self.did(Step::Clear(dir), None),
+            Ok(()) | Err(Error::NotFound) => self.did(Step::Clear(dir, mode), None),
             Err(error) => tracing::debug!(%error, %dir, "the merged folder stays"),
         }
     }
 }
 
-/// Makes the folder a merge had emptied and removed again; one that is
-/// there by now serves as well.
-async fn restore_folder(mounts: &Mounts, dir: &Location) -> Result<(), Error> {
+/// Makes the folder a merge had emptied and removed again, as open to others
+/// as it was; one that is there by now serves as well.
+async fn restore_folder(mounts: &Mounts, dir: &Location, mode: Option<u32>) -> Result<(), Error> {
     let provider = mounts.resolve(dir)?;
     match provider.create_dir(dir).await {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            if let (Some(mode), Some(path)) = (mode, provider.local_path(dir)) {
+                let set = move || platform::fs::set_unix_mode(&path, mode);
+                let set = runtime::handle().spawn_blocking(set).await;
+                if !matches!(set, Ok(Ok(()))) {
+                    tracing::warn!(?set, %dir, "the folder has other permissions than before");
+                }
+            }
+            Ok(())
+        }
         Err(error) => match provider.stat(dir).await {
             Ok(entry) if entry.kind == EntryKind::Dir => Ok(()),
             _ => Err(error),
