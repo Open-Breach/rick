@@ -46,6 +46,8 @@ struct Memory {
     kept: Mutex<BTreeSet<String>>,
     /// The folder of this machine its entries are said to be in.
     disk: Mutex<Option<PathBuf>>,
+    /// Paths of which a rename says once that it failed when it is done.
+    unsure: Mutex<BTreeSet<String>>,
 }
 
 impl Memory {
@@ -59,6 +61,7 @@ impl Memory {
             denied: Mutex::default(),
             kept: Mutex::default(),
             disk: Mutex::default(),
+            unsure: Mutex::default(),
         })
     }
 
@@ -251,6 +254,10 @@ impl Provider for Memory {
             })
             .collect();
         drop(tree);
+        let mut unsure = self.unsure.lock().unwrap_or_else(PoisonError::into_inner);
+        if unsure.remove(&*String::from_utf8_lossy(from)) {
+            return Err(Error::Io(std::io::ErrorKind::TimedOut.into()));
+        }
         Ok(self.entry(to, &node))
     }
 
@@ -966,6 +973,27 @@ fn a_folder_replaces_a_file_only_when_it_is_complete() {
         assert!(!dst.paths().iter().any(|path| path.contains(".rick-")));
         assert_eq!(a.get("/src").is_none(), moving);
     }
+}
+
+/// What is to be replaced gets its name back when the provider says that it
+/// could not be put aside, though it was.
+#[test]
+fn what_was_put_aside_comes_back() {
+    let (a, b) = (tree_with_files("a"), Memory::new("b"));
+    b.put("/dst", Node::File(b"old".to_vec()));
+    let mut unsure = b.unsure.lock().unwrap_or_else(PoisonError::into_inner);
+    unsure.insert("/dst".to_owned());
+    drop(unsure);
+    let mounts = Mounts::new();
+    mounts.mount(a.clone());
+    mounts.mount(b.clone());
+    let failures = Answers::default();
+    let result = bring(&mounts, true, "b", true, &failures);
+    assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+    assert_eq!(b.paths(), ["/dst"]);
+    assert_eq!(b.get("/dst"), Some(Node::File(b"old".to_vec())));
+    assert!(a.get("/src/sub/b.bin").is_some());
+    assert_eq!(*failures.left(), []);
 }
 
 /// In a merge a file does not remove the folder that has its name, nor a

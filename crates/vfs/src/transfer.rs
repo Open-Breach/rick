@@ -1065,8 +1065,13 @@ impl Transfer<'_> {
             return blocking(move || platform::fs::rename_over(&new, &to)).await;
         }
         let aside = hidden(provider, to, "old");
-        provider.rename(to, &aside).await?;
-        if let Err(error) = provider.rename(new, to).await {
+        let renamed = match provider.rename(to, &aside).await {
+            Ok(_) => provider.rename(new, to).await,
+            // A provider may fail after the rename was done.
+            Err(error) if matches!(at(provider, &aside).await, Ok(Some(_))) => Err(error),
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = renamed {
             if let Err(stuck) = provider.rename(&aside, to).await {
                 tracing::warn!(%stuck, %aside, "the replaced entry keeps its hidden name");
                 self.failures.left_out(&aside, LeftOut::OldKept)?;
