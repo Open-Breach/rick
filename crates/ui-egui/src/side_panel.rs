@@ -544,10 +544,21 @@ impl ConnectionDialog {
     }
 }
 
-/// The panel's own state: the keyboard focus, a reorder in progress, the
-/// Edit… dialogue, the *Add connection…* dialogue.
+/// The panel's dialogues: Edit…, *Add connection…*, *Add network share*.
 #[derive(Debug, Default)]
 pub struct SidePanelState {
+    /// The Edit… dialogue, when open.
+    pub edit: Option<PlaceEdit>,
+    /// The *Add connection…* dialogue, when open.
+    pub connection: Option<ConnectionDialog>,
+    /// The *Add network share* dialogue, when open.
+    pub share: Option<ShareDialog>,
+}
+
+/// Where the keyboard is in the panel of one window, and a reorder there:
+/// every window draws rows of its own.
+#[derive(Debug, Default)]
+pub struct PanelRows {
     /// The row the keyboard is on.
     focus: Option<egui::Id>,
     /// The panel took the last click, so Up, Down and Enter act on it.
@@ -558,15 +569,9 @@ pub struct SidePanelState {
     menu: bool,
     /// A Places row being dragged to reorder: its index.
     reorder: Option<usize>,
-    /// The Edit… dialogue, when open.
-    pub edit: Option<PlaceEdit>,
-    /// The *Add connection…* dialogue, when open.
-    pub connection: Option<ConnectionDialog>,
-    /// The *Add network share* dialogue, when open.
-    pub share: Option<ShareDialog>,
 }
 
-impl SidePanelState {
+impl PanelRows {
     /// Whether the panel has the keyboard.
     #[must_use]
     pub fn focused(&self) -> bool {
@@ -704,13 +709,14 @@ fn focused_pane(app: &App, window: WindowId) -> PaneId {
 }
 
 /// Draws the panel for `window`: navigation goes out as requests, drop
-/// zones into `dnd`.
+/// zones into `dnd`. `rows` is the window's own.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     app: &App,
     window: WindowId,
     panel: &SidePanel,
+    rows: &mut PanelRows,
     state: &mut SidePanelState,
     requests: &mut Vec<Request>,
     dnd: &mut Dnd,
@@ -719,14 +725,14 @@ pub fn show(
     let pane = focused_pane(app, window);
     let rect = ui.max_rect();
     // A click anywhere else takes the keyboard away from the panel.
-    if state.focused
+    if rows.focused
         && ui.input(|i| i.pointer.any_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
         && !rect.contains(pos)
     {
-        state.focused = false;
+        rows.focused = false;
     }
-    state.rows.clear();
+    rows.rows.clear();
     // The panel is never a file-operation target: outside the Places list
     // a drop is refused, and the Places list accepts folders only.
     if dnd.active() {
@@ -742,9 +748,9 @@ pub fn show(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(4.0);
-            places(ui, app, pane, state, requests, dnd);
+            places(ui, app, pane, rows, requests, dnd);
             for section in sections_shown(app) {
-                titled_section(ui, app, window, pane, panel, section, state, requests);
+                titled_section(ui, app, window, pane, panel, section, rows, requests);
             }
             // Room for the operations drawer floating over the lists' end.
             ui.add_space(drawer_room + 8.0);
@@ -752,12 +758,10 @@ pub fn show(
         });
     // No menu waits for a row that is not there, and with its row gone — a
     // drive that was mounted or ejected — the list has the keyboard again.
-    // A window behind this one may show other rows.
-    state.menu = false;
-    state.focused &= !ui.input(|i| i.focused)
-        || state
-            .focus
-            .is_none_or(|id| state.rows.iter().any(|r| r.id == id));
+    rows.menu = false;
+    rows.focused &= rows
+        .focus
+        .is_none_or(|id| rows.rows.iter().any(|r| r.id == id));
     edit_dialog(ui.ctx(), app, state, requests);
     connection_dialog(ui.ctx(), app, state, requests);
     share_dialog::show(ui.ctx(), pane, &mut state.share, requests);
@@ -1560,7 +1564,7 @@ fn connection_of<'a>(app: &'a App, entry: &Entry) -> Option<(&'a Arc<dyn Connect
 fn provider_row(
     ui: &mut egui::Ui,
     app: &App,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
     pane: PaneId,
     section: Section,
@@ -1617,7 +1621,7 @@ fn provider_row(
 
 /// Paints the keyboard focus around a row when the panel has it: the 2 px
 /// `accent/focus` ring inside the row's rectangle.
-fn focus_ring(ui: &egui::Ui, state: &SidePanelState, id: egui::Id, rect: egui::Rect) {
+fn focus_ring(ui: &egui::Ui, state: &PanelRows, id: egui::Id, rect: egui::Rect) {
     if state.focused && state.focus == Some(id) {
         ui.painter().rect_stroke(
             rect,
@@ -1634,7 +1638,7 @@ fn focus_ring(ui: &egui::Ui, state: &SidePanelState, id: egui::Id, rect: egui::R
 #[allow(clippy::too_many_arguments)]
 fn location_row(
     ui: &mut egui::Ui,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
     pane: PaneId,
     id: egui::Id,
@@ -1698,7 +1702,7 @@ fn places(
     ui: &mut egui::Ui,
     app: &App,
     pane: PaneId,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
     dnd: &mut Dnd,
 ) {
@@ -1969,7 +1973,7 @@ fn titled_section(
     pane: PaneId,
     panel: &SidePanel,
     section: Section,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
 ) {
     let folded = panel.folded.contains(&section);
@@ -2037,7 +2041,7 @@ fn section_header(
     section: Section,
     folded: bool,
     overview: &Location,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
 ) {
     let metrics = theme::metrics(ui.ctx());
@@ -2158,7 +2162,7 @@ fn section_header(
 #[allow(clippy::too_many_lines)]
 fn drive_card(
     ui: &mut egui::Ui,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
     pane: PaneId,
     volume: &Volume,
@@ -2345,7 +2349,7 @@ fn drive_card(
 /// the right. A click, or Enter, mounts it through the system and opens it.
 fn unmounted_card(
     ui: &mut egui::Ui,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
     pane: PaneId,
     drive: &UnmountedVolume,
@@ -2526,7 +2530,7 @@ fn volume_hint(volume: &Volume) -> String {
 /// the system can let go of.
 fn network_volume_row(
     ui: &mut egui::Ui,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
     pane: PaneId,
     volume: &Volume,
@@ -2581,7 +2585,7 @@ fn network_volume_row(
 fn add_row(
     ui: &mut egui::Ui,
     app: &App,
-    state: &mut SidePanelState,
+    state: &mut PanelRows,
     requests: &mut Vec<Request>,
     section: Section,
 ) {
