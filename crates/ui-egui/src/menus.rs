@@ -4,11 +4,12 @@
 //! menu that does not fit*).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use app::{App, Command};
 use ext::t;
-use ext::{Action, ActionCtx, ActionGroup, Availability, Invocation, MenuPlace, Text};
+use ext::{Action, ActionCtx, ActionGroup, ActionId, Availability, Invocation, MenuPlace, Text};
 use types::{Entry, EntryId};
 
 use egui::Align;
@@ -1022,8 +1023,15 @@ fn intent_item(
 fn app_menu_actions(app: &App, pane: model::PaneId) -> Option<AppMenuActions> {
     let ctx = app.action_ctx(pane, Invocation::Menu)?;
     let mut groups: Vec<AppMenuGroup> = Vec::new();
-    for action in app.registry().actions() {
-        if !action.app_menu() || action.availability(&ctx) != Availability::Enabled {
+    let asked: Vec<_> = app
+        .registry()
+        .actions()
+        .iter()
+        .filter(|action| action.app_menu())
+        .cloned()
+        .collect();
+    for (action, answer) in asked.iter().zip(ext::availabilities(&asked, &ctx)) {
+        if answer != Availability::Enabled {
             continue;
         }
         let group = match action.group() {
@@ -1733,10 +1741,11 @@ fn listed_entry(
     ui: &mut egui::Ui,
     cx: &mut PaneCx<'_>,
     action_ctx: &ActionCtx,
+    answers: &Answers,
     action: &dyn ext::Action,
     before: impl FnOnce(&mut egui::Ui),
 ) -> bool {
-    match action.availability(action_ctx) {
+    match answers.of(action.id()) {
         Availability::Enabled => {
             before(ui);
             action_entry(ui, cx, action_ctx, action);
@@ -1745,7 +1754,7 @@ fn listed_entry(
         Availability::Disabled(reason) if CAPABILITY_ENTRIES.contains(&action.id().0) => {
             before(ui);
             let icon = action_icon(action);
-            greyed_entry(ui, icon, &menu_label(action), None, &reason);
+            greyed_entry(ui, icon, &menu_label(action), None, reason);
             true
         }
         _ => false,
@@ -1801,15 +1810,39 @@ fn intent_entry(
     }
 }
 
+/// Whether each action applies to what a menu is about: asked for all of
+/// them at once ([`ext::availabilities`]), since a plugin behind the C
+/// interface is handed the whole selection with every question.
+#[derive(Debug)]
+pub struct Answers(HashMap<ActionId, Availability>);
+
+impl Answers {
+    /// Asks all `actions` about `ctx`.
+    #[must_use]
+    pub fn to(actions: &[Arc<dyn ext::Action>], ctx: &ActionCtx) -> Self {
+        let answers = ext::availabilities(actions, ctx);
+        Self(actions.iter().map(|a| a.id()).zip(answers).collect())
+    }
+
+    /// The answer of the action `id`.
+    fn of(&self, id: ActionId) -> &Availability {
+        self.0.get(&id).unwrap_or(&Availability::Hidden)
+    }
+
+    fn enabled(&self, action: &dyn ext::Action) -> bool {
+        *self.of(action.id()) == Availability::Enabled
+    }
+}
+
 /// The available actions among `ids`, in that order.
 fn available<'a>(
     actions: &'a [Arc<dyn ext::Action>],
     ids: &[&str],
-    action_ctx: &ActionCtx,
+    answers: &Answers,
 ) -> Vec<&'a Arc<dyn ext::Action>> {
     ids.iter()
         .filter_map(|id| actions.iter().find(|a| a.id().0 == *id))
-        .filter(|a| a.availability(action_ctx) == Availability::Enabled)
+        .filter(|a| answers.enabled(&***a))
         .collect()
 }
 
@@ -1873,19 +1906,19 @@ pub struct ExtensionGroup<'a> {
     pub members: Vec<&'a Arc<dyn ext::Action>>,
 }
 
-/// The extensions' groups with an action that is enabled for `ctx`, in the
-/// order of their keys.
+/// The extensions' groups with an action that `answers` says is enabled, in
+/// the order of their keys.
 #[must_use]
 pub fn extension_groups<'a>(
     actions: &'a [Arc<dyn ext::Action>],
-    ctx: &ActionCtx,
+    answers: &Answers,
 ) -> Vec<ExtensionGroup<'a>> {
     let mut groups: Vec<ExtensionGroup<'a>> = Vec::new();
     for action in actions {
         let ActionGroup::Extension { label, icon } = action.group() else {
             continue;
         };
-        if action.availability(ctx) != Availability::Enabled {
+        if !answers.enabled(&**action) {
             continue;
         }
         match groups.iter_mut().find(|group| group.label == label) {
@@ -1929,6 +1962,7 @@ fn context_entries(
 ) {
     card_width(ui);
     let actions = cx.app.registry().actions();
+    let answers = Answers::to(actions, action_ctx);
     let mut any = false;
     let group_start = |ui: &mut egui::Ui, any: &mut bool, shown: &mut bool| {
         if !*shown && *any {
@@ -1970,7 +2004,7 @@ fn context_entries(
             }
             for id in *ids {
                 if *id == "menu.copy_as" {
-                    let copies = available(actions, COPY_AS, action_ctx);
+                    let copies = available(actions, COPY_AS, &answers);
                     if copies.is_empty() {
                         continue;
                     }
@@ -1990,7 +2024,7 @@ fn context_entries(
                         });
                         continue;
                     }
-                    listed_entry(ui, cx, action_ctx, &**action, |ui| {
+                    listed_entry(ui, cx, action_ctx, &answers, &**action, |ui| {
                         group_start(ui, &mut any, &mut shown);
                     });
                 }
@@ -2029,7 +2063,7 @@ fn context_entries(
                                 });
                                 continue;
                             }
-                            listed_entry(ui, cx, action_ctx, &**action, |ui| {
+                            listed_entry(ui, cx, action_ctx, &answers, &**action, |ui| {
                                 group_start(ui, &mut any, &mut shown);
                             });
                         }
@@ -2042,7 +2076,7 @@ fn context_entries(
     // Extensions: a submenu for each group, or the one entry of a group with
     // one; then Compute hash….
     let mut shown = false;
-    for group in extension_groups(actions, action_ctx) {
+    for group in extension_groups(actions, &answers) {
         group_start(ui, &mut any, &mut shown);
         if let [one] = group.members.as_slice() {
             let icon = action_icon(&***one).or_else(|| icons::in_menu(group.icon));
@@ -2062,7 +2096,7 @@ fn context_entries(
             }
         });
     }
-    if let Some(hash) = available(actions, &["core.hash"], action_ctx).first() {
+    if let Some(hash) = available(actions, &["core.hash"], &answers).first() {
         group_start(ui, &mut any, &mut shown);
         action_entry(ui, cx, action_ctx, &***hash);
     }

@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -221,6 +222,22 @@ struct Declared {
     place: Option<ext::MenuPlace>,
     role: Option<ext::ActionRole>,
     ran: Ran,
+    together: Option<Arc<Questions>>,
+}
+
+/// Answers for all actions of a plugin at once, and counts how often.
+#[derive(Default)]
+struct Questions(AtomicUsize);
+
+impl ext::Together for Questions {
+    fn availabilities(
+        &self,
+        actions: &[ext::ActionId],
+        _: &ext::ActionCtx,
+    ) -> Vec<ext::Availability> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        vec![ext::Availability::Enabled; actions.len()]
+    }
 }
 
 impl ext::Action for Declared {
@@ -246,7 +263,11 @@ impl ext::Action for Declared {
         None
     }
     fn availability(&self, _ctx: &ext::ActionCtx) -> ext::Availability {
+        assert!(self.together.is_none(), "{} asked by itself", self.id);
         ext::Availability::Enabled
+    }
+    fn together(&self) -> Option<Arc<dyn ext::Together>> {
+        self.together.clone().map(|together| together as _)
     }
     fn run(
         &self,
@@ -264,7 +285,7 @@ impl ext::Action for Declared {
 
 /// A plugin nobody knows, with an action for each place and two submenus;
 /// the one without a place renames several entries.
-struct Stranger(ext::Manifest, Ran, &'static str);
+struct Stranger(ext::Manifest, Ran, &'static str, Option<Arc<Questions>>);
 
 impl Stranger {
     fn new(ran: &Ran) -> Self {
@@ -288,7 +309,7 @@ impl Stranger {
             connections: &[],
             commands: &[],
         };
-        Self(manifest, Arc::clone(ran), id)
+        Self(manifest, Arc::clone(ran), id, None)
     }
 }
 
@@ -342,6 +363,7 @@ impl ext::Extension for Stranger {
                 place,
                 role: (id == self.2).then_some(ext::ActionRole::RenameSeveral),
                 ran: Arc::clone(&self.1),
+                together: self.3.clone(),
             }));
         }
         Ok(())
@@ -488,6 +510,27 @@ fn a_plugin_nobody_knows_has_its_entries_where_it_asks_for_them() {
     for label in ["Look at", "Shuffle"] {
         assert!(harness.query_by_label(label).is_none(), "{label}");
     }
+}
+
+/// A plugin that answers for its actions together is asked once for a frame
+/// of the menu, however many it has, and never about one of them: behind
+/// the C interface each question brings the whole selection along (issue
+/// 392).
+#[test]
+fn a_menu_asks_a_plugin_about_all_its_actions_at_once() {
+    let dir = tree();
+    let questions = Arc::new(Questions::default());
+    let mut plugin = Stranger::new(&Ran::default());
+    plugin.3 = Some(Arc::clone(&questions));
+    let mut harness = harness_with(dir.path(), vec![Arc::new(plugin)]);
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Secondary);
+    for label in ["Go in", "Look at", "Shuffle", "Lift off", "Tools ⏵"] {
+        harness.get_by_label(label);
+    }
+    let asked = questions.0.load(Ordering::Relaxed);
+    harness.step();
+    assert_eq!(questions.0.load(Ordering::Relaxed), asked + 1);
 }
 
 /// A shell with the Git extension on `start`, in a window of `size`.

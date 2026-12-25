@@ -30,16 +30,17 @@ pub struct Item {
 pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<Item> {
     let ctx = app.action_ctx(pane, Invocation::Palette);
     let recency = |intent: Intent| recents.iter().position(|r| *r == intent);
-    let mut items: Vec<Item> = app
-        .registry()
-        .actions()
+    let actions = app.registry().actions();
+    let answers = ctx.map(|ctx| ext::availabilities(actions, &ctx));
+    let mut items: Vec<Item> = actions
         .iter()
-        .filter_map(|action: &Arc<dyn Action>| {
+        .zip(answers.unwrap_or_default())
+        .filter_map(|(action, answer): (&Arc<dyn Action>, _)| {
             let intent = Intent::Action(action.id());
-            let disabled = match ctx.as_ref().map(|c| action.availability(c)) {
-                Some(Availability::Enabled) => None,
-                Some(Availability::Disabled(why)) => Some(why),
-                Some(Availability::Hidden) | None => return None,
+            let disabled = match answer {
+                Availability::Enabled => None,
+                Availability::Disabled(why) => Some(why),
+                Availability::Hidden => return None,
             };
             Some(Item {
                 intent,

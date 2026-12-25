@@ -1517,7 +1517,8 @@ fn preview_always_item(
 /// location, as the context menu of a folder would list them: *Open console
 /// here* and *Open in external terminal* on an SSH host.
 fn row_actions(ui: &mut egui::Ui, app: &App, requests: &mut Vec<Request>, ctx: &ActionCtx) {
-    for group in menus::extension_groups(app.registry().actions(), ctx) {
+    let actions = app.registry().actions();
+    for group in menus::extension_groups(actions, &menus::Answers::to(actions, ctx)) {
         menus::divider(ui);
         for action in group.members {
             if menus::item_of(ui, &**action).clicked() {
