@@ -12,6 +12,7 @@ repository = "https://github.com/Open-Breach/rick"
 # Kernel crates.
 types = { path = "crates/types" }
 runtime = { path = "crates/runtime" }
+sys = { path = "crates/sys" }
 platform = { path = "crates/platform" }
 ext = { path = "crates/ext" }
 vfs = { path = "crates/vfs" }

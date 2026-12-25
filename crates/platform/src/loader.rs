@@ -102,7 +102,7 @@ mod imp {
     };
     use windows::core::PCWSTR;
 
-    use crate::fs::windows::{io_error, wide};
+    use sys::fs::windows::{io_error, wide};
 
     /// What `AddDllDirectory` answers with: a pointer only the loader
     /// reads, kept as a number so that the value can cross threads.

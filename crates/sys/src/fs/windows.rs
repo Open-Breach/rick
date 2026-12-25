@@ -39,12 +39,15 @@ const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
 const EPOCH_DIFFERENCE: i64 = 116_444_736_000_000_000;
 const BUFFER_SIZE: usize = 256 * 1024;
 
-pub(crate) fn wide(path: &Path) -> Vec<u16> {
+/// `path` as the NUL-terminated UTF-16 text a Win32 call takes.
+#[must_use]
+pub fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 /// Turns a `windows` error into the `io::Error` with the same Win32 code.
-pub(crate) fn io_error(error: windows::core::Error) -> io::Error {
+#[must_use]
+pub fn io_error(error: windows::core::Error) -> io::Error {
     let code = error.code().0;
     if code.cast_unsigned() & 0xFFFF_0000 == 0x8007_0000 {
         io::Error::from_raw_os_error(code & 0xFFFF)
@@ -53,7 +56,10 @@ pub(crate) fn io_error(error: windows::core::Error) -> io::Error {
     }
 }
 
-pub(crate) fn filetime(value: i64) -> Option<SystemTime> {
+/// The time a Win32 `FILETIME` names, counted in 100 ns since 1601;
+/// `None` before 1970.
+#[must_use]
+pub fn filetime(value: i64) -> Option<SystemTime> {
     let unix = value.checked_sub(EPOCH_DIFFERENCE)?;
     let unix = u64::try_from(unix).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_nanos(unix.checked_mul(100)?))
@@ -562,11 +568,6 @@ pub(super) fn junction(target: &Path, at: &Path) -> io::Result<()> {
         ));
     }
     junction::create(&target, at)
-}
-
-/// A `.lnk` shortcut through the shell link object.
-pub(super) fn shortcut(target: &Path, at: &Path) -> io::Result<()> {
-    crate::windows::create_shortcut(target, at)
 }
 
 pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {

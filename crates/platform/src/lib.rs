@@ -27,16 +27,12 @@
 //! files too); [`DragSource`] starts the drag the other way, from the
 //! window the backend describes through a [`WindowRef`] of raw handles.
 //!
-//! The [`fs`] module holds the filesystem fast paths the local provider
-//! needs and no portable API offers: the bulk directory reader, the native
-//! copy, allocated sizes and extent sharing. [`paths`] converts between
-//! [`VPath`](types::VPath) and [`std::path::Path`]; [`agent`] opens the
-//! SSH agent's socket, a Unix socket or the OpenSSH named pipe; [`perms`]
-//! reads and changes an entry's owner, group, mode bits and ACL, and
-//! speaks to `rick-perms`, the helper that does so as the administrator;
-//! [`sevenzip`] binds the 7-Zip library (`7z.so`, `7z.dll`) at run time
-//! for the disk images the archive plugins browse, the one place its
-//! `unsafe` lives; [`loader`] tells the system's loader where to look for
+//! [`fs`], [`paths`], [`process`], [`agent`], [`sevenzip`] and
+//! [`ImageFormat`] are the crate `sys`, re-exported: the plain system calls
+//! and pure helpers a plugin links too, without the libraries of the
+//! desktop. [`perms`] reads and changes an entry's owner, group, mode bits
+//! and ACL, and speaks to `rick-perms`, the helper that does so as the
+//! administrator; [`loader`] tells the system's loader where to look for
 //! the libraries a plugin's library links, which on Windows is the
 //! plugin's folder named to it and nothing put on the `PATH`;
 //! [`instance`] is the single-instance endpoint
@@ -50,16 +46,15 @@
 //! platform keychain through the `keyring` crate ([`secrets`]): Secret
 //! Service on Linux, Keychain on macOS, Credential Manager on Windows.
 //!
-//! This is the only crate allowed `unsafe` and `cfg(target_os)`. Every
+//! With `sys`, this is where `unsafe` and `cfg(target_os)` are allowed. Every
 //! `unsafe` block carries a `// SAFETY:` comment. The [`Clipboard`]'s
 //! text goes through `arboard` on all three platforms; its file lists, which
 //! `arboard` cannot write together with a type of Rick's own, go to each
 //! system directly.
 
-// The point of this crate: FFI to the OS lives here and nowhere else.
+// The point of this crate: FFI to the OS lives here and in `sys`.
 #![allow(unsafe_code)]
 
-pub mod agent;
 pub mod appearance;
 mod clipboard;
 mod dialogs;
@@ -71,15 +66,11 @@ pub mod motion;
 mod dnd;
 mod fake;
 pub mod file_manager;
-pub mod fs;
 pub mod instance;
 pub mod integration;
 pub mod loader;
-pub mod paths;
 pub mod perms;
-pub mod process;
 pub mod secrets;
-pub mod sevenzip;
 mod shares;
 // The Linux trash formats dates and macOS parses them (Spotlight's
 // last-used dates); the Properties rows format them everywhere.
@@ -116,14 +107,15 @@ pub use perms::{
 /// windowing backend gives out without depending on the crate itself.
 pub use raw_window_handle;
 pub use shares::{AddressProblem, AskShare, ShareAddress, ShareAnswer, ShareQuestion, ShareScheme};
+pub use sys::{ImageFormat, agent, fs, paths, process, sevenzip};
 pub use time::iso8601;
 pub use traits::{
     AccentChanged, Activation, Appearance, Application, Chrome, Clipboard, ClipboardEntry,
     ClipboardFiles, ColorScheme, ConfigDir, ControlsSide, DesktopBackground, DialogFilter,
-    DragSource, DropTarget, Elevate, ElevatedOutput, FontFile, FontSource, Fonts, ImageFormat,
-    IncomingFiles, Monitor, Motion, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith,
-    Platform, Point, Properties, PropertiesOutcome, RecentItem, RecentlyUsed, SchemeChanged,
-    Secrets, SingleInstance, StandardFolder, StandardFolders, SystemFonts, Terminal, ThemeChanged,
+    DragSource, DropTarget, Elevate, ElevatedOutput, FontFile, FontSource, Fonts, IncomingFiles,
+    Monitor, Motion, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Platform, Point,
+    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, SchemeChanged, Secrets,
+    SingleInstance, StandardFolder, StandardFolders, SystemFonts, Terminal, ThemeChanged,
     ThemeColours, Trash, TrashedItem, UnmountedVolume, Volume, VolumeKind, Volumes, WindowChrome,
     WindowRef,
 };
@@ -213,6 +205,27 @@ fn cache_dir_of(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::path::
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Rick")
             .join("Cache")
+    }
+}
+
+/// Creates a `.lnk` shortcut file at `at` pointing to `target`, through
+/// the shell's link object.
+///
+/// # Errors
+///
+/// `Unsupported` outside Windows; the I/O error otherwise.
+pub fn shortcut(target: &std::path::Path, at: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::create_shortcut(target, at)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, at);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            ".lnk shortcuts exist on Windows only",
+        ))
     }
 }
 

@@ -19,9 +19,9 @@ use windows::Win32::NetworkManagement::WNet::{
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::fs::windows::{io_error, wide};
 use crate::shares::{ShareAddress, ShareScheme, unc_label};
 use crate::traits::{Volume, VolumeKind};
+use sys::fs::windows::{io_error, wide};
 
 /// How long an attempt may take, the user's answer to the system's
 /// dialogue included.

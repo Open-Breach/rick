@@ -15,7 +15,7 @@
 //!
 //! ```
 //! let mut git = std::process::Command::new("git");
-//! platform::process::no_window(&mut git).arg("--version");
+//! sys::process::no_window(&mut git).arg("--version");
 //! ```
 
 use std::process::Command;

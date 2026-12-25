@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use tempfile::TempDir;
 use types::{CancelToken, Error};
 
+use crate::ImageFormat;
 use crate::clipboard::formats::{self, TEXTS};
 use crate::instance::Endpoint;
 use crate::integration::{self, FakeIntegration, Integration};
@@ -19,7 +20,7 @@ use crate::perms::{
 };
 use crate::traits::{
     Activation, Application, Chrome, Clipboard, ClipboardFiles, ConfigDir, ControlsSide,
-    DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput, ImageFormat,
+    DesktopBackground, DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput,
     IncomingFiles, Monitor, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Point,
     Properties, PropertiesOutcome, RecentItem, RecentlyUsed, Secrets, SingleInstance,
     StandardFolder, StandardFolders, Terminal, Trash, TrashedItem, UnmountedVolume, Volume,

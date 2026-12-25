@@ -25,14 +25,14 @@ use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL, NSVolumeEnumerationOptions};
 use types::{CancelToken, Error};
 
+use crate::ImageFormat;
 use crate::Native;
 use crate::time::parse_iso8601;
 use crate::traits::{
     Activation, Application, Chrome, ConfigDir, ControlsSide, DesktopBackground, DragSource,
-    DropTarget, Elevate, ElevatedOutput, ImageFormat, IncomingFiles, Monitor, Mount, OpenWith,
-    Point, Properties, PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder,
-    StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
-    WindowRef,
+    DropTarget, Elevate, ElevatedOutput, IncomingFiles, Monitor, Mount, OpenWith, Point,
+    Properties, PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder, StandardFolders,
+    Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
 use crate::trash_record::{self, TRASH_FILE};
 use crate::{AskShare, ShareAddress};
@@ -196,7 +196,7 @@ impl Volumes for Native {
         let mut out = Vec::new();
         for mount_point in all {
             let is_root = mount_point == Path::new("/");
-            let fs_type = fs_type_of(&mount_point);
+            let fs_type = sys::fs::fs_type_of(&mount_point);
             if KERNEL_FS.contains(&fs_type.as_str()) {
                 continue;
             }
@@ -326,20 +326,6 @@ const NETWORK_FS: &[&str] = &[
     "nfs", "smbfs", "afpfs", "webdav", "cifs", "fuse", "osxfuse", "macfuse",
 ];
 
-/// The file system type name `statfs` reports for a mount point, or for
-/// anything on it.
-pub(crate) fn fs_type_of(mount_point: &Path) -> String {
-    rustix::fs::statfs(mount_point).ok().map_or_default(|stat| {
-        let bytes: Vec<u8> = stat
-            .f_fstypename
-            .iter()
-            .take_while(|&&c| c != 0)
-            .map(|c| c.to_ne_bytes()[0])
-            .collect();
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
-}
-
 /// `MNT_RDONLY` of `sys/mount.h`: the volume is mounted read-only.
 const MNT_RDONLY: u32 = 0x0000_0001;
 
@@ -445,7 +431,7 @@ impl Mount for Native {
         {
             return Ok(volume);
         }
-        let fs_type = fs_type_of(&mount_point);
+        let fs_type = sys::fs::fs_type_of(&mount_point);
         let (total, free) =
             crate::volumes::space(&mount_point).map_or((None, None), |(t, f)| (Some(t), Some(f)));
         Ok(Volume {

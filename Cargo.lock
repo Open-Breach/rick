@@ -6616,22 +6616,19 @@ dependencies = [
  "arboard",
  "async-trait",
  "futures",
- "junction",
  "keyring",
  "libc",
- "libloading",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
- "rayon",
  "rfd",
  "runtime",
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sys",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
@@ -8329,6 +8326,24 @@ dependencies = [
  "serde_derive",
  "thiserror 2.0.21",
  "walkdir",
+]
+
+[[package]]
+name = "sys"
+version = "0.6.2"
+dependencies = [
+ "junction",
+ "libc",
+ "libloading",
+ "rayon",
+ "runtime",
+ "rustix 1.1.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "types",
+ "windows",
 ]
 
 [[package]]
