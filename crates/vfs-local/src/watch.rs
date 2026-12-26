@@ -332,6 +332,60 @@ mod tests {
         );
     }
 
+    /// Watches stop while their folder changes, and other threads read a
+    /// folder nothing changes in. A stopped watch must leave that folder
+    /// alone: on Windows `notify` 8.2.1 closed the handle of its folder and
+    /// then asked the same handle value for more changes, which by then
+    /// could be the handle of a folder being read. The reader then waited
+    /// for a change that never came, and the pane went on *listing*.
+    #[test]
+    fn a_watch_that_stops_does_not_block_a_folder_being_read() {
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (watched, read) = (tmp.path().join("watched"), tmp.path().join("read"));
+        for dir in [&watched, &read] {
+            fs::create_dir(dir).unwrap_or_else(|e| panic!("{e}"));
+            fs::write(dir.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+
+        let changed = watched.join("b.txt");
+        std::thread::spawn(move || {
+            while Instant::now() < until {
+                let _ = fs::write(&changed, "b");
+                let _ = fs::remove_file(&changed);
+            }
+        });
+        for _ in 0..2 {
+            let location = Location::new(PROVIDER_ID, platform::paths::from_path(&watched));
+            std::thread::spawn(move || {
+                while Instant::now() < until {
+                    // An OS may refuse a watch while many are still going
+                    // away; the next round asks again.
+                    drop(stream(&location));
+                }
+            });
+        }
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        for _ in 0..4 {
+            let (read, done) = (read.clone(), done_tx.clone());
+            std::thread::spawn(move || {
+                let mut listed = Ok(1);
+                while Instant::now() < until && matches!(listed, Ok(1)) {
+                    listed = DirReader::open(&read)
+                        .and_then(|mut reader| reader.next_batch(BATCH))
+                        .map(|batch| batch.len());
+                }
+                let _ = done.send(listed.map_err(|e| e.to_string()));
+            });
+        }
+        for _ in 0..4 {
+            let listed = done_rx.recv_timeout(Duration::from_secs(20));
+            assert_eq!(listed, Ok(Ok(1)), "a folder nobody changed was not read");
+        }
+    }
+
     /// Events may name the directory the way the OS spells it, not the way
     /// it was watched; `FSEvents` does, and also reports the directory itself.
     #[test]
