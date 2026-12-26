@@ -895,14 +895,17 @@ fn an_event_only_notes() {
 fn a_listing_with_an_item_that_cannot_be_read_ends() {
     let cancelled = Arc::new(AtomicBool::new(false));
     let saw = Arc::clone(&cancelled);
+    let more = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&more);
     let (host, ..) = sides(starts(move |_, _, started| {
-        let saw = Arc::clone(&saw);
+        let (saw, asked) = (Arc::clone(&saw), Arc::clone(&asked));
         started.on_cancel(move || saw.store(true, SeqCst));
         // One without its entries, and then it waits to be asked for more.
         started.item(|_| {}).unwrap();
         ext::runtime::handle().spawn(async move {
             started.credit().await;
             started.credit().await;
+            asked.store(!started.cancel().is_cancelled(), SeqCst);
             started.done(|_| {});
         });
         Ok(())
@@ -924,6 +927,7 @@ fn a_listing_with_an_item_that_cannot_be_read_ends() {
     let all = all.unwrap();
     assert!(matches!(&all[..], [Err(Fault::Bad(_))]), "{}", all.len());
     eventually("the other side hears of it", || cancelled.load(SeqCst));
+    assert!(!more.load(SeqCst), "nothing is asked for after an error");
 }
 
 #[test]

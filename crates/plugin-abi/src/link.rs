@@ -1351,17 +1351,19 @@ impl Remote {
             };
         };
         let ((), asking) = self.start(call, fill, |_| Ok(()), hear)?;
-        let state = (told, asking, false);
-        Ok(
-            futures::stream::unfold(state, |(mut told, asking, more)| async move {
-                if more {
-                    asking.more(1);
-                }
-                let item = told.recv().await.flatten()?;
-                Some((item, (told, asking, true)))
-            })
-            .boxed(),
-        )
+        let state = (Some((told, asking)), false);
+        Ok(futures::stream::unfold(state, |(open, more)| async move {
+            let (mut told, asking) = open?;
+            if more {
+                asking.more(1);
+            }
+            let item = told.recv().await.flatten()?;
+            // An error is the last item. A call that has not ended with it
+            // is cancelled here and not asked for more.
+            let open = item.is_ok().then_some((told, asking));
+            Some((item, (open, true)))
+        })
+        .boxed())
     }
 }
 
