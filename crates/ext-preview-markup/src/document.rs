@@ -36,6 +36,13 @@ enum Frame {
     },
 }
 
+/// A link with a longer address is only its text.
+const MAX_HREF: usize = 2048;
+
+/// How many bytes the address of a link that goes on after a picture is
+/// written again for, in all; the pictures after that are their alt text.
+const MAX_REPEATED: usize = 1024 * 1024;
+
 /// A link whose text is being collected.
 #[derive(Debug)]
 struct Link {
@@ -57,6 +64,8 @@ pub struct Builder {
     inlines: Vec<Inline>,
     style: Style,
     link: Option<Link>,
+    /// What went into the addresses of links that pictures divide.
+    repeated: usize,
     /// The image whose alt text is being collected, and the text so far.
     image: Option<(String, String)>,
     heading: Option<u8>,
@@ -79,6 +88,7 @@ impl Builder {
             inlines: Vec::new(),
             style: Style::empty(),
             link: None,
+            repeated: 0,
             image: None,
             heading: None,
         }
@@ -261,6 +271,9 @@ impl Builder {
     /// Opens a link; its text is what follows until [`Self::end_link`].
     pub fn start_link(&mut self, href: &str) {
         self.end_link();
+        if href.len() > MAX_HREF {
+            return;
+        }
         self.link = Some(Link {
             href: href.to_owned(),
             text: String::new(),
@@ -288,6 +301,11 @@ impl Builder {
     /// A picture that shows even inside a link, where [`Self::image`] only
     /// gives the link its alt text.
     pub fn picture(&mut self, alt: &str, source: &str) {
+        self.repeated += self.link.as_ref().map_or(0, |link| link.href.len());
+        if self.repeated > MAX_REPEATED {
+            self.image(alt, source);
+            return;
+        }
         let href = self.link.as_mut().map(|link| {
             link.pictured |= link.text.trim().is_empty();
             link.href.clone()

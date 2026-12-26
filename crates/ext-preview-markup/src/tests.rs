@@ -680,3 +680,23 @@ fn no_file_nests_or_breaks_without_end() {
     // This took minutes.
     assert_eq!(shown(&format!("{}x", "<br>".repeat(250_000))), ["p x"]);
 }
+
+#[test]
+fn the_address_of_a_link_is_not_written_without_end() {
+    // Twenty gigabytes, if each picture had the address again.
+    let long = format!(
+        "<p><a href=\"{}\">{}</a></p>",
+        "h".repeat(500_000),
+        "<img src=a>x".repeat(40_000)
+    );
+    let document = html::render(&long);
+    assert!(!format!("{document:?}").contains("hhh"));
+    let many = format!(
+        "<p><a href=\"{}\">{}</a></p>",
+        "h".repeat(2000),
+        "<img src=a alt=b>x".repeat(40_000)
+    );
+    let document = html::render(&many);
+    assert_eq!(document.text().len(), 80_000);
+    assert!(format!("{document:?}").len() < 8_000_000);
+}
