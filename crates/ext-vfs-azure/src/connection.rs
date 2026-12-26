@@ -21,8 +21,8 @@ pub mod field {
     pub const ACCOUNT: &str = "account";
     /// The account key, base64, in the keychain.
     pub const KEY: &str = "key";
-    /// An emulator's endpoint (scheme, host and port); the public service
-    /// when empty.
+    /// The account's own address, as Azure shows it, or an emulator's
+    /// endpoint (scheme, host and port); the public service when empty.
     pub const ENDPOINT: &str = "endpoint";
 }
 

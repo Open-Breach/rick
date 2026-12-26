@@ -517,8 +517,9 @@ pub enum CheckOutcome {
     /// The check did not pass, and for this connection that is not a
     /// failure: it is shown as information, with its detail.
     Info,
-    /// The check was not run: one it depends on failed, or the test was
-    /// cancelled first.
+    /// The check was not run: one it depends on failed, the test was
+    /// cancelled first, or the service refused the request without
+    /// settling it.
     NotRun,
 }
 
