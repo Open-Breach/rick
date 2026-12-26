@@ -470,7 +470,7 @@ fn check_and_load(
         Some(_) => boundary::load(
             &path,
             boundary::Services {
-                config_dir: Some(options.platform().config_dir()),
+                host: Some(platform::lend(options.platform())),
                 settings: options.settings.clone(),
             },
         ),

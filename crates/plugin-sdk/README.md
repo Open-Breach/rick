@@ -29,10 +29,8 @@ What differs for the plugin:
   while the plugin waits; it holds no lock that Rick may need meanwhile.
 - Its jobs run on a runtime of its own with one thread, `rick-plugin`. Long
   computing belongs on the compute pool, as before.
-- Of the services (`ext::Host`) it has the config folder. The settings it
-  declares and reads are texts and whole numbers, and those it stores are
-  texts; the others answer *not supported*, and a declared one is refused
-  when the plugin registers.
+- Of the services (`ext::Host`) it has the config folder, the settings and
+  the user's terminal; the others answer *not supported*.
 - Of a preview's controls the toggles and the pointer gestures cross;
   another one is left out, and logged.
 - It is built with the features that it and the plugins built with it ask
@@ -40,8 +38,6 @@ What differs for the plugin:
   use, so it names every feature it needs.
 - What the interface has no call for yet is refused when the plugin
   registers, with the name of the contribution.
-- An action that shows a form (`UiHost::form`) fails when it runs, since
-  nobody can know before; so does one that leads to something else than a
-  job or a console.
-- A question about a name conflict (`JobCtx::conflicts`) is answered with
-  *Cancel* at once, and logged.
+- A question of a job about something that failed
+  (`Conflicts::ask_failed`) is answered with *Cancel* at once, and
+  logged; one about a name that is taken reaches the user.

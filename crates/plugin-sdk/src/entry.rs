@@ -25,8 +25,8 @@ impl Side for Here {
 /// This plugin's side of a link that has not met a Rick yet.
 #[must_use]
 pub fn serve(protocol_min: u32, ctor: fn() -> Arc<dyn Extension>) -> Arc<Link> {
-    Link::new(Box::new(Here { protocol_min }), |link| {
-        Arc::new(Plugin::new(Arc::downgrade(link), ctor))
+    Link::new(Box::new(Here { protocol_min }), |_| {
+        Arc::new(Plugin::new(ctor))
     })
 }
 

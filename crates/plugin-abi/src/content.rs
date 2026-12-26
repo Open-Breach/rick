@@ -24,7 +24,7 @@ use crate::raw::{
 /// # Safety
 ///
 /// If it is one, its elements are there while this reads them.
-unsafe fn each<T: Structure>(array: RickArray) -> impl Iterator<Item = T> {
+pub(crate) unsafe fn each<T: Structure>(array: RickArray) -> impl Iterator<Item = T> {
     let len = if array.fits(&T::SHAPE) { array.len } else { 0 };
     // SAFETY: it fits, the index is inside, and the caller's word.
     (0..len).map(move |at| unsafe { array.element(at) })

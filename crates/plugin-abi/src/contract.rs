@@ -9,8 +9,9 @@
 //! committed list (`crates/plugin-abi/protocol.txt`) is made from them.
 
 use crate::raw::{
-    RickActionCtx, RickAvailability, RickBlock, RickDecoration, RickEntry, RickFrame,
-    RickListedEntry, RickProgress, RickScreen, RickTableRow, Shape, Structure as _,
+    RickActionCtx, RickAvailability, RickBlock, RickBytes, RickComparedRow, RickDecoration,
+    RickEntry, RickFrame, RickHunk, RickListedEntry, RickPreviewRow, RickProgress, RickScreen,
+    RickTableRow, Shape, Structure as _,
 };
 
 /// The protocol this side speaks. It goes up by one with every addition.
@@ -470,6 +471,12 @@ numbers! {
         1 STARTED = 2 "started",
         /// A terminal to show.
         1 CONSOLE = 3 "console",
+        /// Something that can be undone.
+        2 UNDOABLE = 4 "undoable",
+        /// A comparison to show.
+        2 COMPARE = 5 "compare",
+        /// A form to show once a job has what it asks about.
+        2 LATER = 6 "later",
     }
 
     /// The part of Rick's own menu an action is shown in.
@@ -606,6 +613,70 @@ numbers! {
         2 IMAGE = 3 "image",
         /// A new line.
         2 BREAK = 4 "break",
+    }
+
+    /// What a field of a form is, or a setting. An unknown one asks for its
+    /// text.
+    FIELD_KIND field_kind = "field-kind", unknown Unknown::Reads("text"), {
+        /// A line of text.
+        2 TEXT = 1 "text",
+        /// A whole number.
+        2 INTEGER = 2 "integer",
+        /// A checkbox.
+        2 CHECK = 3 "check",
+        /// One of a list.
+        2 CHOICE = 4 "choice",
+        /// One of a few, side by side.
+        2 SEGMENTED = 5 "segmented",
+        /// Text that is not shown.
+        2 SECRET = 6 "secret",
+        /// The path of a folder.
+        2 FOLDER = 7 "folder",
+        /// The path of a file.
+        2 FILE = 8 "file",
+        /// The fields that follow belong together.
+        2 SECTION = 9 "section",
+        /// They do, and can be folded away.
+        2 DISCLOSURE = 10 "disclosure",
+        /// The place of the preview.
+        2 PREVIEW = 11 "preview",
+    }
+
+    /// How a stretch of one text relates to that of another.
+    HUNK hunk = "hunk", unknown Unknown::Reads("replace"), {
+        /// The same lines.
+        2 EQUAL = 1 "equal",
+        /// Lines on the left only.
+        2 DELETE = 2 "delete",
+        /// Lines on the right only.
+        2 INSERT = 3 "insert",
+        /// Other lines.
+        2 REPLACE = 4 "replace",
+    }
+
+    /// How a name in one folder relates to the same name in another.
+    DIFFERENCE difference = "difference", unknown Unknown::Reads("changed"), {
+        /// The same.
+        2 SAME = 1 "same",
+        /// On the right only.
+        2 ADDED = 2 "added",
+        /// On the left only.
+        2 REMOVED = 3 "removed",
+        /// On both sides, and not the same.
+        2 CHANGED = 4 "changed",
+    }
+
+    /// What becomes of an entry whose name is taken. An unknown answer
+    /// touches nothing.
+    RESOLUTION resolution = "resolution", unknown Unknown::Reads("cancel"), {
+        /// It is left out.
+        2 SKIP = 1 "skip",
+        /// It takes the place of what is there.
+        2 OVERWRITE = 2 "overwrite",
+        /// It gets another name.
+        2 RENAME = 3 "rename",
+        /// The job ends.
+        2 CANCEL = 4 "cancel",
     }
 }
 
@@ -757,6 +828,24 @@ flags! {
         /// Struck through.
         2 STRIKETHROUGH = 8 "strikethrough",
     }
+
+    /// What holds for a row of a form's preview.
+    PREVIEW_ROW preview_row = "preview-row" {
+        /// It has a problem.
+        2 PROBLEM = 1 "problem",
+        /// The user may decide to pass over it.
+        2 OVERRIDABLE = 2 "overridable",
+    }
+
+    /// What is given of one side of a comparison.
+    COMPARED_GIVEN compared_given = "compared-given" {
+        /// It is a folder.
+        2 DIR = 1 "dir",
+        /// The size.
+        2 SIZE = 2 "size",
+        /// When it was modified.
+        2 MODIFIED = 4 "modified",
+    }
 }
 
 /// The type of an argument, as far as the contract says it.
@@ -776,6 +865,8 @@ pub enum Type {
     Bytes,
     /// A path.
     Path,
+    /// A point in time.
+    Time,
     /// A location.
     Location,
     /// An object, given to the receiver.
@@ -819,6 +910,13 @@ impl Key {
     #[must_use]
     pub const fn must(mut self) -> Self {
         self.marks |= marks::MUST_BE_UNDERSTOOD;
+        self
+    }
+
+    /// This key, with the mark that its value is never logged.
+    #[must_use]
+    pub const fn secret(mut self) -> Self {
+        self.marks |= marks::SECRET;
         self
     }
 
@@ -905,6 +1003,29 @@ const STARTED: Call = Call {
 
 const ENTRIES: Type = Type::Structures(&RickEntry::SHAPE);
 const TEXTS: Type = Type::List(&Type::Text);
+const LINES: Type = Type::Structures(&RickBytes::SHAPE);
+const VALUES: Type = Type::List(&Type::Record(&VALUE));
+
+/// What an action led to. The outcome says which of the others is there.
+const OUTCOMES: &[Key] = &[
+    need("outcome", Type::Name(&OUTCOME)),
+    may("job", Type::Uint),
+    may("console", Type::Handle),
+    may("undo", Type::Record(&UNDO)).from(2),
+    may("compare", Type::Record(&COMPARE)).from(2),
+    may("later", Type::Handle).from(2),
+];
+
+/// The same for the rest of an action, which came later.
+const OUTCOMES_AGAIN: [Key; OUTCOMES.len()] = {
+    let mut keys = [need("", Type::Bool); OUTCOMES.len()];
+    let mut at = 0;
+    while at < keys.len() {
+        keys[at] = OUTCOMES[at].from(2);
+        at += 1;
+    }
+    keys
+};
 
 /// What a *progress* event carries.
 pub const PROGRESS_EVENT: &[Key] = &[need("progress", Type::Structure(&RickProgress::SHAPE))];
@@ -944,18 +1065,97 @@ records! {
         may("provider", Type::Record(&PROVIDER)),
         may("view", Type::Record(&VIEW)),
         may("decorator", Type::Record(&DECORATOR)),
-        may("setting", Type::Record(&SETTING)).from(2),
+        may("setting", Type::Record(&FIELD)).from(2),
     ];
-    /// A setting of the plugin's own, for the Settings screen: a `text` or
-    /// a `number`, which is what it has while the user set nothing. One
-    /// that is neither is of a kind this Rick does not know.
-    SETTING = "setting" [
+    /// A field of a form, or a setting of the plugin's own for the Settings
+    /// screen. Its kind says which of the others it has; `text`, `number`,
+    /// `on` and `selected` are what it begins with. The `hint` stands in an
+    /// empty text, and under the label of fields that are folded away. The
+    /// field is called by the `label`, or by what `label_key` stands for in
+    /// the language in use.
+    FIELD = "field" [
         need("key", Type::Text).from(2),
-        need("label", Type::Text).from(2),
+        need("kind", Type::Name(&FIELD_KIND)).from(2),
+        may("label", Type::Text).from(2),
+        may("label_key", Type::Text).from(2),
         may("text", Type::Text).from(2),
+        may("hint", Type::Text).from(2),
         may("number", Type::Int).from(2),
         may("min", Type::Int).from(2),
         may("max", Type::Int).from(2),
+        may("on", Type::Bool).from(2),
+        may("options", TEXTS).from(2),
+        may("selected", Type::Uint).from(2),
+        may("filters", Type::List(&Type::Record(&FILE_FILTER))).from(2),
+        may("title", Type::Text).from(2),
+        may("card", Type::Bool).from(2),
+        may("counted", Type::Bool).from(2),
+        may("mono", Type::Bool).from(2),
+        may("required", Type::Bool).from(2),
+        may("warning", Type::Text).from(2),
+        may("clipboard", Type::Text).from(2),
+    ];
+    /// The value of a field: the one of the four that is there. What was
+    /// typed may be a secret.
+    VALUE = "value" [
+        need("key", Type::Text).from(2),
+        may("text", Type::Text).secret().from(2),
+        may("number", Type::Int).from(2),
+        may("on", Type::Bool).from(2),
+        may("selected", Type::Uint).from(2),
+    ];
+    /// A dialogue an action asks something with. The `preview` answers
+    /// [`FORM_PREVIEW`] for as long as the dialogue is there.
+    FORM = "form" [
+        need("title", Type::Text).from(2),
+        need("ok", Type::Text).from(2),
+        need("fields", Type::List(&Type::Record(&FIELD))).from(2),
+        may("header", Type::Record(&HEADER)).from(2),
+        may("note", Type::Text).from(2),
+        may("preview_title", Type::Text).from(2),
+        may("preview", Type::Handle).from(2),
+    ];
+    /// What stands over a form: the `glyph` of an icon, or a `letter` in a
+    /// colour made from the `seed`, or an `image`, which is a PNG or an SVG.
+    HEADER = "header" [
+        may("glyph", Type::Text).from(2),
+        may("letter", Type::Text).from(2),
+        may("seed", Type::Text).from(2),
+        may("image", Type::Bytes).from(2),
+        may("svg", Type::Bool).from(2),
+        may("title", Type::Text).from(2),
+        may("pill", Type::Text).from(2),
+        may("subtitle", Type::Text).from(2),
+    ];
+    /// A step that can be undone, and done again after that.
+    UNDO = "undo" [
+        need("object", Type::Handle).from(2),
+        need("label", Type::Text).from(2),
+    ];
+    /// A comparison, whose result is asked for with [`COMPARE_RESULT`].
+    COMPARE = "compare" [
+        need("object", Type::Handle).from(2),
+        need("title", Type::Text).from(2),
+        need("left", Type::Text).from(2),
+        need("right", Type::Text).from(2),
+    ];
+    /// Two texts line by line; the hunks cover all lines of both.
+    TEXT_DIFF = "text-diff" [
+        need("left", LINES).from(2),
+        need("right", LINES).from(2),
+        need("hunks", Type::Structures(&RickHunk::SHAPE)).from(2),
+    ];
+    /// Two folders name by name.
+    FOLDER_DIFF = "folder-diff" [
+        need("left", Type::Location).from(2),
+        need("right", Type::Location).from(2),
+        need("rows", Type::Structures(&RickComparedRow::SHAPE)).from(2),
+    ];
+    /// One of two entries that want the same name.
+    CONFLICT_SIDE = "conflict-side" [
+        need("is_dir", Type::Bool).from(2),
+        may("size", Type::Uint).from(2),
+        may("modified", Type::Time).from(2),
     ];
     /// A previewer.
     PREVIEWER = "previewer" [
@@ -1120,16 +1320,21 @@ calls! {
 
     // The settings, which the host lends when the plugin registers.
 
-    /// The value of a setting, a text or a number; none for one nobody
-    /// declared, and for one that is neither.
+    /// The value of a setting, as a [`VALUE`] has it; none for one nobody
+    /// declared.
     SETTINGS_GET = Call {
         name: "settings.get",
         since: 2,
         takes: &[need("extension", Type::Text).from(2), need("key", Type::Text).from(2)],
-        gives: &[may("text", Type::Text).from(2), may("number", Type::Int).from(2)],
+        gives: &[
+            may("text", Type::Text).from(2),
+            may("number", Type::Int).from(2),
+            may("on", Type::Bool).from(2),
+            may("selected", Type::Uint).from(2),
+        ],
         ..IMMEDIATE
     };
-    /// Stores a text and writes the extension's file.
+    /// Stores one of the same and writes the extension's file.
     SETTINGS_SET = Call {
         name: "settings.set",
         kind: Kind::Blocking,
@@ -1138,7 +1343,21 @@ calls! {
             need("extension", Type::Text).from(2),
             need("key", Type::Text).from(2),
             may("text", Type::Text).from(2),
+            may("number", Type::Int).from(2),
+            may("on", Type::Bool).from(2),
+            may("selected", Type::Uint).from(2),
         ],
+        ..IMMEDIATE
+    };
+
+    // The user's desktop, which the host lends when the plugin registers.
+
+    /// Opens the user's terminal in a folder, with a command when one is
+    /// given: the program and its arguments.
+    DESKTOP_OPEN_TERMINAL = Call {
+        name: "desktop.open_terminal",
+        since: 2,
+        takes: &[need("dir", Type::Path).from(2), may("command", TEXTS).from(2)],
         ..IMMEDIATE
     };
 
@@ -1185,6 +1404,25 @@ calls! {
         name: "ui.prompt",
         takes: &[need("title", Type::Text), need("text", Type::Text)],
         gives: &[may("text", Type::Text)],
+        ..IMMEDIATE
+    };
+    /// Asks with a form; the same holds for no answer.
+    UI_FORM = Call {
+        name: "ui.form",
+        since: 2,
+        takes: &[need("form", Type::Record(&FORM)).from(2)],
+        gives: &[may("values", VALUES).from(2)],
+        ..IMMEDIATE
+    };
+
+    // What a form asks the plugin while it is shown.
+
+    /// The rows of its preview for what is typed so far.
+    FORM_PREVIEW = Call {
+        name: "form.preview",
+        since: 2,
+        takes: &[need("values", VALUES).from(2)],
+        gives: &[need("rows", Type::Structures(&RickPreviewRow::SHAPE)).from(2)],
         ..IMMEDIATE
     };
 
@@ -1265,6 +1503,7 @@ calls! {
             need("log", Type::Name(&LOG)),
             may("config_dir", Type::Path).from(2),
             may("settings", Type::Handle).from(2),
+            may("desktop", Type::Handle).from(2),
         ],
         gives: &[
             need("manifest", Type::Record(&MANIFEST)),
@@ -1392,20 +1631,95 @@ calls! {
             need("jobs", Type::Handle),
             need("ui", Type::Handle),
         ],
-        gives: &[
-            need("outcome", Type::Name(&OUTCOME)),
-            may("job", Type::Uint),
-            may("console", Type::Handle),
+        gives: OUTCOMES,
+        ..IMMEDIATE
+    };
+
+    // What an action may lead to.
+
+    /// Takes the step back, in a job.
+    UNDO_UNDO = Call {
+        name: "undo.undo",
+        since: 2,
+        takes: &[need("jobs", Type::Handle).from(2)],
+        ..IMMEDIATE
+    };
+    /// Does it again.
+    UNDO_REDO = Call {
+        name: "undo.redo",
+        since: 2,
+        takes: &[need("jobs", Type::Handle).from(2)],
+        ..IMMEDIATE
+    };
+    /// What a comparison found, once it is there: one of the first three, or
+    /// why there is none.
+    COMPARE_RESULT = Call {
+        name: "compare.result",
+        since: 2,
+        ends: &[
+            may("text", Type::Record(&TEXT_DIFF)).from(2),
+            may("folders", Type::Record(&FOLDER_DIFF)).from(2),
+            may("identical", Type::Bool).from(2),
+            may("error", Type::Text).from(2),
         ],
+        ..STARTED
+    };
+    /// The form an action asks with later, once it is there, and the rest of
+    /// the action, whose object answers [`REST_RUN`]. Without them the job
+    /// that was to bring them has ended.
+    LATER_FORM = Call {
+        name: "later.form",
+        since: 2,
+        ends: &[
+            may("form", Type::Record(&FORM)).from(2),
+            may("label", Type::Text).from(2),
+            may("rest", Type::Handle).from(2),
+        ],
+        ..STARTED
+    };
+    /// Runs the rest of an action, once, with the values of its form; with
+    /// none when the user closed it.
+    REST_RUN = Call {
+        name: "rest.run",
+        since: 2,
+        takes: &[may("values", VALUES).from(2)],
+        gives: &OUTCOMES_AGAIN,
         ..IMMEDIATE
     };
 
     // A job of the plugin in a list of the host.
 
-    /// Follows the job to its end; ending the call cancels the job.
+    /// Follows the job to its end; ending the call cancels the job. Its
+    /// items are questions about a name that is taken: `source` wants the
+    /// name of `target`, `proposed` is free, it is the question number
+    /// `position` of `of` where the job counted them, and `remaining` may
+    /// follow. The job waits for a [`JOB_ANSWER`] to each.
     JOB_RUN = Call {
         name: "job.run",
+        items: &[
+            may("question", Type::Uint).from(2),
+            may("source", Type::Location).from(2),
+            may("target", Type::Location).from(2),
+            may("existing", Type::Record(&CONFLICT_SIDE)).from(2),
+            may("incoming", Type::Record(&CONFLICT_SIDE)).from(2),
+            may("proposed", Type::Text).from(2),
+            may("position", Type::Uint).from(2),
+            may("of", Type::Uint).from(2),
+            may("remaining", Type::Uint).from(2),
+        ],
         ..STARTED
+    };
+    /// Answers a question of the job; `name` is the new one.
+    JOB_ANSWER = Call {
+        name: "job.answer",
+        since: 2,
+        takes: &[
+            need("question", Type::Uint).from(2),
+            need("resolution", Type::Name(&RESOLUTION)).from(2),
+            may("name", Type::Text).from(2),
+            need("all", Type::Bool).from(2),
+        ],
+        ..IMMEDIATE
     };
     /// Pauses or resumes it.
     JOB_PAUSE = Call {

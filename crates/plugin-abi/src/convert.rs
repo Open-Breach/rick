@@ -11,8 +11,8 @@ use std::io::ErrorKind;
 use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
     ActionCtx, ActionRole, Availability, Badge, Buffer, CellValue, Color, ColumnId, Decoration,
-    Depth, Frame, Gesture, Icon, Invocation, JobKind, Level, MenuPlace, PaneId, Platforms, Points,
-    Reads, TextBlock, TextSpan,
+    Depth, Frame, Gesture, HunkKind, Icon, Invocation, JobKind, Level, MenuPlace, PaneId,
+    Platforms, Points, Reads, RowStatus, TextBlock, TextSpan,
 };
 use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId, Mime, Progress, ProviderId, VPath};
 
@@ -882,10 +882,23 @@ pub trait Named: Copy + PartialEq + Sized + 'static {
             .map_or("", |v| v.name)
     }
 
+    /// The number of this one, for a structure.
+    #[must_use]
+    fn number(self) -> u32 {
+        let number = Self::EACH.iter().find(|(each, _)| *each == self);
+        number.map_or(0, |(_, number)| *number)
+    }
+
     /// The one with this name, or what the contract reads an unknown one as.
     #[must_use]
     fn named(name: &str) -> Option<Self> {
-        let number = Self::OF.named(name)?.number;
+        Self::numbered(Self::OF.named(name)?.number)
+    }
+
+    /// The same for the number in a structure.
+    #[must_use]
+    fn numbered(number: u32) -> Option<Self> {
+        let number = Self::OF.numbered(number)?;
         let found = Self::EACH.iter().find(|(_, each)| *each == number);
         found.map(|(each, _)| *each)
     }
@@ -918,6 +931,12 @@ named! {
     }
     Gesture = GESTURE gesture {
         Drag DRAG, Wheel WHEEL, DoubleClick DOUBLE_CLICK,
+    }
+    HunkKind = HUNK hunk {
+        Equal EQUAL, Delete DELETE, Insert INSERT, Replace REPLACE,
+    }
+    RowStatus = DIFFERENCE difference {
+        Same SAME, Added ADDED, Removed REMOVED, Changed CHANGED,
     }
     MenuPlace = MENU_PLACE menu_place {
         Folder FOLDER, Open OPEN, Change CHANGE,

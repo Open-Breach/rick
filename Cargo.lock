@@ -6903,6 +6903,7 @@ name = "plugins-native"
 version = "0.6.2"
 dependencies = [
  "ext",
+ "futures",
  "libloading",
  "platform",
  "plugin-abi",

@@ -37,16 +37,18 @@
 //! - `runtime::blocking` and `runtime::compute` use Rick's threads. The
 //!   plugin's own runtime has one, started when it is first needed;
 //! - a panic in a call ends that call and is reported, no more;
-//! - [`Registry::settings_store`](ext::Registry::settings_store) reads
-//!   Rick's settings that are a text or a whole number and writes texts, and
-//!   [`Registry::host`](ext::Registry::host) knows Rick's folder. The other
-//!   services answer *not supported*.
+//! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
+//!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
+//!   knows Rick's folder and opens the user's terminal. The other services
+//!   answer *not supported*.
 //!
 //! The protocol carries previewers, actions, decorators, providers that are
-//! read, views, and the plugin's own settings that are a text or a whole
-//! number. An extension that registers anything else is refused when it
-//! loads, and the message says what it was. Of a document's controls it
-//! carries the toggles and the pointer gestures.
+//! read, views, and the plugin's own settings. An extension that registers
+//! anything else is refused when it loads, and the message says what it was.
+//! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
+//! names that are taken, and it may lead to a job, a step that can be
+//! undone, a comparison, a terminal or a form that is shown later. Of a
+//! document's controls the toggles and the pointer gestures are carried.
 
 #![deny(unsafe_code)]
 
@@ -56,6 +58,7 @@ mod decorator;
 mod entry;
 mod hooks;
 mod jobs;
+mod outcome;
 mod plugin;
 mod preview;
 mod services;

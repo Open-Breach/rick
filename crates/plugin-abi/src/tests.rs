@@ -1881,3 +1881,193 @@ fn what_is_new_or_wrong_in_a_document_is_read_as_the_contract_says() {
         ]
     );
 }
+
+/// A form with a field of every kind.
+fn every_field() -> ext::Form {
+    use ext::{Field, Form, Text};
+    let two = || vec!["one".to_owned(), "two".to_owned()];
+    Form::new("Titel", "OK")
+        .field(Field::section(Some("Section".into()), true))
+        .field(Field::text("name", Text("probe-name"), "grüße", "hint").warning("Type it."))
+        .field(Field::integer("number", "Number", -5, i64::MIN, 7).mono())
+        .field(Field::check("check", "Check", true))
+        .field(Field::choice("choice", "Choice", two(), 1))
+        .field(Field::segmented("segmented", "Segmented", two(), 0).required())
+        .field(Field::secret("secret", "Secret"))
+        .field(Field::section(None, false))
+        .field(Field::folder("folder", "Folder", "/home").from_clipboard("^(/.*)$"))
+        .field(Field::file(
+            "file",
+            "File",
+            "",
+            vec![("Pictures", &["png", "jpg"])],
+        ))
+        .field(Field::disclosure("more", "More", "what it holds", true).counted())
+        .field(Field::preview_here())
+}
+
+#[test]
+fn a_form_crosses_whole_and_its_preview_answers() {
+    use ext::{Header, HeaderIcon, PreviewRow, Value, Values};
+    let icons = [
+        HeaderIcon::Glyph("PENCIL_SIMPLE"),
+        HeaderIcon::Monogram {
+            letter: 'Ä',
+            seed: "org.rick".into(),
+        },
+        HeaderIcon::Image {
+            bytes: Arc::new(vec![1, 2, 3]),
+            svg: true,
+        },
+    ];
+    let rows = |values: &Values| {
+        vec![
+            PreviewRow {
+                from: values.text("name").to_owned(),
+                to: format!("{values:?}"),
+                ..PreviewRow::default()
+            },
+            PreviewRow {
+                problem: Some(String::new()),
+                overridable: true,
+                ..PreviewRow::default()
+            },
+        ]
+    };
+    for icon in icons {
+        let header = Header::new(icon).title("Title").subtitle("1 → 2");
+        let form = every_field()
+            .header(header)
+            .note("a note")
+            .preview_title("WHAT HAPPENS")
+            .preview(Arc::new(rows));
+        // The plugin asks, and the preview is computed there for as long as
+        // the host has the form.
+        let shown = Arc::new(Mutex::new(None));
+        let shows = Arc::clone(&shown);
+        let (host, plugin, _) = sides(nothing());
+        let ui = calls(move |call, mut args, answer| {
+            assert_eq!(call.name, contract::UI_FORM.name);
+            let form = args.form("form")?;
+            answer.values("values", &form.defaults());
+            *shows.lock().unwrap() = Some(form);
+            Ok(())
+        });
+        let ui = crate::link::Remote::new(&plugin, host.enter(|_| ui)).unwrap();
+        let sent = form.clone();
+        let values = ui.call(
+            &contract::UI_FORM,
+            |args| args.form("form", sent),
+            |mut answer| answer.values("values"),
+        );
+        assert_eq!(values.unwrap(), Some(form.defaults()));
+        let shown = shown.lock().unwrap().take().unwrap();
+        assert_eq!(format!("{shown:?}"), format!("{form:?}"));
+        let mut values = form.defaults();
+        values.set("name", Value::Text("typed".into()));
+        values.set(ext::ANYWAY, Value::Check(true));
+        assert_eq!(shown.preview_rows(&values), rows(&values));
+    }
+}
+
+#[test]
+fn a_form_whose_preview_fails_is_held_back() {
+    let (host, plugin, _) = sides(nothing());
+    let ui = calls(|_, mut args, answer| {
+        let form = args.form("form")?;
+        let rows = form.preview_rows(&form.defaults());
+        assert!(rows.len() == 1 && rows[0].problem.is_some() && !rows[0].overridable);
+        answer.nothing("values");
+        Ok(())
+    });
+    let ui = crate::link::Remote::new(&plugin, host.enter(|_| ui)).unwrap();
+    let form = ext::Form::new("t", "o").preview(Arc::new(|_| panic!("the preview panics")));
+    let values = ui.call(
+        &contract::UI_FORM,
+        |args| args.form("form", form),
+        |mut answer| answer.values("values"),
+    );
+    assert_eq!(values.unwrap(), None, "closed");
+}
+
+#[test]
+fn comparisons_cross_whole() {
+    use ext::{Diff, FolderDiff, FolderRow, Hunk, HunkKind, RowStatus, Side, TextDiff};
+    let hunk = |kind, left, right| Hunk { kind, left, right };
+    let lines = |lines: &[&str]| lines.iter().map(|l| (*l).to_owned()).collect();
+    let side = |path: &str, size: Option<u64>| Side {
+        location: at(path),
+        is_dir: size.is_none(),
+        size,
+        modified: size.and_then(|_| SystemTime::UNIX_EPOCH.checked_sub(Duration::from_nanos(1))),
+    };
+    let row = |name: &str, status, left, right| FolderRow {
+        name: name.into(),
+        status,
+        left,
+        right,
+    };
+    let results = [
+        Ok(Diff::Text(TextDiff {
+            left: lines(&["a", "", "grüße", "d"]),
+            right: lines(&["a", "x", "y", "d", "e"]),
+            hunks: vec![
+                hunk(HunkKind::Equal, 0..1, 0..1),
+                hunk(HunkKind::Replace, 1..3, 1..3),
+                hunk(HunkKind::Equal, 3..4, 3..4),
+                hunk(HunkKind::Insert, 4..4, 4..5),
+            ],
+        })),
+        Ok(Diff::Text(TextDiff::default())),
+        Ok(Diff::Folders(FolderDiff {
+            left: at("/a"),
+            right: Location::new(ProviderId("ssh"), "/b"),
+            rows: vec![
+                row("dir", RowStatus::Same, Some(side("/a/dir", None)), None),
+                row("new", RowStatus::Added, None, Some(side("/b/new", Some(0)))),
+                row(
+                    "ü",
+                    RowStatus::Changed,
+                    Some(side("/a/ü", Some(1))),
+                    Some(side("/b/ü", Some(2))),
+                ),
+                row("old", RowStatus::Removed, Some(side("/a/old", None)), None),
+            ],
+        })),
+        Ok(Diff::Binary { identical: true }),
+        Ok(Diff::Binary { identical: false }),
+        Err("too large".to_owned()),
+    ];
+    for result in results {
+        let sent = result.clone().map(Arc::new);
+        let read = across(
+            contract::COMPARE_RESULT.ends,
+            |args| args.compared(sent),
+            |mut args| args.compared(),
+        );
+        assert_eq!(read.unwrap(), result);
+    }
+    // Lines that are not there, twice or left out: whoever draws the
+    // comparison goes by them.
+    for hunks in [
+        vec![],
+        vec![hunk(HunkKind::Equal, 0..2, 0..2)],
+        vec![hunk(HunkKind::Equal, 0..1, 0..0)],
+        vec![
+            hunk(HunkKind::Equal, 0..1, 0..1),
+            hunk(HunkKind::Equal, 0..1, 0..1),
+        ],
+    ] {
+        let diff = Diff::Text(TextDiff {
+            left: lines(&["a"]),
+            right: lines(&["a"]),
+            hunks,
+        });
+        let read = across(
+            contract::COMPARE_RESULT.ends,
+            |args| args.compared(Ok(Arc::new(diff))),
+            |mut args| args.compared(),
+        );
+        assert!(matches!(read, Err(Fault::Bad(_))), "{read:?}");
+    }
+}

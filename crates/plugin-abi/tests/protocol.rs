@@ -17,8 +17,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use plugin_abi::contract::{
-    BATCH, CALLS, ENTRY_POINT, ENUMERATIONS, FLAGS, Key, Kind, MARKS, PROGRESS_EVENT, PROTOCOL,
-    PROTOCOL_MIN, RECORDS, Type, Unknown,
+    BATCH, CALLS, ENTRY_POINT, ENUMERATIONS, FLAGS, JOB_RUN, Key, Kind, MARKS, PROGRESS_EVENT,
+    PROTOCOL, PROTOCOL_MIN, RECORDS, Type, Unknown,
 };
 use plugin_abi::raw::{FUNCTIONS, How, STRUCTURES};
 
@@ -31,6 +31,7 @@ fn ty(of: &Type) -> String {
         Type::Text => "text".into(),
         Type::Bytes => "bytes".into(),
         Type::Path => "path".into(),
+        Type::Time => "time".into(),
         Type::Location => "location".into(),
         Type::Handle => "handle".into(),
         Type::Buffer => "buffer".into(),
@@ -220,7 +221,10 @@ fn nothing_is_there_twice_or_too_early() {
     }
     for call in CALLS {
         assert!(!call.stream || call.kind == Kind::Started, "{}", call.name);
-        assert!(call.stream || call.items.is_empty() || !call.gives.is_empty());
+        // Items nobody asked for are few: a job waits for the answer to its
+        // questions.
+        let few = !call.gives.is_empty() || call.name == JOB_RUN.name;
+        assert!(call.stream || call.items.is_empty() || few);
         for keys in [call.takes, call.gives, call.items, call.ends] {
             later(call.name, call.since, keys);
         }

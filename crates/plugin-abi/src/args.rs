@@ -248,6 +248,27 @@ impl<'a> Pack<'a> {
         }
     }
 
+    /// A location, owned by the arguments.
+    pub fn own_location(&mut self, name: &str, at: Location) {
+        if let Some(key) = self.key(name) {
+            let at = self.keep(vec![at]);
+            let mut value = zeroed();
+            // SAFETY: kept, where it stays, for as long as these arguments.
+            value.location = raw_location(unsafe { &*at });
+            self.put(key, arg::LOCATION, value);
+        }
+    }
+
+    /// A point in time.
+    pub fn time(&mut self, name: &str, time: SystemTime) {
+        if let Some(key) = self.key(name) {
+            let (secs, nanos) = time_parts(time);
+            let mut value = zeroed();
+            value.time = [secs, nanos.into()];
+            self.put(key, arg::TIME, value);
+        }
+    }
+
     /// A location.
     pub fn location(&mut self, name: &str, at: &'a Location) {
         if let Some(key) = self.key(name) {
@@ -640,6 +661,8 @@ pub(crate) enum Value<'a> {
     Float(f64),
     Text(&'a str),
     Bytes(&'a [u8]),
+    /// None for one no clock here can show.
+    Time(Option<SystemTime>),
     Location(Location),
     Handle(Remote),
     Buffer(Buffer),
@@ -827,6 +850,15 @@ impl<'a> Args<'a> {
         sys::paths::to_path(&self.path(name)?).ok()
     }
 
+    /// A point in time.
+    #[must_use]
+    pub fn time(&self, name: &str) -> Option<SystemTime> {
+        match self.find(name) {
+            Some(Value::Time(time)) => *time,
+            _ => None,
+        }
+    }
+
     /// A location.
     ///
     /// # Errors
@@ -957,7 +989,9 @@ impl<'a> Args<'a> {
     }
 }
 
-pub(crate) fn missing(name: &str) -> Fault {
+/// What a needed argument that is not there is refused with.
+#[must_use]
+pub fn missing(name: &str) -> Fault {
     bad(format!("`{name}` is missing"))
 }
 
@@ -1002,6 +1036,10 @@ unsafe fn value<'a>(
                 Value::Text(std::str::from_utf8(bytes).map_err(|_| "not UTF-8")?)
             }
             arg::BYTES | arg::PATH => Value::Bytes(value.bytes.get().ok_or("a null pointer")?),
+            arg::TIME => {
+                let [secs, nanos] = value.time;
+                Value::Time(u32::try_from(nanos).ok().and_then(|n| time_of(secs, n)))
+            }
             arg::LOCATION => Value::Location(location(link, value.location)?.ok_or("no provider")?),
             arg::HANDLE => Value::Handle(Remote::new(link, value.uint).ok_or("no handle")?),
             arg::BUFFER => Value::Buffer(Buffer::new(Owned(value.buffer))),
@@ -1058,6 +1096,7 @@ fn is(value: &Value<'_>, ty: &Type, kind: u32) -> bool {
         (Type::Text | Type::Name(_), _) => kind == arg::TEXT,
         (Type::Bytes, _) => kind == arg::BYTES,
         (Type::Path, _) => kind == arg::PATH,
+        (Type::Time, _) => kind == arg::TIME,
         (Type::Location, _) => kind == arg::LOCATION,
         (Type::Handle, _) => kind == arg::HANDLE,
         (Type::Buffer, _) => kind == arg::BUFFER,

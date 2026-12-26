@@ -588,6 +588,38 @@ protocol 2
   structure RickBlock at 120: header RickArray, 24 bytes
   structure RickBlock at 144: rows RickArray, 24 bytes
   structure RickBlock takes 168 bytes
+  structure RickPreviewRow, in arrays, align 8
+  structure RickPreviewRow at 0: from RickBytes, 16 bytes
+  structure RickPreviewRow at 16: to RickBytes, 16 bytes
+  structure RickPreviewRow at 32: problem RickBytes, 16 bytes
+  structure RickPreviewRow at 48: flags u32, 4 bytes
+  structure RickPreviewRow at 52: reserved u32, 4 bytes
+  structure RickPreviewRow takes 56 bytes
+  structure RickHunk, in arrays, align 8
+  structure RickHunk at 0: left_start u64, 8 bytes
+  structure RickHunk at 8: left_end u64, 8 bytes
+  structure RickHunk at 16: right_start u64, 8 bytes
+  structure RickHunk at 24: right_end u64, 8 bytes
+  structure RickHunk at 32: kind u32, 4 bytes
+  structure RickHunk at 36: reserved u32, 4 bytes
+  structure RickHunk takes 40 bytes
+  structure RickComparedRow, in arrays, align 8
+  structure RickComparedRow at 0: name RickBytes, 16 bytes
+  structure RickComparedRow at 16: left RickArray, 24 bytes
+  structure RickComparedRow at 40: right RickArray, 24 bytes
+  structure RickComparedRow at 64: status u32, 4 bytes
+  structure RickComparedRow at 68: reserved u32, 4 bytes
+  structure RickComparedRow takes 72 bytes
+  structure RickComparedSide, in arrays, align 8
+  structure RickComparedSide at 0: location RickLocation, 32 bytes
+  structure RickComparedSide at 32: size u64, 8 bytes
+  structure RickComparedSide at 40: modified_secs i64, 8 bytes
+  structure RickComparedSide at 48: modified_nanos u32, 4 bytes
+  structure RickComparedSide at 52: given u32, 4 bytes
+  structure RickComparedSide takes 56 bytes
+  enumeration outcome 4 undoable
+  enumeration outcome 5 compare
+  enumeration outcome 6 later
   enumeration control-kind: an unknown one is passed over
   enumeration control-kind 1 toggle
   enumeration control-kind 2 pointer
@@ -610,6 +642,33 @@ protocol 2
   enumeration inline 2 link
   enumeration inline 3 image
   enumeration inline 4 break
+  enumeration field-kind: an unknown one reads as text
+  enumeration field-kind 1 text
+  enumeration field-kind 2 integer
+  enumeration field-kind 3 check
+  enumeration field-kind 4 choice
+  enumeration field-kind 5 segmented
+  enumeration field-kind 6 secret
+  enumeration field-kind 7 folder
+  enumeration field-kind 8 file
+  enumeration field-kind 9 section
+  enumeration field-kind 10 disclosure
+  enumeration field-kind 11 preview
+  enumeration hunk: an unknown one reads as replace
+  enumeration hunk 1 equal
+  enumeration hunk 2 delete
+  enumeration hunk 3 insert
+  enumeration hunk 4 replace
+  enumeration difference: an unknown one reads as changed
+  enumeration difference 1 same
+  enumeration difference 2 added
+  enumeration difference 3 removed
+  enumeration difference 4 changed
+  enumeration resolution: an unknown one reads as cancel
+  enumeration resolution 1 skip
+  enumeration resolution 2 overwrite
+  enumeration resolution 3 rename
+  enumeration resolution 4 cancel
   flags listed-given 1 size
   flags listed-given 2 compressed
   flags listed-given 4 modified
@@ -619,13 +678,67 @@ protocol 2
   flags inline-style 2 italic
   flags inline-style 4 code
   flags inline-style 8 strikethrough
-  record contribution has setting: record setting, optional
-  record setting has key: text
-  record setting has label: text
-  record setting has text: text, optional
-  record setting has number: int, optional
-  record setting has min: int, optional
-  record setting has max: int, optional
+  flags preview-row 1 problem
+  flags preview-row 2 overridable
+  flags compared-given 1 dir
+  flags compared-given 2 size
+  flags compared-given 4 modified
+  record contribution has setting: record field, optional
+  record field has key: text
+  record field has kind: text of field-kind
+  record field has label: text, optional
+  record field has label_key: text, optional
+  record field has text: text, optional
+  record field has hint: text, optional
+  record field has number: int, optional
+  record field has min: int, optional
+  record field has max: int, optional
+  record field has on: bool, optional
+  record field has options: list of text, optional
+  record field has selected: uint, optional
+  record field has filters: list of record file-filter, optional
+  record field has title: text, optional
+  record field has card: bool, optional
+  record field has counted: bool, optional
+  record field has mono: bool, optional
+  record field has required: bool, optional
+  record field has warning: text, optional
+  record field has clipboard: text, optional
+  record value has key: text
+  record value has text: text, optional, secret
+  record value has number: int, optional
+  record value has on: bool, optional
+  record value has selected: uint, optional
+  record form has title: text
+  record form has ok: text
+  record form has fields: list of record field
+  record form has header: record header, optional
+  record form has note: text, optional
+  record form has preview_title: text, optional
+  record form has preview: handle, optional
+  record header has glyph: text, optional
+  record header has letter: text, optional
+  record header has seed: text, optional
+  record header has image: bytes, optional
+  record header has svg: bool, optional
+  record header has title: text, optional
+  record header has pill: text, optional
+  record header has subtitle: text, optional
+  record undo has object: handle
+  record undo has label: text
+  record compare has object: handle
+  record compare has title: text
+  record compare has left: text
+  record compare has right: text
+  record text-diff has left: structures RickBytes
+  record text-diff has right: structures RickBytes
+  record text-diff has hunks: structures RickHunk
+  record folder-diff has left: location
+  record folder-diff has right: location
+  record folder-diff has rows: structures RickComparedRow
+  record conflict-side has is_dir: bool
+  record conflict-side has size: uint, optional
+  record conflict-side has modified: time, optional
   record facts has controls: list of record control, optional
   record facts has content: record content, optional
   record facts has playback: handle, optional
@@ -660,12 +773,27 @@ protocol 2
   call settings.get takes key: text
   call settings.get gives text: text, optional
   call settings.get gives number: int, optional
+  call settings.get gives on: bool, optional
+  call settings.get gives selected: uint, optional
   call settings.set answers when it is done, from a worker
   call settings.set takes extension: text
   call settings.set takes key: text
   call settings.set takes text: text, optional
+  call settings.set takes number: int, optional
+  call settings.set takes on: bool, optional
+  call settings.set takes selected: uint, optional
+  call desktop.open_terminal answers at once
+  call desktop.open_terminal takes dir: path
+  call desktop.open_terminal takes command: list of text, optional
+  call ui.form answers at once
+  call ui.form takes form: record form
+  call ui.form gives values: list of record value, optional
+  call form.preview answers at once
+  call form.preview takes values: list of record value
+  call form.preview gives rows: structures RickPreviewRow
   call plugin.register takes config_dir: path, optional
   call plugin.register takes settings: handle, optional
+  call plugin.register takes desktop: handle, optional
   call document.set_control answers at once
   call document.set_control takes id: text
   call document.set_control takes on: bool, optional
@@ -690,3 +818,41 @@ protocol 2
   call playback.set takes speed: float, optional
   call playback.set takes looping: bool, optional
   call playback.step answers at once
+  call actions.run gives undo: record undo, optional
+  call actions.run gives compare: record compare, optional
+  call actions.run gives later: handle, optional
+  call undo.undo answers at once
+  call undo.undo takes jobs: handle
+  call undo.redo answers at once
+  call undo.redo takes jobs: handle
+  call compare.result is started
+  call compare.result ends with text: record text-diff, optional
+  call compare.result ends with folders: record folder-diff, optional
+  call compare.result ends with identical: bool, optional
+  call compare.result ends with error: text, optional
+  call later.form is started
+  call later.form ends with form: record form, optional
+  call later.form ends with label: text, optional
+  call later.form ends with rest: handle, optional
+  call rest.run answers at once
+  call rest.run takes values: list of record value, optional
+  call rest.run gives outcome: text of outcome
+  call rest.run gives job: uint, optional
+  call rest.run gives console: handle, optional
+  call rest.run gives undo: record undo, optional
+  call rest.run gives compare: record compare, optional
+  call rest.run gives later: handle, optional
+  call job.run sends question: uint, optional
+  call job.run sends source: location, optional
+  call job.run sends target: location, optional
+  call job.run sends existing: record conflict-side, optional
+  call job.run sends incoming: record conflict-side, optional
+  call job.run sends proposed: text, optional
+  call job.run sends position: uint, optional
+  call job.run sends of: uint, optional
+  call job.run sends remaining: uint, optional
+  call job.answer answers at once
+  call job.answer takes question: uint
+  call job.answer takes resolution: text of resolution
+  call job.answer takes name: text, optional
+  call job.answer takes all: bool

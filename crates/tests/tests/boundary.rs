@@ -21,10 +21,11 @@ use ext::{
 use futures::StreamExt as _;
 use model::JobState;
 use platform::{ConfigDir as _, Fake};
+use plugin_probe::leads_to;
 use plugin_probe::stand_in::{self, Badges, COLUMN, Folders, Many, entry};
 use plugins_native::{Host, MANIFEST_FILE, Options, PluginStatus, Source};
 use tests::local;
-use types::{CancelToken, Entry, Error, Location, Progress};
+use types::{CancelToken, ConflictAnswer, Entry, Error, Location, Progress, Resolution};
 use ui_egui::EguiHost;
 use xtask::boundary::{self, MOVED, PROBE};
 
@@ -374,12 +375,271 @@ fn the_actions_of_a_plugin_answer_together_and_ask_the_user() {
     assert_eq!(shown.len(), 1);
     assert!(shown[0].starts_with("Warning ") && shown[0].contains("hellos"));
     assert!(shown[0].contains("Ada"), "{shown:?}");
-    // A form it cannot show yet is no dialogue the user closed.
-    let form = action(&registry, "probe.form").run(ctx(1), &jobs, &user);
-    assert!(matches!(form, Err(Error::Unsupported(_))), "{form:?}");
     // A question that will be answered later comes back as one that was not.
     let later = ask.run(ctx(1), &jobs, &User::default());
     assert!(matches!(later, Err(Error::Cancelled)), "{later:?}");
+}
+
+/// A user who fills forms with `values`, or closes them.
+struct Fills(Option<fn(&mut Values)>, Mutex<Vec<String>>);
+
+impl Fills {
+    fn new(values: Option<fn(&mut Values)>) -> Self {
+        Self(values, Mutex::default())
+    }
+
+    fn fill(&self, form: &Form) -> Option<Values> {
+        // As it was asked with, and its preview is the plugin's.
+        assert_eq!(format!("{form:?}"), format!("{:?}", leads_to::form()));
+        let mut values = form.defaults();
+        self.0?(&mut values);
+        assert_eq!(form.preview_rows(&values), leads_to::rows(&values));
+        Some(values)
+    }
+}
+
+impl UiHost for Fills {
+    fn notify(&self, _: Level, text: &str) {
+        let mut shown = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.push(text.to_owned());
+    }
+    fn confirm(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn prompt(&self, _: &str, _: &str) -> Option<String> {
+        None
+    }
+    fn show(&self, _: &str, _: &str) {}
+    fn form(&self, form: Form) -> Option<Values> {
+        self.fill(&form)
+    }
+}
+
+#[test]
+fn a_plugin_asks_with_a_form() {
+    let (_dir, host) = host();
+    let ask = action(&registry(&host, "probe"), "probe.form");
+    let jobs = JobRunner::new();
+    let typed = |values: &mut Values| {
+        values.set("name", ext::Value::Text("a/b".into()));
+        values.set("number", ext::Value::Integer(-9));
+        values.set("check", ext::Value::Check(false));
+        values.set("choice", ext::Value::Choice(0));
+        values.set("secret", ext::Value::Text("not told".into()));
+    };
+    let user = Fills::new(Some(typed));
+    let done = ask.run(ctx(1), &jobs, &user);
+    assert!(matches!(done, Ok(ActionOutcome::Done)), "{done:?}");
+    let mut values = leads_to::form().defaults();
+    typed(&mut values);
+    let shown = user.1.into_inner().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(shown, [format!("{values:?}")]);
+
+    let closed = Fills::new(None);
+    assert!(matches!(
+        ask.run(ctx(1), &jobs, &closed),
+        Ok(ActionOutcome::Done)
+    ));
+    let shown = closed
+        .1
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(shown, [""; 0], "nothing was confirmed");
+}
+
+/// The names of the jobs that ended, as they do.
+async fn ended(events: &mut tokio::sync::mpsc::UnboundedReceiver<runtime::JobEvent>) -> String {
+    let wait = async {
+        let mut started = String::new();
+        loop {
+            match events.recv().await {
+                Some(runtime::JobEvent::Started { name, .. }) => started = name,
+                Some(runtime::JobEvent::Finished { result, .. }) => {
+                    assert!(result.is_ok(), "{started}: {result:?}");
+                    return started;
+                }
+                Some(runtime::JobEvent::Progress { .. }) => {}
+                None => panic!("no more"),
+            }
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), wait).await;
+    ended.unwrap_or_else(|_| panic!("no job ended"))
+}
+
+#[test]
+fn a_step_of_a_plugin_is_undone_and_done_again() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let (jobs, mut events) = JobRunner::with_events();
+    let run = |id| action(&registry, id).run(ctx(1), &jobs, &Fills::new(None));
+    let Ok(ActionOutcome::Undoable(step)) = run("probe.undo") else {
+        panic!("nothing to undo");
+    };
+    assert_eq!(step.label(), "Probe a step");
+    runtime::block_on(async {
+        for _ in 0..2 {
+            assert!(step.undo(&jobs).is_ok());
+            assert_eq!(ended(&mut events).await, "Probe: undo");
+            // It fails, and says so, after it has started a job.
+            let again = step.redo(&jobs);
+            assert!(matches!(again, Err(Error::PermissionDenied)), "{again:?}");
+            assert_eq!(ended(&mut events).await, "Probe: redo");
+        }
+    });
+}
+
+#[test]
+fn a_comparison_of_a_plugin_is_there_when_its_job_has_ended() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let (jobs, mut events) = JobRunner::with_events();
+    let compare = action(&registry, "probe.compare");
+    let compare = match compare.run(ctx(2), &jobs, &Fills::new(None)) {
+        Ok(ActionOutcome::View(View::Compare(compare))) => compare,
+        other => panic!("{other:?}"),
+    };
+    let names = (&*compare.title, &*compare.left, &*compare.right);
+    assert_eq!(names, ("Probe", "a", "b"));
+    assert!(compare.result().is_none(), "it takes its time");
+    let name = runtime::block_on(ended(&mut events));
+    assert_eq!(name, "Probe: compare");
+    // Rick draws it once more when the job ends, and not later.
+    let result = compare.result().unwrap_or_else(|| panic!("no result"));
+    assert_eq!(result.as_deref(), Ok(&leads_to::found()));
+}
+
+#[test]
+fn a_job_of_a_plugin_asks_about_names_that_are_taken() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let (jobs, mut events) = JobRunner::with_events();
+    let clash = action(&registry, "probe.clash");
+    let start = || match clash.run(ctx(1), &jobs, &Fills::new(None)) {
+        Ok(ActionOutcome::Started(id)) => id,
+        other => panic!("{other:?}"),
+    };
+    let asked = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut asked = Vec::new();
+        while asked.len() < 2 {
+            assert!(Instant::now() < deadline, "asked {asked:?}");
+            asked.extend(jobs.conflicts().take_new());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        asked.sort_by_key(|conflict| conflict.position);
+        asked
+    };
+    let id = start();
+    let questions = asked();
+    for (n, question) in (1..).zip(&questions) {
+        let (source, target, details) = leads_to::conflict(n);
+        assert_eq!(question.job, id);
+        assert_eq!((&question.source, &question.target), (&source, &target));
+        assert_eq!(question.existing, details.existing);
+        assert_eq!(question.incoming, details.incoming);
+        assert_eq!(Some(&question.proposed), details.proposed.as_ref());
+        assert_eq!(question.position, details.position);
+        assert_eq!(question.remaining, details.remaining);
+        assert_eq!(question.failure, None);
+    }
+    // The other way round: each answer finds its question.
+    let second = ConflictAnswer {
+        resolution: Resolution::Skip,
+        apply_to_all: true,
+    };
+    let first = ConflictAnswer::once(Resolution::Rename("anders".into()));
+    assert!(jobs.conflicts().answer(questions[1].id, second.clone()));
+    assert!(jobs.conflicts().answer(questions[0].id, first.clone()));
+    let said = runtime::block_on(async {
+        let mut said = String::new();
+        loop {
+            match events.recv().await {
+                Some(runtime::JobEvent::Progress {
+                    progress: Progress::Message(text),
+                    ..
+                }) => said = text,
+                Some(runtime::JobEvent::Finished { result, .. }) => {
+                    assert!(result.is_ok(), "{result:?}");
+                    return said;
+                }
+                Some(_) => {}
+                None => panic!("no more"),
+            }
+        }
+    });
+    assert_eq!(said, format!("{:?}", (first, second)));
+
+    // A job that is cancelled takes its questions with it.
+    let id = start();
+    let questions = asked();
+    assert!(jobs.cancel(id));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while questions
+        .iter()
+        .any(|question| jobs.conflicts().is_waiting(question.id))
+        || !jobs.running().is_empty()
+    {
+        assert!(Instant::now() < deadline, "still asked");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_form_of_a_plugin_comes_once_its_job_has_looked() {
+    let (_dir, host) = host();
+    let later = action(&registry(&host, "probe"), "probe.later");
+    let jobs = JobRunner::new();
+    let user = Fills::new(Some(|_| {}));
+    let arrives = || {
+        let later = match later.run(ctx(1), &jobs, &user) {
+            Ok(ActionOutcome::Later(later)) => later,
+            other => panic!("{other:?}"),
+        };
+        runtime::block_on(async {
+            let arrived = tokio::time::timeout(Duration::from_secs(10), later.wait()).await;
+            arrived
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| panic!("no form came"))
+        })
+    };
+    let (form, then) = arrives();
+    assert_eq!(then.label(), "Probe later");
+    let outcome = then.run(user.fill(&form));
+    assert!(
+        matches!(outcome, Ok(ActionOutcome::Undoable(_))),
+        "{outcome:?}"
+    );
+    // It runs once.
+    assert!(matches!(then.run(None), Err(Error::Unsupported(_))));
+    let (form, then) = arrives();
+    let mut values = form.defaults();
+    values.set("check", ext::Value::Check(false));
+    let refused = then.run(Some(values));
+    assert!(
+        matches!(refused, Err(Error::PermissionDenied)),
+        "{refused:?}"
+    );
+    let (_, then) = arrives();
+    assert!(matches!(then.run(None), Ok(ActionOutcome::Done)));
+}
+
+#[test]
+fn a_plugin_opens_the_terminal_of_the_user() {
+    let (dir, _) = host();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: Some(fake.clone()),
+        ..Options::default()
+    });
+    let open = action(&registry(&host, "probe"), "probe.terminal");
+    let done = open.run(ctx(1), &JobRunner::new(), &Fills::new(None));
+    assert!(matches!(done, Ok(ActionOutcome::Done)), "{done:?}");
+    let ran = vec!["echo".to_owned(), "it's me".to_owned()];
+    let at = std::env::temp_dir();
+    assert_eq!(fake.terminals(), [(at.clone(), Some(ran)), (at, None)]);
 }
 
 /// One of its jobs panics, and the process keeps that the plugin failed.

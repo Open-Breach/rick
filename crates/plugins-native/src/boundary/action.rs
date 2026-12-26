@@ -4,19 +4,19 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability, JobRunner,
-    MenuPlace, Shortcut, Text, Together, UiHost, View,
+    MenuPlace, Shortcut, Text, Together, UiHost,
 };
 use plugin_abi::args::{Args, Fault, Pack};
 use plugin_abi::contract::{
-    ACTIONS_AVAILABILITY, ACTIONS_RUN, Call, OUTCOME, UI_CONFIRM, UI_NOTIFY, UI_PROMPT, UI_SHOW,
+    ACTIONS_AVAILABILITY, ACTIONS_RUN, Call, UI_CONFIRM, UI_FORM, UI_NOTIFY, UI_PROMPT, UI_SHOW,
 };
 use plugin_abi::convert::Named;
 use plugin_abi::link::{self, Object};
-use types::{Error, JobId};
+use types::Error;
 
-use super::console::Terminal;
 use super::jobs::Jobs;
 use super::name;
+use super::outcome::outcome;
 
 /// All actions of a plugin: the plugin itself answers for them.
 pub(super) struct Actions(link::Remote);
@@ -163,21 +163,6 @@ impl Action for Remote {
     }
 }
 
-fn outcome(mut answer: Args<'_>) -> Result<ActionOutcome, Fault> {
-    let missing = || Fault::Failed(Error::Unsupported("the plugin did not say what it started"));
-    match answer.name("outcome", &OUTCOME)? {
-        "started" => {
-            let id = answer.uint("job").ok_or_else(missing)?;
-            Ok(ActionOutcome::Started(JobId(id)))
-        }
-        "console" => {
-            let console = Terminal::new(answer.object("console")?);
-            Ok(ActionOutcome::View(View::Console(Arc::new(console))))
-        }
-        _ => Ok(ActionOutcome::Done),
-    }
-}
-
 /// Rick's user interface, lent to a plugin while its action runs.
 struct Ui<'a>(&'a dyn UiHost);
 
@@ -185,9 +170,16 @@ impl Object for Ui<'_> {
     fn call(
         &self,
         call: &'static Call,
-        args: Args<'_>,
+        mut args: Args<'_>,
         answer: &mut Pack<'_>,
     ) -> Result<(), Fault> {
+        if call.name == UI_FORM.name {
+            match self.0.form(args.form("form")?) {
+                Some(values) => answer.values("values", &values),
+                None => answer.nothing("values"),
+            }
+            return Ok(());
+        }
         let text = args.some_text("text")?;
         if call.name == UI_NOTIFY.name {
             self.0.notify(args.named("level")?, text);

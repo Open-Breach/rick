@@ -15,7 +15,7 @@ use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Badge, Buffer,
     Capabilities, Cell, CellStyle, CellValue, ChangeStream, Color, ColumnDef, ColumnId, Console,
     ConsoleWaker, ControlId, ControlValue, CopyOptions, DecorateCtx, Decoration, Decorator,
-    EntryStream, Form, Frame, InfoSection, JobRunner, Level, LinkKind, ListOptions, PanelSection,
+    EntryStream, Frame, Host, InfoSection, JobRunner, Level, LinkKind, ListOptions, PanelSection,
     PreviewControl, PreviewDoc, Previewer, ProgressSink, Provider, ReadHandle, Registry,
     RemoveMode, RenderRequest, Screen, Shortcut, TermColor, Text, TextLayer, Transport, UiHost,
     View, WriteHandle, WriteOptions, async_trait,
@@ -25,7 +25,7 @@ use types::{
     Attrs, CancelToken, Entry, EntryId, EntryKind, Error, ExtId, Location, Progress, ProviderId,
 };
 
-use crate::ID;
+use crate::{ID, leads_to};
 
 /// The provider's id.
 pub const PROVIDER: ProviderId = ProviderId("probe");
@@ -41,6 +41,10 @@ pub const COLUMN: ColumnId = ColumnId("probe.column");
 
 /// Registers all of them.
 pub(crate) fn register(reg: &mut Registry) {
+    if let Some(host) = reg.host() {
+        let terminals = Terminals(Arc::clone(host));
+        reg.action(Arc::new(terminals));
+    }
     reg.translations(&[("en", include_str!("../texts/en.ftl"))]);
     reg.previewer(Arc::new(Films));
     reg.previewer(Arc::new(Broken));
@@ -311,6 +315,39 @@ impl Action for Many {
     }
 }
 
+/// Opens the user's terminal, with a command and without.
+struct Terminals(Arc<dyn Host>);
+
+impl Action for Terminals {
+    fn id(&self) -> ActionId {
+        ActionId("probe.terminal")
+    }
+
+    fn label(&self) -> Text {
+        Text("probe-does")
+    }
+
+    fn group(&self) -> ActionGroup {
+        group()
+    }
+
+    fn default_shortcut(&self) -> Option<Shortcut> {
+        None
+    }
+
+    fn availability(&self, _: &ActionCtx) -> Availability {
+        Availability::Enabled
+    }
+
+    fn run(&self, _: ActionCtx, _: &JobRunner, _: &dyn UiHost) -> Result<ActionOutcome, Error> {
+        let dir = std::env::temp_dir();
+        let command = ["echo".to_owned(), "it's me".to_owned()];
+        self.0.open_terminal(&dir, Some(&command))?;
+        self.0.open_terminal(&dir, None)?;
+        Ok(ActionOutcome::Done)
+    }
+}
+
 /// What [`Does`] does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum What {
@@ -333,11 +370,19 @@ pub enum What {
     Recover,
     /// Shows a form.
     Form,
+    /// Leads to a step that can be undone.
+    Undo,
+    /// Compares two folders.
+    Compare,
+    /// Asks about two names that are taken.
+    Clash,
+    /// Shows a form once a job has run.
+    Later,
 }
 
 impl What {
     /// Each of them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::Console,
         Self::Ask,
         Self::Count,
@@ -347,6 +392,10 @@ impl What {
         Self::Report,
         Self::Recover,
         Self::Form,
+        Self::Undo,
+        Self::Compare,
+        Self::Clash,
+        Self::Later,
     ];
 }
 
@@ -366,6 +415,10 @@ impl Action for Does {
             What::Report => "probe.report",
             What::Recover => "probe.recover",
             What::Form => "probe.form",
+            What::Undo => "probe.undo",
+            What::Compare => "probe.compare",
+            What::Clash => "probe.clash",
+            What::Later => "probe.later",
         })
     }
 
@@ -442,19 +495,11 @@ impl Action for Does {
                 ext::attention::clear(ID);
                 Ok(ActionOutcome::Done)
             }
-            What::Form => {
-                // As a plugin does whose user closes the dialogue.
-                let _ = ui.form(Form {
-                    title: "Probe".to_owned(),
-                    ok: "OK".to_owned(),
-                    fields: Vec::new(),
-                    header: None,
-                    note: None,
-                    preview_title: None,
-                    preview: None,
-                });
-                Ok(ActionOutcome::Done)
-            }
+            What::Form => Ok(leads_to::ask(ui)),
+            What::Undo => Ok(leads_to::undoable()),
+            What::Compare => Ok(leads_to::compare(jobs)),
+            What::Clash => Ok(leads_to::clash(jobs)),
+            What::Later => Ok(leads_to::later(jobs)),
         }
     }
 }

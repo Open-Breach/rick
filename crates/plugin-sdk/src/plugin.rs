@@ -1,15 +1,14 @@
 //! The plugin itself, its object 0: it registers, and answers for its
 //! actions.
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 use ext::{
-    Action, ActionGroup, Decorator, Extension, Field, FieldKind, Manifest, Previewer, Provider,
-    Registry,
+    Action, ActionGroup, Decorator, Extension, Field, Manifest, Previewer, Provider, Registry,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{ACTIONS_AVAILABILITY, ACTIONS_RUN, Call, PLUGIN_REGISTER};
-use plugin_abi::link::{Link, Object};
+use plugin_abi::link::Object;
 use plugin_abi::provider::Served;
 use types::Error;
 
@@ -18,15 +17,13 @@ use crate::preview::Preview;
 use crate::{action, hooks, services};
 
 pub(crate) struct Plugin {
-    link: Weak<Link>,
     ctor: fn() -> Arc<dyn Extension>,
     actions: OnceLock<Vec<Arc<dyn Action>>>,
 }
 
 impl Plugin {
-    pub(crate) fn new(link: Weak<Link>, ctor: fn() -> Arc<dyn Extension>) -> Self {
+    pub(crate) fn new(ctor: fn() -> Arc<dyn Extension>) -> Self {
         Self {
-            link,
             ctor,
             actions: OnceLock::new(),
         }
@@ -70,8 +67,7 @@ impl Object for Plugin {
         } else if call.name == ACTIONS_AVAILABILITY.name {
             action::availability(self.actions(), args, answer)
         } else if call.name == ACTIONS_RUN.name {
-            let link = self.link.upgrade().ok_or(Fault::UnknownCall)?;
-            action::run(&link, self.actions(), args, answer)
+            action::run(self.actions(), args, answer)
         } else {
             Err(Fault::UnknownCall)
         }
@@ -84,13 +80,12 @@ fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
     let schemas = registry.settings_schemas();
     let foreign = schemas.iter().any(|schema| schema.ext != manifest.id);
     let mut fields = schemas.iter().flat_map(|schema| &schema.fields);
-    let known = |kind: &_| matches!(kind, FieldKind::Text { .. } | FieldKind::Integer { .. });
-    let other = fields.any(|field| !known(&field.kind));
+    let other = fields.any(|field| !field.kind.is_setting());
     let missing = [
         (!registry.connectors().is_empty(), "a connector"),
         (!registry.search_indexes().is_empty(), "a search index"),
         (foreign, "a setting of another plugin"),
-        (other, "a setting that is neither a text nor a number"),
+        (other, "a setting of a kind that is for forms"),
         (!registry.commands().is_empty(), "a command"),
         (timelines, "a timeline"),
         (!manifest.connections.is_empty(), "a kind of connection"),
@@ -166,20 +161,7 @@ fn contribute(record: &mut Pack<'_>, contribution: &Contribution<'_>) {
                 column.text("label", from.label.0);
             });
         }),
-        Contribution::Setting(field) => record.record("setting", |r| {
-            r.text("key", field.key);
-            r.text("label", field.label.source().to_owned());
-            match &field.kind {
-                FieldKind::Text { value, .. } => r.text("text", value.clone()),
-                FieldKind::Integer { value, min, max } => {
-                    r.int("number", *value);
-                    r.int("min", *min);
-                    r.int("max", *max);
-                }
-                // `carried` let no other pass.
-                _ => {}
-            }
-        }),
+        Contribution::Setting(field) => record.record("setting", |r| r.field(field)),
     }
 }
 

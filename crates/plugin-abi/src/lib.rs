@@ -11,9 +11,12 @@
 //! - [`args`]: arguments, put together and taken apart;
 //! - [`link`]: one side of a plugin, which calls the other and answers it;
 //! - [`convert`]: Rick's own types as structures, and back;
+//! - [`content`]: what a preview shows besides its frame;
+//! - [`form`]: a form, what was typed into it, and its preview;
+//! - [`compare`]: what a comparison found;
 //! - [`provider`]: a provider of the other side, and this side's for it.
 //!
-//! The last four are safe to use; `plugin-sdk` and `plugins-native` are
+//! All but [`raw`] are safe to use; `plugin-sdk` and `plugins-native` are
 //! written against them. The committed list `protocol.txt` holds what was
 //! ever promised, and a test fails when the code says something else.
 //!
@@ -76,9 +79,11 @@
 #![allow(unsafe_code)]
 
 pub mod args;
+pub mod compare;
 pub mod content;
 pub mod contract;
 pub mod convert;
+pub mod form;
 pub mod link;
 pub mod provider;
 pub mod raw;

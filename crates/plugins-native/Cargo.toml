@@ -13,6 +13,7 @@ types = { workspace = true }
 ext = { workspace = true }
 platform = { workspace = true }
 plugin-abi = { workspace = true }
+futures = { workspace = true }
 libloading = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

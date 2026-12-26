@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ext::{SettingsStore, Value};
+use ext::SettingsStore;
 use plugin_abi::args::{Args, Fault, Pack};
 use plugin_abi::contract::{Call, SETTINGS_GET, SETTINGS_SET};
 use plugin_abi::link::Object;
@@ -25,17 +25,14 @@ impl Object for Settings {
         let ext = ExtId(name(args.link(), args.some_text("extension")?)?);
         let key = args.some_text("key")?;
         if call.name == SETTINGS_GET.name {
-            match self.0.get(ext, key) {
-                Some(Value::Text(text)) => answer.text("text", text),
-                Some(Value::Integer(number)) => answer.int("number", number),
-                None => {}
-                Some(_) => tracing::warn!(extension = ext.0, key, "a setting not carried yet"),
+            if let Some(value) = self.0.get(ext, key) {
+                answer.value(&value);
             }
             return Ok(());
         }
-        let text = args.text("text").ok_or(Fault::Failed(Error::Unsupported(
-            "a setting that is no text",
+        let value = args.value().ok_or(Fault::Failed(Error::Unsupported(
+            "a kind of setting this Rick does not know",
         )))?;
-        Ok(self.0.set(ext, key, Value::Text(text.to_owned()))?)
+        Ok(self.0.set(ext, key, value)?)
     }
 }

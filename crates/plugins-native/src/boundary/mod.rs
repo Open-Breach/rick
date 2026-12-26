@@ -15,17 +15,19 @@
 mod action;
 mod console;
 mod decorator;
+mod desktop;
 mod jobs;
+mod outcome;
 mod preview;
 mod settings;
 
 use std::mem::ManuallyDrop;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use ext::i18n::FluentValue;
 use ext::{
-    API_VERSION, ColumnDef, ColumnId, Field, Manifest, Platforms, Points, Registry, SettingsSchema,
+    API_VERSION, ColumnDef, ColumnId, Host, Manifest, Platforms, Points, Registry, SettingsSchema,
     SettingsStore, Text, Version,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
@@ -157,8 +159,9 @@ fn all_kept(texts: &[&str]) -> &'static [&'static str] {
 /// What Rick lends a plugin while it registers.
 #[derive(Default)]
 pub struct Services {
-    /// The folder of `rick.toml` and of the plugins' own files.
-    pub config_dir: Option<PathBuf>,
+    /// Knows the folder of `rick.toml` and of the plugins' own files, and
+    /// opens the user's terminal.
+    pub host: Option<Arc<dyn Host>>,
     /// The values of the settings.
     pub settings: Option<Arc<dyn SettingsStore>>,
 }
@@ -226,8 +229,11 @@ fn register(
             &PLUGIN_REGISTER,
             |args| {
                 args.named("log", level);
-                if let Some(dir) = services.config_dir {
-                    args.path("config_dir", dir.as_path().into());
+                if let Some(host) = services.host {
+                    if let Ok(dir) = host.config_dir() {
+                        args.path("config_dir", dir.as_path().into());
+                    }
+                    args.object("desktop", Arc::new(desktop::Desktop(host)));
                 }
                 if let Some(settings) = services.settings {
                     args.object("settings", Arc::new(settings::Settings(settings)));
@@ -287,7 +293,12 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
                 let remote = one.object("object")?;
                 registry.decorator(Arc::new(decorator::Remote::new(id, columns, remote)));
             }
-            "setting" => settings.extend(setting(&one)?),
+            "setting" => {
+                let field = one.field()?;
+                if field.kind.is_setting() {
+                    settings.push(field);
+                }
+            }
             _ => {}
         }
     }
@@ -309,23 +320,6 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
         .collect::<Result<Vec<_>, Fault>>()?;
     registry.translations(&translations);
     Ok((manifest, registry))
-}
-
-/// A setting, unless it is of a kind this Rick does not know.
-fn setting(record: &Args<'_>) -> Result<Option<Field>, Fault> {
-    let key = kept(record.some_text("key")?);
-    let label = Text(kept(record.some_text("label")?));
-    let field = if let Some(text) = record.text("text") {
-        Field::text(key, label, text, "")
-    } else if let Some(number) = record.int("number") {
-        let min = record.int("min").unwrap_or(i64::MIN);
-        let max = record.int("max").unwrap_or(i64::MAX);
-        Field::integer(key, label, number, min, max)
-    } else {
-        debug!(key, "a kind of setting this Rick does not know");
-        return Ok(None);
-    };
-    Ok(Some(field))
 }
 
 fn provider(link: &Link, record: &mut Args<'_>) -> Result<Proxy, Fault> {

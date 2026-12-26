@@ -569,6 +569,64 @@ structures! {
         /// each a [`RickArray`] of [`RickInline`]s.
         2 rows: RickArray,
     }
+
+    /// A row of a form's preview.
+    Element RickPreviewRow {
+        /// What is there now.
+        2 from: RickBytes,
+        /// What it becomes.
+        2 to: RickBytes,
+        /// Why it cannot.
+        2 problem: RickBytes,
+        /// [`PREVIEW_ROW`](crate::contract::PREVIEW_ROW).
+        2 flags: u32,
+        /// Zero.
+        2 reserved: u32,
+    }
+
+    /// A stretch of two texts that are compared.
+    Element RickHunk {
+        /// The first line on the left.
+        2 left_start: u64,
+        /// The line past the last.
+        2 left_end: u64,
+        /// The first line on the right.
+        2 right_start: u64,
+        /// The line past the last.
+        2 right_end: u64,
+        /// The number of a [`HUNK`](crate::contract::HUNK).
+        2 kind: u32,
+        /// Zero.
+        2 reserved: u32,
+    }
+
+    /// A name in two folders that are compared.
+    Element RickComparedRow {
+        /// The name.
+        2 name: RickBytes,
+        /// The entry on the left, one [`RickComparedSide`] or none.
+        2 left: RickArray,
+        /// The entry on the right, the same.
+        2 right: RickArray,
+        /// The number of a [`DIFFERENCE`](crate::contract::DIFFERENCE).
+        2 status: u32,
+        /// Zero.
+        2 reserved: u32,
+    }
+
+    /// An entry of one of the two.
+    Element RickComparedSide {
+        /// Where it is.
+        2 location: RickLocation,
+        /// The size in bytes.
+        2 size: u64,
+        /// Seconds since 1970, rounded down.
+        2 modified_secs: i64,
+        /// Nanoseconds on top.
+        2 modified_nanos: u32,
+        /// [`COMPARED_GIVEN`](crate::contract::COMPARED_GIVEN).
+        2 given: u32,
+    }
 }
 
 /// The value of a [`RickArg`]; its `kind` says which. The rest is zero.

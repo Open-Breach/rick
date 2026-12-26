@@ -1,16 +1,15 @@
 //! The plugin's actions, and Rick's user interface for them.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use ext::{Action, ActionOutcome, Availability, Form, Level, UiHost, Values, View};
+use ext::{Action, Availability, Form, Level, UiHost, Values};
 use plugin_abi::args::{Args, Fault, Pack};
-use plugin_abi::contract::{UI_CONFIRM, UI_NOTIFY, UI_PROMPT, UI_SHOW};
-use plugin_abi::link::{Link, Remote};
+use plugin_abi::contract::{UI_CONFIRM, UI_FORM, UI_NOTIFY, UI_PROMPT, UI_SHOW};
+use plugin_abi::link::Remote;
 use types::Error;
 
-use crate::console::Terminal;
 use crate::jobs;
+use crate::outcome::outcome;
 
 /// Whether each of the actions Rick names applies.
 pub(crate) fn availability(
@@ -40,52 +39,39 @@ fn find<'a>(actions: &'a [Arc<dyn Action>], id: &str) -> Option<&'a Arc<dyn Acti
 
 /// Runs one.
 pub(crate) fn run(
-    link: &Arc<Link>,
     actions: &[Arc<dyn Action>],
     mut args: Args<'_>,
     answer: &mut Pack<'_>,
 ) -> Result<(), Fault> {
+    let link = Arc::clone(args.link());
     let ctx = args.action_ctx("context")?;
     let jobs = jobs::runner(args.object("jobs")?);
     let ui = Ui {
         rick: args.object("ui")?,
-        form: AtomicBool::new(false),
+        failed: Mutex::default(),
     };
     let action = find(actions, args.some_text("action")?)
         .ok_or(Error::Unsupported("the plugin has no such action"))?;
-    let outcome = action.run(ctx, &jobs, &ui)?;
-    if ui.form.load(Ordering::Acquire) {
+    let led_to = action.run(ctx, &jobs, &ui)?;
+    let failed = ui.failed.into_inner();
+    if let Some(fault) = failed.unwrap_or_else(PoisonError::into_inner) {
         // The action took it for a dialogue the user closed, and the user
         // saw none.
-        return Err(Fault::Failed(Error::Unsupported(
-            "a plugin of this kind cannot show a form yet",
-        )));
+        return Err(match fault {
+            Fault::UnknownCall => Fault::Failed(Error::Unsupported(
+                "this Rick is too old for the forms of its plugin",
+            )),
+            fault => fault,
+        });
     }
-    match outcome {
-        ActionOutcome::Done => answer.name("outcome", "done"),
-        ActionOutcome::Started(id) => {
-            answer.name("outcome", "started");
-            answer.uint("job", id.0);
-        }
-        ActionOutcome::View(View::Console(console)) => {
-            answer.name("outcome", "console");
-            answer.object_with("console", |number| Terminal::behind(link, number, console));
-        }
-        _ => {
-            return Err(Fault::Failed(Error::Unsupported(
-                "what the action led to cannot be shown yet",
-            )));
-        }
-    }
-    Ok(())
+    outcome(&link, led_to, answer)
 }
-
 /// Rick's user interface, while an action runs. Rick answers nothing after
 /// that, and says so in its own log.
 struct Ui {
     rick: Remote,
-    /// Whether a form was asked for.
-    form: AtomicBool,
+    /// Why a form was not shown.
+    failed: Mutex<Option<Fault>>,
 }
 
 impl UiHost for Ui {
@@ -136,8 +122,15 @@ impl UiHost for Ui {
     }
 
     fn form(&self, form: Form) -> Option<Values> {
-        tracing::warn!(title = form.title, "a plugin cannot show a form yet");
-        self.form.store(true, Ordering::Release);
-        None
+        let values = self.rick.call(
+            &UI_FORM,
+            |args| args.form("form", form),
+            |mut answer| answer.values("values"),
+        );
+        values.unwrap_or_else(|fault| {
+            tracing::warn!(%fault, "a form was not shown");
+            *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(fault);
+            None
+        })
     }
 }
