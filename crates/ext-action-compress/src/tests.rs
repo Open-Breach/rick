@@ -126,6 +126,27 @@ impl Harness {
     }
 }
 
+/// What a selection holds is looked up by the job and not while the action
+/// runs, where a deep folder would hold Rick up: what is missing fails the
+/// job.
+#[test]
+fn the_job_looks_up_what_there_is_to_compress() {
+    let h = harness();
+    let (docs, note) = tree(h.dir.path());
+    let ctx = h.ctx(h.dir.path(), &[docs, note.clone()]);
+    fs::remove_file(&note).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        h.run(actions::COMPRESS, ctx),
+        ActionOutcome::Started(_)
+    ));
+    let archives = fs::read_dir(h.dir.path()).map_or(0, |dir| {
+        dir.flatten()
+            .filter(|e| actions::is_archive(&e.file_name().to_string_lossy()))
+            .count()
+    });
+    assert_eq!(archives, 0, "no archive of a part");
+}
+
 /// A tree to compress: `docs/` with two files and a folder, and a file
 /// beside it.
 fn tree(root: &Path) -> (PathBuf, PathBuf) {

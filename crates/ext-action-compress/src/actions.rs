@@ -136,27 +136,29 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> String {
     base
 }
 
-/// Spawns the job that writes `sources` into `out` as `format`.
+/// Spawns the job that looks up everything `items` hold and writes it into
+/// `out` as `format`.
 fn spawn_compress(
     jobs: &JobRunner,
     what: &str,
     format: Format,
     out: PathBuf,
-    sources: Vec<Source>,
+    items: Vec<PathBuf>,
 ) -> ActionOutcome {
     let name = JobTitle::new(format!("Compress {what}"), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
-        let total: u64 = sources.iter().map(Source::size).sum();
         let progress = job.progress.clone();
-        progress.report(Progress::Bytes {
-            done: 0,
-            total: Some(total),
-        });
         let cancel = job.cancel.clone();
         let pause = job.pause.clone();
         ext::blocking(move || {
             let span = tracing::info_span!("compress", path = %out.display());
             let _enter = span.enter();
+            let sources = create::collect(&items)?;
+            let total: u64 = sources.iter().map(Source::size).sum();
+            progress.report(Progress::Bytes {
+                done: 0,
+                total: Some(total),
+            });
             create::create(format, &out, &sources, &mut |_source, done| {
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
@@ -223,13 +225,12 @@ impl Action for Compress {
             .map(|e| local_path(&location_of(e)))
             .collect::<Result<_, _>>()?;
         let out = dir.join(free_name(&dir, &default_stem(&ctx), "zip"));
-        let sources = create::collect(&items)?;
         Ok(spawn_compress(
             jobs,
             &describe(&ctx.selection),
             Format::Zip,
             out,
-            sources,
+            items,
         ))
     }
 }
@@ -334,8 +335,7 @@ impl Action for CompressAs {
             .map(|e| local_path(&location_of(e)))
             .collect::<Result<_, _>>()?;
         let out = into.join(free_name(&into, &stem, ext));
-        let sources = create::collect(&items)?;
-        Ok(spawn_compress(jobs, &what, format, out, sources))
+        Ok(spawn_compress(jobs, &what, format, out, items))
     }
 }
 
