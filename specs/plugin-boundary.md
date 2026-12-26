@@ -92,9 +92,9 @@ The host offers two more, because they are called too often or too early for a n
 | Buffer | Bytes of a file, pixels, pictures: memory with an owner |
 | Error, progress, change of a folder | As in `types` |
 
-Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them, in phase 3: table rows, archive rows, document nodes, the playback with its controls and the rows of a form's preview.
+Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them, in phase 3. Protocol 2 came with the icon, markup and archive previews: table rows, archive rows, document nodes, the toggles of a document, the message about a missing library, and at registration the config folder and the settings that are text. The playback, the other controls and the rows of a form's preview are to come.
 
-Not in protocol 1 either are a provider's writes, watching and transfers, connectors, search indexes, settings, commands, forms, name conflicts, and a decorator's panel and timelines. Until a call for one of them exists, the SDK refuses a plugin that registers it, with its name; what cannot be known at registration, a form or a question about a name, ends the action or the job instead of looking like an answer of the user.
+Not there yet either are a provider's writes, watching and transfers, connectors, search indexes, settings a plugin declares, commands, forms, name conflicts, and a decorator's panel and timelines. Until a call for one of them exists, the SDK refuses a plugin that registers it, with its name; what cannot be known at registration, a form or a question about a name, ends the action or the job instead of looking like an answer of the user.
 
 **How a structure grows:**
 
@@ -188,7 +188,7 @@ In `ext` itself:
 - `Decorator::decorate` runs on the UI thread and gets every entry of the folder, again after each change. The host hands the entries over in pieces and looks at its time budget in between, and a decorator that does not look at them says so and gets none; ZFS is one.
 - *(done)* `Action::availability` gets a way to be asked once for all actions of a plugin, and a menu keeps the answers while it is open (§6).
 - `Frame::Rgba` and the pictures of a document get a pixel type that can own foreign memory. With `Arc<[u8]>` every video frame is copied once more.
-- `Grid::cells` is asked for the visible rows and not for each cell.
+- *(done)* `Grid::cells` is asked for the visible rows and not for each cell.
 - `HeaderIcon::Glyph` takes an icon's name. Git's clone dialogue passes the code point of the icon font, which ties the plugin to one version of that font.
 - `Error::Unsupported` holds a text that may be owned, since one that arrives from a plugin is not `'static`.
 - `Connector`, `SearchIndex` and `Decorator`, for its panel, get a way to say *changed*. Today the UI asks them again and again, and the ZFS panel, for one, never says that its job has ended.
@@ -260,7 +260,7 @@ If they do not hold, the work stops there, phase 1 is kept, and the boundary sta
 
 - **A native plugin can still take Rick down.** A crash in a plugin is a crash of the process. The boundary does not change that, nor what a plugin may touch.
 - **A plugin gets larger**, since it carries what it shared before. The three kernel libraries and the shared standard library go in exchange, once the last plugin has moved.
-- **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs.
+- **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs. A moved plugin then has only the features of its libraries that it names itself: what another crate of the workspace turned on for it is gone.
 - **Unsafe code** is allowed in `platform`, in `sys`, which was cut out of it, and, for the loader, in `plugins-native`; the host adapter there uses the wrappers of `plugin-abi`. The C interface needs it in `plugin-abi` and in the thin layer of the SDK too (§12, decision 4); `specs/engineering.md` follows when this draft is accepted.
 - **Two copies of one library.** `pdfium-render` guards pdfium with a lock of its own. The binary (PDF) and the Office plugin each carry a copy, so two locks guard one loaded pdfium. That is so today and stays so; it needs a lock the host lends, or one user of pdfium.
 - **An action that asks a question runs twice**, once to ask and once with the answer. That is so today; the SDK's documentation has to say it, since a plugin author elsewhere will not expect it.

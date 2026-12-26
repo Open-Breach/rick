@@ -12,7 +12,7 @@
 //! checks with a note.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 use ui_egui::keys::Intent;
 use ui_egui::{EguiHost, RickUi};
 
+use crate::plugins::library_of;
+
 /// The plugins installed for the sniff test: the 3D previewer and the two
 /// that would claim its files otherwise (hex claims everything, the
 /// archive previewer every zip).
@@ -40,23 +42,6 @@ const PLUGINS: [(&str, &str); 3] = [
     ("ext_preview_hex", "preview-hex"),
     ("ext_preview_archive", "preview-archive"),
 ];
-
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
 
 /// Installs the library of the crate `stem` into `plugins_dir` with the
 /// manifest the bundler would write.

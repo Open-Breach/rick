@@ -25,6 +25,7 @@ mod app_menu;
 mod available;
 mod boundary;
 mod boundary_costs;
+mod boundary_previews;
 mod chrome;
 mod clipboard_chords;
 mod closeout;

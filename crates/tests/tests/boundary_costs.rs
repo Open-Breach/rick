@@ -21,8 +21,8 @@ use plugins_native::MANIFEST_FILE;
 use tests::bench::{median, note, record, runs};
 use types::{CancelToken, Entry};
 
-use crate::boundary::{User, action, at, ctx, host, libraries, preview, registry};
-use crate::plugins::library_of;
+use crate::boundary::{User, action, at, ctx, host, library, preview, registry};
+use crate::plugins::shared_library_of;
 use crate::startup::{install_the_default_set, run};
 
 /// How often a call that takes microseconds is made for one sample.
@@ -268,8 +268,8 @@ fn both_kinds(
     plugins: &Path,
     count: usize,
 ) -> [(&'static str, std::path::PathBuf, Vec<String>); 2] {
-    let old = library_of("plugin_probe");
-    [("old", &old), ("new", &libraries()[1])].map(|(kind, library)| {
+    let old = shared_library_of("plugin_probe");
+    [("old", old.as_path()), ("new", library("plugin_probe"))].map(|(kind, library)| {
         let dir = plugins.join(kind);
         let ids = install_probes(&dir, library, count);
         (kind, dir, ids)
@@ -332,7 +332,8 @@ fn starts_with_as_many_probes_as_the_default_set_has_plugins() {
         );
     }
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
-    let old = ["ext_preview_hex", "plugin_probe"].map(|stem| size(&library_of(stem)));
-    let new = [0, 1].map(|n| size(&libraries()[n]));
+    let stems = ["ext_preview_hex", "plugin_probe"];
+    let old = stems.map(|stem| size(&shared_library_of(stem)));
+    let new = stems.map(|stem| size(library(stem)));
     println!("MEASURED size of the files, hex and probe: old kind {old:?}, new kind {new:?} bytes");
 }

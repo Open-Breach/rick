@@ -184,7 +184,10 @@ impl Extension for MarkupPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(MarkupPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(MarkupPreview::new()) as Arc<dyn Extension>);
 
 /// Previews Markdown files as rendered documents.
 #[derive(Debug, Default)]

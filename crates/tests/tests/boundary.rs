@@ -7,15 +7,16 @@
 //! that speaks no protocol of this Rick is refused before its library is
 //! opened. Both kinds load side by side.
 
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config};
 use ext::{
-    Action, ActionCtx, ActionId, ActionOutcome, Capabilities, Console, DecorateCtx, Decorator,
-    Form, Frame, Invocation, JobRunner, Level, ListOptions, PaneId, PreviewDoc, Previewer,
-    Provider, RenderRequest, UiHost, Values, View,
+    Action, ActionCtx, ActionId, ActionOutcome, Capabilities, Console, Content, DecorateCtx,
+    Decorator, Form, Frame, Invocation, JobRunner, Level, ListOptions, PaneId, PreviewDoc,
+    Previewer, Provider, RenderRequest, UiHost, Values, View,
 };
 use futures::StreamExt as _;
 use model::JobState;
@@ -25,18 +26,29 @@ use plugins_native::{Host, MANIFEST_FILE, Options, PluginStatus, Source};
 use tests::local;
 use types::{CancelToken, Entry, Error, Location, Progress};
 use ui_egui::EguiHost;
-use xtask::boundary;
+use xtask::boundary::{self, MOVED, PROBE};
 
-use crate::plugins::{install, settle, wait_for};
+use crate::plugins::{install_shared, settle, wait_for};
 
-/// The libraries behind the C interface, built once in a process, in the
-/// profile of this one.
-pub(crate) fn libraries() -> &'static [PathBuf] {
+/// The crate of the probe, as its library is named.
+const PROBE_STEM: &str = "plugin_probe";
+
+/// The libraries behind the C interface, those that have moved and the
+/// probe, built once in a process, in the profile of this one.
+fn libraries() -> &'static [PathBuf] {
     static LIBRARIES: OnceLock<Vec<PathBuf>> = OnceLock::new();
     LIBRARIES.get_or_init(|| {
         let release = !cfg!(debug_assertions);
-        boundary::build(&workspace(), release).unwrap_or_else(|e| panic!("{e}"))
+        let crates: Vec<&str> = MOVED.into_iter().chain([PROBE]).collect();
+        boundary::build(&workspace(), &crates, release).unwrap_or_else(|e| panic!("{e}"))
     })
+}
+
+/// The one of the crate `stem` (`ext_preview_hex`, `plugin_probe`).
+pub(crate) fn library(stem: &str) -> &'static Path {
+    let file = format!("{DLL_PREFIX}{stem}{DLL_SUFFIX}");
+    let library = libraries().iter().find(|path| path.ends_with(&file));
+    library.unwrap_or_else(|| panic!("{stem} has not moved"))
 }
 
 fn workspace() -> PathBuf {
@@ -45,7 +57,7 @@ fn workspace() -> PathBuf {
     root.unwrap_or_else(|| panic!("no workspace")).to_owned()
 }
 
-/// Installs `library`, one of [`libraries`], into `plugins_dir`.
+/// Installs `library`, one of those behind the interface, into `plugins_dir`.
 pub(crate) fn install_library(plugins_dir: &Path, library: &Path) -> PathBuf {
     let toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
     let dir = plugins_dir.join(&toml.id);
@@ -56,7 +68,7 @@ pub(crate) fn install_library(plugins_dir: &Path, library: &Path) -> PathBuf {
     dir
 }
 
-/// A host with both, from a folder of their own.
+/// A host with all of them, from a folder of their own.
 pub(crate) fn host() -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     for library in libraries() {
@@ -125,6 +137,50 @@ pub(crate) async fn preview(
         .await
 }
 
+/// Compares everything two documents of one file say, before a frame and
+/// after it.
+pub(crate) fn says_the_same(there: &mut dyn PreviewDoc, here: &mut dyn PreviewDoc, name: &str) {
+    for page in [0, here.pages().map_or(0, |n| n.saturating_sub(1))] {
+        assert_eq!(there.pages(), here.pages(), "{name}");
+        assert_eq!(there.sections(), here.sections(), "{name}");
+        assert_eq!(there.status(), here.status(), "{name}");
+        assert_eq!(there.controls(), here.controls(), "{name}");
+        let text = |doc: &dyn PreviewDoc| doc.text_layer().map(|l| l.pages.clone());
+        assert!(text(there) == text(here), "{name}");
+        lays_out_the_same(there.content(), here.content(), name);
+        match (there.render(page, REQUEST), here.render(page, REQUEST)) {
+            (Ok(there), Ok(here)) => assert!(there == here, "{name}"),
+            (Err(there), Err(here)) => assert_eq!(there.to_string(), here.to_string(), "{name}"),
+            _ => panic!("{name}: only one of them has a frame"),
+        }
+    }
+}
+
+fn lays_out_the_same(there: Option<Content>, here: Option<Content>, name: &str) {
+    match (there, here) {
+        (None, None) => {}
+        (Some(Content::Listing(there)), Some(Content::Listing(here))) => {
+            assert_eq!(there, here, "{name}");
+        }
+        (Some(Content::Document(there)), Some(Content::Document(here))) => {
+            assert_eq!(there, here, "{name}");
+        }
+        (Some(Content::MissingLibrary(there)), Some(Content::MissingLibrary(here))) => {
+            assert_eq!(there, here, "{name}");
+        }
+        (Some(Content::Grid(there)), Some(Content::Grid(here))) => {
+            assert_eq!(there.header(), here.header(), "{name}");
+            let rows = here.rows();
+            assert_eq!(there.rows(), rows, "{name}");
+            // All, a window, and what is not there.
+            for range in [0..rows, rows / 2..rows / 2 + 1, rows..rows, rows..rows + 5] {
+                assert_eq!(there.cells(range.clone()), here.cells(range), "{name}");
+            }
+        }
+        _ => panic!("{name}: another kind of content"),
+    }
+}
+
 /// Shows files with the hex view of `host` and with the one of this process,
 /// and compares everything they say.
 fn shows_what_it_shows_without(host: &Host) {
@@ -149,15 +205,7 @@ fn shows_what_it_shows_without(host: &Host) {
             let mut here = preview(&here, &path)
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
-            for _ in 0..2 {
-                assert_eq!(there.pages(), here.pages());
-                assert_eq!(there.sections(), here.sections());
-                assert_eq!(there.status(), here.status());
-                let text = |doc: &dyn PreviewDoc| doc.text_layer().map(|l| l.pages.clone());
-                assert!(text(&*there) == text(&*here), "{name}");
-                let frame = there.render(0, REQUEST).unwrap_or_else(|e| panic!("{e}"));
-                assert!(Some(frame) == here.render(0, REQUEST).ok(), "{name}");
-            }
+            says_the_same(&mut *there, &mut *here, name);
         });
     }
     // And one that is not there.
@@ -192,7 +240,10 @@ fn a_plugin_of_an_older_commit_and_another_compiler_shows_a_file() {
         eprintln!("RICK_OLD_PLUGIN is not set; the check is not run here");
         return;
     };
-    assert_ne!(compiler(&library), compiler(&libraries()[0]));
+    assert_ne!(
+        compiler(&library),
+        compiler(crate::boundary::library("ext_preview_hex"))
+    );
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     install_library(dir.path(), &library);
     let host = load(dir.path());
@@ -657,11 +708,13 @@ fn both_kinds_load_side_by_side() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     // The hex view behind the interface and the probe not, and then the
     // other way round.
-    for (behind, not) in [(0, "plugin_probe"), (1, "ext_preview_hex")] {
+    for (behind, not) in [
+        ("ext_preview_hex", PROBE_STEM),
+        (PROBE_STEM, "ext_preview_hex"),
+    ] {
         let plugins = dir.path().join(not);
-        let library = &libraries()[behind];
-        install_library(&plugins, library);
-        install(&plugins, not, |_| {});
+        install_library(&plugins, library(behind));
+        install_shared(&plugins, not);
         let host = load(&plugins);
         let speaks: Vec<_> = host
             .loaded()
@@ -670,7 +723,10 @@ fn both_kinds_load_side_by_side() {
             .collect();
         assert_eq!(
             speaks,
-            [("preview-hex", behind == 0), ("probe", behind == 1)]
+            [
+                ("preview-hex", not == PROBE_STEM),
+                ("probe", not != PROBE_STEM)
+            ]
         );
         let files = dir.path().join("a.probe");
         std::fs::write(&files, "text").unwrap_or_else(|e| panic!("{e}"));
@@ -687,7 +743,7 @@ fn both_kinds_load_side_by_side() {
 #[test]
 fn a_plugin_that_speaks_no_protocol_of_this_rick_is_refused_unopened() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let library = &libraries()[1];
+    let library = library(PROBE_STEM);
     let mut toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
     let now = plugin_abi::contract::PROTOCOL;
     assert_eq!(toml.protocols(), Some((now, 1)));

@@ -51,8 +51,9 @@
 //! pictures need a wgpu adapter; a software one will do.
 //!
 //! `boundary [--release]` builds the plugins behind the C interface
-//! (specs/plugin-boundary.md) into `target/boundary/` and prints their
-//! libraries; see [`xtask::boundary`].
+//! (specs/plugin-boundary.md) and the probe into `target/boundary/` and
+//! prints their libraries; see [`xtask::boundary`]. The bundle takes those
+//! plugins from there.
 //!
 //! The bundle task builds with `--workspace --exclude xtask --lib --bins
 //! --examples` (every library, binary and example of every member but this
@@ -128,7 +129,11 @@ fn behind_the_boundary(args: &[String]) -> Result<()> {
         [arg] if arg == "--release" => true,
         _ => return Err("cargo xtask boundary takes --release and nothing else".into()),
     };
-    for library in boundary::build(Path::new("."), release)? {
+    let crates: Vec<&str> = boundary::MOVED
+        .into_iter()
+        .chain([boundary::PROBE])
+        .collect();
+    for library in boundary::build(Path::new("."), &crates, release)? {
         println!("{}", library.display());
     }
     Ok(())
@@ -215,8 +220,7 @@ fn bundle(args: &[String]) -> Result<()> {
     // cargo's deps directory beside it and the toolchain's library
     // directory, ahead of what the variable held.
     let helper = profile_dir.join(exe("rick-plugin-manifest"));
-    for crate_name in &meta.plugin_crates {
-        let library = profile_dir.join(dylib(&crate_name.replace('-', "_")));
+    for (crate_name, library) in plugin_libraries(&meta, &profile_dir, release)? {
         let mut command = Command::new(&helper);
         with_library_path(&mut command, &profile_dir, &std_libs)?;
         let output = command.arg(&library).arg(&plugins_dir).output()?;
@@ -258,6 +262,26 @@ fn bundle(args: &[String]) -> Result<()> {
     own_files_only(&out)?;
     println!("bundle: {}", out.display());
     Ok(())
+}
+
+/// The library of each plugin crate. One that has moved behind the C
+/// interface comes from a build of its own; the one of the workspace's build
+/// shares the kernel libraries.
+fn plugin_libraries(
+    meta: &Metadata,
+    profile_dir: &Path,
+    release: bool,
+) -> Result<Vec<(String, PathBuf)>> {
+    let moved = boundary::build(&meta.workspace_root, &boundary::MOVED, release)?;
+    let moved: Vec<_> = boundary::MOVED.iter().zip(moved).collect();
+    let libraries = meta.plugin_crates.iter().map(|name| {
+        let library = match moved.iter().find(|(moved, _)| *moved == name) {
+            Some((_, library)) => library.clone(),
+            None => profile_dir.join(dylib(&name.replace('-', "_"))),
+        };
+        (name.clone(), library)
+    });
+    Ok(libraries.collect())
 }
 
 /// On Linux, every entry at the top of the bundle is one the installer's

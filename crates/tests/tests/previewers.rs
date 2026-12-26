@@ -27,6 +27,8 @@ use tests::local;
 use types::{CancelToken, Entry};
 use ui_egui::{EguiHost, RickUi};
 
+use crate::plugins::library_of;
+
 /// The plugin crates of this milestone, by library stem and extension id.
 const PLUGINS: [(&str, &str); 4] = [
     ("ext_preview_office", "preview-office"),
@@ -34,25 +36,6 @@ const PLUGINS: [(&str, &str); 4] = [
     ("ext_preview_archive", "preview-archive"),
     ("ext_preview_markup", "preview-markup"),
 ];
-
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
 
 /// Installs the library of the crate `stem` into `plugins_dir` with the
 /// manifest the bundler would write.
@@ -159,7 +142,7 @@ fn open(
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-const ALL_MARKDOWN: &str = "# Title\n\nA paragraph with *emphasis*, **strong**, ~~struck~~, `code` and a [link](https://example.org).  \nHard break.\n\n- one\n- two\n  - nested\n\n3. third\n4. fourth\n\n- [x] done\n- [ ] open\n\n> quote\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n![Alt](picture.png)\n\n---\n\n## End\n";
+pub(crate) const ALL_MARKDOWN: &str = "# Title\n\nA paragraph with *emphasis*, **strong**, ~~struck~~, `code` and a [link](https://example.org).  \nHard break.\n\n- one\n- two\n  - nested\n\n3. third\n4. fourth\n\n- [x] done\n- [ ] open\n\n> quote\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n![Alt](picture.png)\n\n---\n\n## End\n";
 
 /// One fixture file and the previewer that must claim it.
 struct Fixture {

@@ -16,9 +16,14 @@ crate-type = ["cdylib", "rlib"]
 # writing, xz); the shipped plugin is built without it.
 [features]
 default = []
-fixtures = ["zip/aes-crypto", "sevenz-rust2/compress", "sevenz-rust2/aes256", "lzma-rust2/encoder"]
+fixtures = ["zip/aes-crypto", "sevenz-rust2/compress", "lzma-rust2/encoder"]
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
 
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
 sys = { workspace = true }
@@ -32,7 +37,8 @@ zstd = { workspace = true }
 lzma-rust2 = { workspace = true }
 bzip2 = { workspace = true }
 lz4_flex = { workspace = true }
-sevenz-rust2 = { workspace = true }
+# With `aes256` an archive whose names are encrypted is known for one.
+sevenz-rust2 = { workspace = true, features = ["aes256"] }
 unrar = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }

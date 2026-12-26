@@ -40,8 +40,20 @@ fn deps_dir() -> PathBuf {
         .to_owned()
 }
 
-/// The library file of the crate `stem` (`plugin_probe`, `ext_git`).
+/// The library file of the crate `stem` (`plugin_probe`, `ext_git`), of the
+/// kind that ships.
 pub(crate) fn library_of(stem: &str) -> PathBuf {
+    let moved = xtask::boundary::MOVED
+        .iter()
+        .any(|name| name.replace('-', "_") == stem);
+    if moved {
+        return crate::boundary::library(stem).to_owned();
+    }
+    shared_library_of(stem)
+}
+
+/// The one of a workspace build, which shares the kernel libraries.
+pub(crate) fn shared_library_of(stem: &str) -> PathBuf {
     let path = deps_dir().join(format!(
         "{}{stem}{}",
         std::env::consts::DLL_PREFIX,
@@ -60,8 +72,22 @@ pub(crate) fn install(
     stem: &str,
     edit: impl FnOnce(&mut PluginToml),
 ) -> PathBuf {
-    let library = library_of(stem);
-    let mut toml = plugins_native::describe(&library)
+    install_from(&library_of(stem), plugins_dir, stem, edit)
+}
+
+/// Installs the crate `stem` as the kind that shares the kernel libraries,
+/// also where it has moved.
+pub(crate) fn install_shared(plugins_dir: &Path, stem: &str) -> PathBuf {
+    install_from(&shared_library_of(stem), plugins_dir, stem, |_| {})
+}
+
+fn install_from(
+    library: &Path,
+    plugins_dir: &Path,
+    stem: &str,
+    edit: impl FnOnce(&mut PluginToml),
+) -> PathBuf {
+    let mut toml = plugins_native::describe(library)
         .or_else(|_| plugins_native::describe(&library_of("plugin_probe")))
         .unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(stem);
@@ -73,7 +99,7 @@ pub(crate) fn install(
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
     dir
 }
 

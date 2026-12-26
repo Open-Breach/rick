@@ -12,21 +12,29 @@ use std::process::Command;
 
 use crate::Result;
 
-/// The crates that can be built behind the C interface, by their feature
-/// `boundary`.
-pub const CRATES: [&str; 2] = ["ext-preview-hex", "plugin-probe"];
+/// The plugins that have moved behind the C interface: the bundle takes
+/// their libraries from here. Built by their feature `boundary`.
+pub const MOVED: [&str; 4] = [
+    "ext-preview-archive",
+    "ext-preview-hex",
+    "ext-preview-icons",
+    "ext-preview-markup",
+];
+
+/// The probe, which is built the same way and never shipped.
+pub const PROBE: &str = "plugin-probe";
 
 /// The kernel libraries such a plugin must not share.
 const SHARED: [&str; 3] = ["types", "runtime", "ext"];
 
-/// Builds [`CRATES`] of the workspace in the folder `workspace` and gives
-/// their libraries, in the same order; with `release` optimised, like the
-/// plugins of a release.
+/// Builds `crates`, some of [`MOVED`] and [`PROBE`], of the workspace in the
+/// folder `workspace` and gives their libraries, in the same order; with
+/// `release` optimised, like the plugins of a release.
 ///
 /// # Errors
 ///
 /// When the build fails, or a library links what it should have a copy of.
-pub fn build(workspace: &Path, release: bool) -> Result<Vec<PathBuf>> {
+pub fn build(workspace: &Path, crates: &[&str], release: bool) -> Result<Vec<PathBuf>> {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     let target = std::path::absolute(workspace.join("target").join("boundary"))?;
     command
@@ -36,9 +44,12 @@ pub fn build(workspace: &Path, release: bool) -> Result<Vec<PathBuf>> {
     if release {
         command.arg("--release");
     }
-    for name in CRATES {
+    // The feature of each of them. With a crate's name before it, it would
+    // go to the dependency of that name where a crate has itself as one, for
+    // its tests.
+    command.args(["--features", "boundary"]);
+    for name in crates {
         command.args(["-p", name]);
-        command.args(["--features", &format!("{name}/boundary")]);
     }
     // Any flags at all take the place of the configured ones; this one
     // says what holds anyway. An encoded list would win over it.
@@ -50,7 +61,7 @@ pub fn build(workspace: &Path, release: bool) -> Result<Vec<PathBuf>> {
         return Err(format!("the plugins behind the C interface were not built: {status}").into());
     }
     let dir = target.join(if release { "release" } else { "debug" });
-    CRATES
+    crates
         .iter()
         .map(|name| {
             let file = format!("{DLL_PREFIX}{}{DLL_SUFFIX}", name.replace('-', "_"));
