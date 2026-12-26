@@ -1067,6 +1067,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e248fafff4fe4ec504973c4f6789f29f1b5d5131f2999949abba8e661275d197"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
 name = "cfg-expr"
 version = "0.20.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1204,6 +1215,15 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "codepage"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdff162541cd8b79de82e2edcc7eff3a8c2a6dc3d75152636028f96d93de3b26"
+dependencies = [
+ "encoding_rs",
+]
 
 [[package]]
 name = "codespan-reporting"
@@ -2533,6 +2553,26 @@ dependencies = [
  "tracing",
  "types",
  "vfs-local",
+]
+
+[[package]]
+name = "ext-preview-sheet"
+version = "0.6.2"
+dependencies = [
+ "cfb",
+ "codepage",
+ "encoding_rs",
+ "ext",
+ "flate2",
+ "platform",
+ "quick-xml",
+ "runtime",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "types",
+ "vfs-local",
+ "zip",
 ]
 
 [[package]]
@@ -7439,6 +7479,7 @@ dependencies = [
  "ext-preview-media",
  "ext-preview-office",
  "ext-preview-pdf",
+ "ext-preview-sheet",
  "ext-preview-text",
  "ext-search-baloo",
  "ext-search-spotlight",
@@ -8619,6 +8660,7 @@ dependencies = [
  "ext-preview-media",
  "ext-preview-office",
  "ext-preview-pdf",
+ "ext-preview-sheet",
  "ext-preview-text",
  "ext-search-baloo",
  "ext-search-spotlight",

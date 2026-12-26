@@ -93,7 +93,8 @@ pub mod thumbnails;
 mod timeline;
 
 pub use command::{
-    Command, ConnectionOp, Contents, Event, FolderContents, PropertiesInfo, TransferMode,
+    Command, ConnectionOp, Contents, Event, FolderContents, PreviewTable, PropertiesInfo,
+    TransferMode,
 };
 pub use ext_settings::ExtSettings;
 pub use external::{External, ExternalReceiver, ExternalSender, external_channel};
@@ -393,7 +394,8 @@ enum Msg {
         pane: PaneId,
         generation: u64,
     },
-    /// The pane's *Copy* read the file: its text, for the clipboard.
+    /// The pane's *Copy* read the file or the table: its text, for the
+    /// clipboard.
     PreviewText {
         result: Result<String, Error>,
     },
@@ -2404,6 +2406,7 @@ impl App {
             }
             Command::PreviewRetry(pane) => self.restart_preview(pane),
             Command::PreviewCopy(pane) => self.copy_preview_text(pane),
+            Command::PreviewCopyTable(pane, table) => self.copy_preview_table(pane, table),
             Command::Layout { window, dock } => {
                 self.model.set_layout(window, dock);
             }
@@ -6248,6 +6251,27 @@ impl App {
         }
     }
 
+    /// Puts the rows of the table the pane shows on the clipboard as
+    /// tab-separated text: a job, answered by [`Msg::PreviewText`]. A table
+    /// whose text would exceed [`COPY_LIMIT`] is refused with a
+    /// notification.
+    fn copy_preview_table(&mut self, pane: PaneId, table: PreviewTable) {
+        let Some(job) = self.preview.get(&pane) else {
+            return;
+        };
+        let tx = self.mailbox.clone();
+        let handle =
+            self.jobs
+                .spawn_named(format!("Copy {}", job.full.name), move |job| async move {
+                    let result =
+                        ext::blocking(move || tab_separated(&*table.0, COPY_LIMIT, &job.cancel))
+                            .await;
+                    tx.send(Msg::PreviewText { result });
+                    Ok(())
+                });
+        self.internal.insert(handle.id);
+    }
+
     /// Reads the whole file the pane previews and puts its text on the
     /// clipboard: a job, answered by [`Msg::PreviewText`]. The bytes are
     /// inflated when the file is gzip-compressed (an SVGZ: the text shown is
@@ -7072,6 +7096,47 @@ pub fn decode_text(bytes: &[u8]) -> String {
         return text.into_owned();
     }
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The rows of a table as tab-separated text, a line per row, which a
+/// spreadsheet pastes into cells again. The titles of the columns are not
+/// part of it. A cell with a tab, a line break or a quotation mark at its
+/// start is put in quotation marks, as spreadsheets do. A text of more than
+/// `limit` bytes is refused.
+fn tab_separated(
+    table: &dyn ext::Grid,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<String, Error> {
+    const AT_ONCE: usize = 256;
+    let mut text = String::new();
+    let rows = table.rows();
+    for start in (0..rows).step_by(AT_ONCE) {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        for row in table.cells(start..rows.min(start + AT_ONCE)) {
+            for (column, cell) in row.iter().enumerate() {
+                if column > 0 {
+                    text.push('\t');
+                }
+                if cell.starts_with('"') || cell.contains(['\t', '\n', '\r']) {
+                    text.push('"');
+                    text.push_str(&cell.replace('"', "\"\""));
+                    text.push('"');
+                } else {
+                    text.push_str(cell);
+                }
+            }
+            text.push('\n');
+            if text.len() > limit {
+                return Err(Error::Unsupported(
+                    "the table is larger than the copy limit",
+                ));
+            }
+        }
+    }
+    Ok(text)
 }
 
 /// The text the preview pane's *Copy* puts on the clipboard for a file's
