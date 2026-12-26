@@ -194,6 +194,8 @@ pub const PLUGIN: &str = ph::PUZZLE_PIECE;
 pub const FILE_PDF: &str = ph::FILE_PDF;
 /// An office-documents plugin.
 pub const FILE_DOC: &str = ph::FILE_DOC;
+/// A spreadsheet plugin.
+pub const FILE_XLS: &str = ph::FILE_XLS;
 /// A 3D-models plugin.
 pub const CUBE: &str = ph::CUBE;
 /// Edit a place.
@@ -438,6 +440,7 @@ const DECLARABLE: &[(&str, &str)] = &[
     ("CUBE", ph::CUBE),
     ("FILE_ARCHIVE", ph::FILE_ARCHIVE),
     ("FILE_DOC", ph::FILE_DOC),
+    ("FILE_XLS", ph::FILE_XLS),
     ("FILE_PDF", ph::FILE_PDF),
     ("GIT_BRANCH", ph::GIT_BRANCH),
     ("MAGNIFYING_GLASS", ph::MAGNIFYING_GLASS),
@@ -587,6 +590,7 @@ mod tests {
         CONNECT,
         FILE_PDF,
         FILE_DOC,
+        FILE_XLS,
         CUBE,
         LIST_CHECKS,
         COLUMNS,
