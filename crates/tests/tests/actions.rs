@@ -64,7 +64,11 @@ impl UiHost for Scripted {
 
 /// The action plugins that have moved behind the C interface
 /// (specs/plugin-boundary.md).
-const BEHIND: [&str; 2] = ["ext_action_compare", "ext_action_terminal"];
+const BEHIND: [&str; 3] = [
+    "ext_action_compare",
+    "ext_action_rename",
+    "ext_action_terminal",
+];
 
 /// How the tests get the action plugins.
 #[derive(Clone, Copy)]

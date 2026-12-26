@@ -2307,6 +2307,7 @@ dependencies = [
  "ext",
  "jiff",
  "platform",
+ "plugin-sdk",
  "regex",
  "runtime",
  "sys",
