@@ -248,6 +248,9 @@ impl Mailbox {
 
 /// A message from a background task to the loop.
 enum Msg {
+    /// The form an action asked for later and the rest of the action; none
+    /// when its job failed or was cancelled, which the job said itself.
+    FormArrived(PaneId, Option<Box<(ext::Form, ext::Continuation)>>),
     /// The desktop's light-or-dark answer, now or after a change.
     SystemScheme(Option<platform::ColorScheme>),
     /// The desktop's accent colour, now or after a change.
@@ -941,10 +944,9 @@ pub struct App {
     timelines: timeline::Timelines,
     /// Events from start-up, delivered on the first poll.
     pending: Vec<Event>,
-    /// The forms actions will show once a job of theirs finishes
-    /// ([`ActionOutcome::Later`]), with the pane each ran in; looked at on
-    /// every poll.
-    later: Vec<(PaneId, FormLater)>,
+    /// How many forms are still to come from a job of an action
+    /// ([`ActionOutcome::Later`]).
+    forms_awaited: usize,
     /// The file names `Command::Reveal` selects in a pane once its folder
     /// is listed, with when it asked; a name that never shows is dropped
     /// after [`REVEAL_FOR`].
@@ -1362,7 +1364,7 @@ impl App {
             preview_folder: BTreeMap::new(),
             thumbnails: thumbnails::Queue::default(),
             pending,
-            later: Vec::new(),
+            forms_awaited: 0,
             reveal_pending: BTreeMap::new(),
             reveal_properties: None,
             console_links: BTreeMap::new(),
@@ -1939,13 +1941,14 @@ impl App {
     /// Whether a listing is still streaming or a job still running, the
     /// decorators' jobs included (a Git status being read, for instance),
     /// or an entry's properties are still being read for the Properties
-    /// dialogue: whether an event is still to come without a new command.
+    /// dialogue, or an action's form is still to come: whether an event is still to come without a new command.
     #[must_use]
     pub fn is_busy(&self) -> bool {
         self.live.values().any(|l| !l.complete)
             || !self.jobs.running().is_empty()
             || !self.decor_jobs.running().is_empty()
             || self.properties_reading > 0
+            || self.forms_awaited > 0
     }
 
     /// The context an action gets for `pane`: its location and selection,
@@ -2232,7 +2235,6 @@ impl App {
                 let location = self.pane_location(pane);
                 let result = then.run(values);
                 self.outcome(pane, location, &label, result, events);
-                self.check_later(events);
             }
             Command::NewTab(location) => {
                 let recent = Virtual::of(&location) == Some(Virtual::Recent);
@@ -2490,7 +2492,6 @@ impl App {
     pub fn poll(&mut self, events: &mut Vec<Event>) -> usize {
         let started = std::time::Instant::now();
         events.append(&mut self.pending);
-        self.check_later(events);
         self.sync_search_indexes();
         let mut handled = 0;
         loop {
@@ -4402,8 +4403,6 @@ impl App {
             Ok(CliOutcome::Text(text)) => Ok(Some(text)),
             Ok(CliOutcome::Outcome(outcome)) => {
                 self.outcome(pane, location, &label, Ok(outcome), events);
-                // A form filled from an earlier look opens at once.
-                self.check_later(events);
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -4499,8 +4498,6 @@ impl App {
         let label = action.label().get();
         let result = action.run(ctx, &self.jobs, &*self.ui);
         self.outcome(pane, location, &label, result, events);
-        // A detection kept from an earlier look fills the form at once.
-        self.check_later(events);
     }
 
     /// The location of the pane's active tab, the home when it has none.
@@ -4510,28 +4507,37 @@ impl App {
             .map_or_else(|| self.home.clone(), |(_, tab)| tab.location.clone())
     }
 
-    /// Looks at the forms actions asked for later: a form that arrived is
-    /// shown through the host, which runs the rest of the action at once
-    /// when it can block and otherwise sends `Command::Continue` later; a
-    /// form that will never arrive (its job failed or was cancelled, which
-    /// the job reported itself) is forgotten.
-    fn check_later(&mut self, events: &mut Vec<Event>) {
-        let mut ready = Vec::new();
-        self.later
-            .retain_mut(|(pane, later)| match later.try_take() {
-                FormLaterState::Pending => true,
-                FormLaterState::Gone => false,
-                FormLaterState::Ready(form, then) => {
-                    ready.push((*pane, form, then));
-                    false
-                }
-            });
-        for (pane, form, then) in ready {
-            let label = then.label().to_owned();
-            if let Some(result) = self.ui.form_later(pane, form, then) {
-                let location = self.pane_location(pane);
-                self.outcome(pane, location, &label, result, events);
+    /// Waits for the form an action asked for later. One that is there, such
+    /// as one filled from an earlier look, opens at once.
+    fn await_form(&mut self, pane: PaneId, mut later: FormLater, events: &mut Vec<Event>) {
+        match later.try_take() {
+            FormLaterState::Ready(form, then) => self.show_form(pane, form, then, events),
+            FormLaterState::Gone => {}
+            FormLaterState::Pending => {
+                self.forms_awaited += 1;
+                let mailbox = self.mailbox.clone();
+                runtime::handle().spawn(async move {
+                    let form = later.wait().await;
+                    mailbox.send(Msg::FormArrived(pane, form.map(Box::new)));
+                });
             }
+        }
+    }
+
+    /// Shows a form that arrived through the host, which runs the rest of the
+    /// action at once when it can block and otherwise sends
+    /// `Command::Continue` later.
+    fn show_form(
+        &mut self,
+        pane: PaneId,
+        form: ext::Form,
+        then: ext::Continuation,
+        events: &mut Vec<Event>,
+    ) {
+        let label = then.label().to_owned();
+        if let Some(result) = self.ui.form_later(pane, form, then) {
+            let location = self.pane_location(pane);
+            self.outcome(pane, location, &label, result, events);
         }
     }
 
@@ -4550,7 +4556,7 @@ impl App {
                 self.pane_jobs.insert(id, pane);
             }
             Ok(ActionOutcome::Later(later)) => {
-                self.later.push((pane, later));
+                self.await_form(pane, later, events);
             }
             Ok(ActionOutcome::Undoable(command)) => {
                 self.undo.push(command);
@@ -5403,6 +5409,12 @@ impl App {
     #[allow(clippy::too_many_lines)]
     fn on_msg(&mut self, msg: Msg, events: &mut Vec<Event>) {
         match msg {
+            Msg::FormArrived(pane, form) => {
+                self.forms_awaited -= 1;
+                if let Some((form, then)) = form.map(|form| *form) {
+                    self.show_form(pane, form, then, events);
+                }
+            }
             Msg::Batch {
                 pane,
                 generation,

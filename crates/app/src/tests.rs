@@ -4501,6 +4501,94 @@ impl Extension for ConsoleOpener {
     }
 }
 
+/// An action that asks with a form nobody's job brings: the test does.
+struct AsksLater {
+    manifest: Manifest,
+    form: Mutex<Option<ext::FormLater>>,
+}
+
+impl ext::Action for AsksLater {
+    fn id(&self) -> ActionId {
+        ActionId("later.ask")
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text("Ask later")
+    }
+    fn group(&self) -> ext::ActionGroup {
+        ext::ActionGroup::Core
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _: &ext::ActionCtx) -> Availability {
+        Availability::Enabled
+    }
+    fn run(
+        &self,
+        _: ext::ActionCtx,
+        _: &ext::JobRunner,
+        _: &dyn UiHost,
+    ) -> Result<ext::ActionOutcome, Error> {
+        let mut form = self.form.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(form
+            .take()
+            .map_or(ext::ActionOutcome::Done, ext::ActionOutcome::Later))
+    }
+}
+
+struct Later(Arc<AsksLater>);
+
+impl Extension for Later {
+    fn manifest(&self) -> &Manifest {
+        &self.0.manifest
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.action(Arc::clone(&self.0) as Arc<dyn ext::Action>);
+        Ok(())
+    }
+}
+
+/// The form of a plugin can arrive after the job that made it has ended,
+/// when no job event is left to look for it with.
+#[test]
+fn a_form_that_comes_with_no_job_running_is_shown() {
+    let (arrives, form) = ext::FormLater::channel();
+    let asks = Arc::new(AsksLater {
+        manifest: Manifest {
+            id: ExtId("later"),
+            name: "Later",
+            description: "",
+            icon: "",
+            version: Version::new(0, 1, 0),
+            api_version: API_VERSION,
+            requires: Capabilities::empty(),
+            points: Points::ACTION,
+            platforms: Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[],
+            commands: &[],
+        },
+        form: Mutex::new(Some(form)),
+    });
+    let mut h = harness_with(vec![Arc::new(Later(asks))]);
+    h.settle();
+    let pane = h.app.model().focused;
+    h.run(pane, "later.ask");
+    assert!(h.app.is_busy(), "a form is still to come");
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runs = Arc::clone(&ran);
+    let rest = ext::Continuation::new("Ask later", move |values| {
+        assert!(values.is_some());
+        runs.store(true, Ordering::SeqCst);
+        Ok(ext::ActionOutcome::Done)
+    });
+    assert!(arrives.send((ext::Form::new("Later", "OK"), rest)).is_ok());
+    h.settle();
+    assert!(ran.load(Ordering::SeqCst), "the form was answered");
+    assert!(!h.app.is_busy());
+}
+
 /// Writes `bytes` to `name` in the harness's root and sets its execute
 /// bit, or leaves it off.
 #[cfg(unix)]
