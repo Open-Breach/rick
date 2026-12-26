@@ -554,6 +554,7 @@ shell-new-tab = New tab
 shell-all-tabs = All tabs
 shell-close-tab = Close tab
 shell-drop-for-new-tab = Drop for new tab
+dnd-move = Move
 shell-dragging-pane = Dragging pane { $title }
 shell-dragging-tab = Dragging tab { $title }
 shell-preview-tab = Preview

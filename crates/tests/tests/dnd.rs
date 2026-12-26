@@ -234,6 +234,31 @@ fn tree() -> tempfile::TempDir {
     dir
 }
 
+/// The question after a drop with Alt is in the chosen language, its three
+/// answers alike.
+#[test]
+fn the_question_after_a_drop_is_in_german() {
+    if !tests::alone("dnd::the_question_after_a_drop_is_in_german") {
+        return;
+    }
+    let dir = tree();
+    let (mut harness, _fake) = harness(dir.path());
+    command(
+        &mut harness,
+        app::Command::Settings(model::SettingsChange::Language(Some("de".to_owned()))),
+    );
+    let to = centre_of(&harness, "sub");
+    drag(&mut harness, "b.txt", to, egui::Modifiers::ALT);
+    assert!(harness.state().drop_prompt_open(), "the move/copy prompt");
+    for answer in [
+        format!("{} Verschieben", icons::FORWARD),
+        format!("{} Kopieren", icons::PLUS),
+        "Abbrechen".to_owned(),
+    ] {
+        assert!(harness.query_by_label(&answer).is_some(), "{answer}");
+    }
+}
+
 /// Two panes side by side, the second showing `right`.
 fn two_panes(harness: &mut Harness<'_, RickUi>, right: &Path) -> (model::PaneId, model::PaneId) {
     let pane_a = harness.state().app().model().focused;

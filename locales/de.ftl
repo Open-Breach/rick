@@ -425,6 +425,7 @@ shell-new-tab = Neuer Tab
 shell-all-tabs = Alle Tabs
 shell-close-tab = Tab schließen
 shell-drop-for-new-tab = Für neuen Tab ablegen
+dnd-move = Verschieben
 shell-dragging-pane = Bereich { $title } wird gezogen
 shell-dragging-tab = Tab { $title } wird gezogen
 shell-preview-tab = Vorschau
