@@ -26,6 +26,7 @@ mod available;
 mod boundary;
 mod boundary_costs;
 mod boundary_previews;
+mod check_plugins;
 mod chrome;
 mod clipboard_chords;
 mod closeout;

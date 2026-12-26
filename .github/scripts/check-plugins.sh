@@ -96,7 +96,8 @@ echo "$out"
 # The plugin of `spec` is listed as loaded with its points.
 loaded() {
   local id="${1%%|*}" rest="${1#*|}"
-  local name="${rest%%|*}" points="${rest#*|}"
+  # Cut at the last bar: a name may be a pattern with one in it.
+  local name="${rest%|*}" points="${rest##*|}"
   # A here-string, not a pipe: grep -q stops reading at the first match,
   # and under pipefail the echo's broken pipe failed the check at random
   # (ci.yml run 46936034244, bundle job).
