@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 
 use oxideav_step::StepFile;
 use oxideav_step::schema::Entity;
-use oxideav_step::style::Styles;
 use oxideav_step::units::{ContextUnits, context_units};
 use oxideav_step::{Part, StepModel};
 
 use super::StepError;
+use super::colours::Colours;
 
 /// The most faces, or outlines where a face has several, of all bodies
 /// together. One that is named more than once counts every time: the reader
@@ -38,7 +38,7 @@ const DOWN: [&str; 8] = [
 /// The bodies of a file and the faces under them.
 pub struct Census<'a> {
     step: &'a StepFile,
-    styles: Styles,
+    colours: Colours,
     /// Every exact face that is not another one seen from its other side.
     faces: HashSet<u64>,
     /// The items of each representation.
@@ -65,7 +65,7 @@ impl<'a> Census<'a> {
     pub fn of(step: &'a StepFile) -> Result<Self, StepError> {
         let mut census = Self {
             step,
-            styles: Styles::collect(step),
+            colours: Colours::of(step),
             faces: HashSet::new(),
             items: HashMap::new(),
             contexts: HashMap::new(),
@@ -108,9 +108,13 @@ impl<'a> Census<'a> {
             }
             self.items.insert(id, items);
         } else if entity.is_a("SHAPE_DEFINITION_REPRESENTATION") {
+            // A detail of a product, or its place, may have one as well.
             let definition = entity
                 .reference("definition")
-                .and_then(|shape| Entity::get(self.step, shape)?.reference("definition"));
+                .and_then(|shape| Entity::get(self.step, shape)?.reference("definition"))
+                .and_then(|definition| Entity::get(self.step, definition))
+                .filter(|definition| definition.is_a("PRODUCT_DEFINITION"))
+                .map(|definition| definition.inst.id);
             if let (Some(definition), Some(representation)) =
                 (definition, entity.reference("used_representation"))
             {
@@ -155,8 +159,17 @@ impl<'a> Census<'a> {
     }
 
     /// The colours of the file.
-    pub fn styles(&self) -> &Styles {
-        &self.styles
+    pub fn colours(&self) -> &Colours {
+        &self.colours
+    }
+
+    /// Whether `relation` places a part without a transformation, at the
+    /// origin of the assembly.
+    pub fn at_the_origin(&self, relation: u64) -> bool {
+        Entity::get(self.step, relation).is_some_and(|relation| {
+            relation.is_a("REPRESENTATION_RELATIONSHIP")
+                && !relation.is_a("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+        })
     }
 
     /// The units of the body `item`.
@@ -191,7 +204,7 @@ impl<'a> Census<'a> {
     /// The faces of `item` that are to be seen.
     pub fn faces_of(&self, item: u64) -> HashSet<u64> {
         let mut faces = self.under(item, usize::MAX);
-        faces.retain(|face| !self.styles.hidden.contains(face));
+        faces.retain(|face| !self.colours.styles.hidden.contains(face));
         faces
     }
 
@@ -227,6 +240,7 @@ impl<'a> Census<'a> {
             .flat_map(|part| &part.shapes)
             .flat_map(|shape| std::iter::once(shape.item).chain(shape.triangle_faces.clone()))
             .collect();
+        let drawn = self.with_shells(drawn);
         let mut accounted: HashSet<u64> = HashSet::new();
         let lost = model
             .parts
@@ -235,7 +249,7 @@ impl<'a> Census<'a> {
                 let mut lost = 0;
                 for representation in self.representations_of(part) {
                     for item in self.items.get(&representation).into_iter().flatten() {
-                        if self.styles.hidden.contains(item) {
+                        if self.colours.styles.hidden.contains(item) {
                             continue;
                         }
                         accounted.extend(self.under(*item, usize::MAX));
@@ -248,7 +262,7 @@ impl<'a> Census<'a> {
             })
             .collect();
         // Faces no part accounts for, unless the file hides what they are in.
-        let hidden = self.reached(self.styles.hidden.iter().copied());
+        let hidden = self.reached(self.colours.styles.hidden.iter().copied());
         let loose = self
             .faces
             .iter()
@@ -259,20 +273,41 @@ impl<'a> Census<'a> {
         (lost, loose)
     }
 
+    /// `drawn` and the shells of the bodies in it.
+    pub fn with_shells(&self, mut drawn: HashSet<u64>) -> HashSet<u64> {
+        let shells: Vec<u64> = drawn
+            .iter()
+            .filter_map(|id| Entity::get(self.step, *id))
+            .filter(|entity| !entity.is_a("FACE"))
+            .flat_map(below)
+            .collect();
+        drawn.extend(shells);
+        drawn
+    }
+
     /// The faces of the body `item`, which is not drawn; one for a body
     /// whose faces the file does not name, and none for what is no body.
     fn lost_in(&self, item: u64, drawn: &HashSet<u64>) -> usize {
+        let Some(entity) = Entity::get(self.step, item) else {
+            return 0;
+        };
+        // A tessellated body stands for it, and is drawn or counted itself.
+        if below(entity)
+            .chain([item])
+            .any(|id| self.linked.contains(&id))
+        {
+            return 0;
+        }
         let faces = self.under(item, usize::MAX);
         if !faces.is_empty() {
             return faces
                 .iter()
-                .filter(|face| !self.styles.hidden.contains(face) && !self.linked.contains(face))
+                .filter(|face| {
+                    !self.colours.styles.hidden.contains(face) && !self.linked.contains(face)
+                })
                 .count();
         }
-        let Some(entity) = Entity::get(self.step, item) else {
-            return 0;
-        };
-        if link(entity).any(|exact| drawn.contains(&exact)) || self.linked.contains(&item) {
+        if link(entity).any(|exact| drawn.contains(&exact)) {
             return 0;
         }
         let keyword = entity.inst.keyword.as_str();
@@ -282,13 +317,20 @@ impl<'a> Census<'a> {
             || entity.is_a("TESSELLATED_FACE")
             || entity.is_a("TESSELLATED_SURFACE_SET");
         if body {
-            entity.list("items").map_or(1, |items| items.len().max(1))
+            // Edges and vertices may be among the items of a tessellated one.
+            let items = entity.list("items").unwrap_or_default().iter();
+            items
+                .filter_map(|item| Entity::get(self.step, item.as_reference()?))
+                .filter(|item| item.is_a("TESSELLATED_FACE"))
+                .count()
+                .max(1)
         } else {
             0
         }
     }
 
-    /// Everything the instances `roots` refer to, however far.
+    /// Everything the instances `roots` refer to, however far, and the
+    /// representations that belong to one of them.
     fn reached(&self, roots: impl IntoIterator<Item = u64>) -> HashSet<u64> {
         let mut stack: Vec<u64> = roots.into_iter().collect();
         let mut found: HashSet<u64> = stack.iter().copied().collect();
@@ -296,15 +338,16 @@ impl<'a> Census<'a> {
             if self.faces.contains(&id) {
                 continue;
             }
-            let next = self.step.references_of(id);
-            stack.extend(next.into_iter().filter(|id| found.insert(*id)));
+            let linked = self.links.get(&id).into_iter().flatten().copied();
+            let next = self.step.references_of(id).into_iter().chain(linked);
+            stack.extend(next.filter(|id| found.insert(*id)));
         }
         found
     }
 }
 
 /// The shells and faces `entity` names itself, as often as it names them.
-fn below(entity: Entity<'_>) -> impl Iterator<Item = u64> {
+pub fn below(entity: Entity<'_>) -> impl Iterator<Item = u64> {
     DOWN.into_iter().flat_map(move |name| {
         let many = entity.list(name).unwrap_or_default().iter();
         entity

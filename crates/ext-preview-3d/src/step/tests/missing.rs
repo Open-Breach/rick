@@ -107,6 +107,38 @@ fn a_part_without_a_place_is_missing_not_at_the_origin() {
     assert_eq!(row(&step, "Parts"), Some("3, 1 different"));
 }
 
+/// A part modelled where it belongs needs no transformation.
+#[test]
+fn a_part_placed_without_a_transformation_stands_at_the_origin() {
+    let mut file = File::new(Length::Millimetre);
+    let body = file.cuboid([10.0; 3]);
+    let part = file.part("box", &[&body]);
+    let whole = file.part("assembly", &[]);
+    let plain = file.place(whole, part, [0.0; 3]);
+    file.place(whole, part, [20.0, 0.0, 0.0]);
+    let bytes = change(&file.finish(), plain, |line| {
+        let ids: Vec<&str> = line.split('#').collect();
+        let id = |at: usize| ids[at].trim_end_matches([',', ')', ' ', '(']);
+        let child = id(2);
+        let parent = ids[3].split(')').next().unwrap_or_default();
+        format!("#{plain}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{child},#{parent});")
+    });
+    let step = step(&bytes);
+    assert_eq!(step.faces, faces(12, 0));
+    assert_eq!(step.mesh.bounds.min, [0.0; 3]);
+}
+
+#[test]
+fn a_product_of_its_own_without_a_readable_face_is_missing() {
+    let mut file = File::new(Length::Millimetre);
+    let bodies = [10.0, 20.0, 30.0].map(|size| file.cuboid([size; 3]));
+    for body in &bodies {
+        file.part("box", &[body]);
+    }
+    let step = step(&spoil(file.finish(), &bodies[1].faces));
+    assert_eq!(step.faces, faces(18, 6));
+}
+
 #[test]
 fn a_body_of_a_kind_the_reader_does_not_know_is_missing() {
     let mut file = File::new(Length::Millimetre);
@@ -147,6 +179,54 @@ fn a_part_out_of_all_measure_is_missing() {
     let step = step(&file.finish());
     assert_eq!(step.faces, faces(18, 6));
     assert_eq!(step.mesh.bounds.max, [30.0, 10.0, 10.0]);
+}
+
+/// The representation of a hidden component may be tied to its bodies by a
+/// relation alone, and a detail of the part may own that representation.
+#[test]
+fn bodies_in_a_representation_of_their_own_are_counted_once() {
+    for hidden in [false, true] {
+        let mut file = File::new(Length::Millimetre);
+        let boxes = [10.0, 5.0].map(|size| file.cuboid([size; 3]).solid);
+        let map = file.map(boxes[1]);
+        let part = file.part_of("box", &[boxes[0]]);
+        let copy = file.mapped(map, [20.0, 0.0, 0.0]);
+        let holder = file.part_of("holder", &[copy]);
+        file.place(holder, part, [0.0; 3]);
+        // The map comes right after its representation: the body moves to one
+        // beside it.
+        let representation = map - 1;
+        let beside = file.add("PLACEHOLDER()");
+        file.add(&format!(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{representation},#{beside})"
+        ));
+        let aspect = file.add("SHAPE_ASPECT('','',$,.T.)");
+        let property = file.add(&format!("PROPERTY_DEFINITION('','',#{aspect})"));
+        file.add(&format!(
+            "SHAPE_DEFINITION_REPRESENTATION(#{property},#{beside})"
+        ));
+        if hidden {
+            let styled = file.colour(copy, [1.0, 0.0, 0.0]);
+            file.add(&format!("INVISIBILITY((#{styled}))"));
+        }
+        let bytes = file.finish();
+        let text = String::from_utf8(bytes.clone()).unwrap_or_else(|e| panic!("{e}"));
+        let old = text
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("#{representation}=")))
+            .unwrap_or_else(|| panic!("no representation"))
+            .to_owned();
+        let solid = format!(",#{})", boxes[1]);
+        let bytes = change(&bytes, representation, |line| line.replace(&solid, ")"));
+        let bytes = change(&bytes, beside, |_| {
+            let old = old.replace("SHAPE_REP", "ADVANCED_BREP_SHAPE_REP");
+            format!("#{beside}={old}")
+        });
+        let step = step(&bytes);
+        let total = if hidden { 6 } else { 12 };
+        assert_eq!(step.faces, faces(total, 0), "hidden: {hidden}");
+        assert_eq!(step.mesh.triangles(), total * 2, "hidden: {hidden}");
+    }
 }
 
 /// The triangles of a box from the origin to `size`, for the points in the
@@ -203,6 +283,51 @@ fn a_body_in_both_forms_is_drawn_and_counted_once() {
         assert_eq!(step.faces, faces(6, 0), "exact too: {exact_too}");
         assert_eq!(step.mesh.triangles(), 12, "exact too: {exact_too}");
     }
+}
+
+/// The links of the faces are optional, and a tessellated shell names the
+/// shell.
+#[test]
+fn a_body_linked_as_a_whole_is_counted_once() {
+    for (shell, spoilt) in [(false, true), (true, true), (true, false)] {
+        let mut file = File::new(Length::Millimetre);
+        let body = file.cuboid([10.0; 3]);
+        let triangles = tessellated(&mut file, 10.0, &[None; 6], 8);
+        let tessellated = if shell {
+            let faces: Vec<String> = triangles.iter().map(|face| format!("#{face}")).collect();
+            // The shell comes right before its solid.
+            let link = body.solid - 1;
+            file.add(&format!(
+                "TESSELLATED_SHELL('',({}),#{link})",
+                faces.join(",")
+            ))
+        } else {
+            tessellated_solid(&mut file, &triangles, Some(body.solid))
+        };
+        file.part_of("box", &[body.solid, tessellated]);
+        let lost: &[u64] = if spoilt { &body.faces } else { &[] };
+        let step = step(&spoil(file.finish(), lost));
+        assert_eq!(step.faces, faces(6, 0), "shell: {shell}, spoilt: {spoilt}");
+        assert_eq!(
+            step.mesh.triangles(),
+            12,
+            "shell: {shell}, spoilt: {spoilt}"
+        );
+    }
+}
+
+/// An edge among its items makes the reader give up, and is no face.
+#[test]
+fn only_the_faces_of_a_tessellated_body_are_missing() {
+    let mut file = File::new(Length::Millimetre);
+    let bodies = [10.0, 20.0].map(|size| file.cuboid([size; 3]).solid);
+    let mut items = tessellated(&mut file, 50.0, &[None; 6], 8);
+    for _ in 0..12 {
+        items.push(file.add("TESSELLATED_CONNECTING_EDGE('',$,$,$,$,$,$,$)"));
+    }
+    let solid = tessellated_solid(&mut file, &items, None);
+    file.part_of("three", &[bodies[0], bodies[1], solid]);
+    assert_eq!(step(&file.finish()).faces, faces(18, 6));
 }
 
 #[test]
@@ -350,13 +475,17 @@ fn a_slice_of_a_ring_far_beyond_its_outline_is_nonsense() {
     let (file, mut model) = model_of(&bytes);
     let shape = first_shape(&mut model);
     let units = oxideav_step::units::ContextUnits::default();
-    assert!(check::refused(&file, shape, &units, 0.001).is_empty());
+    // Only a ring that crosses itself is asked, as that of a screw thread.
+    let crossed = String::from_utf8(bytes).unwrap_or_else(|e| panic!("{e}"));
+    let crossed = crossed.replace(",10.,1.)", ",1.,10.)");
+    let crossed = oxideav_ifc::parse_step(crossed.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
 
     let far = u32::try_from(shape.mesh.positions.len()).unwrap_or_default();
     shape.mesh.positions.push([0.0, 0.0, 60.0]);
     shape.mesh.triangles[0][0] = far;
+    assert_eq!(check::refused(&file, shape, &units, 0.001), HashSet::new());
     assert_eq!(
-        check::refused(&file, shape, &units, 0.001),
+        check::refused(&crossed, shape, &units, 0.001),
         HashSet::from([side])
     );
 }
@@ -403,4 +532,63 @@ fn a_free_form_face_folded_over_itself_is_nonsense() {
         check::refused(&file, shape, &units, 0.001),
         HashSet::from([top])
     );
+}
+
+/// A strip in pleats: far more area than room, and as much as the net of
+/// its control points.
+#[test]
+fn a_pleated_face_is_not_a_folded_one() {
+    let mut file = File::new(Length::Millimetre);
+    let rows: Vec<[f64; 2]> = (0..61_u32)
+        .map(|i| [f64::from(i) * 0.1, if i % 2 == 0 { 0.0 } else { 20.0 }])
+        .collect();
+    let net: Vec<String> = rows
+        .iter()
+        .map(|[x, z]| {
+            let ends =
+                [0.0, 20.0].map(|y| file.add(&format!("CARTESIAN_POINT('',({x:?},{y:?},{z:?}))")));
+            format!("(#{},#{})", ends[0], ends[1])
+        })
+        .collect();
+    let knots: Vec<String> = (0..61).map(|i| format!("{i}.")).collect();
+    let mut times = vec!["1"; 61];
+    times[0] = "2";
+    times[60] = "2";
+    let surface = file.add(&format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,\
+         ({}),(2,2),({}),(0.,1.),.UNSPECIFIED.)",
+        net.join(","),
+        times.join(","),
+        knots.join(",")
+    ));
+    let edge = |file: &mut File, points: &[[f64; 3]]| {
+        let ends = [points[0], points[points.len() - 1]].map(|end| file.vertex(end));
+        let line: Vec<String> = points
+            .iter()
+            .map(|[x, y, z]| {
+                let point = file.add(&format!("CARTESIAN_POINT('',({x:?},{y:?},{z:?}))"));
+                format!("#{point}")
+            })
+            .collect();
+        let line = file.add(&format!("POLYLINE('',({}))", line.join(",")));
+        file.add(&format!(
+            "EDGE_CURVE('',#{},#{},#{line},.T.)",
+            ends[0], ends[1]
+        ))
+    };
+    let side = |y: f64| rows.iter().map(|[x, z]| [*x, y, *z]).collect::<Vec<_>>();
+    let edges = [
+        (edge(&mut file, &side(0.0)), true),
+        (edge(&mut file, &[[6.0, 0.0, 0.0], [6.0, 20.0, 0.0]]), true),
+        (edge(&mut file, &side(20.0)), false),
+        (edge(&mut file, &[[0.0; 3], [0.0, 20.0, 0.0]]), false),
+    ];
+    let outline = file.outline(&edges);
+    let face = file.face_in(surface, &[outline]);
+    let shell = file.add(&format!("OPEN_SHELL('',(#{face}))"));
+    let model = file.add(&format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    file.part_of("pleats", &[model]);
+    let step = step(&file.finish());
+    assert_eq!(step.faces, faces(1, 0));
+    assert!(step.mesh.triangles() >= 120);
 }

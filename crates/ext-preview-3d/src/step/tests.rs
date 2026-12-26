@@ -360,13 +360,13 @@ fn until_waiting(turns: &Turns, count: usize) {
 fn files_take_turns_in_the_order_they_came() {
     static TURNS: Turns = Turns::new();
     let cancel = CancelToken::new();
-    let first = TURNS.wait(&cancel).unwrap_or_else(|e| panic!("{e}"));
+    let first = TURNS.wait(&cancel, LIMIT).unwrap_or_else(|e| panic!("{e}"));
     let order = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for id in 0..4 {
             let (order, cancel) = (&order, &cancel);
             scope.spawn(move || {
-                let _turn = TURNS.wait(cancel).unwrap_or_else(|e| panic!("{e}"));
+                let _turn = TURNS.wait(cancel, LIMIT).unwrap_or_else(|e| panic!("{e}"));
                 order.lock().unwrap_or_else(|e| panic!("{e}")).push(id);
             });
             until_waiting(&TURNS, id + 1);
@@ -381,10 +381,10 @@ fn files_take_turns_in_the_order_they_came() {
 #[test]
 fn a_file_that_waits_leaves_the_line_when_cancelled() {
     static TURNS: Turns = Turns::new();
-    let reading = TURNS.wait(&CancelToken::new());
+    let reading = TURNS.wait(&CancelToken::new(), LIMIT);
     let cancel = CancelToken::new();
     std::thread::scope(|scope| {
-        let waiting = scope.spawn(|| TURNS.wait(&cancel).err());
+        let waiting = scope.spawn(|| TURNS.wait(&cancel, LIMIT).err());
         until_waiting(&TURNS, 1);
         cancel.cancel();
         let result = waiting.join().unwrap_or_else(|_| panic!("it panicked"));
@@ -392,21 +392,26 @@ fn a_file_that_waits_leaves_the_line_when_cancelled() {
     });
     assert_eq!(TURNS.waiting(), 0);
     drop(reading);
-    assert!(TURNS.wait(&CancelToken::new()).is_ok());
+    assert!(TURNS.wait(&CancelToken::new(), LIMIT).is_ok());
 }
 
 #[test]
 fn a_reader_that_never_ends_holds_nobody_up_and_two_are_enough() {
     static TURNS: Turns = Turns::new();
-    let turn = || TURNS.wait(&CancelToken::new());
+    let turn = || TURNS.wait(&CancelToken::new(), Duration::ZERO);
     let first = turn().unwrap_or_else(|e| panic!("{e}"));
     TURNS.give_up(first.id(), Duration::ZERO);
     let second = turn().unwrap_or_else(|e| panic!("{e}"));
     TURNS.give_up(second.id(), Duration::ZERO);
     assert_eq!(turn().err(), Some(StepError::Busy));
-    drop(first);
-    let third = turn().unwrap_or_else(|e| panic!("{e}"));
-    drop((second, third));
+    // One with patience gets its turn once a reader has ended.
+    std::thread::scope(|scope| {
+        let patient = scope.spawn(|| TURNS.wait(&CancelToken::new(), LIMIT).is_ok());
+        until_waiting(&TURNS, 1);
+        drop(first);
+        assert!(patient.join().unwrap_or_else(|_| panic!("it panicked")));
+    });
+    drop(second);
     assert!(turn().is_ok());
 }
 
@@ -495,6 +500,17 @@ fn the_source_is_decoded_like_any_text() {
         let layer = doc.text_layer().map(|layer| layer.pages.concat());
         assert_eq!(layer.as_deref(), Some(expected));
     }
+}
+
+#[test]
+fn a_source_cut_within_a_character_is_still_utf_8() {
+    let mut text = "ü".to_owned() + &"x".repeat(WINDOW - 3);
+    text.push('é');
+    text.push('x');
+    let doc = StepDoc::new(Err(StepError::Damaged), Source::of(text.as_bytes()), None);
+    let shown = doc.text_layer().map(|layer| layer.pages.concat());
+    let shown = shown.unwrap_or_default();
+    assert!(shown.starts_with("üx") && shown.ends_with('x'));
 }
 
 #[test]

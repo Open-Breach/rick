@@ -7,12 +7,13 @@
 //! may be right:
 //!
 //! - **A slice of a ring reaches far beyond its outline.** The thread of a
-//!   screw became the whole ring it is a slice of. The outline of a ring
-//!   that goes most of the way round has two ends, so only faces with one
-//!   are asked.
-//! - **A free-form face has far more area than room.** The area of a face
-//!   is at most some twice the square of its diagonal; folded ones came to
-//!   more than three times.
+//!   screw became the whole ring it is a slice of. That was on rings that
+//!   cross themselves, thicker than they are wide; only those are asked, as
+//!   an ordinary one with a small hole reaches far beyond that hole.
+//! - **A free-form face has far more area than room.** Folded ones came to
+//!   more than three times the square of their diagonal. A strip that is
+//!   rolled up or pleated does too, but no more than the net of its control
+//!   points has.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +27,9 @@ use oxideav_step::{GeometryLimits, Shape, StepFile};
 const REACH: f64 = 1.0;
 /// The most area a face may have, in squares of its diagonal.
 const FOLDS: f64 = 3.0;
+/// The most area a folded face may have, in areas of the net of its control
+/// points, before it is told from one that is rolled up or pleated.
+const SLACK: f64 = 1.5;
 /// The points an edge is followed by.
 const SAMPLES: u32 = 16;
 
@@ -85,13 +89,18 @@ pub fn refused(step: &StepFile, shape: &Shape, units: &ContextUnits, unit: f64) 
             };
             if surface.is_a("B_SPLINE_SURFACE") {
                 let room = extent.diagonal_squared();
-                let folded = extent.area > FOLDS * room && room > 0.0;
+                let folded = extent.area > FOLDS * room
+                    && room > 0.0
+                    && net(&geo, surface)
+                        .is_none_or(|net| extent.area > SLACK * net * scale * scale);
                 if folded {
                     tracing::debug!(face = face.inst.id, area = extent.area, room, "STEP fold");
                 }
                 return folded;
             }
-            if !surface.is_a("TOROIDAL_SURFACE") {
+            let radius = |name| surface.number(name);
+            if !surface.is_a("TOROIDAL_SURFACE") || radius("minor_radius") < radius("major_radius")
+            {
                 return false;
             }
             let Some(outline) = outline(&mut geo, step, face, scale) else {
@@ -106,6 +115,25 @@ pub fn refused(step: &StepFile, shape: &Shape, units: &ContextUnits, unit: f64) 
         })
         .map(|(face, _)| face)
         .collect()
+}
+
+/// The area of the net of control points that `surface` hangs from, which
+/// the surface itself hardly exceeds.
+fn net(geo: &Geo<'_>, surface: Entity<'_>) -> Option<f64> {
+    let rows: Vec<Vec<[f64; 3]>> = surface
+        .list("control_points_list")?
+        .iter()
+        .map(|row| {
+            let row = row.as_list()?.iter();
+            row.map(|point| geo.point(point.as_reference()?).ok())
+                .collect()
+        })
+        .collect::<Option<_>>()?;
+    let quads = rows.windows(2).flat_map(|pair| {
+        let ends = pair[0].windows(2).zip(pair[1].windows(2));
+        ends.map(|(a, b)| area([a[0], a[1], b[1]]) + area([a[0], b[1], b[0]]))
+    });
+    Some(quads.sum())
 }
 
 /// The box and the area of each face in the mesh.

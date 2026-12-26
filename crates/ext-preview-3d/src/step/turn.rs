@@ -11,7 +11,7 @@ use types::CancelToken;
 use super::{StepError, WAIT};
 
 /// The most readers that were given up and still run. A file that would
-/// come on top is refused.
+/// come on top waits, and is refused in the end.
 const MAX_STUCK: usize = 2;
 
 #[derive(Debug)]
@@ -55,13 +55,18 @@ impl Turns {
         queue
     }
 
-    /// Waits for a turn.
+    /// Waits for a turn, but no longer than `patience` for one of too many
+    /// readers to end.
     ///
     /// # Errors
     ///
     /// [`StepError::Cancelled`] when `cancel` fires first, and
     /// [`StepError::Busy`] when too many readers never came to an end.
-    pub fn wait(&'static self, cancel: &CancelToken) -> Result<Turn, StepError> {
+    pub fn wait(
+        &'static self,
+        cancel: &CancelToken,
+        patience: Duration,
+    ) -> Result<Turn, StepError> {
         let id = {
             let mut queue = self.queue();
             queue.last += 1;
@@ -69,11 +74,14 @@ impl Turns {
             queue.waiting.push_back(id);
             id
         };
+        let mut full = None;
         loop {
             let mut queue = self.queue();
             let refused = if cancel.is_cancelled() {
                 Some(StepError::Cancelled)
-            } else if queue.stuck >= MAX_STUCK {
+            } else if queue.stuck >= MAX_STUCK
+                && full.get_or_insert_with(Instant::now).elapsed() >= patience
+            {
                 Some(StepError::Busy)
             } else {
                 None
@@ -82,7 +90,10 @@ impl Turns {
                 queue.waiting.retain(|waiting| *waiting != id);
                 return Err(error);
             }
-            if queue.reading.is_none() && queue.waiting.front() == Some(&id) {
+            if queue.stuck < MAX_STUCK
+                && queue.reading.is_none()
+                && queue.waiting.front() == Some(&id)
+            {
                 queue.waiting.pop_front();
                 queue.reading = Some((id, None));
                 return Ok(Turn { turns: self, id });

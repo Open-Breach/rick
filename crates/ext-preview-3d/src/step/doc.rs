@@ -63,6 +63,14 @@ pub struct Source {
     cut: bool,
 }
 
+/// `shown` without the character it breaks off in, if it does.
+fn whole(shown: &[u8]) -> &[u8] {
+    match std::str::from_utf8(shown) {
+        Err(error) if error.error_len().is_none() => &shown[..error.valid_up_to()],
+        _ => shown,
+    }
+}
+
 impl Source {
     /// The first [`WINDOW`] bytes of `bytes`, up to the end of a line.
     #[must_use]
@@ -81,7 +89,7 @@ impl Source {
         // As the text previewer: a byte order mark, UTF-8, Windows-1252.
         let text = match encoding_rs::Encoding::for_bom(shown) {
             Some((encoding, mark)) => encoding.decode(&shown[mark..]).0,
-            None => std::str::from_utf8(shown).map_or_else(
+            None => std::str::from_utf8(whole(shown)).map_or_else(
                 |_| encoding_rs::WINDOWS_1252.decode(shown).0,
                 std::borrow::Cow::Borrowed,
             ),

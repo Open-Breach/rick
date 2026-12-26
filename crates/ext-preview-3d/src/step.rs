@@ -19,6 +19,7 @@
 
 mod census;
 mod check;
+mod colours;
 mod doc;
 #[cfg(test)]
 mod tests;
@@ -142,7 +143,7 @@ fn parse_within(bytes: Vec<u8>, cancel: &CancelToken, limit: Duration) -> Result
     if bytes.len() > MAX_BYTES {
         return Err(StepError::TooLarge);
     }
-    let turn = TURNS.wait(cancel)?;
+    let turn = TURNS.wait(cancel, limit)?;
     let id = turn.id();
     let given_up = CancelToken::new();
     let (give, answer) = channel();
@@ -165,7 +166,7 @@ fn parse_within(bytes: Vec<u8>, cancel: &CancelToken, limit: Duration) -> Result
     }
     let started = Instant::now();
     loop {
-        match answer.recv_timeout(WAIT) {
+        match answer.recv_timeout(WAIT.min(limit.saturating_sub(started.elapsed()))) {
             Ok(result) => return result,
             Err(RecvTimeoutError::Disconnected) => {
                 tracing::warn!("the STEP reader panicked");
@@ -239,7 +240,7 @@ fn read(bytes: &[u8], given_up: &CancelToken) -> Result<Step, StepError> {
         return Err(StepError::TooLarge);
     }
 
-    let twice = twice(&step, &model);
+    let twice = twice(&step, &model, &census);
     let shapes: Vec<Vec<Drawn<'_>>> = model
         .parts
         .iter()
@@ -251,7 +252,7 @@ fn read(bytes: &[u8], given_up: &CancelToken) -> Result<Step, StepError> {
                 .collect()
         })
         .collect();
-    let (lost, loose) = census.lost(&model);
+    let (lost, mut loose) = census.lost(&model);
 
     let mut placer = Placer::new(&model, &census, &shapes, &lost, &notes, given_up);
     for root in &model.roots {
@@ -264,6 +265,13 @@ fn read(bytes: &[u8], given_up: &CancelToken) -> Result<Step, StepError> {
         used,
         ..
     } = placer;
+    // The reader leaves a product without anything to draw out of the model.
+    loose += lost
+        .iter()
+        .enumerate()
+        .filter(|(part, _)| !used.contains(part))
+        .map(|(_, lost)| lost)
+        .sum::<usize>();
     faces.missing += loose;
     faces.total += loose;
     if faces.missing * 2 >= faces.total && faces.missing > 0 {
@@ -320,13 +328,14 @@ impl Notes {
 
 /// The tessellated bodies of `model` that stand for an exact one that is
 /// drawn as well: AP242 files may hold a body in both forms.
-fn twice(step: &StepFile, model: &StepModel) -> HashSet<u64> {
+fn twice(step: &StepFile, model: &StepModel, census: &Census<'_>) -> HashSet<u64> {
     let shapes = || model.parts.iter().flat_map(|part| &part.shapes);
     let mut drawn = HashSet::new();
     for shape in shapes() {
         drawn.insert(shape.item);
         drawn.extend(&shape.triangle_faces);
     }
+    let drawn = census.with_shells(drawn);
     shapes()
         .filter(|shape| {
             let faces: HashSet<&u64> = shape.triangle_faces.iter().collect();
@@ -346,6 +355,8 @@ struct Drawn<'a> {
     refused: HashSet<u64>,
     /// Its faces, drawn or not.
     faces: Faces,
+    /// Its colour where nothing else is said.
+    colour: Option<Rgba>,
     /// The colours of the shells of a body that has none of its own.
     shells: HashMap<u64, Rgba>,
 }
@@ -377,6 +388,11 @@ impl<'a> Drawn<'a> {
                 missing,
             },
             refused,
+            colour: if census.colours().corrected.contains(&shape.item) {
+                census.colours().styles.colour_of.get(&shape.item).copied()
+            } else {
+                shape.colour
+            },
             shells: shells(step, shape.item, census),
         }
     }
@@ -385,19 +401,15 @@ impl<'a> Drawn<'a> {
 /// The colour of each face of `item` that its shell has a colour for, when
 /// the body has none: the reader knows one colour for the whole body.
 fn shells(step: &StepFile, item: u64, census: &Census<'_>) -> HashMap<u64, Rgba> {
-    let colours = &census.styles().colour_of;
-    let body = Entity::get(step, item).filter(|_| !colours.contains_key(&item));
-    ["sbsm_boundary", "fbsm_faces"]
+    let colours = &census.colours().styles.colour_of;
+    Entity::get(step, item)
+        .filter(|_| !colours.contains_key(&item))
         .into_iter()
-        .filter_map(|name| body?.list(name))
-        .flatten()
-        .filter_map(oxideav_ifc::Value::as_reference)
+        .flat_map(census::below)
         .filter_map(|shell| Some((shell, *colours.get(&shell)?)))
         .flat_map(|(shell, colour)| {
-            census
-                .faces_of(shell)
-                .into_iter()
-                .map(move |face| (face, colour))
+            let faces = census.faces_of(shell);
+            faces.into_iter().map(move |face| (face, colour))
         })
         .collect()
 }
@@ -405,10 +417,14 @@ fn shells(step: &StepFile, item: u64, census: &Census<'_>) -> HashMap<u64, Rgba>
 /// The colours of one occurrence.
 #[derive(Debug, Default)]
 struct Here {
-    /// By the body or face they are for.
+    /// By the body or face they are for, in this place.
     items: HashMap<u64, Rgba>,
-    /// Of the occurrence as such, or the nearest one around it.
-    occurrence: Option<Rgba>,
+    /// Of the occurrence as such, when it is one body and nothing else.
+    whole: Option<Rgba>,
+    /// Of an assembly around it, by the body: for one that has none.
+    around: HashMap<u64, Rgba>,
+    /// The same for every body, of the nearest mapped item with a colour.
+    otherwise: Option<Rgba>,
 }
 
 /// Puts every part where the assembly has it.
@@ -419,8 +435,7 @@ struct Placer<'a> {
     lost: &'a [usize],
     notes: &'a Notes,
     given_up: &'a CancelToken,
-    /// The colours by item, for the occurrences that are items.
-    items: &'a HashMap<u64, Rgba>,
+    census: &'a Census<'a>,
     /// The colours that hold for one occurrence only, by every step of the
     /// path that names it.
     colours: HashMap<u64, Vec<&'a OccurrenceColour>>,
@@ -442,7 +457,7 @@ struct Placer<'a> {
 impl<'a> Placer<'a> {
     fn new(
         model: &'a StepModel,
-        census: &'a Census<'_>,
+        census: &'a Census<'a>,
         shapes: &'a [Vec<Drawn<'a>>],
         lost: &'a [usize],
         notes: &'a Notes,
@@ -461,7 +476,7 @@ impl<'a> Placer<'a> {
             lost,
             notes,
             given_up,
-            items: &census.styles().colour_of,
+            census,
             colours,
             scale: if scale.is_finite() && scale > 0.0 {
                 scale
@@ -508,7 +523,10 @@ impl<'a> Placer<'a> {
         let transform = parent.compose(&occurrence.transform);
         let known = occurrence
             .id
-            .is_none_or(|id| !self.notes.misplaced.contains(&id));
+            .is_none_or(|id| !self.notes.misplaced.contains(&id))
+            || occurrence
+                .placed_by
+                .is_some_and(|relation| self.census.at_the_origin(relation));
         let drawn = drawn && known;
 
         let shapes = self
@@ -523,7 +541,8 @@ impl<'a> Placer<'a> {
             self.used.insert(occurrence.part);
         }
         if !shapes.is_empty() {
-            let here = self.colours_here();
+            let one = shapes.len() == 1 && part.children.is_empty();
+            let here = self.colours_here(one);
             for shape in shapes {
                 self.faces.total += shape.faces.total;
                 if drawn {
@@ -545,8 +564,9 @@ impl<'a> Placer<'a> {
         Ok(())
     }
 
-    /// The colours the file gives the occurrence on `path` alone.
-    fn colours_here(&self) -> Here {
+    /// The colours the file gives the occurrence on `path` alone, which is
+    /// one body or not.
+    fn colours_here(&self, one: bool) -> Here {
         let Some(last) = self.path.last() else {
             return Here::default();
         };
@@ -570,17 +590,23 @@ impl<'a> Placer<'a> {
             .copied()
             .collect();
         colours.sort_by_key(|colour| colour.path.len());
+        let known = self.census.colours();
+        let placed = |level: &[u64; 2]| {
+            let named = level.iter().filter_map(|id| known.placed.get(id));
+            named.flatten().copied().collect::<Vec<_>>()
+        };
+        let own = |level: &[u64; 2]| {
+            let mut ids = level.iter();
+            ids.find_map(|id| known.styles.colour_of.get(id).copied())
+        };
+        let mut items: HashMap<u64, Rgba> = placed(last).into_iter().collect();
+        items.extend(colours.into_iter().map(|c| (c.item, c.colour)));
         Here {
-            items: colours
-                .into_iter()
-                .map(|colour| (colour.item, colour.colour))
-                .collect(),
-            occurrence: self
-                .path
-                .iter()
-                .rev()
-                .flatten()
-                .find_map(|id| self.items.get(id).copied()),
+            items,
+            whole: own(last).filter(|_| one),
+            // The nearest one comes last and stays.
+            around: self.path.iter().flat_map(placed).collect(),
+            otherwise: self.path.iter().rev().find_map(own),
         }
     }
 
@@ -595,7 +621,23 @@ impl<'a> Placer<'a> {
         if self.mesh.triangles() + shape.mesh.triangles.len() > MAX_TRIANGLES {
             return Err(StepError::TooLarge);
         }
-        let whole = here.items.get(&shape.item).copied().or(here.occurrence);
+        let of_body = here.items.get(&shape.item).copied().or(here.whole);
+        let otherwise = drawn
+            .colour
+            .or_else(|| here.around.get(&shape.item).copied())
+            .or(here.otherwise);
+        let of_faces = &self.census.colours().styles.colour_of;
+        let colour_of = |face: Option<u64>| {
+            face.and_then(|face| {
+                let named = here.items.get(&face).or_else(|| of_faces.get(&face));
+                named.or_else(|| drawn.shells.get(&face)).copied()
+            })
+            .or(of_body)
+            .or(otherwise)
+            .map_or(mesh::NEUTRAL, opaque)
+        };
+        // The triangles of a face follow each other.
+        let mut last = (None, mesh::pack(colour_of(None)));
         let mut far = HashSet::new();
         for (index, triangle) in shape.mesh.triangles.iter().enumerate() {
             let face = shape.triangle_faces.get(index).copied();
@@ -617,14 +659,10 @@ impl<'a> Placer<'a> {
                 far.extend(face);
                 continue;
             };
-            let colour = face
-                .and_then(|face| here.items.get(&face).copied())
-                .or_else(|| shape.triangle_colours.get(index).copied().flatten())
-                .or(whole)
-                .or_else(|| drawn.shells.get(&face?).copied())
-                .or(shape.colour);
-            self.mesh
-                .push([a, b, c], mesh::pack(colour.map_or(mesh::NEUTRAL, opaque)));
+            if last.0 != face {
+                last = (face, mesh::pack(colour_of(face)));
+            }
+            self.mesh.push([a, b, c], last.1);
         }
         // Coordinates beyond single precision are damage, not a place.
         self.faces.missing += far.len();
