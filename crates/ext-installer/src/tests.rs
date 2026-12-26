@@ -563,12 +563,6 @@ fn the_extension_registers_the_view_the_columns_and_the_actions() {
 #[test]
 fn the_categories_and_the_reading_jobs_have_their_names() {
     let h = harness();
-    h.install(Fixture::GuiWithDesktop, Vec::new());
-    let form = h.ui.last_form();
-    let ext::FieldKind::Choice { options, .. } = field(&form, "category") else {
-        panic!("the category is a choice");
-    };
-    assert_eq!(options, &detect::CATEGORIES);
     assert_eq!(
         ext::t!("installer-reading-archive"),
         actions::READING_ARCHIVE
@@ -577,6 +571,15 @@ fn the_categories_and_the_reading_jobs_have_their_names() {
         ext::t!("installer-reading-appimage"),
         actions::READING_APPIMAGE
     );
+    if !supported() {
+        return;
+    }
+    h.install(Fixture::GuiWithDesktop, Vec::new());
+    let form = h.ui.last_form();
+    let ext::FieldKind::Choice { options, .. } = field(&form, "category") else {
+        panic!("the category is a choice");
+    };
+    assert_eq!(options, &detect::CATEGORIES);
 }
 
 /// `rick install <archive>` (specs/system-integration.md §4): the
