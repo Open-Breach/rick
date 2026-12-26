@@ -1,7 +1,7 @@
 //! What a Rick plugin is built with.
 //!
 //! A plugin implements the traits of `ext`, like a part of Rick, and ends
-//! with one line that puts its [`Extension`](ext::Extension) behind the C
+//! with one line that puts its [`Extension`] behind the C
 //! interface of `plugin-abi`:
 //!
 //! ```

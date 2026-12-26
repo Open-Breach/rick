@@ -38,7 +38,7 @@ pub const ID: ExtId = ExtId("probe");
 #[used]
 static OWN: [u8; 32] = *b"rick-probe-id:probe             ";
 
-/// Where the id begins in [`OWN`], and the mark before it.
+/// Where the id begins in `OWN`, and the mark before it.
 pub const OWN_ID_MARK: &str = "rick-probe-id:";
 
 /// The id of this copy of the library.
