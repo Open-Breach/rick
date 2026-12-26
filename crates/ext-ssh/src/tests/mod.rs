@@ -253,3 +253,38 @@ fn the_root_lists_the_hosts_without_connecting() {
 }
 
 mod live;
+
+/// The two host-key questions word for word, line breaks included: what
+/// the user reads before trusting a host.
+#[test]
+fn the_host_key_questions_keep_their_words_and_lines() {
+    ext::i18n::add_bundled("en", include_str!("../../locales/en.ftl"));
+    assert_eq!(
+        ext::t!(
+            "ssh-host-key-unknown-text",
+            host = "nas (10.0.0.2:2222)",
+            file = "/home/me/.ssh/known_hosts",
+            kind = "ssh-ed25519",
+            fingerprint = "SHA256:abc"
+        ),
+        "nas (10.0.0.2:2222) is not in /home/me/.ssh/known_hosts.\n\n\
+         Key type: ssh-ed25519\nSHA256 fingerprint: SHA256:abc\n\n\
+         Trust and save adds the key to known_hosts; Trust once connects without saving it."
+    );
+    assert_eq!(
+        ext::t!(
+            "ssh-host-key-changed-text",
+            host = "nas (10.0.0.2:22)",
+            line = 1234,
+            file = "/home/me/.ssh/known_hosts",
+            kind = "ssh-ed25519",
+            saved = "SHA256:old",
+            offered = "SHA256:new"
+        ),
+        "WARNING: the host key of nas (10.0.0.2:22) has changed.\n\n\
+         Saved key (line 1234 of /home/me/.ssh/known_hosts): ssh-ed25519 SHA256:old\n\
+         Offered key: ssh-ed25519 SHA256:new\n\n\
+         Someone could be eavesdropping, or the host's key was replaced. \
+         Cancel unless you know the key changed."
+    );
+}

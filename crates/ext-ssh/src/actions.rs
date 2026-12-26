@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    Text, UiHost, View,
+    Text, UiHost, View, t,
 };
 use types::{EntryKind, Error, Location};
 
@@ -137,7 +137,7 @@ impl Action for OpenTerminal {
             .pool
             .hosts()
             .get(&alias)
-            .ok_or_else(|| message(format!("no host called {alias}")))?;
+            .ok_or_else(|| message(t!("ssh-no-such-host", alias = alias.as_str())))?;
         let mut command = host.ssh_command();
         if !remote.is_empty() {
             // `ssh host command` runs the command instead of a shell: the

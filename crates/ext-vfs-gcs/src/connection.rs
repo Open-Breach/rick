@@ -105,7 +105,7 @@ impl GcsConnections {
         let settings = &conn.settings;
         let project = settings
             .get(field::PROJECT)
-            .ok_or_else(|| message(format!("connection {name} has no project")))?;
+            .ok_or_else(|| message(ext::t!("gcs-no-project", name = name)))?;
         let platform = Arc::clone(&self.platform);
         let key = secret_key(PROVIDER_ID, name, field::KEY);
         let secret = ext::runtime::handle()
@@ -117,9 +117,13 @@ impl GcsConnections {
                 if trimmed.starts_with('{') {
                     Ok(Some(trimmed.to_owned()))
                 } else {
-                    std::fs::read_to_string(trimmed)
-                        .map(Some)
-                        .map_err(|e| message(format!("key file {trimmed}: {e}")))
+                    std::fs::read_to_string(trimmed).map(Some).map_err(|e| {
+                        message(ext::t!(
+                            "gcs-key-file",
+                            path = trimmed,
+                            error = e.to_string()
+                        ))
+                    })
                 }
             })
             .await

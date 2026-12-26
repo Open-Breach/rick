@@ -100,11 +100,7 @@ impl AzureConnections {
             .spawn_blocking(move || platform.get_secret(&key))
             .await
             .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?
-            .ok_or_else(|| {
-                message(format!(
-                    "connection {name} has no account key in the keychain"
-                ))
-            })
+            .ok_or_else(|| message(ext::t!("azure-no-key-in-keychain", name = name)))
     }
 
     /// The client of `name`, built on first use with the key from the
@@ -118,7 +114,7 @@ impl AzureConnections {
         let settings = &conn.settings;
         let account = settings
             .get(field::ACCOUNT)
-            .ok_or_else(|| message(format!("connection {name} has no storage account")))?;
+            .ok_or_else(|| message(ext::t!("azure-no-account", name = name)))?;
         let secret = self.key_of(name).await?;
         let client = Arc::new(AzureClient::new(
             account,
