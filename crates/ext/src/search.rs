@@ -2,8 +2,8 @@
 //!
 //! Rick builds no index of its own. A search index connects to one the
 //! platform has (Windows Search, Spotlight, Tracker, Baloo) and streams hits
-//! for a query as a cancellable job. `availability` is checked at start and
-//! when the service changes; when no index is available the title-row
+//! for a query as a cancellable job. `availability` is asked at start and
+//! again when the index says that it changed; when no index is available the title-row
 //! search box searches the current location alone, as it did in 0.1.
 //!
 //! Two kinds of index share the trait (QUESTIONS.md 118). A platform index
@@ -74,6 +74,7 @@
 //! assert_eq!(hits[0].entry.name, "Budget.xlsx");
 //! ```
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use futures::stream::BoxStream;
@@ -168,8 +169,17 @@ pub trait SearchIndex: Send + Sync + 'static {
     /// The extension this index belongs to.
     fn id(&self) -> ExtId;
 
-    /// Whether the platform backend is present.
+    /// Whether the platform backend is present. The answer is kept until
+    /// the index says that it changed ([`on_change`](Self::on_change)).
     fn availability(&self) -> Availability;
+
+    /// Has the index call `tell` whenever its
+    /// [`availability`](Self::availability) is another one than before, from
+    /// any thread; a later `tell` replaces an earlier one. An index that
+    /// does nothing here is taken at its first answer for good.
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        let _ = tell;
+    }
 
     /// What the index covers.
     fn scope(&self) -> SearchScope;

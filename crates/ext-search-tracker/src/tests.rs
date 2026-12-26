@@ -88,6 +88,30 @@ fn the_probe_decides_availability_and_follows_the_service() {
     assert_eq!(index.id(), ID);
 }
 
+/// Rick asks once and again when the index says so: it says so when a probe
+/// has another answer, and only then.
+#[test]
+fn a_change_of_the_service_is_told_once() {
+    let fake = Fake::new();
+    backend::tests::make_absent(&fake);
+    let index = TrackerIndex::new(Arc::clone(&fake) as Arc<dyn Service>);
+    after_the_first_probe(&index);
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&told);
+    index.on_change(Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let probed = || {
+        ext::runtime::block_on(index.probe());
+        told.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(probed(), 0, "still not there");
+    backend::tests::make_present(&fake);
+    assert_eq!((probed(), probed()), (1, 1));
+    backend::tests::make_absent(&fake);
+    assert_eq!((probed(), probed()), (2, 2));
+}
+
 /// Issue 149: on a machine with neither `localsearch` nor `tracker3` the
 /// connector disables itself at start, with its reason; it is looked for
 /// once, the bus is never asked, and nothing is ever queried.

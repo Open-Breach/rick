@@ -267,6 +267,8 @@ enum Msg {
         generation: u64,
         result: Result<(), Error>,
     },
+    /// A search index says that its availability changed.
+    SearchIndexes,
     /// The wait before a lost connection is tried again is over.
     RetryLost {
         pane: PaneId,
@@ -1257,19 +1259,20 @@ impl App {
         model.cloud_providers = late::providers_in(ConnectionSection::Cloud, &registry, &mounts);
         model.network_providers =
             late::providers_in(ConnectionSection::Network, &registry, &mounts);
-        // The search indexes: the platform's feed the title-row search
-        // box; a walk searches beneath a location, which the filter bar's
-        // toggle asks about per location (`subtree_search`).
-        model.search_indexes = available_indexes(&registry)
-            .iter()
-            .map(|index| index.id())
-            .collect();
         let (tx, rx) = mpsc::unbounded_channel();
         let layouts = session::layouts(&layouts_dir);
         let mailbox = Mailbox {
             tx,
             waker: Arc::new(std::sync::Mutex::new(None)),
         };
+        // The search indexes: the platform's feed the title-row search
+        // box; a walk searches beneath a location, which the filter bar's
+        // toggle asks about per location (`subtree_search`).
+        follow_indexes(registry.search_indexes(), &mailbox);
+        model.search_indexes = available_indexes(&registry)
+            .iter()
+            .map(|index| index.id())
+            .collect();
         let saved = |path: &Path| {
             let (tx, path) = (mailbox.clone(), path.to_path_buf());
             move |result| {
@@ -2492,7 +2495,6 @@ impl App {
     pub fn poll(&mut self, events: &mut Vec<Event>) -> usize {
         let started = std::time::Instant::now();
         events.append(&mut self.pending);
-        self.sync_search_indexes();
         let mut handled = 0;
         loop {
             let before = handled;
@@ -5123,9 +5125,9 @@ impl App {
         );
     }
 
-    /// Keeps the model's list of available search indexes current: a
+    /// Brings the model's list of available search indexes up to date: a
     /// connector detects its service at start and when it appears or
-    /// disappears, and the title-row search box follows.
+    /// disappears, says so, and the title-row search box follows.
     fn sync_search_indexes(&mut self) {
         let available: Vec<ExtId> = available_indexes(&self.registry)
             .iter()
@@ -5744,6 +5746,7 @@ impl App {
                 command,
                 announced,
             } => self.registry_done(fetched, command, announced, events),
+            Msg::SearchIndexes => self.sync_search_indexes(),
             Msg::RegistryDue => self.registry_command(RegistryCommand::Daily),
             Msg::PluginInstalled(Err(text))
             | Msg::PluginRemoved {
@@ -7068,6 +7071,16 @@ fn available_indexes(registry: &Registry) -> Vec<Arc<dyn SearchIndex>> {
         })
         .cloned()
         .collect()
+}
+
+/// Has each of `indexes` leave a message when its availability changed.
+fn follow_indexes(indexes: &[Arc<dyn SearchIndex>], mailbox: &Mailbox) {
+    for index in indexes {
+        let mailbox = mailbox.clone();
+        index.on_change(Arc::new(move || {
+            mailbox.send(Msg::SearchIndexes);
+        }));
+    }
 }
 
 /// Polls a location its provider cannot watch: its `stat` every

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -1375,6 +1375,9 @@ impl SearchIndex for FakeWalk {
 struct FakeIndex {
     id: &'static str,
     available: AtomicBool,
+    /// How often its availability was asked for.
+    asked: AtomicUsize,
+    tell: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     hits: Vec<Entry>,
     queries: Mutex<Vec<Query>>,
 }
@@ -1384,9 +1387,18 @@ impl FakeIndex {
         Arc::new(Self {
             id,
             available: AtomicBool::new(true),
+            asked: AtomicUsize::new(0),
+            tell: Mutex::new(None),
             hits,
             queries: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The service behind it goes away, and it says so.
+    fn goes(&self) {
+        self.available.store(false, Ordering::SeqCst);
+        let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
+        tell.as_ref().unwrap_or_else(|| panic!("nobody listens"))();
     }
 
     fn queries(&self) -> Vec<String> {
@@ -1404,11 +1416,15 @@ impl SearchIndex for FakeIndex {
         ExtId(self.id)
     }
     fn availability(&self) -> Availability {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         if self.available.load(Ordering::SeqCst) {
             Availability::Enabled
         } else {
             Availability::Disabled("service gone".to_owned())
         }
+    }
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        *self.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell);
     }
     fn scope(&self) -> SearchScope {
         SearchScope::Everywhere
@@ -3613,6 +3629,27 @@ fn a_connection_keeps_its_secret_in_the_keychain_and_the_rest_in_the_settings() 
     drop(h.ui);
 }
 
+/// An index that comes after the start feeds the search box at once. It is
+/// asked again when it says that something changed, and not before.
+#[test]
+fn an_index_that_comes_late_is_there_at_once_and_followed() {
+    let mut h = harness();
+    h.settle();
+    assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
+    let late = FakeIndex::new("fake-late", Vec::new());
+    let extension = IndexExtension::around("fake-late", late.clone());
+    h.app.extension_arrived(&*extension, &mut h.events);
+    assert_eq!(h.app.model().search_indexes, [ExtId("fake-late")]);
+    let asked = late.asked.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        h.app.poll(&mut h.events);
+    }
+    assert_eq!(late.asked.load(Ordering::SeqCst), asked);
+    late.goes();
+    h.app.poll(&mut h.events);
+    assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
+}
+
 /// The title-row search box asks every available index once the text has
 /// stood for a moment, lists each hit once, follows the availability of
 /// the indexes, and an empty text ends the search.
@@ -3713,10 +3750,10 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
 
     // The service behind an index goes away: the box follows on the next
     // poll, and with no index left a search is done at once, unasked.
-    first.available.store(false, Ordering::SeqCst);
+    first.goes();
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, [ExtId("fake-two")]);
-    second.available.store(false, Ordering::SeqCst);
+    second.goes();
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
     h.send(Command::IndexSearch {
