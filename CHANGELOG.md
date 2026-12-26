@@ -186,7 +186,7 @@ the pull request that brought the change.
   notices, the file info and the status line of every preview, the
   connections, and the plugins' own names and descriptions under
   *Extensions*. What a server, a program or a file format says in its own
-  words stays as it is (#NEW).
+  words stays as it is (#436).
 - An Azure Blob connection works with the address Azure shows for the
   account, such as `https://account.blob.core.windows.net`, as its
   endpoint. Rick took it for an emulator's and every request failed with
