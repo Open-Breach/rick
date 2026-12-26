@@ -551,10 +551,11 @@ impl Slot {
         self.kind() == Some(KIND_TEXT)
     }
 
-    /// Whether the content is a raster without pages.
+    /// Whether the content is a raster without pages: not a table or a
+    /// document, which the pane lays out and which has no size of its own.
     #[must_use]
     pub fn is_raster(&self) -> bool {
-        self.kind() == Some(KIND_IMAGE)
+        self.kind() == Some(KIND_IMAGE) && self.content.is_none()
     }
 
     /// The previewer that opened the document, by its extension's id.

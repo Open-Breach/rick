@@ -12,8 +12,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use egui::{Align, Rect, RichText, TextureHandle, TextureOptions, pos2, vec2};
+use egui::{Align, Rect, RichText, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use ext::{Block, Content, Document, Grid, Image, Inline, Listing, ListingEntry, Style};
 use types::EntryKind;
 
@@ -42,6 +43,14 @@ const GRID_COLUMN: f32 = 132.0;
 /// The heading sizes, level 1 to 6, as factors of the body size.
 const HEADING_SCALE: [f32; 6] = [1.8, 1.5, 1.3, 1.15, 1.05, 1.0];
 
+/// A picture of a document with more pixels than this shows its alt text.
+const MAX_PIXELS: u64 = 64_000_000;
+/// The longest side of a picture's texture.
+const MAX_TEXTURE: u32 = 2048;
+/// How many pixels the textures of a document's pictures may have together
+/// before those out of view are let go: 128 MiB.
+const MAX_HELD: usize = 32 * 1024 * 1024;
+
 /// The pane's state for the content it shows: what the listing has
 /// folded, the textures of a document's pictures. Reset with the document.
 #[derive(Default)]
@@ -51,9 +60,11 @@ pub struct State {
     /// The rows shown for the current fold state, as indexes into the
     /// listing; rebuilt when a fold changes.
     visible: Option<Vec<usize>>,
-    /// A document's pictures by block position, decoded once; `None` when
-    /// the bytes could not be decoded.
-    images: HashMap<usize, Option<TextureHandle>>,
+    /// A document's pictures by the address of their bytes; `None` when
+    /// they are no picture the pane can show.
+    images: HashMap<usize, Option<Picture>>,
+    /// How many pixels their textures have together.
+    held: usize,
     /// What the last frame laid out, for tests.
     pub drawn: Drawn,
     /// The widths of a table's columns, every one but the last: the
@@ -75,6 +86,16 @@ impl std::fmt::Debug for State {
             .field("table", &self.table)
             .finish()
     }
+}
+
+/// A picture of a document.
+struct Picture {
+    /// The encoded bytes, kept so that their address stays theirs.
+    data: Arc<[u8]>,
+    /// The size in pixels.
+    size: Vec2,
+    /// Decoded when the picture first comes into view.
+    texture: Option<TextureHandle>,
 }
 
 /// What the content layout drew in the last frame.
@@ -475,7 +496,7 @@ fn draw_document(ui: &mut egui::Ui, document: &Document, state: &mut State) {
 }
 
 /// One block; `position` counts the blocks and nested blocks laid out so
-/// far, the key a picture's texture is cached under.
+/// far, what sets one table or code block apart from the next.
 fn draw_block(ui: &mut egui::Ui, block: &Block, state: &mut State, position: &mut usize) {
     *position += 1;
     let here = *position;
@@ -486,9 +507,9 @@ fn draw_block(ui: &mut egui::Ui, block: &Block, state: &mut State, position: &mu
         Block::Heading { level, text } => {
             let scale = HEADING_SCALE[usize::from(level.clamp(&1, &6) - 1)];
             let size = ui.text_style_height(&egui::TextStyle::Body) * scale;
-            draw_inlines(ui, text, Some(size), width);
+            draw_inlines(ui, text, state, Some(size), width);
         }
-        Block::Paragraph(inlines) => draw_inlines(ui, inlines, None, width),
+        Block::Paragraph(inlines) => draw_inlines(ui, inlines, state, None, width),
         Block::List {
             ordered,
             start,
@@ -513,8 +534,8 @@ fn draw_block(ui: &mut egui::Ui, block: &Block, state: &mut State, position: &mu
                 egui::Stroke::new(2.0, bar),
             );
         }
-        Block::Table { header, rows } => draw_table(ui, header, rows, here, width),
-        Block::Image(image) => draw_image(ui, image, state, here, width),
+        Block::Table { header, rows } => draw_table(ui, header, rows, state, here, width),
+        Block::Image(image) => draw_image(ui, image, state, width),
         Block::Rule => {
             ui.separator();
         }
@@ -577,6 +598,7 @@ fn draw_table(
     ui: &mut egui::Ui,
     header: &[Vec<Inline>],
     rows: &[Vec<Vec<Inline>>],
+    state: &mut State,
     key: usize,
     width: f32,
 ) {
@@ -586,13 +608,13 @@ fn draw_table(
         .show(ui, |ui| {
             if !header.is_empty() {
                 for cell in header {
-                    ui.vertical(|ui| draw_inlines_strong(ui, cell, width));
+                    ui.vertical(|ui| draw_inlines_strong(ui, cell, state, width));
                 }
                 ui.end_row();
             }
             for row in rows {
                 for cell in row {
-                    ui.vertical(|ui| draw_inlines(ui, cell, None, width));
+                    ui.vertical(|ui| draw_inlines(ui, cell, state, None, width));
                 }
                 ui.end_row();
             }
@@ -600,7 +622,7 @@ fn draw_table(
 }
 
 /// A header cell: its inlines in bold.
-fn draw_inlines_strong(ui: &mut egui::Ui, inlines: &[Inline], width: f32) {
+fn draw_inlines_strong(ui: &mut egui::Ui, inlines: &[Inline], state: &mut State, width: f32) {
     let bold: Vec<Inline> = inlines
         .iter()
         .map(|inline| match inline {
@@ -611,12 +633,18 @@ fn draw_inlines_strong(ui: &mut egui::Ui, inlines: &[Inline], width: f32) {
             other => other.clone(),
         })
         .collect();
-    draw_inlines(ui, &bold, None, width);
+    draw_inlines(ui, &bold, state, None, width);
 }
 
 /// A run of inlines, wrapping at `width`: text in its style, a link that
 /// opens with the system, a line break, a picture in the line.
-fn draw_inlines(ui: &mut egui::Ui, inlines: &[Inline], size: Option<f32>, width: f32) {
+fn draw_inlines(
+    ui: &mut egui::Ui,
+    inlines: &[Inline],
+    state: &mut State,
+    size: Option<f32>,
+    width: f32,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(width);
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -651,10 +679,7 @@ fn draw_inlines(ui: &mut egui::Ui, inlines: &[Inline], size: Option<f32>, width:
                         ui.ctx().open_url(egui::OpenUrl::new_tab(href));
                     }
                 }
-                Inline::Image(image) => {
-                    ui.add(egui::Label::new(format!("{} {}", icons::PREVIEW, image.alt)).wrap())
-                        .on_hover_text(&image.source);
-                }
+                Inline::Image(image) => draw_image(ui, image, state, width),
                 Inline::Break => {
                     ui.end_row();
                 }
@@ -670,52 +695,96 @@ fn is_url(href: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
-/// A picture on its own: decoded once into a texture and drawn scaled to
-/// the width, never above its own size; its alt text when the bytes are
-/// missing or no picture.
-fn draw_image(ui: &mut egui::Ui, image: &Image, state: &mut State, key: usize, width: f32) {
-    let texture = state
-        .images
-        .entry(key)
-        .or_insert_with(|| decode(ui.ctx(), image, key))
-        .clone();
-    if let Some(texture) = texture {
-        let native = texture.size_vec2();
-        let scale = (width / native.x).min(1.0);
-        let response =
-            ui.add(egui::Image::from_texture(&texture).fit_to_exact_size(native * scale));
-        if !image.alt.is_empty() {
-            response.on_hover_text(&image.alt);
+/// A picture, scaled to the width and never above its own size; its alt
+/// text when the bytes are missing or no picture. It is decoded when it
+/// first comes into view, so that a document of many opens at once.
+fn draw_image(ui: &mut egui::Ui, image: &Image, state: &mut State, width: f32) {
+    if let Some(data) = &image.data {
+        let slot = state
+            .images
+            .entry(data.as_ptr().addr())
+            .or_insert_with(|| measure(data));
+        if let Some(picture) = slot {
+            let scale = (width / picture.size.x).min(1.0);
+            let (rect, response) =
+                ui.allocate_exact_size(picture.size * scale, egui::Sense::hover());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Image, true, image.alt.clone())
+            });
+            if ui.is_rect_visible(rect) {
+                if picture.texture.is_none() {
+                    picture.texture = decode(ui.ctx(), &picture.data);
+                    state.held += pixels(picture.texture.as_ref());
+                }
+                if let Some(texture) = &picture.texture {
+                    egui::Image::from_texture(texture).paint_at(ui, rect);
+                } else {
+                    // Its size could be read and the rest could not.
+                    *slot = None;
+                    ui.ctx().request_repaint();
+                }
+            } else if state.held > MAX_HELD {
+                state.held -= pixels(picture.texture.take().as_ref());
+            }
+            if !image.alt.is_empty() {
+                response.on_hover_text(&image.alt);
+            }
+            return;
         }
-    } else {
-        let text = if image.alt.is_empty() {
-            &image.source
-        } else {
-            &image.alt
-        };
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("{} {text}", icons::PREVIEW))
-                    .weak()
-                    .italics(),
-            )
-            .wrap(),
-        )
-        .on_hover_text(&image.source);
     }
+    let text = if image.alt.is_empty() {
+        &image.source
+    } else {
+        &image.alt
+    };
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!("{} {text}", icons::PREVIEW))
+                .weak()
+                .italics(),
+        )
+        .wrap(),
+    )
+    .on_hover_text(&image.source);
 }
 
-/// Decodes a picture's bytes into a texture; `None` without bytes or for
-/// a format the decoder does not know.
-fn decode(ctx: &egui::Context, image: &Image, key: usize) -> Option<TextureHandle> {
-    let data = image.data.as_ref()?;
-    let decoded = image::load_from_memory(data).ok()?.into_rgba8();
+/// How many pixels a texture has.
+fn pixels(texture: Option<&TextureHandle>) -> usize {
+    texture.map_or(0, |texture| texture.size().iter().product())
+}
+
+/// Reads the size of a picture from its first bytes; `None` for a format
+/// the decoder does not know and for a size no preview needs.
+fn measure(data: &Arc<[u8]>) -> Option<Picture> {
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(&data[..]))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    let pixels = u64::from(width) * u64::from(height);
+    // Sizes on a screen; the precision loss is immaterial.
+    #[allow(clippy::cast_precision_loss)]
+    (1..=MAX_PIXELS).contains(&pixels).then(|| Picture {
+        data: Arc::clone(data),
+        size: vec2(width as f32, height as f32),
+        texture: None,
+    })
+}
+
+/// Decodes a picture's bytes into a texture, scaled down where it is larger
+/// than any pane.
+fn decode(ctx: &egui::Context, data: &[u8]) -> Option<TextureHandle> {
+    let mut decoded = image::load_from_memory(data).ok()?;
+    let most = ctx
+        .input(|input| input.max_texture_side)
+        .min(MAX_TEXTURE as usize);
+    let most = u32::try_from(most).unwrap_or(MAX_TEXTURE);
+    if decoded.width().max(decoded.height()) > most {
+        decoded = decoded.thumbnail(most, most);
+    }
+    let decoded = decoded.into_rgba8();
     let (w, h) = decoded.dimensions();
     let color =
         egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], decoded.as_raw());
-    Some(ctx.load_texture(
-        format!("preview-document-{key}"),
-        color,
-        TextureOptions::LINEAR,
-    ))
+    Some(ctx.load_texture("preview-document", color, TextureOptions::LINEAR))
 }
