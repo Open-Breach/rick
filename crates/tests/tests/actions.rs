@@ -96,6 +96,7 @@ macro_rules! with_both_kinds {
 with_both_kinds!(
     compress_and_extract_round_trip_through_the_app_with_the_conflict_dialogue,
     two_files_diff_and_two_panes_folders_diff,
+    an_insertion_beside_the_same_line_is_compared,
     bulk_rename_of_a_thousand_files_is_one_undo,
     the_console_opens_at_the_location_and_runs_pwd,
     the_console_is_the_users_terminal_when_the_setting_says_so,
@@ -474,6 +475,28 @@ fn two_files_diff_and_two_panes_folders_diff(kind: Plugins) {
             ("c.txt".to_owned(), RowStatus::Added),
         ]
     );
+}
+
+/// Two lines of which one is inserted beside its like: what compares the
+/// texts gives the empty side of such a hunk another place than where the
+/// last hunk ended.
+fn an_insertion_beside_the_same_line_is_compared(kind: Plugins) {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for (name, text) in [("a.txt", "b\na\n"), ("b.txt", "a\na\n")] {
+        fs::write(dir.path().join(name), text).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut d = Driver::with(dir.path(), kind);
+    d.select(&["a.txt", "b.txt"]);
+    let events = d.run("compare.compare");
+    let Some((_, View::Compare(compare))) = Driver::opened_view(&events) else {
+        panic!("no comparison: {events:?}");
+    };
+    let result = compare.result().unwrap_or_else(|| panic!("no result"));
+    let result = result.unwrap_or_else(|e| panic!("{e}"));
+    let Diff::Text(diff) = &*result else {
+        panic!("not text: {result:?}");
+    };
+    assert_eq!(diff.changed_lines(), 2);
 }
 
 fn bulk_rename_of_a_thousand_files_is_one_undo(kind: Plugins) {

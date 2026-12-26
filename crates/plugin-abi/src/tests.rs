@@ -1944,13 +1944,13 @@ fn a_form_crosses_whole_and_its_preview_answers() {
         // The plugin asks, and the preview is computed there for as long as
         // the host has the form.
         let shown = Arc::new(Mutex::new(None));
-        let shows = Arc::clone(&shown);
+        let keep = Arc::clone(&shown);
         let (host, plugin, _) = sides(nothing());
         let ui = calls(move |call, mut args, answer| {
             assert_eq!(call.name, contract::UI_FORM.name);
             let form = args.form("form")?;
             answer.values("values", &form.defaults());
-            *shows.lock().unwrap() = Some(form);
+            *keep.lock().unwrap() = Some(form);
             Ok(())
         });
         let ui = crate::link::Remote::new(&plugin, host.enter(|_| ui)).unwrap();
@@ -2047,6 +2047,32 @@ fn comparisons_cross_whole() {
         );
         assert_eq!(read.unwrap(), result);
     }
+    // Where the side without lines is, the sender may take differently.
+    let compared = |hunks| {
+        let diff = Diff::Text(TextDiff {
+            left: lines(&["b", "a"]),
+            right: lines(&["a", "a"]),
+            hunks,
+        });
+        across(
+            contract::COMPARE_RESULT.ends,
+            |args| args.compared(Ok(Arc::new(diff))),
+            |mut args| args.compared(),
+        )
+    };
+    let as_sent = |delete, insert| {
+        vec![
+            hunk(HunkKind::Delete, 0..1, delete),
+            hunk(HunkKind::Equal, 1..2, 0..1),
+            hunk(HunkKind::Insert, insert, 1..2),
+        ]
+    };
+    let read = compared(as_sent(1..1, 1..1)).unwrap();
+    assert_eq!(read, compared(as_sent(0..0, 2..2)).unwrap());
+    let Ok(Diff::Text(read)) = read else {
+        panic!("{read:?}");
+    };
+    assert_eq!(read.hunks, as_sent(0..0, 2..2));
     // Lines that are not there, twice or left out: whoever draws the
     // comparison goes by them.
     for hunks in [

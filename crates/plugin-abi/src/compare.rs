@@ -160,7 +160,12 @@ impl Args<'_> {
 }
 
 /// The lines from `start` to `end`, which go on `at` where the last ended.
+/// A side without lines, that of an insertion say, is put there: programs
+/// that compare texts do not agree on where it is, and nobody draws it.
 fn follows(at: &mut usize, start: u64, end: u64) -> Result<Range<usize>, Fault> {
+    if start == end {
+        return Ok(*at..*at);
+    }
     let end = usize::try_from(end).ok().filter(|end| *end >= *at);
     match end {
         Some(end) if start == *at as u64 => Ok(std::mem::replace(at, end)..end),
