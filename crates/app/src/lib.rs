@@ -93,8 +93,8 @@ pub mod thumbnails;
 mod timeline;
 
 pub use command::{
-    Command, ConnectionOp, Contents, Event, FolderContents, PreviewTable, PropertiesInfo,
-    TransferMode,
+    Command, ConnectionOp, Contents, Event, FolderContents, PreviewDocument, PreviewTable,
+    PropertiesInfo, TransferMode,
 };
 pub use ext_settings::ExtSettings;
 pub use external::{External, ExternalReceiver, ExternalSender, external_channel};
@@ -2407,6 +2407,9 @@ impl App {
             Command::PreviewRetry(pane) => self.restart_preview(pane),
             Command::PreviewCopy(pane) => self.copy_preview_text(pane),
             Command::PreviewCopyTable(pane, table) => self.copy_preview_table(pane, table),
+            Command::PreviewCopyDocument(pane, document) => {
+                self.copy_preview_document(pane, document);
+            }
             Command::Layout { window, dock } => {
                 self.model.set_layout(window, dock);
             }
@@ -6252,10 +6255,35 @@ impl App {
     }
 
     /// Puts the rows of the table the pane shows on the clipboard as
-    /// tab-separated text: a job, answered by [`Msg::PreviewText`]. A table
-    /// whose text would exceed [`COPY_LIMIT`] is refused with a
-    /// notification.
+    /// tab-separated text. A table whose text would exceed [`COPY_LIMIT`]
+    /// is refused with a notification.
     fn copy_preview_table(&mut self, pane: PaneId, table: PreviewTable) {
+        self.copy_shown(pane, move |cancel| {
+            tab_separated(&*table.0, COPY_LIMIT, cancel)
+        });
+    }
+
+    /// Puts the text of the document the pane shows on the clipboard, within
+    /// [`COPY_LIMIT`].
+    fn copy_preview_document(&mut self, pane: PaneId, document: PreviewDocument) {
+        self.copy_shown(pane, move |_| {
+            let text = document.0.text();
+            if text.len() > COPY_LIMIT {
+                return Err(Error::Unsupported(
+                    "the document is larger than the copy limit",
+                ));
+            }
+            Ok(text)
+        });
+    }
+
+    /// Puts what `text` makes of what the pane shows on the clipboard: a
+    /// job, answered by [`Msg::PreviewText`].
+    fn copy_shown(
+        &mut self,
+        pane: PaneId,
+        text: impl FnOnce(&CancelToken) -> Result<String, Error> + Send + 'static,
+    ) {
         let Some(job) = self.preview.get(&pane) else {
             return;
         };
@@ -6263,9 +6291,7 @@ impl App {
         let handle =
             self.jobs
                 .spawn_named(format!("Copy {}", job.full.name), move |job| async move {
-                    let result =
-                        ext::blocking(move || tab_separated(&*table.0, COPY_LIMIT, &job.cancel))
-                            .await;
+                    let result = ext::blocking(move || text(&job.cancel)).await;
                     tx.send(Msg::PreviewText { result });
                     Ok(())
                 });
