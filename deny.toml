@@ -53,7 +53,7 @@ deny = [
     # The C interface (specs/plugin-boundary.md), which both sides of a
     # plugin are written against.
     { crate = "plugin-abi", wrappers = ["plugin-sdk", "plugins-native", "tests"] },
-    { crate = "plugin-sdk", wrappers = ["ext-preview-3d", "ext-preview-archive", "ext-preview-hex", "ext-preview-icons", "ext-preview-markup", "plugin-probe"] },
+    { crate = "plugin-sdk", wrappers = ["ext-preview-3d", "ext-preview-archive", "ext-preview-hex", "ext-preview-icons", "ext-preview-markup", "ext-preview-media", "plugin-probe"] },
     # The client of the plugin registry (issue 251) sits below `app`, which
     # asks it and keeps what it answers; it is the one place the kernel's
     # side reaches the network from. It uses `runtime` only for the

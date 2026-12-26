@@ -14,12 +14,13 @@ use crate::Result;
 
 /// The plugins that have moved behind the C interface: the bundle takes
 /// their libraries from here. Built by their feature `boundary`.
-pub const MOVED: [&str; 5] = [
+pub const MOVED: [&str; 6] = [
     "ext-preview-3d",
     "ext-preview-archive",
     "ext-preview-hex",
     "ext-preview-icons",
     "ext-preview-markup",
+    "ext-preview-media",
 ];
 
 /// The probe, which is built the same way and never shipped.
@@ -30,12 +31,19 @@ const SHARED: [&str; 3] = ["types", "runtime", "ext"];
 
 /// Builds `crates`, some of [`MOVED`] and [`PROBE`], of the workspace in the
 /// folder `workspace` and gives their libraries, in the same order; with
-/// `release` optimised, like the plugins of a release.
+/// `release` optimised, like the plugins of a release. Of `features`, a list
+/// as cargo takes one for the whole workspace, they get their own, each
+/// written `<crate>/<feature>`.
 ///
 /// # Errors
 ///
 /// When the build fails, or a library links what it should have a copy of.
-pub fn build(workspace: &Path, crates: &[&str], release: bool) -> Result<Vec<PathBuf>> {
+pub fn build(
+    workspace: &Path,
+    crates: &[&str],
+    features: Option<&str>,
+    release: bool,
+) -> Result<Vec<PathBuf>> {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     let target = std::path::absolute(workspace.join("target").join("boundary"))?;
     command
@@ -49,6 +57,9 @@ pub fn build(workspace: &Path, crates: &[&str], release: bool) -> Result<Vec<Pat
     // go to the dependency of that name where a crate has itself as one, for
     // its tests.
     command.args(["--features", "boundary"]);
+    for feature in own_features(crates, features.unwrap_or_default()) {
+        command.args(["--features", feature]);
+    }
     for name in crates {
         command.args(["-p", name]);
     }
@@ -71,6 +82,17 @@ pub fn build(workspace: &Path, crates: &[&str], release: bool) -> Result<Vec<Pat
             Ok(library)
         })
         .collect()
+}
+
+/// Those of `features` that are a feature of one of `crates`; cargo refuses
+/// one of a crate it does not build.
+fn own_features<'a>(crates: &[&str], features: &'a str) -> Vec<&'a str> {
+    let features = features.split([',', ' ']);
+    let own = |of: &&str| {
+        of.split_once('/')
+            .is_some_and(|(name, _)| crates.contains(&name))
+    };
+    features.filter(own).collect()
 }
 
 /// Checks that `library` links none of the libraries the binary shares with
@@ -107,6 +129,15 @@ fn shared_in(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_gets_its_own_features_only() {
+        let workspace = "ext-preview-media/gstreamer,tests/gstreamer screenshots";
+        let own = |crates: &[&str]| own_features(crates, workspace);
+        assert_eq!(own(&MOVED), ["ext-preview-media/gstreamer"]);
+        assert_eq!(own(&["ext-preview-hex"]), [""; 0]);
+        assert_eq!(own_features(&MOVED, ""), [""; 0]);
+    }
 
     #[test]
     fn a_library_that_links_a_shared_one_is_found() {

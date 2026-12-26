@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 and 2 (§13) are built, and phase 3 has begun: the hex, icon, markup, archive and 3D previews ship behind the C interface. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for all other plugins. Numbers marked *proposed* are open.
+Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 and 2 (§13) are built, and phase 3 has begun: the hex, icon, markup, archive, 3D and media previews ship behind the C interface. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for all other plugins. Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 
@@ -92,7 +92,7 @@ The host offers two more, because they are called too often or too early for a n
 | Buffer | Bytes of a file, pixels, pictures: memory with an owner |
 | Error, progress, change of a folder | As in `types` |
 
-Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them, in phase 3. Protocol 2 came with the icon, markup, archive and 3D previews: table rows, archive rows, document nodes, the toggles and pointer gestures of a document, its playback as an object of its own whose few numbers are plain arguments, the message about a missing library, and at registration the config folder and the settings that are a text or a whole number. The other controls and the rows of a form's preview are to come.
+Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them, in phase 3. Protocol 2 came with the icon, markup, archive, 3D and media previews: table rows, archive rows, document nodes, the toggles and pointer gestures of a document, its playback as an object of its own whose few numbers are plain arguments, the message about a missing library, and at registration the config folder and the settings that are a text or a whole number. The other controls and the rows of a form's preview are to come.
 
 Not there yet either are a provider's writes, watching and transfers, connectors, search indexes, settings that are a checkbox or a choice, commands, forms, name conflicts, and a decorator's panel and timelines. Until a call for one of them exists, the SDK refuses a plugin that registers it, with its name; what cannot be known at registration, a form or a question about a name, ends the action or the job instead of looking like an answer of the user.
 

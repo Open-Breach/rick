@@ -38,11 +38,11 @@ the release the workspace's version names (specs/readme.md): it runs the
 `tests` crate's `readme` test with `RICK_README_WRITE`, which writes the
 version, the Features list and the Install section, renders the README's
 two screenshots through the screenshot harness into `docs/screenshots/`,
-and runs the test again as a check. `cargo xtask boundary [--release]`
-builds the plugins behind the C interface (specs/plugin-boundary.md) into
-`target/boundary/`, each with a copy of the kernel crates of its own, and
-fails when a library links a shared one; the bundle takes the plugins that
-have moved there from the same build. It depends on `serde_json`, `toml`,
+and runs the test again as a check. `cargo xtask boundary [--release]
+[--features <spec>]` builds the plugins behind the C interface
+(specs/plugin-boundary.md) into `target/boundary/`, each with a copy of the
+kernel crates of its own, and fails when a library links a shared one; the
+bundle takes the plugins that have moved there from the same build. It depends on `serde_json`, `toml`,
 `zip`, `flate2` and `sha2` and on no kernel crate: it
 drives `cargo build --workspace --exclude xtask --lib --bins --examples`
 and the workspace's own

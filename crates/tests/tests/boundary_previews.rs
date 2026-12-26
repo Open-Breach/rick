@@ -362,12 +362,85 @@ fn models_show_what_they_show_without_the_interface() {
     }
 }
 
+/// Music and films: their facts everywhere, and what they show and play
+/// where GStreamer is built in.
+#[test]
+fn media_files_show_what_they_show_without_the_interface() {
+    use ext_preview_media::{MediaPreview, fixtures};
+    let settings = Arc::<Memory>::default();
+    let (_dir, _host, both) = both("ext_preview_media", &MediaPreview::new(), &settings);
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let dir = files.path();
+    let tone = fixtures::sample_wav(1.0, 8000, 440.0);
+    // Not a film cut short: on one, GStreamer now and then never answers.
+    let noise: Vec<u8> = (0..4000_u32).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+    for (name, bytes) in [
+        ("tone.wav", tone.as_slice()),
+        ("cut.wav", &tone[..tone.len() / 2]),
+        ("noise.mp4", &noise),
+    ] {
+        assert!(compare(&both, &write(dir, name, bytes)).is_none());
+    }
+    #[cfg(feature = "gstreamer")]
+    plays_what_it_plays_without(&both, dir);
+}
+
+/// A song with tags and a film, compared, and the film played by the plugin
+/// behind the interface.
+#[cfg(feature = "gstreamer")]
+fn plays_what_it_plays_without(both: &[Registry; 2], dir: &Path) {
+    use std::time::{Duration, Instant};
+
+    use ext_preview_media::fixtures::encode;
+
+    let (song, film) = (dir.join("song.mp3"), dir.join("film.mp4"));
+    let encoded = encode::mp3(&song, 2).and_then(|()| encode::mp4(&film, 90, 320, 240));
+    if let Err(error) = encoded {
+        eprintln!("not encoded: {error}; not compared here");
+        assert!(
+            std::env::var_os("RICK_REQUIRE_GSTREAMER").is_none(),
+            "GStreamer required but {error}"
+        );
+        return;
+    }
+    compare(both, &song);
+    compare(both, &film);
+
+    let mut doc = runtime::block_on(preview(&*both[0].previewers()[0], &film))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let playback = doc.transport().unwrap_or_else(|| panic!("no playback"));
+    let first = frame(&mut *doc);
+    let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what} did not happen");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    playback.play();
+    until("a later frame", &mut || frame(&mut *doc) != first);
+    assert!(playback.playing());
+    playback.pause();
+    until("a pause", &mut || !playback.playing());
+    let there = Duration::from_secs(2);
+    playback.seek(there);
+    until("a jump", &mut || {
+        playback.position().abs_diff(there) < Duration::from_millis(150)
+    });
+    // It ends with its document, though it is still held.
+    playback.play();
+    until("to play again", &mut || playback.playing());
+    drop(doc);
+    playback.play();
+    assert!(!playback.playing());
+}
+
 /// What a release has: every previewer of the default set in one folder,
 /// some behind the interface and some not.
 #[test]
 fn moved_and_unmoved_previewers_load_from_one_folder() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    for stem in ["ext_preview_media", "ext_preview_office", "ext_vfs_archive"] {
+    for stem in ["ext_preview_office", "ext_vfs_archive"] {
         install_shared(dir.path(), stem);
     }
     for name in xtask::boundary::MOVED {
@@ -377,7 +450,7 @@ fn moved_and_unmoved_previewers_load_from_one_folder() {
         dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
         ..Options::default()
     });
-    assert_eq!(host.plugins().len(), 3 + xtask::boundary::MOVED.len());
+    assert_eq!(host.plugins().len(), 2 + xtask::boundary::MOVED.len());
     for plugin in host.plugins() {
         assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
     }

@@ -50,10 +50,10 @@
 //! `docs/screenshots/`, and the same test then checks the page. The
 //! pictures need a wgpu adapter; a software one will do.
 //!
-//! `boundary [--release]` builds the plugins behind the C interface
-//! (specs/plugin-boundary.md) and the probe into `target/boundary/` and
-//! prints their libraries; see [`xtask::boundary`]. The bundle takes those
-//! plugins from there.
+//! `boundary [--release] [--features <spec>]` builds the plugins behind the
+//! C interface (specs/plugin-boundary.md) and the probe into
+//! `target/boundary/` and prints their libraries; see [`xtask::boundary`].
+//! The bundle takes those plugins from there.
 //!
 //! The bundle task builds with `--workspace --exclude xtask --lib --bins
 //! --examples` (every library, binary and example of every member but this
@@ -108,7 +108,7 @@ fn main() -> ExitCode {
         _ => Err(
             "usage: cargo xtask bundle [--release] [--features <spec>]\n       \
              cargo xtask package [--release]\n       \
-             cargo xtask boundary [--release]\n       cargo xtask readme"
+             cargo xtask boundary [--release] [--features <spec>]\n       cargo xtask readme"
                 .into(),
         ),
     };
@@ -124,24 +124,21 @@ fn main() -> ExitCode {
 
 /// Builds the plugins behind the C interface and prints their libraries.
 fn behind_the_boundary(args: &[String]) -> Result<()> {
-    let release = match args {
-        [] => false,
-        [arg] if arg == "--release" => true,
-        _ => return Err("cargo xtask boundary takes --release and nothing else".into()),
-    };
+    let (release, features) = build_options(args)?;
     let crates: Vec<&str> = boundary::MOVED
         .into_iter()
         .chain([boundary::PROBE])
         .collect();
-    for library in boundary::build(Path::new("."), &crates, release)? {
+    for library in boundary::build(Path::new("."), &crates, features.as_deref(), release)? {
         println!("{}", library.display());
     }
     Ok(())
 }
 
-fn bundle(args: &[String]) -> Result<()> {
+/// Whether `args` ask for a release build, and the features they turn on.
+fn build_options(args: &[String]) -> Result<(bool, Option<String>)> {
     let mut release = false;
-    let mut features: Option<String> = None;
+    let mut features = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -156,6 +153,11 @@ fn bundle(args: &[String]) -> Result<()> {
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
+    Ok((release, features))
+}
+
+fn bundle(args: &[String]) -> Result<()> {
+    let (release, features) = build_options(args)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
 
     // One build of every library, binary and example in the workspace,
@@ -220,7 +222,9 @@ fn bundle(args: &[String]) -> Result<()> {
     // cargo's deps directory beside it and the toolchain's library
     // directory, ahead of what the variable held.
     let helper = profile_dir.join(exe("rick-plugin-manifest"));
-    for (crate_name, library) in plugin_libraries(&meta, &profile_dir, release)? {
+    for (crate_name, library) in
+        plugin_libraries(&meta, &profile_dir, features.as_deref(), release)?
+    {
         let mut command = Command::new(&helper);
         with_library_path(&mut command, &profile_dir, &std_libs)?;
         let output = command.arg(&library).arg(&plugins_dir).output()?;
@@ -270,9 +274,10 @@ fn bundle(args: &[String]) -> Result<()> {
 fn plugin_libraries(
     meta: &Metadata,
     profile_dir: &Path,
+    features: Option<&str>,
     release: bool,
 ) -> Result<Vec<(String, PathBuf)>> {
-    let moved = boundary::build(&meta.workspace_root, &boundary::MOVED, release)?;
+    let moved = boundary::build(&meta.workspace_root, &boundary::MOVED, features, release)?;
     let moved: Vec<_> = boundary::MOVED.iter().zip(moved).collect();
     let libraries = meta.plugin_crates.iter().map(|name| {
         let library = match moved.iter().find(|(moved, _)| *moved == name) {

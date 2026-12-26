@@ -40,7 +40,9 @@ fn libraries() -> &'static [PathBuf] {
     LIBRARIES.get_or_init(|| {
         let release = !cfg!(debug_assertions);
         let crates: Vec<&str> = MOVED.into_iter().chain([PROBE]).collect();
-        boundary::build(&workspace(), &crates, release).unwrap_or_else(|e| panic!("{e}"))
+        // The media preview plays where this process can, too.
+        let playback = cfg!(feature = "gstreamer").then_some("ext-preview-media/gstreamer");
+        boundary::build(&workspace(), &crates, playback, release).unwrap_or_else(|e| panic!("{e}"))
     })
 }
 
@@ -148,6 +150,13 @@ pub(crate) fn says_the_same(there: &mut dyn PreviewDoc, here: &mut dyn PreviewDo
         let text = |doc: &dyn PreviewDoc| doc.text_layer().map(|l| l.pages.clone());
         assert!(text(there) == text(here), "{name}");
         lays_out_the_same(there.content(), here.content(), name);
+        let stands = |doc: &dyn PreviewDoc| {
+            let playback = doc.transport()?;
+            let times = (playback.position(), playback.duration());
+            let factors = (playback.volume(), playback.speed());
+            Some((playback.playing(), playback.looping(), times, factors))
+        };
+        assert_eq!(stands(there), stands(here), "{name}");
         match (there.render(page, REQUEST), here.render(page, REQUEST)) {
             (Ok(there), Ok(here)) => assert!(there == here, "{name}"),
             (Err(there), Err(here)) => assert_eq!(there.to_string(), here.to_string(), "{name}"),

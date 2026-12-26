@@ -2513,6 +2513,7 @@ dependencies = [
  "id3",
  "image",
  "platform",
+ "plugin-sdk",
  "runtime",
  "sys",
  "tempfile",
