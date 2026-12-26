@@ -251,8 +251,12 @@ Spec target: 500 ms after the uncached request (issue 6). Same test as
 
 Spec target: 500 ms (GUI chrome round). Test:
 `the_icon_view_thumbnails_arrive_within_500_ms_without_long_frames` in
-`chrome.rs`. Three of the five Windows runs found every thumbnail already
-there when the view opened and measured nothing.
+`chrome.rs`: a folder that is open in Icons changes to the large size, in a
+window that shows all of it, until every picture is there in that size.
+The figures here and under `thumbnails-frame` were measured before the test
+did this: it counted the pictures drawn when the folder opened too, and
+three of the five Windows runs found every thumbnail already there and
+measured nothing.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
