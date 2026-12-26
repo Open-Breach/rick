@@ -244,12 +244,10 @@ impl Start {
             .map(|row| row.status.clone())
     }
 
-    /// Ends this start once `rick.toml` holds what `written` waits for.
-    fn exit(self, written: impl Fn(&str) -> bool) -> String {
-        let path = self.app.settings_path().to_path_buf();
-        let text = read_until(&path, written);
-        drop(self);
-        text
+    /// Ends this start as Rick exits; what `rick.toml` holds then.
+    fn exit(mut self) -> String {
+        self.app.save_session().unwrap_or_else(|e| panic!("{e}"));
+        fs::read_to_string(self.app.settings_path()).unwrap_or_default()
     }
 }
 
@@ -394,7 +392,7 @@ fn on_gnome_apply_pins_rick_to_the_dash() {
         Some("['org.gnome.Nautilus.desktop', 'firefox.desktop', 'rick.desktop']")
     );
     assert_eq!(first.status(Item::DockFavourite), Some(ItemStatus::SetUp));
-    let text = first.exit(|text| text.contains("dock-favourite"));
+    let text = first.exit();
     assert!(
         text.contains("[integration.items.dock-favourite]\nstate = \"set-up\""),
         "{text}"
@@ -592,7 +590,7 @@ fn apply_leaves_the_launcher_the_defaults_and_the_command_in_place() {
     assert_in_place(&home, &rick);
 
     // On record, each with what it wrote.
-    let text = first.exit(|text| text.contains("path.sh") && text.contains("dbus-1"));
+    let text = first.exit();
     assert!(
         text.contains("[integration.items.launcher-entry]\nstate = \"set-up\""),
         "{text}"
@@ -627,7 +625,7 @@ fn a_launcher_entry_removed_by_hand_is_drifted_until_restored() {
     let mut first = Start::new(&scratch);
     first.startup_check();
     apply(&mut first, &ROWS, &[], &[]);
-    first.exit(|text| text.contains("path.sh") && text.contains("dbus-1"));
+    first.exit();
 
     let entry = scratch
         .env
@@ -746,7 +744,7 @@ fn what_apply_wrote_is_on_record_and_undo_removes_exactly_that() {
         assert_eq!(start.status(item), Some(ItemStatus::SetUp), "{item:?}");
     }
     let records = start.app.model().settings.integration.clone();
-    start.exit(|text| text.contains("path.sh"));
+    start.exit();
     assert_ne!(
         files(&home)
             .into_iter()
@@ -846,7 +844,7 @@ fn apply_with_the_install_row_leaves_rick_in_the_standard_location() {
     for item in rows {
         assert_eq!(first.status(item), Some(ItemStatus::SetUp), "{item:?}");
     }
-    let text = first.exit(|text| text.contains("install-location") && text.contains("path.sh"));
+    let text = first.exit();
     assert!(
         text.contains("[integration.items.install-location]\nstate = \"set-up\""),
         "{text}"
