@@ -1156,8 +1156,7 @@ pub struct Model {
     /// Whether the system has a tool of its own for formatting a drive:
     /// without one the side panel's *Format…* is disabled.
     pub format_tool: bool,
-    /// The cloud providers mounted, sorted; the Cloud section shows while
-    /// there is one.
+    /// The cloud providers mounted, sorted.
     pub cloud_providers: Vec<ProviderId>,
     /// The cloud rows: what the cloud providers list at their roots, their
     /// accounts or containers.

@@ -188,7 +188,7 @@ impl S3Extension {
                 connections: &[ConnectionSpec {
                     provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,
-                    title: "S3",
+                    title: "Amazon S3",
                 }],
                 commands: &[],
             },

@@ -26,6 +26,21 @@ pub fn to_path(path: &VPath) -> Result<PathBuf, Error> {
     imp::to_path(path)
 }
 
+/// `path` without the prefix Windows writes a resolved path with, so that
+/// it compares with the same path written plainly: `\\?\C:\x` is `C:\x`
+/// and `\\?\UNC\server\share` is `\\server\share`. No absolute path of
+/// another system begins like that.
+#[must_use]
+pub fn without_verbatim_prefix(path: &VPath) -> VPath {
+    let bytes = path.as_bytes();
+    if let Some(share) = bytes.strip_prefix(br"\\?\UNC\") {
+        return VPath::from([br"\\".as_slice(), share].concat());
+    }
+    bytes
+        .strip_prefix(br"\\?\")
+        .map_or_else(|| path.clone(), |plain| VPath::from(plain.to_vec()))
+}
+
 /// The `file://` URI of an absolute path, as drag-and-drop and the
 /// freedesktop interfaces want it: `file:///home/me/a%20b.txt`,
 /// `file:///C:/Users/me/a%20b.txt`, `file://server/share/x` for a UNC path.
@@ -176,6 +191,20 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_resolved_windows_path_reads_as_the_plain_one() {
+        for (resolved, plain) in [
+            (r"\\?\C:\Users\me", r"C:\Users\me"),
+            (r"\\?\UNC\nas\media", r"\\nas\media"),
+            (r"C:\Users\me", r"C:\Users\me"),
+            (r"\\nas\media", r"\\nas\media"),
+            ("/home/me", "/home/me"),
+        ] {
+            let path = super::without_verbatim_prefix(&types::VPath::from(resolved));
+            assert_eq!(path, types::VPath::from(plain));
+        }
+    }
+
     #[test]
     fn file_uris_are_percent_encoded() {
         assert_eq!(super::percent_encode(b"/tmp/a b%.txt"), "/tmp/a%20b%25.txt");

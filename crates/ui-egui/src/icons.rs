@@ -87,6 +87,8 @@ pub const UNPIN: &str = ph::PUSH_PIN_SLASH;
 pub const RECENT: &str = ph::CLOCK_COUNTER_CLOCKWISE;
 /// The time slider under the toolbar and its view options entry.
 pub const TIMELINE: &str = ph::CLOCK_COUNTER_CLOCKWISE;
+/// *Connect…* in the side panel: a new connection.
+pub const CONNECT: &str = ph::PLUG;
 /// Network.
 pub const NETWORK: &str = ph::NETWORK;
 /// Trash.
@@ -534,6 +536,7 @@ mod tests {
         WAITING,
         GEAR,
         PLUGIN,
+        CONNECT,
         FILE_PDF,
         FILE_DOC,
         CUBE,

@@ -66,7 +66,7 @@ pub enum Place {
     /// On the bar, or on the *No previewer* card: the place stays and
     /// says what came of it.
     Pane,
-    /// In a list of *Add…*, which closes with the choice: what came of
+    /// In the menu of *Connect…*, which closes with the choice: what came of
     /// it is said in a notice.
     List,
 }

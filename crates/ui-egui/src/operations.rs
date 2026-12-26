@@ -6,8 +6,9 @@
 //! (*2 running · 2 waiting*, the overall percentage, a caret) over a 4 px
 //! overall bar, which a click collapses to and expands from; one block per
 //! running job — its icon, title, pause and cancel, a thin bar and a detail
-//! line with what is done of the total, the throughput and the time left;
-//! the waiting jobs under a *WAITING* header with why each waits; finished
+//! line with the time left first, then what is done of the total and the
+//! throughput; the waiting jobs under a *Waiting* header with why each
+//! waits; finished
 //! jobs as compact rows that leave after a few seconds, a failed one with
 //! its error until dismissed. The rows scroll beyond a cap. Progress
 //! repaints are throttled upstream: the runtime coalesces a job's reports
@@ -42,7 +43,7 @@ const SUMMARY: f32 = 36.0;
 const RUNNING: f32 = 64.0;
 /// A waiting job's row: its title line and the reason under it.
 const WAITING: f32 = 44.0;
-/// The *WAITING* header.
+/// The *Waiting* header.
 const WAITING_HEADER: f32 = 22.0;
 /// A finished or failed job's compact row.
 const COMPACT: f32 = 28.0;
@@ -52,8 +53,62 @@ pub const ROWS_CAP: usize = 5;
 const ROUND: f32 = 22.0;
 /// The detail line's text size.
 const TEXT_DETAIL: f32 = 11.0;
-/// The *WAITING* header's text size.
-const TEXT_HEADER: f32 = 10.0;
+
+/// The parts of a running job's detail line, in the order they are shown
+/// (SPEC.md *Operations drawer*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Detail {
+    /// What is looked for, and so first: *53 s left*, once it is known.
+    left: Option<String>,
+    /// *473 MiB of 2.2 GiB*, or the job's message.
+    amount: String,
+    /// *33.7 MiB/s*, once it is known.
+    speed: Option<String>,
+}
+
+impl Detail {
+    /// The line as it is written while `room` is wide enough, the time
+    /// left in `strong` and the rest in `weak`. A line too long loses the
+    /// speed, then, where the time left says enough, the amount; nothing
+    /// is cut in its middle.
+    fn line(
+        &self,
+        ui: &egui::Ui,
+        room: f32,
+        strong: egui::Color32,
+        weak: egui::Color32,
+    ) -> egui::text::LayoutJob {
+        let line = |amount: bool, speed: bool| {
+            let rest = [
+                amount.then_some(&self.amount),
+                self.speed.as_ref().filter(|_| speed),
+            ];
+            let parts = self.left.iter().map(|text| (text, strong));
+            let parts = parts.chain(rest.into_iter().flatten().map(|text| (text, weak)));
+            let mut job = egui::text::LayoutJob::default();
+            for (index, (text, colour)) in parts.enumerate() {
+                let format =
+                    |color| egui::TextFormat::simple(FontId::proportional(TEXT_DETAIL), color);
+                if index > 0 {
+                    job.append(" · ", 0.0, format(weak));
+                }
+                job.append(text, 0.0, format(colour));
+            }
+            job
+        };
+        let fits = |job: &egui::text::LayoutJob| {
+            ui.fonts_mut(|f| f.layout_job(job.clone())).size().x <= room
+        };
+        let mut shown = line(true, true);
+        if !fits(&shown) {
+            shown = line(true, false);
+        }
+        if self.left.is_some() && !fits(&shown) {
+            shown = line(false, false);
+        }
+        shown
+    }
+}
 
 /// Progress samples of one job, for its throughput.
 #[derive(Debug, Default)]
@@ -233,7 +288,7 @@ fn round_button(
 
 /// A label laid out from the left of `rect`, truncated, a widget so it is
 /// read aloud.
-fn placed_label(ui: &mut egui::Ui, rect: Rect, text: egui::RichText) {
+fn placed_label(ui: &mut egui::Ui, rect: Rect, text: impl Into<egui::WidgetText>) {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -446,10 +501,9 @@ impl Operations {
                                 pos2(header.left() + PAD, header.top() + 6.0),
                                 header.max,
                             ),
-                            egui::RichText::new(t!("jobs-waiting").to_uppercase())
-                                .size(TEXT_HEADER)
-                                .color(scheme.text_secondary)
-                                .extra_letter_spacing(0.8),
+                            egui::RichText::new(t!("jobs-waiting"))
+                                .size(TEXT_SECONDARY)
+                                .color(scheme.text_secondary),
                         );
                         for (id, info) in &jobs {
                             if let JobState::Waiting(for_job) = &info.state {
@@ -473,8 +527,8 @@ impl Operations {
     }
 
     /// A running job under a hairline: its icon, its title with pause and
-    /// cancel at the right, the thin bar, and the detail line — what is
-    /// done of the total, the throughput and the time left, or the job's
+    /// cancel at the right, the thin bar, and the detail line — the time
+    /// left, what is done of the total and the throughput, or the job's
     /// message; *Paused* while paused.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn running_block(
@@ -567,35 +621,33 @@ impl Operations {
             fraction,
             scheme,
         );
-        let detail = if info.paused {
-            t!("jobs-paused-line")
-        } else {
-            let mut line = progress_text(progress);
-            if !matches!(progress, Progress::Message(_)) {
-                let rate = self.rates.entry(id).or_default();
-                rate.push(now, done);
-                if let Some(per_second) = rate.per_second() {
-                    line.push_str(" · ");
-                    line.push_str(&throughput(progress, per_second));
-                    if let Some(total) = total
-                        && total > done
-                    {
-                        line.push_str(" · ");
-                        line.push_str(&remaining((total - done) as f64 / per_second));
-                    }
-                }
-            }
-            line
+        let mut detail = Detail {
+            left: None,
+            amount: if info.paused {
+                t!("jobs-paused-line")
+            } else {
+                progress_text(progress)
+            },
+            speed: None,
         };
+        if !info.paused && !matches!(progress, Progress::Message(_)) {
+            let rate = self.rates.entry(id).or_default();
+            rate.push(now, done);
+            if let Some(per_second) = rate.per_second() {
+                detail.speed = Some(throughput(progress, per_second));
+                detail.left = total
+                    .filter(|total| *total > done)
+                    .map(|total| remaining((total - done) as f64 / per_second));
+            }
+        }
+        let line = detail.line(ui, rect.width(), scheme.text_primary, scheme.text_secondary);
         placed_label(
             ui,
             Rect::from_min_max(
                 pos2(rect.left(), rect.top() + 42.0),
                 pos2(rect.right(), rect.bottom()),
             ),
-            egui::RichText::new(detail)
-                .size(TEXT_DETAIL)
-                .color(scheme.text_secondary),
+            line,
         );
     }
 

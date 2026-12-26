@@ -196,8 +196,8 @@ use crate::search::SearchIndex;
 /// what the plugin is for (#250, specs/plugin-distribution.md §5):
 /// [`Manifest`] gained `markers`, the names of an entry that make a folder
 /// the plugin's business, and `connections`, the
-/// [`ConnectionSpec`](crate::ConnectionSpec)s of what it adds to *Add…* in
-/// the side panel; with `previews` they are the plugin's triggers, and
+/// [`ConnectionSpec`](crate::ConnectionSpec)s of what it adds to
+/// *Connect…* in the side panel; with `previews` they are the plugin's triggers, and
 /// `plugin.toml` carries all three; 24 a connection dialogue can react
 /// while the user types (#309, specs/s3-connection.md *Extension point*):
 /// [`Connector`] gained `react`, defaulted, which is
@@ -425,8 +425,8 @@ pub struct Manifest {
     /// (specs/plugin-distribution.md §5). Empty for an extension no folder
     /// calls for.
     pub markers: &'static [&'static str],
-    /// The kinds of connection the extension adds to *Add…* in the side
-    /// panel, each with its provider, its section and its title;
+    /// The kinds of connection the extension adds to *Connect…* in the
+    /// side panel, each with its provider, its section and its title;
     /// `plugin.toml` carries them as `[[connections]]`. They say in which
     /// section Rick lists what a provider has at its root
     /// ([`Registry::section_of`]). Empty for an extension that adds none.
@@ -863,6 +863,18 @@ impl Registry {
             .flat_map(|manifest| manifest.connections)
             .find(|kind| kind.provider == provider)
             .map(|kind| kind.section)
+    }
+
+    /// The title of the kind of connection to `provider` in the menu of the
+    /// side panel's *Connect…*, as the manifest of a loaded extension
+    /// declares it: *Amazon S3*.
+    #[must_use]
+    pub fn connection_title(&self, provider: types::ProviderId) -> Option<&'static str> {
+        self.manifests
+            .iter()
+            .flat_map(|manifest| manifest.connections)
+            .find(|kind| kind.provider == provider)
+            .map(|kind| kind.title)
     }
 
     /// The connector of `provider`, if a network provider registered one.

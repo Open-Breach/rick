@@ -360,6 +360,29 @@ pub fn card_under(button: &egui::Response, entries: impl FnOnce(&mut egui::Ui)) 
     .show(|ui| card_contents(ui, entries));
 }
 
+/// [`card`] over the row `anchor` that is `button`, which opens it with a
+/// click, or under it where there is no room above.
+pub(crate) fn card_over(
+    button: &egui::Response,
+    anchor: egui::Rect,
+    entries: impl FnOnce(&mut egui::Ui),
+) {
+    let popup = egui::Popup::menu(button)
+        .style(menu_style)
+        .anchor(anchor)
+        .align(egui::RectAlign::TOP_START)
+        .align_alternatives(&[egui::RectAlign::BOTTOM_START]);
+    fitted(&button.ctx, popup, 0.0).show(|ui| card_contents(ui, entries));
+}
+
+/// Opens the menu `popup` of a button for the keyboard, its first entry
+/// with the focus.
+pub(crate) fn enter(ctx: &egui::Context, popup: egui::Id) {
+    egui::Popup::open_id(ctx, popup);
+    let id = lines_id(ctx);
+    ctx.data_mut(|d| d.insert_temp(id, Entering(popup)));
+}
+
 /// An entry of a [`card`]: `icon` in its slot — the slot stays where the
 /// entry has none — and `label`.
 pub fn item(ui: &mut egui::Ui, icon: Option<&str>, label: &str) -> egui::Response {

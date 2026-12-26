@@ -301,8 +301,8 @@ impl ConnectionSection {
     }
 }
 
-/// A kind of connection an extension adds to *Add…* in the side panel, as
-/// its manifest declares it: one of the triggers by which Rick can say
+/// A kind of connection an extension adds to *Connect…* in the side panel,
+/// as its manifest declares it: one of the triggers by which Rick can say
 /// what a plugin is for without having it (specs/plugin-distribution.md
 /// §5). `plugin.toml` carries each as a `[[connections]]` table.
 ///
@@ -313,7 +313,7 @@ impl ConnectionSection {
 /// const S3: ConnectionSpec = ConnectionSpec {
 ///     provider: ProviderId("s3"),
 ///     section: ConnectionSection::Cloud,
-///     title: "S3",
+///     title: "Amazon S3",
 /// };
 /// assert_eq!(S3.section.name(), "cloud");
 /// assert_eq!(ConnectionSection::named("network"), Some(ConnectionSection::Network));
@@ -324,10 +324,11 @@ pub struct ConnectionSpec {
     /// The provider the connections of the kind belong to. What it lists
     /// at its root is listed in `section`.
     pub provider: ProviderId,
-    /// The section whose *Add…* lists the kind.
+    /// The section its connections are listed in.
     pub section: ConnectionSection,
-    /// The kind's title there, in English: what the entry reads once the
-    /// plugin is loaded (the English of its [`ConnectionSchema::title`]).
+    /// The kind's title in the menu of the side panel's *Connect…*, in
+    /// English, whether the plugin is loaded or only suggested. Its
+    /// dialogue is named by [`ConnectionSchema::title`].
     pub title: &'static str,
 }
 
@@ -335,8 +336,8 @@ pub struct ConnectionSpec {
 /// name is asked for by the application itself and is not a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionSchema {
-    /// The provider's name in the *Add connection…* menu ("S3", "SFTP"): a
-    /// Fluent key, read live.
+    /// The provider's name in its dialogue ("S3", "SFTP"), *Add S3
+    /// connection*: a Fluent key, read live.
     pub title: crate::Text,
     /// The fields, in display order, labelled by Fluent keys. The
     /// options of a choice are computed when the schema is asked for, so

@@ -19,18 +19,16 @@
 //! the plugin until Rick is started again, and **Don't suggest again**
 //! writes its id to `[plugins] no_suggest`.
 //!
-//! **Adding a connection.** Where the side panel lists the kinds of
-//! connection that can be added — the *Add…* row of an empty section and
-//! the menu of a section's header — the kinds of suggested plugins
-//! follow the ones that are there, each with the size of its plugin, and
-//! choosing one installs the plugin. The Cloud section shows, with
-//! *Add…*, while the registry offers a cloud plugin.
+//! **Adding a connection.** In the menu of the side panel's *Connect…*
+//! row the kinds of suggested plugins follow the ones that are there,
+//! each with the size of its plugin, and choosing one installs the
+//! plugin. A suggestion alone shows no section.
 //!
 //! **After Install, and the settings.** The bar that offered a plugin
 //! reads *… is installed. Restart Rick to use it.* with **Restart now**
 //! once the plugin is on the disk, until the pane leaves the folder; the
-//! card has the button, and a kind chosen in *Add…* is followed by a
-//! notice. *Suggest plugins* is the second row of the Plugins group on
+//! card has the button, and a kind chosen in the menu of *Connect…* is
+//! followed by a notice. *Suggest plugins* is the second row of the Plugins group on
 //! the Behaviour page. The Extensions dialogue says *Not suggested* of a
 //! silenced plugin and offers **Suggest again**. On a Rick a package
 //! manager installed, **Install** opens the dialogue on the plugin.
@@ -1362,21 +1360,15 @@ fn sections(harness: &Harness<'_, RickUi>) -> Vec<model::Section> {
     ui_egui::side_panel::sections_shown(harness.state().app())
 }
 
-/// The header of the side panel's section titled `title`.
-fn section_header(harness: &Harness<'_, RickUi>, title: &str) -> egui::Rect {
-    harness.get_by_label(title).rect()
+/// The *Connect…* row of the side panel.
+fn connect_row(harness: &Harness<'_, RickUi>) -> egui::Rect {
+    harness.get_by_label("Connect…").rect()
 }
 
-/// The *Add…* row of the side panel's section titled `title`: the first
-/// row of that name under the section's header.
-fn add_row(harness: &Harness<'_, RickUi>, title: &str) -> egui::Rect {
-    let header = section_header(harness, title);
-    harness
-        .query_all_by_label("Add…")
-        .map(|node| node.rect())
-        .filter(|rect| rect.top() >= header.bottom() - 1.0)
-        .min_by(|a, b| a.top().total_cmp(&b.top()))
-        .unwrap_or_else(|| panic!("no Add… under {title}"))
+/// Opens the menu of the *Connect…* row.
+fn open_connect(harness: &mut Harness<'_, RickUi>) {
+    let row = connect_row(harness).center();
+    click_at(harness, row, egui::PointerButton::Primary);
 }
 
 /// Clicks at `at` with `button`, as the pointer does.
@@ -1407,11 +1399,11 @@ fn listed_in_menu(harness: &Harness<'_, RickUi>, label: &str) -> bool {
 }
 
 /// Acceptance: with no cloud plugin loaded and one in the registry, the
-/// Cloud section shows *Add…*, which lists it with its size; choosing it
-/// installs the plugin.
+/// menu of *Connect…* lists it with its size; choosing it installs the
+/// plugin.
 #[test]
 #[allow(clippy::too_many_lines)]
-fn the_cloud_section_shows_add_which_lists_the_registry_s_cloud_plugin_with_its_size() {
+fn connect_lists_the_registry_s_cloud_plugin_with_its_size() {
     let (server, signer, fake) = (Server::start(), Signer::new(1), fake());
     let s3 = ext_vfs_s3::S3Extension::new();
     let bytes = package(
@@ -1444,67 +1436,41 @@ fn the_cloud_section_shows_add_which_lists_the_registry_s_cloud_plugin_with_its_
     });
     let asked = server.requests().len();
 
-    // No cloud plugin is loaded, and the registry offers three: the
-    // section is there, with *Add…*.
+    // No cloud plugin is loaded, and the registry offers three: a
+    // suggestion shows no section, *Connect…* alone has it.
     assert_eq!(
         harness.state().app().model().cloud_providers,
         [] as [types::ProviderId; 0]
     );
-    assert_eq!(
-        sections(&harness),
-        [
-            model::Section::Machine,
-            model::Section::Network,
-            model::Section::Cloud
-        ]
-    );
-    let add = add_row(&harness, "Cloud");
-    assert!(add.top() > section_header(&harness, "Cloud").top());
+    assert_eq!(sections(&harness), [model::Section::Machine]);
 
-    // *Add…* lists the kinds, each with the size of its plugin's package,
-    // in the list's order, and none of another section.
+    // The menu stands over its row and lists the network share, which
+    // needs no plugin, then the suggested kinds, each with the size of its
+    // plugin's package: the network's, then the cloud's in the list's
+    // order.
     let size = ui_egui::format::size(Some(bytes.len() as u64));
-    let s3_entry = format!("S3, {size}");
-    click_at(&mut harness, add.center(), egui::PointerButton::Primary);
-    for entry in [
+    let s3_entry = format!("Amazon S3, {size}");
+    open_connect(&mut harness);
+    let tops: Vec<f32> = [
+        "Network share",
+        "SSH server, 6.1 MiB",
         s3_entry.as_str(),
-        "Azure Blob, 3.5 MiB",
+        "Azure Blob Storage, 3.5 MiB",
         "Google Cloud Storage, 3.7 MiB",
-    ] {
-        assert!(listed_in_menu(&harness, entry), "{entry}");
-    }
-    let top = |label: &str| harness.get_by_label(label).rect().top();
-    assert!(top(&s3_entry) < top("Azure Blob, 3.5 MiB"));
-    assert!(top("Azure Blob, 3.5 MiB") < top("Google Cloud Storage, 3.7 MiB"));
-    assert!(!listed_in_menu(&harness, "SSH, 6.1 MiB"));
+        "Connect…",
+    ]
+    .into_iter()
+    .map(|label| harness.get_by_label(label).rect().top())
+    .collect();
+    assert!(tops.is_sorted_by(|a, b| a < b), "{tops:?}");
     escape(&mut harness);
     assert!(!listed_in_menu(&harness, &s3_entry), "the menu closed");
 
-    // Network's *Add…* lists SSH, after the share that needs no plugin.
-    let add = add_row(&harness, "Network");
-    click_at(&mut harness, add.center(), egui::PointerButton::Primary);
-    assert!(listed_in_menu(&harness, "SSH, 6.1 MiB"));
-    assert!(listed_in_menu(&harness, "Add network share…"));
-    assert!(!listed_in_menu(&harness, &s3_entry));
-    escape(&mut harness);
-
-    // The menu of the section's header lists them too, after *Open in
-    // new tab*.
-    let header = section_header(&harness, "Cloud");
-    click_at(
-        &mut harness,
-        header.center(),
-        egui::PointerButton::Secondary,
-    );
-    assert!(listed_in_menu(&harness, "Open in new tab"));
-    assert!(listed_in_menu(&harness, &s3_entry));
-    escape(&mut harness);
     assert_eq!(server.requests().len(), asked, "listing them asked nobody");
 
     // Choosing one installs the plugin: the package the list names, from
     // the test registry, into the per-user plugins folder.
-    let add = add_row(&harness, "Cloud");
-    click_at(&mut harness, add.center(), egui::PointerButton::Primary);
+    open_connect(&mut harness);
     harness.get_by_label(&s3_entry).click();
     steps(&mut harness);
     let started = Instant::now();
@@ -1543,29 +1509,34 @@ fn the_cloud_section_shows_add_which_lists_the_registry_s_cloud_plugin_with_its_
             .join("plugin.toml")
             .is_file()
     );
-    // The two the registry still offers keep the section and its *Add…*.
+    // The two the registry still offers stay.
     steps(&mut harness);
-    let add = add_row(&harness, "Cloud");
-    click_at(&mut harness, add.center(), egui::PointerButton::Primary);
-    assert!(listed_in_menu(&harness, "Azure Blob, 3.5 MiB"));
+    open_connect(&mut harness);
+    assert!(listed_in_menu(&harness, "Azure Blob Storage, 3.5 MiB"));
     assert!(
         !listed_in_menu(&harness, &s3_entry),
         "S3 is on the disk now"
     );
 }
 
-/// The Cloud section is absent while no cloud plugin is loaded and none
-/// is suggested: with no registry, with *Suggest plugins* off, and with
-/// every cloud plugin silenced. Network then offers a network share alone,
-/// which the system connects to without a plugin.
+/// With nothing suggested — no registry, *Suggest plugins* off, every
+/// plugin silenced — and no plugin loaded, *Connect…* has the network share
+/// alone, which the system connects to without a plugin: its dialogue opens
+/// at once, without a menu.
 #[test]
-fn without_a_suggested_cloud_plugin_the_cloud_section_stays_away() {
+fn with_nothing_suggested_connect_opens_the_network_share_at_once() {
     let dir = projects();
-    let cloud_shown =
-        |harness: &Harness<'_, RickUi>| sections(harness).contains(&model::Section::Cloud);
+    let share_at_once = |harness: &mut Harness<'_, RickUi>| {
+        open_connect(harness);
+        assert!(harness.query_by_label("Network share").is_none(), "no menu");
+        assert!(harness.state().side_panel_state().share.is_some());
+        escape(harness);
+        assert!(harness.state().side_panel_state().share.is_none());
+        assert_eq!(sections(harness), [model::Section::Machine]);
+    };
 
     // No registry at all.
-    let harness = window(Start {
+    let mut harness = window(Start {
         fake: &fake(),
         settings: String::new(),
         folder: dir.path(),
@@ -1573,7 +1544,7 @@ fn without_a_suggested_cloud_plugin_the_cloud_section_stays_away() {
         extensions: with_hex(),
         preview: 0.0,
     });
-    assert!(!cloud_shown(&harness));
+    share_at_once(&mut harness);
     drop(harness);
 
     // A registry that offers them, and *Suggest plugins* off.
@@ -1590,18 +1561,9 @@ fn without_a_suggested_cloud_plugin_the_cloud_section_stays_away() {
         extensions: with_hex(),
         preview: 0.0,
     });
-    assert!(!cloud_shown(&harness));
-    assert!(harness.query_by_label("Cloud").is_none(), "no header");
-    // Network has one kind, so its row opens the dialogue at once.
-    let add = harness.get_by_label("Add connection…").rect();
-    click_at(&mut harness, add.center(), egui::PointerButton::Primary);
-    assert!(!listed_in_menu(&harness, "SSH, 6.1 MiB"));
-    assert!(harness.state().side_panel_state().share.is_some());
-    escape(&mut harness);
-    assert!(harness.state().side_panel_state().share.is_none());
+    share_at_once(&mut harness);
 
-    // On: the section and the kinds are there; every cloud plugin
-    // silenced: gone again.
+    // On: the kinds are there; every plugin silenced: gone again.
     let send = |harness: &mut Harness<'_, RickUi>, command: app::Command| {
         harness
             .state_mut()
@@ -1613,22 +1575,19 @@ fn without_a_suggested_cloud_plugin_the_cloud_section_stays_away() {
         &mut harness,
         app::Command::Settings(SettingsChange::SuggestPlugins(true)),
     );
-    assert!(cloud_shown(&harness));
-    harness.get_by_label("Cloud");
-    for id in ["vfs-s3", "vfs-azure"] {
+    for id in ["vfs-s3", "vfs-azure", "vfs-gcs", "ssh"] {
+        open_connect(&mut harness);
+        assert!(listed_in_menu(&harness, "Network share"), "before {id}");
+        assert!(listed_in_menu(&harness, "SSH server, 6.1 MiB"));
+        escape(&mut harness);
         send(&mut harness, app::Command::SuggestNotNow(id.to_owned()));
-        assert!(cloud_shown(&harness), "one is left after {id}");
     }
-    send(
-        &mut harness,
-        app::Command::SuggestNotNow("vfs-gcs".to_owned()),
-    );
-    assert!(!cloud_shown(&harness));
+    share_at_once(&mut harness);
 }
 
 /// The suggested kinds follow the ones that are there: with the S3
-/// plugin loaded, *Add…* of Cloud lists its *Add S3 connection…* and
-/// then the kinds of the plugins that are not there. A loaded plugin is
+/// plugin loaded, *Connect…* lists *Amazon S3* and then the kinds of the
+/// plugins that are not there. A loaded plugin is
 /// not suggested, whatever the registry offers, and a cloud plugin that
 /// is on the disk and disabled is listed with *Enable*.
 #[test]
@@ -1664,31 +1623,31 @@ fn the_suggested_kinds_follow_the_ones_that_are_there() {
         preview: 0.0,
     });
 
-    // One loaded kind and suggestions beside it: the row reads *Add…*
-    // and lists them, the loaded one first.
-    assert!(harness.query_by_label("Add connection…").is_none());
-    let add = add_row(&harness, "Cloud");
-    click_at(&mut harness, add.center(), egui::PointerButton::Primary);
-    let loaded = harness.get_by_label("Add S3 connection…").rect();
-    let enable = harness.get_by_label("Azure Blob, Enable").rect();
+    // The loaded kind first, without a size.
+    open_connect(&mut harness);
+    let loaded = harness.get_by_label("Amazon S3").rect();
+    let enable = harness.get_by_label("Azure Blob Storage, Enable").rect();
     let install = harness.get_by_label("Google Cloud Storage, 3.7 MiB").rect();
     assert!(loaded.top() < enable.top() && enable.top() < install.top());
     assert!(
-        harness.query_by_label_contains("S3, ").is_none(),
+        harness.query_by_label_contains("Amazon S3, ").is_none(),
         "the loaded S3 is not suggested"
     );
-    assert!(harness.query_by_label("Azure Blob, 3.5 MiB").is_none());
+    assert!(
+        harness
+            .query_by_label("Azure Blob Storage, 3.5 MiB")
+            .is_none()
+    );
 
     // The loaded kind opens its dialogue, as it did.
-    harness.get_by_label("Add S3 connection…").click();
+    harness.get_by_label("Amazon S3").click();
     steps(&mut harness);
     assert!(harness.state().side_panel_state().connection.is_some());
     escape(&mut harness);
 
     // *Enable* on the disabled one takes it off `[plugins] disabled`.
-    let add = add_row(&harness, "Cloud");
-    click_at(&mut harness, add.center(), egui::PointerButton::Primary);
-    harness.get_by_label("Azure Blob, Enable").click();
+    open_connect(&mut harness);
+    harness.get_by_label("Azure Blob Storage, Enable").click();
     steps(&mut harness);
     assert_eq!(
         harness.state().app().model().settings.plugins.disabled,

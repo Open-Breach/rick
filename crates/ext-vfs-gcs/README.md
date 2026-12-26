@@ -13,7 +13,7 @@ project, inside a bucket or across two, runs on the service as a `Rewrite`
 per object, continued token by token with the bytes rewritten as the
 progress, then a delete for a move, through `transfer()` under
 `NATIVE_TRANSFER`, so nothing streams through the machine. Projects are
-made from the Cloud section's *Add connection…* dialogue, whose fields the
+made with *Connect…* in the side panel, in a dialogue whose fields the
 plugin's `Connector` declares (project and endpoint in `rick.toml`; the
 service account's key, the JSON file's contents or its path, in the
 platform keychain through `platform::Secrets`; no key means

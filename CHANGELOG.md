@@ -52,10 +52,10 @@ the pull request that brought the change.
   files. It reads plain text files up to 32 MiB, whatever the case, and
   leaves out binary files and files a cloud drive has not downloaded
   (#396).
-- Network shares: *Add network share…* under Network takes an address such
-  as `smb://server/share`, `\\server\share`, `nfs://server/export` or
-  `davs://server/folder` and lets the system connect to it. The path bar
-  takes the same addresses. Rick never stores the password (#396).
+- Network shares: *Connect…* in the side panel, then *Network share*,
+  takes an address such as `smb://server/share`, `\\server\share`,
+  `nfs://server/export` or `davs://server/folder` and lets the system
+  connect to it. The path bar takes the same addresses. Rick never stores the password (#396).
 - Linux: shares opened in another program, such as GNOME Files, appear
   under Network with a readable name, *projects on nas* (#396).
 - Network shares the system can let go of have *Disconnect* in the side
@@ -98,6 +98,21 @@ the pull request that brought the change.
 - Back, Forward and the view options have no background until the pointer
   is over them, and a toggle that is on has a blue tint, in the title row
   and the preview too (#419).
+- The side panel marks the row the focused pane is in: a place, a drive, a
+  connection, or the header of an overview (#421).
+- A place you drag in the side panel lifts out and follows the pointer
+  while the others slide apart to make room. A folder dragged in from the
+  file list opens the same gap, and the panel scrolls at its edges when it
+  is too short for the list. Escape puts the place back (#421).
+- *Connect…*, a row at the end of the side panel, is the one place to add a
+  network share, an SSH server or a cloud account. It takes the place of
+  *Add…* and *Add connection…* under Network and Cloud, and these two
+  sections show only while there is something in them (#421).
+- The drives in the side panel have no card behind them, the section
+  headers are in sentence case, and their caret stands at the right and
+  shows while the pointer is over the header (#421).
+- A running job says first how long it still takes. In a narrow panel the
+  speed and then the size give way, and nothing is cut (#421).
 - Merging two folders goes on when a file in one meets a folder of the
   same name in the other: both stay, and the item is named at the end
   (#396).
@@ -117,8 +132,6 @@ the pull request that brought the change.
   stops for what you scrolled past or a folder you left. A folder of 60
   large PNG files needed about 2.4 GB at its peak and now needs about 0.5
   GB (#396).
-- The empty Network section now offers a network share even when no
-  network plugin is installed (#396).
 - The extension API is 27 (#397): a plugin says itself how it is shown. A
   plugin declares its icon (`ext::Manifest::icon`) and the provider behind
   each kind of connection (`ConnectionSpec::provider`), which says whether

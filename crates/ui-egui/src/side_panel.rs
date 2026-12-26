@@ -1,28 +1,32 @@
 //! The side panel: the Places list, the This Machine, Network and Cloud
-//! sections, and nothing else; the operations drawer floats over its foot
-//! from the shell. The panel is navigation only: it takes the user places
-//! and never performs a file operation, highlights no current location and
-//! draws no indent guide. Rows are `sidebar/item-height` tall with
-//! `radius/control` corners, inset 6 px from the panel's edges; the Trash
-//! row carries the trash's size in a pill tinted by the share of its disk;
-//! This Machine lists drive cards with a usage bar; section headers are
-//! small capitals with a caret.
+//! sections, the *Connect…* row, and nothing else; the operations drawer
+//! floats over its foot from the shell. The panel is navigation only: it
+//! takes the user places and never performs a file operation, and draws no
+//! indent guide. Rows are `sidebar/item-height` tall with `radius/control`
+//! corners, inset 6 px from the panel's edges; the Trash row carries the
+//! trash's size in a pill tinted by the share of its disk; This Machine
+//! lists the drives with a usage bar.
+//!
+//! The row the focused pane is in is marked: at most one, the nearest one
+//! at or above the pane's folder, or the header of the section whose
+//! overview the pane shows.
 //!
 //! Places is a flat, headerless, user-owned list: a click opens the row in
 //! the focused pane, a middle click, a Mod+click or the context menu's
-//! *Open in new tab* in a new tab; rows reorder by drag, the context menu
-//! offers *Remove* and *Edit…* (title and a Phosphor icon), and a folder
-//! dragged from a file list becomes a place at the insertion line. Files
-//! are refused anywhere in the panel. The three titled sections fold with a
-//! chevron; their header opens the section's overview (`rick://machine`,
-//! `rick://network`, `rick://cloud`) and their rows a root. The Network and
-//! Cloud sections list one row per connection of the network and cloud
-//! provider plugins; the header's context menu and the *Add…* row of an
-//! empty section offer *Add connection…* per plugin, which opens the
-//! dialogue the plugin's `Connector` describes, and a connection row's
-//! context menu offers *Connect*, *Disconnect* and *Remove connection*.
-//! With the panel focused, Up and Down move, Enter opens, Mod+Enter opens
-//! in a new tab.
+//! *Open in new tab* in a new tab; the context menu offers *Remove* and
+//! *Edit…* (title and a Phosphor icon). A dragged row lifts and follows the
+//! pointer while its neighbours slide apart to open the gap where it will
+//! land, and a folder dragged from a file list opens the same gap and
+//! becomes a place there. Files are refused anywhere in the panel. The
+//! titled sections fold with a caret; their header opens the section's
+//! overview (`rick://machine`, `rick://network`, `rick://cloud`) and their
+//! rows a root. The Network and Cloud sections list one row per connection
+//! of the network and cloud provider plugins and are absent without one;
+//! the *Connect…* row after the last section offers every kind of
+//! connection there is, each opening the dialogue the plugin's `Connector`
+//! describes, and a connection row's context menu offers *Connect*,
+//! *Disconnect* and *Remove connection*. With the panel focused, Up and
+//! Down move, Enter opens, Mod+Enter opens in a new tab.
 
 use ext::t;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,8 +36,7 @@ use std::sync::Arc;
 
 use app::{App, Command, ConnectionOp, Remedy, SuggestedConnection};
 use ext::{
-    ActionCtx, ConnectionForm, ConnectionSection, Connector, Field, FieldKind, Invocation, Level,
-    Value,
+    ActionCtx, ConnectionForm, ConnectionSection, Connector, Field, FieldKind, Invocation, Value,
 };
 use model::{
     PaneId, Place, Section, SidePanel, SidePanelChange, UnmountedVolume, Volume, VolumeKind,
@@ -43,21 +46,18 @@ use types::{Entry, Location, ProviderId};
 use vfs_rick::Virtual;
 
 use crate::dnd::{Dnd, Target, Zone};
+use crate::drag::{Slides, TAB_SLIDE};
 use crate::overview::{percent, read_only_bar, utilisation_bar, volume_icon};
 use crate::share_dialog::{self, ShareDialog};
 use crate::shell::Request;
 use crate::suggestion::Answer;
-use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_CAPS, TEXT_SECONDARY};
+use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
 use crate::{dialog, format, icons, menus, widgets};
 
 /// How far a row sits in from the panel's edges (SPEC.md *Rows*).
 const INSET: f32 = 6.0;
 /// The gap between a row's icon and its label.
 const ICON_GAP: f32 = 12.0;
-/// A drive card's corners and the gap between cards (SPEC.md *This
-/// Machine*).
-const CARD_RADIUS: f32 = 8.0;
-const CARD_GAP: f32 = 6.0;
 /// A drive card's height in Comfortable and in Compact.
 const DRIVE_CARD: f32 = 44.0;
 const DRIVE_CARD_COMPACT: f32 = 26.0;
@@ -70,8 +70,13 @@ const SECTION_AIR_ABOVE: f32 = 18.0;
 const SECTION_AIR_BELOW: f32 = 6.0;
 /// A section header's height.
 const SECTION_HEADER: f32 = 20.0;
-/// The letter spacing of a section header's capitals.
-const CAPS_SPACING: f32 = 0.66;
+/// The air above the *Connect…* row (SPEC.md *Connect…*).
+const CONNECT_AIR: f32 = 10.0;
+/// The strip under the Places list where a dropped folder is appended.
+const PLACES_STRIP: f32 = 10.0;
+/// How fast a panel too short for the Places list scrolls while a row is
+/// held at its edge, in points a second.
+const EDGE_SCROLL: f32 = 420.0;
 /// The trash pill's height and side padding.
 const PILL_HEIGHT: f32 = 20.0;
 const PILL_PAD: f32 = 8.0;
@@ -89,11 +94,32 @@ enum Right {
     },
 }
 
+/// How a row looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Plain,
+    /// The row the focused pane is in (SPEC.md *Current place*).
+    Current,
+    /// The *Connect…* row, which is no place: quieter, and pressed while
+    /// its menu is `open`.
+    Action {
+        open: bool,
+    },
+}
+
+impl Tone {
+    /// The look of a row that is, or is not, the current place.
+    fn of(current: bool) -> Self {
+        if current { Self::Current } else { Self::Plain }
+    }
+}
+
 /// A row's content: a 16 px glyph, its label and what sits at the right.
 struct RowContent<'a> {
     glyph: &'a str,
     label: &'a str,
     right: Right,
+    tone: Tone,
 }
 
 /// The rectangle a row paints: the allocated one inset from the panel's
@@ -125,30 +151,62 @@ fn truncated(
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// A row (SPEC.md *Rows*): `sidebar/item-height` tall with `radius/control`
-/// corners and `space/row-x` padding, inset from the panel's edges; the
-/// glyph, 12 px of gap, the label in 13 px, and the right end's content.
-/// Hover is `bg/subtle`. Its accessible name is the label with the right
-/// end's text after a dot.
-fn row_widget(ui: &mut egui::Ui, content: &RowContent<'_>, sense: egui::Sense) -> egui::Response {
+/// A row (SPEC.md *Rows*): `sidebar/item-height` tall, the whole width of
+/// the panel, painted by [`paint_row`].
+fn row_widget(ui: &mut egui::Ui, content: &RowContent<'_>) -> egui::Response {
+    let (outer, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            theme::metrics(ui.ctx()).sidebar_item_height,
+        ),
+        egui::Sense::click(),
+    );
+    paint_row(ui, outer, &response, content, false);
+    response
+}
+
+/// Paints a row into `outer`: `radius/control` corners and `space/row-x`
+/// padding, inset from the panel's edges; the glyph, 12 px of gap, the
+/// label in 13 px, and the right end's content. Hover is `bg/subtle`; the
+/// row the focused pane is in is `bg/selected-inactive` with its glyph in
+/// `accent/focus`; a `lifted` one is `bg/card` with a soft shadow. Its
+/// accessible name is the label with the right end's text after a dot.
+fn paint_row(
+    ui: &egui::Ui,
+    outer: egui::Rect,
+    response: &egui::Response,
+    content: &RowContent<'_>,
+    lifted: bool,
+) {
     let metrics = theme::metrics(ui.ctx());
     let scheme = theme::scheme(ui);
-    let (outer, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), metrics.sidebar_item_height),
-        sense,
-    );
     let rect = inset(outer);
     let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, metrics.corner_radius(), scheme.bg_subtle);
+    let fill = match content.tone {
+        _ if lifted => Some(scheme.bg_card),
+        Tone::Current => Some(scheme.bg_selected_inactive),
+        Tone::Action { open: true } => Some(scheme.bg_control),
+        _ if response.hovered() => Some(scheme.bg_subtle),
+        _ => None,
+    };
+    if lifted {
+        crate::drag::lift(painter, rect, metrics.corner_radius());
     }
+    if let Some(fill) = fill {
+        painter.rect_filled(rect, metrics.corner_radius(), fill);
+    }
+    let (icon, text) = match content.tone {
+        Tone::Plain => (scheme.icon_default, scheme.text_primary),
+        Tone::Current => (scheme.accent_focus, scheme.text_primary),
+        Tone::Action { .. } => (scheme.text_secondary, scheme.text_secondary),
+    };
     let glyph_x = rect.left() + metrics.space_row_x;
     painter.text(
         egui::pos2(glyph_x + ICON / 2.0, rect.center().y),
         egui::Align2::CENTER_CENTER,
         content.glyph,
         egui::FontId::proportional(ICON),
-        scheme.icon_default,
+        icon,
     );
     let mut right_edge = rect.right() - metrics.space_row_x;
     let mut spoken = content.label.to_owned();
@@ -194,22 +252,131 @@ fn row_widget(ui: &mut egui::Ui, content: &RowContent<'_>, sense: egui::Sense) -
         }
     }
     let label_x = glyph_x + ICON + ICON_GAP;
-    let galley = truncated(
-        ui,
-        content.label,
-        TEXT_BODY,
-        scheme.text_primary,
-        right_edge - label_x,
-    );
+    let galley = truncated(ui, content.label, TEXT_BODY, text, right_edge - label_x);
     let size = galley.size();
     ui.painter().galley(
         egui::pos2(label_x, rect.center().y - size.y / 2.0),
         galley,
-        scheme.text_primary,
+        text,
     );
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
-    response
+    if content.tone == Tone::Current {
+        announce_current(response);
+    }
+}
+
+/// Tells a screen reader that `row` is the current place (SPEC.md *Current
+/// place*): the property itself, which not every platform reads out, and
+/// the words as the row's description, which every one does.
+fn announce_current(row: &egui::Response) {
+    row.ctx.accesskit_node_builder(row.id, |node| {
+        node.set_aria_current(egui::accesskit::AriaCurrent::Location);
+        node.set_description(t!("panel-current-place"));
+    });
+}
+
+/// The row of the panel the focused pane is in (SPEC.md *Current place*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Current {
+    /// The place at this location.
+    Place(Location),
+    /// The drive, the share or the connection with this root.
+    Root(Location),
+    /// The header of the section whose overview the pane shows.
+    Header(Section),
+}
+
+/// The longest of `rows` at or above `location`, the first one of several.
+/// What is inside an archive lies under the folders above the archive too:
+/// its path is the archive's in the system with the one inside after it.
+fn nearest<'a>(
+    rows: impl Iterator<Item = &'a Location>,
+    location: &Location,
+) -> Option<&'a Location> {
+    let above = |provider: ProviderId| {
+        provider == location.provider
+            || location.provider == ProviderId::ARCHIVE && provider == ProviderId::LOCAL
+    };
+    rows.filter(|row| above(row.provider) && location.path.is_inside(&row.path))
+        .fold(None, |best: Option<&Location>, row| match best {
+            Some(best) if best.path.len() >= row.path.len() => Some(best),
+            _ => Some(row),
+        })
+}
+
+/// Which row the pane `pane` is in, of those the panel shows: the nearest
+/// one at or above its folder, a place before a drive with the same path.
+/// An overview marks the header of its section. A preview pane is where
+/// the pane it follows is, and a console where its shell is.
+fn current(app: &App, pane: PaneId, panel: &SidePanel) -> Option<Current> {
+    let model = app.model();
+    let pane = if crate::dock::shows_preview(model, pane) {
+        app.preview_pane().unwrap_or(pane)
+    } else {
+        pane
+    };
+    let (tab, shown) = model.active_tab(pane)?;
+    let mut location = app
+        .console_folder(tab)
+        .unwrap_or_else(|| shown.location.clone());
+    // A folder opened from the command line may be spelled otherwise.
+    location.path = platform::paths::without_verbatim_prefix(&location.path);
+    let sections = sections_shown(app);
+    let overview = Virtual::of(&location).and_then(|which| match which {
+        Virtual::Machine => Some(Section::Machine),
+        Virtual::Network => Some(Section::Network),
+        Virtual::Cloud => Some(Section::Cloud),
+        _ => None,
+    });
+    if let Some(section) = overview {
+        return sections
+            .contains(&section)
+            .then_some(Current::Header(section));
+    }
+    // The rows of a folded section are not there to be marked.
+    let roots: Vec<Location> = sections
+        .into_iter()
+        .filter(|section| !panel.folded.contains(section))
+        .flat_map(|section| roots_of(app, section))
+        .collect();
+    let place = nearest(model.places.rows().iter().map(|p| &p.location), &location);
+    let root = nearest(roots.iter(), &location);
+    match (place, root) {
+        (Some(place), Some(root)) if root.path.len() > place.path.len() => {
+            Some(Current::Root(root.clone()))
+        }
+        (Some(place), _) => Some(Current::Place(place.clone())),
+        (None, root) => root.cloned().map(Current::Root),
+    }
+}
+
+/// Where the rows of `section` lead: the mount points of its volumes and
+/// the roots of its connections.
+fn roots_of(app: &App, section: Section) -> Vec<Location> {
+    let model = app.model();
+    let connections: &[Entry] = match section {
+        Section::Machine => &[],
+        Section::Network => &model.network,
+        Section::Cloud => &model.cloud,
+    };
+    panel_volumes(&model.volumes, section)
+        .iter()
+        .map(root_of)
+        .chain(
+            connections
+                .iter()
+                .map(|e| Location::new(e.id.provider, e.path.clone())),
+        )
+        .collect()
+}
+
+/// The root of a mounted volume.
+fn root_of(volume: &Volume) -> Location {
+    Location::new(
+        vfs_local::PROVIDER_ID,
+        platform::paths::from_path(&volume.mount_point),
+    )
 }
 
 /// One row the keyboard can land on.
@@ -218,9 +385,18 @@ struct Row {
     id: egui::Id,
     /// The row's widget, which Tab stops at.
     widget: egui::Id,
-    location: Option<Location>,
-    /// The device Enter mounts, for a drive that is not mounted.
-    device: Option<String>,
+    enter: Enter,
+}
+
+/// What Enter does on a row.
+#[derive(Debug, Clone)]
+enum Enter {
+    /// Opens the location.
+    Open(Location),
+    /// Mounts the device, a drive that is not mounted, and opens it.
+    Mount(String),
+    /// Opens the menu of the *Connect…* row.
+    Connect,
 }
 
 /// The Edit… dialogue of a place.
@@ -568,8 +744,31 @@ pub struct PanelRows {
     rows: Vec<Row>,
     /// The keyboard asked for the context menu of the row it is on.
     menu: bool,
-    /// A Places row being dragged to reorder: its index.
-    reorder: Option<usize>,
+    /// The keyboard pressed the *Connect…* row.
+    connect: bool,
+    /// The Places row being dragged to another place in the list.
+    lifted: Option<Lifted>,
+    /// The gap the Places list keeps open for a folder dragged over it.
+    gap: Option<usize>,
+    /// Where each Places row is drawn, from the top of the list, while the
+    /// rows slide to where they belong; and, for `None`, the list's height.
+    slides: Slides<Option<egui::Id>>,
+    /// Until when they slide: while something is dragged over the list or
+    /// the list has just changed, and for one slide after.
+    slide_until: f64,
+    /// The rows of the Places list in the last frame, in their order.
+    order: Vec<egui::Id>,
+}
+
+/// A row of the Places list that is being dragged.
+#[derive(Debug, Clone)]
+struct Lifted {
+    /// The place, which stays the same whatever becomes of the list.
+    location: Location,
+    /// How far under the row's top edge it was grabbed.
+    grab: f32,
+    /// Where the row's top edge is, from the top of the list.
+    y: f32,
 }
 
 impl PanelRows {
@@ -586,7 +785,24 @@ impl PanelRows {
         self.rows
             .iter()
             .find(|r| r.id == id)
-            .and_then(|r| r.location.clone())
+            .and_then(|r| match &r.enter {
+                Enter::Open(location) => Some(location.clone()),
+                Enter::Mount(_) | Enter::Connect => None,
+            })
+    }
+
+    /// Whether a Places row is being dragged.
+    pub(crate) fn dragging(&self) -> bool {
+        self.lifted.is_some()
+    }
+
+    /// Lets the Places row that is being dragged go back to where it was.
+    /// The slide starts at `now`: while the pointer rested no frame was
+    /// drawn, and the last one may be long ago.
+    pub(crate) fn cancel_drag(&mut self, now: f64) {
+        if self.lifted.take().is_some() {
+            self.slide_until = now + TAB_SLIDE;
+        }
     }
 
     /// Up and Down move, Enter opens, Mod+Enter opens in a new tab, Escape
@@ -631,11 +847,12 @@ impl PanelRows {
             return true;
         }
         if enter || mod_enter {
-            let row = at.map(|i| &self.rows[i]);
-            if let Some(location) = row.and_then(|row| row.location.clone()) {
-                open(requests, app.model().focused, location, mod_enter);
-            } else if let Some(device) = row.and_then(|row| row.device.clone()) {
-                mount(requests, app.model().focused, device);
+            let pane = app.model().focused;
+            match at.map(|i| self.rows[i].enter.clone()) {
+                Some(Enter::Open(location)) => open(requests, pane, location, mod_enter),
+                Some(Enter::Mount(device)) => mount(requests, pane, device),
+                Some(Enter::Connect) => self.connect = true,
+                None => {}
             }
             return true;
         }
@@ -644,12 +861,11 @@ impl PanelRows {
 
     /// Records a row for the keyboard, in display order. Tab stops at a row
     /// too, and the panel has the keyboard from then on.
-    fn row(&mut self, response: &egui::Response, id: egui::Id, location: Option<Location>) {
+    fn row(&mut self, response: &egui::Response, id: egui::Id, enter: Enter) {
         self.rows.push(Row {
             id,
             widget: response.id,
-            location,
-            device: None,
+            enter,
         });
         if response.gained_focus() {
             self.take_focus(id);
@@ -710,7 +926,9 @@ fn focused_pane(app: &App, window: WindowId) -> PaneId {
 }
 
 /// Draws the panel for `window`: navigation goes out as requests, drop
-/// zones into `dnd`. `rows` is the window's own.
+/// zones into `dnd`. `rows` is the window's own, `drawer_room` what the
+/// operations drawer covers of the panel's foot; `still` moves the rows of
+/// the Places list without a slide (reduce motion).
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
@@ -722,8 +940,10 @@ pub fn show(
     requests: &mut Vec<Request>,
     dnd: &mut Dnd,
     drawer_room: f32,
+    still: bool,
 ) {
     let pane = focused_pane(app, window);
+    let here = current(app, pane, panel);
     let rect = ui.max_rect();
     // A click anywhere else takes the keyboard away from the panel.
     if rows.focused
@@ -749,10 +969,31 @@ pub fn show(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(4.0);
-            places(ui, app, pane, rows, requests, dnd);
+            places(
+                ui,
+                app,
+                pane,
+                here.as_ref(),
+                rows,
+                requests,
+                dnd,
+                drawer_room,
+                still,
+            );
             for section in sections_shown(app) {
-                titled_section(ui, app, window, pane, panel, section, rows, requests);
+                titled_section(
+                    ui,
+                    app,
+                    window,
+                    pane,
+                    panel,
+                    section,
+                    here.as_ref(),
+                    rows,
+                    requests,
+                );
             }
+            connect_row(ui, app, rows, requests);
             // Room for the operations drawer floating over the lists' end.
             ui.add_space(drawer_room + 8.0);
             crate::focus::reveal(ui);
@@ -760,6 +1001,7 @@ pub fn show(
     // No menu waits for a row that is not there, and with its row gone — a
     // drive that was mounted or ejected — the list has the keyboard again.
     rows.menu = false;
+    rows.connect = false;
     rows.focused &= rows
         .focus
         .is_none_or(|id| rows.rows.iter().any(|r| r.id == id));
@@ -768,7 +1010,7 @@ pub fn show(
     share_dialog::show(ui.ctx(), pane, &mut state.share, requests);
 }
 
-/// A kind of connection a section's *Add…* offers.
+/// A kind of connection that can be added.
 pub(crate) enum AddKind {
     /// One of a provider plugin.
     Plugin(Arc<dyn Connector>),
@@ -777,7 +1019,21 @@ pub(crate) enum AddKind {
 }
 
 impl AddKind {
-    /// The entry's text: *Add SSH connection…*, *Add network share…*.
+    /// What it is called in the menu of *Connect…*: *SSH server*, *Network
+    /// share*. A plugin's kind is titled by its manifest, as it is while
+    /// the plugin is only suggested; its dialogue has a name of its own.
+    fn title(&self, app: &App) -> String {
+        match self {
+            Self::Plugin(connector) => app
+                .registry()
+                .connection_title(connector.provider())
+                .map_or_else(|| connector.schema().title.get(), str::to_owned),
+            Self::Share => t!("panel-connect-share"),
+        }
+    }
+
+    /// The text of its button on an empty overview: *Add SSH
+    /// connection…*, *Add network share…*.
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Plugin(connector) => {
@@ -797,39 +1053,24 @@ impl AddKind {
     }
 }
 
-/// The kinds of connection `section` offers: the cloud plugins' under
-/// Cloud, under Network the network plugins' and, after them, the network
-/// share, none under This Machine.
+/// The kinds of connection `section` can hold: the cloud plugins' under
+/// Cloud, under Network the network share, which is always there, and the
+/// network plugins', none under This Machine.
 pub(crate) fn kinds_of(app: &App, section: Section) -> Vec<AddKind> {
-    let section_of = |provider| app.registry().section_of(provider);
-    let mut kinds: Vec<AddKind> = app
+    let of = match section {
+        Section::Machine => return Vec::new(),
+        Section::Network => ConnectionSection::Network,
+        Section::Cloud => ConnectionSection::Cloud,
+    };
+    let share = (section == Section::Network).then_some(AddKind::Share);
+    let plugins = app
         .registry()
         .connectors()
         .iter()
-        .filter(|c| match section {
-            Section::Machine => false,
-            Section::Network => section_of(c.provider()) == Some(ConnectionSection::Network),
-            Section::Cloud => section_of(c.provider()) == Some(ConnectionSection::Cloud),
-        })
+        .filter(|c| app.registry().section_of(c.provider()) == Some(of))
         .cloned()
-        .map(AddKind::Plugin)
-        .collect();
-    if section == Section::Network {
-        kinds.push(AddKind::Share);
-    }
-    kinds
-}
-
-/// The kinds of connection the suggested plugins would add to `section`
-/// (specs/plugin-distribution.md §8, *Adding a connection*): a plugin of
-/// the registry that is not installed, or one that is on the disk and
-/// disabled. None under This Machine.
-fn suggested_kinds(app: &App, section: Section) -> Vec<SuggestedConnection> {
-    match section {
-        Section::Machine => Vec::new(),
-        Section::Network => app.suggested_connections(ConnectionSection::Network),
-        Section::Cloud => app.suggested_connections(ConnectionSection::Cloud),
-    }
+        .map(AddKind::Plugin);
+    share.into_iter().chain(plugins).collect()
 }
 
 /// Opens the *Add connection…* dialogue of `provider`; the shell calls
@@ -1358,47 +1599,91 @@ fn connection_footer(ui: &mut egui::Ui, dialog: &ConnectionDialog) -> Option<Ask
 }
 
 /// The menu of a section's header, on the menu card of the file list
-/// (SPEC.md *Context menu*): *Open in new tab* for its overview and,
-/// under a hairline, *Add … connection…* for each kind of connection of the
-/// section, followed by the kinds the suggested plugins would add.
+/// (SPEC.md *Context menu*): *Open in new tab* for its overview.
 fn header_menu(
     title: &egui::Response,
     requests: &mut Vec<Request>,
     pane: PaneId,
     overview: &Location,
-    kinds: &[AddKind],
-    suggested: &[SuggestedConnection],
 ) {
     menus::card(title, |ui| {
         if menus::item(ui, None, &t!("open-in-new-tab")).clicked() {
             open(requests, pane, overview.clone(), true);
             ui.close();
         }
-        if !kinds.is_empty() || !suggested.is_empty() {
-            menus::divider(ui);
-        }
-        add_items(ui, requests, kinds, suggested);
     });
 }
 
-/// What a section's *Add…* lists: the kinds of connection there are and,
-/// after them, those of the suggested plugins.
-fn add_items(
-    ui: &mut egui::Ui,
-    requests: &mut Vec<Request>,
-    kinds: &[AddKind],
-    suggested: &[SuggestedConnection],
-) {
-    for kind in kinds {
-        if menus::item(ui, Some(icons::ADD), &kind.label()).clicked() {
-            requests.push(kind.request());
-            ui.close();
+/// The *Connect…* row (SPEC.md *Connect…*), the one place in the panel
+/// where connections are made: under the last section, always there. A
+/// click, or Enter, opens the menu of the kinds over it: the network share
+/// and the network plugins' first, under a hairline the cloud plugins',
+/// under another those of the plugins that are suggested. With the network
+/// share alone there is no menu and its dialogue opens at once; a
+/// suggested kind is never chosen by the click on the row itself, choosing
+/// one installs a plugin.
+fn connect_row(ui: &mut egui::Ui, app: &App, state: &mut PanelRows, requests: &mut Vec<Request>) {
+    let id = egui::Id::new("side-connect");
+    let network = kinds_of(app, Section::Network);
+    let cloud = kinds_of(app, Section::Cloud);
+    let mut suggested = app.suggested_connections(ConnectionSection::Network);
+    suggested.extend(app.suggested_connections(ConnectionSection::Cloud));
+    ui.add_space(CONNECT_AIR);
+    let (outer, _) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            theme::metrics(ui.ctx()).sidebar_item_height,
+        ),
+        egui::Sense::hover(),
+    );
+    // An id of its own: one by position would go to the row above, its open
+    // menu with it, when a drive appears.
+    let response = ui.interact(outer, ui.id().with(id), egui::Sense::click());
+    let pressed = std::mem::take(&mut state.connect);
+    let menu = egui::Popup::default_response_id(&response);
+    let label = t!("panel-connect-row");
+    let content = RowContent {
+        glyph: icons::CONNECT,
+        label: &label,
+        right: Right::Nothing,
+        tone: Tone::Action {
+            open: egui::Popup::is_id_open(ui.ctx(), menu),
+        },
+    };
+    paint_row(ui, outer, &response, &content, false);
+    state.row(&response, id, Enter::Connect);
+    focus_ring(ui, state, id, inset(outer));
+    if response.clicked() || response.secondary_clicked() {
+        state.take_focus(id);
+    }
+    if let ([only], [], []) = (&*network, &*cloud, &*suggested) {
+        if response.clicked() || pressed {
+            requests.push(only.request());
         }
+        return;
     }
-    if !kinds.is_empty() && !suggested.is_empty() {
-        menus::divider(ui);
+    if pressed {
+        menus::enter(ui.ctx(), menu);
     }
-    suggested_items(ui, requests, suggested);
+    menus::card_over(&response, inset(outer), |ui| {
+        let glyphs = [(&network, icons::NETWORK), (&cloud, icons::CLOUD)];
+        let mut first = true;
+        for (kinds, glyph) in glyphs.into_iter().filter(|(kinds, _)| !kinds.is_empty()) {
+            if !std::mem::take(&mut first) {
+                menus::divider(ui);
+            }
+            for kind in kinds {
+                if menus::item(ui, Some(glyph), &kind.title(app)).clicked() {
+                    requests.push(kind.request());
+                    ui.close();
+                }
+            }
+        }
+        if !suggested.is_empty() {
+            menus::divider(ui);
+            suggested_items(ui, requests, &suggested);
+        }
+    });
 }
 
 /// The kinds of connection of suggested plugins, as they follow the ones
@@ -1557,6 +1842,7 @@ fn provider_row(
     section: Section,
     index: usize,
     entry: &Entry,
+    here: Option<&Current>,
 ) {
     let location = Location::new(entry.id.provider, entry.path.clone());
     let glyph = match section {
@@ -1567,6 +1853,7 @@ fn provider_row(
         glyph,
         label: &entry.name,
         right: Right::Nothing,
+        tone: Tone::of(here == Some(&Current::Root(location.clone()))),
     };
     let connection = connection_of(app, entry);
     let action_ctx = ActionCtx {
@@ -1585,14 +1872,14 @@ fn provider_row(
         }
         row_actions(ui, app, requests, &action_ctx);
     };
+    let response = row_widget(ui, &content);
     let response = location_row(
         ui,
         state,
         requests,
         pane,
         egui::Id::new(("side-provider-row", section.name(), index)),
-        &content,
-        egui::Sense::click(),
+        response,
         &location,
         &mut extra,
     );
@@ -1619,9 +1906,10 @@ fn focus_ring(ui: &egui::Ui, state: &PanelRows, id: egui::Id, rect: egui::Rect) 
     }
 }
 
-/// A row that opens a location: click, middle click, Mod+click and the
-/// context menu with *Open in new tab* first and `extra` after it. Returns
-/// the response for the caller's own handling (a drag, a drop zone).
+/// What the painted row `response` that opens a location does: click,
+/// middle click, Mod+click and the context menu with *Open in new tab*
+/// first and `extra` after it. Returns the response for the caller's own
+/// handling (a drag, a tooltip).
 #[allow(clippy::too_many_arguments)]
 fn location_row(
     ui: &mut egui::Ui,
@@ -1629,13 +1917,11 @@ fn location_row(
     requests: &mut Vec<Request>,
     pane: PaneId,
     id: egui::Id,
-    content: &RowContent<'_>,
-    sense: egui::Sense,
+    response: egui::Response,
     location: &Location,
     extra: &mut dyn FnMut(&mut egui::Ui, &mut Vec<Request>),
 ) -> egui::Response {
-    let response = row_widget(ui, content, sense);
-    state.row(&response, id, Some(location.clone()));
+    state.row(&response, id, Enter::Open(location.clone()));
     focus_ring(ui, state, id, inset(response.rect));
     if response.clicked() {
         state.take_focus(id);
@@ -1661,66 +1947,109 @@ fn location_row(
     response
 }
 
-/// Which gap of the Places list a pointer at `y` points into, given the
-/// rows' rectangles top to bottom.
-fn gap_at(rects: &[egui::Rect], y: f32) -> usize {
-    for (index, rect) in rects.iter().enumerate() {
-        if y < rect.center().y {
-            return index;
-        }
-    }
-    rects.len()
-}
-
-/// The index a row at `from` ends up at when dropped into gap `gap`.
-fn target_of(from: usize, gap: usize) -> usize {
-    if gap > from { gap - 1 } else { gap }
-}
-
-/// Paints the insertion line at `y` across the list.
-fn insertion_line(ui: &egui::Ui, x_range: egui::Rangef, y: f32) {
-    ui.painter()
-        .hline(x_range, y, crate::theme::scheme(ui).focus_ring());
-}
-
-/// The Places list.
-#[allow(clippy::too_many_lines)]
+/// The Places list (SPEC.md *Places*, *Moving a place*). Every row is drawn
+/// where `state.slides` has it: at its place in the list, or on its way
+/// there. A dragged row is lifted out of the list and follows the pointer,
+/// held where it was grabbed and kept inside the list; the others open the
+/// gap where it will land, as they do for a folder that is dragged over
+/// the list. The list moves on release, in one command.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn places(
     ui: &mut egui::Ui,
     app: &App,
     pane: PaneId,
+    here: Option<&Current>,
     state: &mut PanelRows,
     requests: &mut Vec<Request>,
     dnd: &mut Dnd,
+    drawer_room: f32,
+    still: bool,
 ) {
     let rows: Vec<Place> = app.model().places.rows().to_vec();
-    let trash = &app.model().trash;
-    let scheme = theme::scheme(ui);
-    let mut rects = Vec::with_capacity(rows.len());
-    let mut lines: Vec<f32> = Vec::new();
+    let height = theme::metrics(ui.ctx()).sidebar_item_height;
+    let now = ui.input(|i| i.time);
+    // A location is in the list once, so it names the row wherever it is.
+    let ids: Vec<egui::Id> = rows
+        .iter()
+        .map(|place| egui::Id::new(("side-place", &place.location)))
+        .collect();
+    if state.order != ids {
+        // A folder that was dropped has taken the gap it was held over.
+        state.gap = None;
+    }
     let list_top = ui.cursor().top();
-    for (index, place) in rows.iter().enumerate() {
-        let id = egui::Id::new(("side-place", index, &place.location));
-        let glyph = icons::named(&place.icon);
-        // The Trash pill: the trash's size, tinted by the share of its disk
-        // it takes; nothing while the trash is empty.
-        let right =
-            if !trash.items.is_empty() && Virtual::of(&place.location) == Some(Virtual::Trash) {
-                let (bg, fg) = trash_tint(scheme, trash.share);
-                Right::Pill {
-                    text: format::size(Some(trash.size)),
-                    bg,
-                    fg,
-                }
-            } else {
-                Right::Nothing
-            };
+    let end = rows.len().saturating_sub(1) as f32 * height;
+
+    // The lifted row, held where it was grabbed.
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    if let (Some(lifted), Some(p)) = (&mut state.lifted, pointer) {
+        lifted.y = p.y - lifted.grab - list_top;
+    }
+    let lifted = state.lifted.as_mut().and_then(|lifted| {
+        lifted.y = lifted.y.clamp(0.0, end);
+        let from = rows.iter().position(|p| p.location == lifted.location)?;
+        Some((from, lifted.y))
+    });
+    if lifted.is_none() {
+        state.lifted = None;
+    }
+    let landing = lifted.map(|(_, y)| slot_at(y, height, rows.len()));
+    let gap = landing.or(state.gap);
+
+    // The rows slide while something is dragged over the list, when the
+    // list has changed, and for one slide after either.
+    if gap.is_some() || state.order != ids {
+        state.slide_until = now + TAB_SLIDE;
+    }
+    state.order.clone_from(&ids);
+    let sliding = !still && now <= state.slide_until;
+    state
+        .slides
+        .retain(|key| key.is_none_or(|id| ids.contains(&id)));
+    let mut drawn = |key: Option<egui::Id>, at: f32| {
+        if sliding {
+            state.slides.at(key, at, now)
+        } else {
+            state.slides.put(key, at, now)
+        }
+    };
+    let tops = tops_of(rows.len(), lifted.map(|(from, _)| from), gap, height);
+    let mut ys: Vec<f32> = ids
+        .iter()
+        .zip(&tops)
+        .map(|(id, top)| drawn(Some(*id), *top))
+        .collect();
+    let slots = rows.len() + usize::from(state.gap.is_some());
+    let list_height = drawn(None, slots as f32 * height);
+    if let Some((from, y)) = lifted {
+        // Released, it settles into the gap from where it was held.
+        ys[from] = state.slides.put(Some(ids[from]), y, now);
+    }
+    if sliding && state.slides.moving(now) {
+        ui.ctx().request_repaint();
+    }
+
+    let (list, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), list_height),
+        egui::Sense::hover(),
+    );
+    // Every row, the lifted one last and so over the others.
+    let held = lifted.map(|(from, _)| from);
+    let order = (0..rows.len()).filter(|i| held != Some(*i)).chain(held);
+    for index in order {
+        let (place, id) = (&rows[index], ids[index]);
+        let outer = egui::Rect::from_min_size(
+            egui::pos2(list.left(), list.top() + ys[index]),
+            egui::vec2(list.width(), height),
+        );
+        let response = ui.interact(outer, ui.id().with(id), egui::Sense::click_and_drag());
         let content = RowContent {
-            glyph,
+            glyph: icons::named(&place.icon),
             label: &place.title,
-            right,
+            right: trash_pill(app, place, theme::scheme(ui)),
+            tone: Tone::of(here == Some(&Current::Place(place.location.clone()))),
         };
-        let location = place.location.clone();
+        paint_row(ui, outer, &response, &content, held == Some(index));
         let mut extra = |ui: &mut egui::Ui, requests: &mut Vec<Request>| {
             menus::divider(ui);
             if menus::item(ui, Some(icons::EDIT), &t!("panel-edit")).clicked() {
@@ -1738,87 +2067,180 @@ fn places(
             requests,
             pane,
             id,
-            &content,
-            egui::Sense::click_and_drag(),
-            &location,
+            response,
+            &place.location,
             &mut extra,
         );
-        rects.push(response.rect);
         // Dragging a row reorders the list; a drag of entries is the
         // shell's drag and never starts here.
         if response.drag_started_by(egui::PointerButton::Primary) && !dnd.active() {
-            state.reorder = Some(index);
-        }
-        // A folder dropped on the upper half goes before the row, on the
-        // lower half after it.
-        if dnd.active() {
-            let (upper, lower) = response.rect.split_top_bottom_at_fraction(0.5);
-            if dnd.zone(Zone {
-                key: egui::Id::new(("dnd-place-before", index)),
-                rect: upper,
-                target: Target::Place { at: Some(index) },
-            }) {
-                lines.push(response.rect.top());
-            }
-            if dnd.zone(Zone {
-                key: egui::Id::new(("dnd-place-after", index)),
-                rect: lower,
-                target: Target::Place {
-                    at: Some(index + 1),
-                },
-            }) {
-                lines.push(response.rect.bottom());
-            }
+            let origin = ui
+                .input(|i| i.pointer.press_origin())
+                .unwrap_or(outer.center());
+            state.lifted = Some(Lifted {
+                location: place.location.clone(),
+                grab: (origin.y - outer.top()).clamp(0.0, height),
+                y: outer.top() - list.top(),
+            });
+            ui.ctx().request_repaint();
         }
     }
-    // The empty strip under the list: a drop there appends.
-    let (strip, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
-    if dnd.active()
-        && dnd.zone(Zone {
-            key: egui::Id::new("dnd-place-end"),
-            rect: strip,
-            target: Target::Place { at: None },
-        })
-    {
-        lines.push(rects.last().map_or(list_top, egui::Rect::bottom));
-    }
-    let x_range = egui::Rangef::new(ui.max_rect().left(), ui.max_rect().right());
-    for y in lines {
-        insertion_line(ui, x_range, y);
-    }
-    // The reorder in progress: the line where the row would land, and the
-    // move on release.
-    if let Some(from) = state.reorder {
-        let pointer = ui.input(|i| {
-            (
-                i.pointer.latest_pos(),
-                i.pointer.any_released(),
-                i.pointer.any_down(),
-            )
-        });
-        let gap = pointer.0.map(|p| gap_at(&rects, p.y));
-        if let Some(gap) = gap {
-            let y = if gap == rects.len() {
-                rects.last().map_or(list_top, egui::Rect::bottom)
-            } else {
-                rects[gap].top()
-            };
-            insertion_line(ui, x_range, y);
-        }
-        if pointer.1 || !pointer.2 {
-            state.reorder = None;
-            if let Some(gap) = gap {
-                let to = target_of(from, gap);
-                if to != from {
-                    requests.push(Request::Command(Command::PlaceMove { from, to }));
-                }
-            }
-        }
+
+    // What of the list can be seen: not what lies under the drawer.
+    let mut shown = ui.clip_rect();
+    shown.max.y = (shown.bottom() - drawer_room).max(shown.top());
+    // Half a row past its edges still counts, so that a folder taken too
+    // far goes on scrolling.
+    let near = shown.expand2(egui::vec2(0.0, height / 2.0));
+    let over = place_zones(ui, dnd, state.gap, list, near, &tops, height);
+    if over != state.gap {
+        state.gap = over;
+        // The next frame draws it, also when the pointer has gone.
         ui.ctx().request_repaint();
     }
+    // The empty strip under the list, where a drop appends.
+    ui.add_space(PLACES_STRIP);
     if rows.is_empty() {
         ui.weak(t!("panel-drop-a-folder-here-to"));
+    }
+
+    // In a panel too short for the list, a row held at its edge scrolls it,
+    // and so does a folder, as a row held at its middle.
+    let folder = || {
+        let at = state.gap.and_then(|_| dnd.position(ui.ctx()))?;
+        let end = rows.len() as f32 * height;
+        Some((at.y - list.top() - height / 2.0).clamp(0.0, end))
+    };
+    if let Some(y) = lifted.map(|(_, y)| y).or_else(folder) {
+        let foot = shown.bottom();
+        let step = EDGE_SCROLL * ui.input(|i| i.stable_dt).min(0.1);
+        let top = list.top() + y;
+        let by = if top < shown.top() {
+            step.min(shown.top() - list.top())
+        } else if top + height > foot {
+            -step.min((list.bottom() - foot).max(0.0))
+        } else {
+            0.0
+        };
+        if by != 0.0 {
+            ui.scroll_with_delta_animation(
+                egui::vec2(0.0, by),
+                egui::style::ScrollAnimation::none(),
+            );
+            ui.ctx().request_repaint();
+        }
+    }
+
+    if let Some(((from, _), to)) = lifted.zip(landing) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        crate::drag::announce(
+            ui,
+            ui.id().with("place-drag-status"),
+            &t!("panel-dragging-place", title = rows[from].title.as_str()),
+        );
+        if ui.input(|i| i.pointer.any_released() || !i.pointer.any_down()) {
+            state.lifted = None;
+            if to != from {
+                requests.push(Request::Command(Command::PlaceMove { from, to }));
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Which place in a list of `count` rows of `height` a row lands at whose
+/// top edge is held at `y`, from the top of the list: each neighbour makes
+/// way as the row passes its middle.
+fn slot_at(y: f32, height: f32, count: usize) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let slot = (y / height).round().max(0.0) as usize;
+    slot.min(count.saturating_sub(1))
+}
+
+/// Where each of `count` rows of `height` belongs, from the top of the
+/// list: one under the other, less the row `lifted` out of the list, whose
+/// own place is the gap, and with room left at `gap`.
+fn tops_of(count: usize, lifted: Option<usize>, gap: Option<usize>, height: f32) -> Vec<f32> {
+    let mut slot = 0;
+    (0..count)
+        .map(|index| {
+            if lifted == Some(index) {
+                return gap.unwrap_or(index) as f32 * height;
+            }
+            slot += usize::from(gap == Some(slot));
+            slot += 1;
+            (slot - 1) as f32 * height
+        })
+        .collect()
+}
+
+/// The drop zones of the Places list for a folder that is dragged over it:
+/// the upper half of a row is the gap before it, the lower half the one
+/// after, the open gap stays the gap it is, and the strip under the list
+/// is its end. They lie where the rows belong and not where they are on
+/// their way there, so the gap never runs away from the pointer that opens
+/// it, and only inside `shown`. Returns the gap the drag is over.
+fn place_zones(
+    ui: &egui::Ui,
+    dnd: &mut Dnd,
+    open: Option<usize>,
+    list: egui::Rect,
+    shown: egui::Rect,
+    tops: &[f32],
+    height: f32,
+) -> Option<usize> {
+    if !dnd.active() {
+        return None;
+    }
+    let band = |top: f32, height: f32| {
+        egui::Rect::from_min_size(
+            egui::pos2(list.left(), list.top() + top),
+            egui::vec2(ui.available_width().max(list.width()), height),
+        )
+    };
+    let mut over = None;
+    let mut zone = |key: egui::Id, rect: egui::Rect, at: Option<usize>| {
+        let rect = rect.intersect(shown);
+        if !rect.is_positive() {
+            return;
+        }
+        let target = Target::Place { at };
+        if dnd.zone(Zone { key, rect, target }) {
+            over = Some(at.unwrap_or(tops.len()));
+        }
+    };
+    for (index, top) in tops.iter().enumerate() {
+        let half = height / 2.0;
+        let key = |side| egui::Id::new((side, index));
+        zone(key("dnd-place-before"), band(*top, half), Some(index));
+        zone(
+            key("dnd-place-after"),
+            band(top + half, half),
+            Some(index + 1),
+        );
+    }
+    if let Some(gap) = open {
+        let rect = band(gap as f32 * height, height);
+        zone(egui::Id::new("dnd-place-gap"), rect, Some(gap));
+    }
+    let slots = tops.len() + usize::from(open.is_some());
+    let strip = band(slots as f32 * height, PLACES_STRIP);
+    zone(egui::Id::new("dnd-place-end"), strip, None);
+    over
+}
+
+/// The Trash pill: the trash's size, tinted by the share of its disk it
+/// takes; nothing while the trash is empty, and on any other row.
+fn trash_pill(app: &App, place: &Place, scheme: &Scheme) -> Right {
+    let trash = &app.model().trash;
+    if trash.items.is_empty() || Virtual::of(&place.location) != Some(Virtual::Trash) {
+        return Right::Nothing;
+    }
+    let (bg, fg) = trash_tint(scheme, trash.share);
+    Right::Pill {
+        text: format::size(Some(trash.size)),
+        bg,
+        fg,
     }
 }
 
@@ -1931,12 +2353,16 @@ fn edit_dialog(
 
 /// The volumes of `section` as the panel lists them (SPEC.md *System
 /// volumes*): the drives under This Machine and the mounted shares under
-/// Network, never a system volume, each under the name that tells it from
-/// the others listed with it.
+/// Network, none under Cloud and never a system volume, each under the name
+/// that tells it from the others listed with it.
 fn panel_volumes(volumes: &[Volume], section: Section) -> Vec<Volume> {
     let mut listed: Vec<Volume> = volumes
         .iter()
-        .filter(|v| (v.kind == VolumeKind::Network) == (section == Section::Network))
+        .filter(|v| match section {
+            Section::Machine => v.kind != VolumeKind::Network,
+            Section::Network => v.kind == VolumeKind::Network,
+            Section::Cloud => false,
+        })
         .filter(|v| !v.system)
         .cloned()
         .collect();
@@ -1947,11 +2373,10 @@ fn panel_volumes(volumes: &[Volume], section: Section) -> Vec<Volume> {
     listed
 }
 
-/// A titled section (SPEC.md *Section headers*): the header with its caret
-/// and small capitals, itself the row of the section's overview, then the
-/// rows — drive cards under This Machine, network volumes and connections
-/// under Network, accounts under Cloud — or the *Add…* row of an empty
-/// section. Nothing is indented.
+/// A titled section (SPEC.md *Section headers*): the header, itself the row
+/// of the section's overview, then the rows — drives under This Machine,
+/// network volumes and connections under Network, accounts under Cloud.
+/// Nothing is indented.
 #[allow(clippy::too_many_arguments)]
 fn titled_section(
     ui: &mut egui::Ui,
@@ -1960,6 +2385,7 @@ fn titled_section(
     pane: PaneId,
     panel: &SidePanel,
     section: Section,
+    here: Option<&Current>,
     state: &mut PanelRows,
     requests: &mut Vec<Request>,
 ) {
@@ -1971,12 +2397,11 @@ fn titled_section(
     }
     .location();
     section_header(
-        ui, app, window, pane, section, folded, &overview, state, requests,
+        ui, window, pane, section, folded, &overview, here, state, requests,
     );
     if folded {
         return;
     }
-    let mut any = false;
     // The panel lists drives and never the system volumes, whatever the
     // settings and the hidden-files toggle say (SPEC.md *System volumes*).
     let volumes = panel_volumes(&app.model().volumes, section);
@@ -1985,18 +2410,24 @@ fn titled_section(
     match section {
         Section::Machine => {
             for volume in &volumes {
-                any = true;
-                drive_card(ui, state, requests, pane, volume, density, format_tool);
+                drive_card(
+                    ui,
+                    state,
+                    requests,
+                    pane,
+                    volume,
+                    density,
+                    format_tool,
+                    here,
+                );
             }
             for drive in &app.model().unmounted {
-                any = true;
                 unmounted_card(ui, state, requests, pane, drive, density);
             }
         }
         Section::Network => {
             for volume in &volumes {
-                any = true;
-                network_volume_row(ui, state, requests, pane, volume);
+                network_volume_row(ui, state, requests, pane, volume, here);
             }
         }
         Section::Cloud => {}
@@ -2007,27 +2438,26 @@ fn titled_section(
         Section::Cloud => &app.model().cloud,
     };
     for (index, entry) in rows.iter().enumerate() {
-        any = true;
-        provider_row(ui, app, state, requests, pane, section, index, entry);
-    }
-    if !any {
-        add_row(ui, app, state, requests, section);
+        provider_row(ui, app, state, requests, pane, section, index, entry, here);
     }
 }
 
-/// The header of a titled section: 18 px of air, a `CARET_DOWN` at 60 %
-/// (`CARET_RIGHT` when folded) that folds the section, and the title in
-/// 11 px letter-spaced capitals, which opens the section's overview like a
-/// row; 6 px of air below.
+/// The header of a titled section: 18 px of air, the title in 12 px
+/// `text/secondary` on the line of the rows' icons — `text/primary` while
+/// the pane shows the section's overview — which opens the overview like a
+/// row, and 6 px of air below. At the right end the caret at 60 %
+/// (`CARET_DOWN`, `CARET_RIGHT` when folded) folds the section; it shows
+/// while the pointer is over the header or the keyboard on it, and always
+/// while the section is folded.
 #[allow(clippy::too_many_arguments)]
 fn section_header(
     ui: &mut egui::Ui,
-    app: &App,
     window: WindowId,
     pane: PaneId,
     section: Section,
     folded: bool,
     overview: &Location,
+    here: Option<&Current>,
     state: &mut PanelRows,
     requests: &mut Vec<Request>,
 ) {
@@ -2041,26 +2471,66 @@ fn section_header(
     let rect = inset(outer);
     // Salted with the window: every window draws its own header.
     let id = egui::Id::new(("side-section", window.0, section.name()));
-    // The caret.
     let caret_rect = egui::Rect::from_center_size(
         egui::pos2(
-            rect.left() + metrics.space_row_x + ICON / 2.0,
+            rect.right() - metrics.space_row_x - ICON / 2.0,
             rect.center().y,
         ),
         egui::vec2(ICON + 4.0, SECTION_HEADER),
     );
-    let caret = ui.interact(caret_rect, id.with("caret"), egui::Sense::click());
-    ui.painter().text(
-        caret_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        if folded {
-            icons::TREE_CLOSED
-        } else {
-            icons::TREE_OPEN
-        },
-        egui::FontId::proportional(ICON),
-        scheme.icon_default.gamma_multiply(0.6),
+    // The title, the overview's row: all of the header up to the caret.
+    let title_rect = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(caret_rect.left().max(rect.left()), rect.bottom()),
     );
+    let title = ui.interact(title_rect, id, egui::Sense::click());
+    let caret = ui.interact(caret_rect, id.with("caret"), egui::Sense::click());
+    if title.hovered() || caret.hovered() {
+        ui.painter()
+            .rect_filled(rect, metrics.corner_radius(), scheme.bg_subtle);
+    }
+    let is_current = here == Some(&Current::Header(section));
+    let colour = if is_current {
+        scheme.text_primary
+    } else {
+        scheme.text_secondary
+    };
+    let text_x = rect.left() + metrics.space_row_x;
+    let text = truncated(
+        ui,
+        section.title(),
+        TEXT_SECONDARY,
+        colour,
+        title_rect.right() - text_x,
+    );
+    let size = text.size();
+    ui.painter().galley(
+        egui::pos2(text_x, rect.center().y - size.y / 2.0),
+        text,
+        colour,
+    );
+    state.row(&title, id, Enter::Open(overview.clone()));
+    // Up to the caret, which is a stop of Tab with a ring of its own.
+    focus_ring(ui, state, id, title_rect);
+    title
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, section.title()));
+    if is_current {
+        announce_current(&title);
+    }
+    let keyboard = state.focused && state.focus == Some(id) || caret.has_focus();
+    if folded || keyboard || title.hovered() || caret.hovered() {
+        ui.painter().text(
+            caret_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            if folded {
+                icons::TREE_CLOSED
+            } else {
+                icons::TREE_OPEN
+            },
+            egui::FontId::proportional(ICON),
+            scheme.icon_default.gamma_multiply(0.6),
+        );
+    }
     let fold_text = if folded {
         t!("panel-unfold-section", section = section.title())
     } else {
@@ -2078,39 +2548,6 @@ fn section_header(
             },
         }));
     }
-    // The title, the overview's row.
-    let title_rect =
-        egui::Rect::from_min_max(egui::pos2(caret_rect.right() + 6.0, rect.top()), rect.max);
-    let title = ui.interact(title_rect, id, egui::Sense::click());
-    if title.hovered() {
-        ui.painter()
-            .rect_filled(title_rect, metrics.corner_radius(), scheme.bg_subtle);
-    }
-    let caps = egui::WidgetText::from(
-        egui::RichText::new(section.title().to_uppercase())
-            .size(TEXT_CAPS)
-            .color(scheme.text_secondary)
-            .extra_letter_spacing(CAPS_SPACING),
-    )
-    .into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        title_rect.width() - 2.0 * metrics.space_row_x,
-        egui::TextStyle::Body,
-    );
-    let size = caps.size();
-    ui.painter().galley(
-        egui::pos2(
-            title_rect.left() + metrics.space_row_x,
-            title_rect.center().y - size.y / 2.0,
-        ),
-        caps,
-        scheme.text_secondary,
-    );
-    state.row(&title, id, Some(overview.clone()));
-    focus_ring(ui, state, id, title_rect);
-    title
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, section.title()));
     if title.clicked() {
         state.take_focus(id);
         let new_tab = ui.input(|i| i.modifiers.command);
@@ -2124,19 +2561,12 @@ fn section_header(
         state.take_focus(id);
     }
     let title = title.on_hover_text(t!("panel-open-overview", section = section.title()));
-    header_menu(
-        &title,
-        requests,
-        pane,
-        overview,
-        &kinds_of(app, section),
-        &suggested_kinds(app, section),
-    );
+    header_menu(&title, requests, pane, overview);
     ui.add_space(SECTION_AIR_BELOW);
 }
 
-/// A drive card (SPEC.md *This Machine*): a `bg/subtle` card with 8 px
-/// corners, 44 px tall in Comfortable — the drive's icon at the left, the
+/// A drive card (SPEC.md *This Machine*): a row like the others, without a
+/// fill at rest, 44 px tall in Comfortable — the drive's icon at the left, the
 /// name on one line with the utilisation percentage at the right end of
 /// the line, a 4 px usage bar under them coloured by how full the drive is
 /// — and 26 px in Compact, one line: icon, name, bar, percentage. A
@@ -2146,7 +2576,7 @@ fn section_header(
 /// vertically centred and always visible, and the rest of the row ends
 /// before it. A click opens the drive's root; Eject is in the context menu
 /// of removable media too.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn drive_card(
     ui: &mut egui::Ui,
     state: &mut PanelRows,
@@ -2155,6 +2585,7 @@ fn drive_card(
     volume: &Volume,
     density: model::Density,
     format_tool: bool,
+    here: Option<&Current>,
 ) {
     let metrics = theme::metrics(ui.ctx());
     let scheme = theme::scheme(ui);
@@ -2168,15 +2599,15 @@ fn drive_card(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
     );
-    ui.add_space(CARD_GAP);
     let rect = inset(outer);
-    ui.painter()
-        .rect_filled(rect, CARD_RADIUS, scheme.bg_subtle);
+    let location = root_of(volume);
+    let tone = Tone::of(here == Some(&Current::Root(location.clone())));
+    drive_fill(ui, rect, &response, tone);
     // The eject button first, over the card and before the painter the
     // rest of the row draws with; the row's content ends before it.
     let mut right = rect.right() - metrics.space_row_x;
     let removable = volume.is_removable();
-    let eject = removable.then(|| eject_button(ui, rect, right, &volume.name));
+    let eject = removable.then(|| eject_button(ui, rect, right, &volume.name, tone));
     if removable {
         right -= ICON + ICON_GAP;
     }
@@ -2187,7 +2618,11 @@ fn drive_card(
         egui::Align2::CENTER_CENTER,
         volume_icon(volume.kind),
         egui::FontId::proportional(ICON),
-        scheme.icon_default,
+        if tone == Tone::Current {
+            scheme.accent_focus
+        } else {
+            scheme.icon_default
+        },
     );
     let label_x = glyph_x + ICON + ICON_GAP;
     // A read-only drive shows no percentage: the bar says it all.
@@ -2284,24 +2719,15 @@ fn drive_card(
     if read_only {
         read_only_hint(ui, bar, &volume.mount_point);
     }
-    let location = Location::new(
-        vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&volume.mount_point),
-    );
     let id = egui::Id::new(("side-volume", &volume.mount_point));
-    state.row(&response, id, Some(location.clone()));
-    // The ring follows the card's corners.
-    if state.focused && state.focus == Some(id) {
-        ui.painter().rect_stroke(
-            rect,
-            CARD_RADIUS,
-            scheme.focus_ring(),
-            egui::StrokeKind::Inside,
-        );
-    }
+    state.row(&response, id, Enter::Open(location.clone()));
+    focus_ring(ui, state, id, rect);
     let spoken = format!("{} · {percent_text}", volume.name);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
+    if tone == Tone::Current {
+        announce_current(&response);
+    }
     if response.clicked() {
         state.take_focus(id);
         let new_tab = ui.input(|i| i.modifiers.command);
@@ -2354,10 +2780,9 @@ fn unmounted_card(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
     );
-    ui.add_space(CARD_GAP);
     let rect = inset(outer);
+    drive_fill(ui, rect, &response, Tone::Plain);
     let painter = ui.painter();
-    painter.rect_filled(rect, CARD_RADIUS, scheme.bg_subtle);
     let glyph_x = rect.left() + metrics.space_row_x;
     let label_x = glyph_x + ICON + ICON_GAP;
     let right = rect.right() - metrics.space_row_x;
@@ -2406,18 +2831,8 @@ fn unmounted_card(
         scheme.text_secondary,
     );
     let id = egui::Id::new(("side-unmounted", &drive.device));
-    state.row(&response, id, None);
-    if let Some(row) = state.rows.last_mut() {
-        row.device = Some(drive.device.clone());
-    }
-    if state.focused && state.focus == Some(id) {
-        ui.painter().rect_stroke(
-            rect,
-            CARD_RADIUS,
-            scheme.focus_ring(),
-            egui::StrokeKind::Inside,
-        );
-    }
+    state.row(&response, id, Enter::Mount(drive.device.clone()));
+    focus_ring(ui, state, id, rect);
     let spoken = format!("{} · {not_mounted}", drive.name);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
@@ -2439,6 +2854,22 @@ fn unmounted_card(
             ui.close();
         }
     });
+}
+
+/// The surface of a drive's row: nothing at rest, `bg/subtle` while the
+/// pointer is over it, over its eject button too, and
+/// `bg/selected-inactive` for the drive the focused pane is in.
+fn drive_fill(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, tone: Tone) {
+    let scheme = theme::scheme(ui);
+    let over =
+        response.hovered() || response.contains_pointer() && ui.input(|i| !i.pointer.any_down());
+    let fill = match tone {
+        Tone::Current => scheme.bg_selected_inactive,
+        _ if over => scheme.bg_subtle,
+        _ => return,
+    };
+    ui.painter()
+        .rect_filled(rect, theme::metrics(ui.ctx()).corner_radius(), fill);
 }
 
 /// The hover zone of a read-only drive's bar, a little taller than the 4 px
@@ -2463,9 +2894,16 @@ fn read_only_hint(ui: &mut egui::Ui, bar: egui::Rect, mount_point: &Path) {
 
 /// The eject button of a removable drive's card: `EJECT` at the card's
 /// right edge (`right` is where the row's content ends), vertically
-/// centred, always visible; `bg/control` while hovered. Named *Eject
-/// <drive>* for the tooltip and the screen reader.
-fn eject_button(ui: &mut egui::Ui, card: egui::Rect, right: f32, name: &str) -> egui::Response {
+/// centred, always visible; `bg/control` while hovered, `bg/active` on the
+/// current row, whose surface has the first's grey. Named *Eject <drive>*
+/// for the tooltip and the screen reader.
+fn eject_button(
+    ui: &mut egui::Ui,
+    card: egui::Rect,
+    right: f32,
+    name: &str,
+    row: Tone,
+) -> egui::Response {
     let scheme = theme::scheme(ui);
     let rect = egui::Rect::from_center_size(
         egui::pos2(right - ICON / 2.0, card.center().y),
@@ -2480,7 +2918,11 @@ fn eject_button(ui: &mut egui::Ui, card: egui::Rect, right: f32, name: &str) -> 
         ui.painter().rect_filled(
             rect,
             theme::metrics(ui.ctx()).corner_radius(),
-            scheme.bg_control,
+            if row == Tone::Current {
+                scheme.bg_active
+            } else {
+                scheme.bg_control
+            },
         );
     }
     ui.painter().text(
@@ -2521,11 +2963,9 @@ fn network_volume_row(
     requests: &mut Vec<Request>,
     pane: PaneId,
     volume: &Volume,
+    here: Option<&Current>,
 ) {
-    let location = Location::new(
-        vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&volume.mount_point),
-    );
+    let location = root_of(volume);
     let id = egui::Id::new(("side-volume", &volume.mount_point));
     let right = if volume.total.is_some() {
         Right::Text(percent(volume))
@@ -2536,6 +2976,7 @@ fn network_volume_row(
         glyph: volume_icon(volume.kind),
         label: &volume.name,
         right,
+        tone: Tone::of(here == Some(&Current::Root(location.clone()))),
     };
     let mount_point = volume.mount_point.clone();
     let connected = volume.can_disconnect();
@@ -2548,90 +2989,20 @@ fn network_volume_row(
             }
         }
     };
+    let response = row_widget(ui, &content);
     location_row(
-        ui,
-        state,
-        requests,
-        pane,
-        id,
-        &content,
-        egui::Sense::click(),
-        &location,
-        &mut extra,
+        ui, state, requests, pane, id, response, &location, &mut extra,
     )
     .on_hover_text(volume_hint(volume));
 }
 
-/// The *Add…* row of an empty section (`PLUS_CIRCLE`): how connections and
-/// accounts are created. With one kind of connection in the section it
-/// opens that kind's dialogue, with several it offers one entry per kind,
-/// and without any it says what would create them.
-/// Where a plugin that is not there would add a kind of connection, the
-/// row lists the kinds: those of the loaded plugins, then the suggested
-/// ones, each with the size of its plugin.
-fn add_row(
-    ui: &mut egui::Ui,
-    app: &App,
-    state: &mut PanelRows,
-    requests: &mut Vec<Request>,
-    section: Section,
-) {
-    let id = egui::Id::new(("side-add", section.name()));
-    let kinds = kinds_of(app, section);
-    let suggested = suggested_kinds(app, section);
-    let label = if kinds.len() == 1 && suggested.is_empty() {
-        t!("panel-add-connection")
-    } else {
-        t!("panel-add")
-    };
-    let content = RowContent {
-        glyph: icons::ADD,
-        label: &label,
-        right: Right::Nothing,
-    };
-    let response = row_widget(ui, &content, egui::Sense::click());
-    state.row(&response, id, None);
-    focus_ring(ui, state, id, inset(response.rect));
-    // One loaded kind and nothing suggested opens its dialogue at once;
-    // anything else is a list to choose from. A suggested kind is never
-    // chosen by the click on *Add…* itself: choosing it installs.
-    if kinds.len() > 1 || !suggested.is_empty() {
-        menus::card_under(&response, |ui| {
-            add_items(ui, requests, &kinds, &suggested);
-        });
-    }
-    if response.clicked() {
-        state.take_focus(id);
-        match kinds.as_slice() {
-            _ if !suggested.is_empty() => {}
-            [one] => requests.push(one.request()),
-            [] => {
-                let text = match section {
-                    Section::Machine => "Drives appear here as the system mounts them.",
-                    Section::Network | Section::Cloud => {
-                        "Accounts are created by a cloud provider plugin; none is installed."
-                    }
-                };
-                requests.push(Request::Toast(Level::Info, text.to_owned()));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The sections drawn, in display order. Cloud is absent while no cloud
-/// provider plugin is loaded and none is suggested: it shows, with
-/// *Add…*, while the registry offers one (SPEC.md *Cloud*,
-/// specs/plugin-distribution.md §8).
+/// The sections drawn, in display order: This Machine always, Network and
+/// Cloud while they have a row, folded or not (SPEC.md *Section headers*).
 #[must_use]
 pub fn sections_shown(app: &App) -> Vec<Section> {
     Section::ALL
         .into_iter()
-        .filter(|section| {
-            *section != Section::Cloud
-                || !app.model().cloud_providers.is_empty()
-                || !suggested_kinds(app, Section::Cloud).is_empty()
-        })
+        .filter(|section| *section == Section::Machine || !roots_of(app, *section).is_empty())
         .collect()
 }
 
@@ -2967,20 +3338,51 @@ mod tests {
         assert_eq!(dialog.note("host"), Some("Example Cloud"));
     }
 
+    /// SPEC.md *Moving a place*: each neighbour makes way as the lifted row
+    /// passes its middle, and the rows leave the gap where it will land.
     #[test]
-    fn gaps_and_targets_follow_the_pointer() {
-        let rects: Vec<egui::Rect> = (0..3)
-            .map(|i| {
-                egui::Rect::from_min_size(egui::pos2(0.0, i as f32 * 20.0), egui::vec2(100.0, 20.0))
-            })
-            .collect();
-        assert_eq!(gap_at(&rects, 5.0), 0);
-        assert_eq!(gap_at(&rects, 15.0), 1);
-        assert_eq!(gap_at(&rects, 45.0), 2);
-        assert_eq!(gap_at(&rects, 99.0), 3);
-        assert_eq!(target_of(0, 3), 2, "the first row dropped at the end");
-        assert_eq!(target_of(2, 0), 0, "the last row dropped at the top");
-        assert_eq!(target_of(1, 1), 1, "dropped where it is");
-        assert_eq!(target_of(1, 2), 1, "dropped right after itself");
+    fn the_neighbours_of_a_lifted_row_leave_the_gap_it_lands_in() {
+        // Four rows of 20 points.
+        assert_eq!(slot_at(0.0, 20.0, 4), 0);
+        assert_eq!(slot_at(9.0, 20.0, 4), 0, "not past the middle yet");
+        assert_eq!(slot_at(11.0, 20.0, 4), 1);
+        assert_eq!(slot_at(60.0, 20.0, 4), 3);
+        assert_eq!(slot_at(500.0, 20.0, 4), 3, "never past the last place");
+        // At rest, one under the other.
+        assert_eq!(tops_of(4, None, None, 20.0), [0.0, 20.0, 40.0, 60.0]);
+        // The first row held over the third place, and the last over the
+        // first: the lifted row's own place is the gap.
+        assert_eq!(tops_of(4, Some(0), Some(2), 20.0), [40.0, 0.0, 20.0, 60.0]);
+        assert_eq!(tops_of(4, Some(3), Some(0), 20.0), [20.0, 40.0, 60.0, 0.0]);
+        assert_eq!(tops_of(2, Some(1), Some(1), 20.0), [0.0, 20.0]);
+        // A folder from a file list: a place more than there are rows.
+        assert_eq!(tops_of(2, None, Some(1), 20.0), [0.0, 40.0]);
+        assert_eq!(tops_of(2, None, Some(2), 20.0), [0.0, 20.0]);
+    }
+
+    /// SPEC.md *Current place*: the longest path at or above the pane's.
+    #[test]
+    fn the_nearest_row_above_a_location_is_the_longest() {
+        let at = |path: &str| Location::new(ProviderId::LOCAL, path);
+        let rows = [
+            at("/"),
+            at("/home/me"),
+            at("/home/me/Down"),
+            Location::new(ProviderId("ssh"), "/home/me/Downloads"),
+            at("/home/me/Downloads"),
+        ];
+        let of = |path: &str| nearest(rows.iter(), &at(path)).cloned();
+        assert_eq!(of("/home/me/Downloads"), Some(at("/home/me/Downloads")));
+        assert_eq!(of("/home/me/Downloads/a/b"), Some(at("/home/me/Downloads")));
+        assert_eq!(of("/home/me/Music"), Some(at("/home/me")));
+        assert_eq!(of("/srv"), Some(at("/")));
+        assert_eq!(nearest(rows[1..].iter(), &at("/srv")), None);
+        // In an archive: a place inside it, else the folder it lies in.
+        let inside = |path: &str| Location::new(ProviderId::ARCHIVE, path);
+        let zip = "/home/me/Downloads/a.zip";
+        let with_docs = [at("/home/me/Downloads"), inside(&format!("{zip}/docs"))];
+        let of = |path: &str| nearest(with_docs.iter(), &inside(&format!("{zip}{path}")));
+        assert_eq!(of("/src"), Some(&with_docs[0]));
+        assert_eq!(of("/docs/api"), Some(&with_docs[1]));
     }
 }

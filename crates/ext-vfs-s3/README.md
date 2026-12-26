@@ -12,7 +12,7 @@ slash; there is no rename. A move or copy within one account, inside a
 bucket or across two buckets, runs on the service as a `CopyObject` per
 object (and a delete for a move) through `transfer()` under
 `NATIVE_TRANSFER`, so nothing streams through the machine. Accounts are
-made from the Cloud section's *Add connection…* dialogue, whose fields the
+made with *Connect…* in the side panel, in a dialogue whose fields the
 plugin's `Connector` declares (endpoint, region, access key, the optional
 bucket names and the addressing style in `rick.toml`; the secret key in the
 platform keychain through `platform::Secrets`). A connection that names its

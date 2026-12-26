@@ -192,7 +192,7 @@ triggers: what Rick can know about a plugin without having it
 (specs/plugin-distribution.md §5). `previews` holds the file name
 extensions its previewers claim. `markers` holds the names of an entry
 directly inside a folder that make the folder the plugin's business, and
-`connections` what the plugin adds to *Add…* in the side panel, the
+`connections` what the plugin adds to *Connect…* in the side panel, the
 section (`ConnectionSection::Network` or `Cloud`) and the title:
 
 ```rust
