@@ -230,6 +230,42 @@ fn texts(harness: &egui_kittest::Harness<'_, ui_egui::RickUi>) -> Vec<(String, e
     found
 }
 
+/// Runs a job and returns its count as the title row and the drawer say it.
+fn counts_of_a_running_job(
+    harness: &mut egui_kittest::Harness<'_, ui_egui::RickUi>,
+) -> Vec<String> {
+    let (done, wait) = runtime::watch::channel(false);
+    harness
+        .state()
+        .app()
+        .jobs()
+        .clone()
+        .spawn_named("job", move |_| {
+            let mut wait = wait;
+            async move {
+                let _ = wait.changed().await;
+                Ok::<(), types::Error>(())
+            }
+        });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let counts = loop {
+        harness.step();
+        let painted = texts(harness);
+        let counts: Vec<String> = painted
+            .into_iter()
+            .map(|(text, _)| text)
+            .filter(|text| text.ends_with(" laufen") || text.ends_with(" running"))
+            .collect();
+        if counts.len() == 2 {
+            break counts;
+        }
+        assert!(Instant::now() < deadline, "{counts:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let _ = done.send(true);
+    counts
+}
+
 /// The file list and its menus say in German what they have German words
 /// for, and a label longer than its menu row ends before the switch.
 #[test]
@@ -314,5 +350,10 @@ fn the_file_list_and_its_menus_are_in_german() {
     assert!(
         text.right() < row.right() - 10.0 - 32.0,
         "{text:?} in {row:?}"
+    );
+
+    assert_eq!(
+        counts_of_a_running_job(&mut harness),
+        ["1 laufen", "1 laufen"]
     );
 }

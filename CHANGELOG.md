@@ -172,6 +172,8 @@ the pull request that brought the change.
 
 ### Fixed
 
+- The number of running jobs in the title row is in the language you chose,
+  no longer always in English (#429).
 - The number of running jobs in the title row no longer touches the spinner
   beside it (#428).
 - Pasting into the folder the items are already in no longer destroys
