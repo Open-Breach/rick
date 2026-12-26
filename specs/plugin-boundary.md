@@ -92,7 +92,9 @@ The host offers two more, because they are called too often or too early for a n
 | Buffer | Bytes of a file, pixels, pictures: memory with an owner |
 | Error, progress, change of a folder | As in `types` |
 
-Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them.
+Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them, in phase 3: table rows, archive rows, document nodes, the playback with its controls and the rows of a form's preview.
+
+Not in protocol 1 either are a provider's writes, watching and transfers, connectors, search indexes, settings, commands, forms, name conflicts, and a decorator's panel and timelines. Until a call for one of them exists, the SDK refuses a plugin that registers it, with its name; what cannot be known at registration, a form or a question about a name, ends the action or the job instead of looking like an answer of the user.
 
 **How a structure grows:**
 
@@ -106,7 +108,7 @@ Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for th
 **What may cross:**
 
 - Only integers, floating point numbers, pointers with a length and function pointers. No Rust type, no C++ type, no string that ends at a zero byte. All platforms of Rick are 64-bit and little-endian, and the contract says so.
-- **Text is UTF-8, a path is bytes**, and the two are different types. On Unix a path is the raw bytes, on Windows WTF-8. The adapters convert it themselves: Rust does not promise the encoding `OsStr` uses inside from one version to the next.
+- **Text is UTF-8, a path is bytes**, and the two are different types. On Unix a path is the raw bytes, on Windows WTF-8. That is what `OsStr` uses inside with every compiler so far, so the adapters hand its bytes on; Rust does not promise it, and should it change, the side built with that compiler converts.
 - The I/O kinds of an error have Rick's own numbers, since Rust's have none. They must survive, because Rick acts on them: *not found* means that a name is free, *unsupported* that Rick does the work itself.
 - The ids of local files are part of the contract, too. A search plugin builds them itself, and selection and badges match by them.
 - The receiver checks what Rust checked before: lengths, UTF-8, the size of a frame against its width and height, numbers of an enumeration.
@@ -128,7 +130,7 @@ Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for th
 - Bytes of a file are asked for with a maximum and never sent ahead, so nothing is downloaded that nobody reads.
 - A batch of entries holds at most 1,024. A stream starts with credit for one; the credit for the next is given when the pane has taken the last one, not when it has arrived. Only the items of a stream use credit, so progress, *changed* and the last event are always sent. A watch without credit keeps no queue: it sends one *list again* when it has credit.
 - Finishing a written file and giving up on it are two different calls. `release` without the first gives up.
-- A dropped stream or future cancels its call. A cancelled job shows as cancelled when the plugin's last event arrives, or after 10 seconds without it (*proposed*); later events of that call are ignored, and handles and buffers in them given back.
+- A dropped stream or future cancels its call. A cancelled `open` of a preview waits for the plugin's last event, since the work takes memory until then. A cancelled job shows as cancelled when the plugin's last event arrives, or after 10 seconds without it (*proposed*); later events of that call are ignored, and handles and buffers in them given back.
 
 ## 6. Calls and how they change
 
@@ -144,7 +146,7 @@ The protocol has one version, a whole number that starts at 1 and goes up by one
 - **A new argument** has a new key. Its absence means what the call meant before it existed. A handle or a buffer is sent in a new argument or field only to a side whose protocol has it, since a receiver cannot give back what it does not know.
 - **A new call** has a new name. A side that does not know it answers *unknown call*, and the adapter does what the trait's default does today.
 - **A new structure, or a field at the end of one** (§5).
-- **A new variant** of an enumeration is sent only to a side whose protocol has it. Every enumeration also names what an unknown variant is read as: an unknown field of a form as a line of text, unknown content of a preview as the text `render` gives. Where no reading is harmless, as for what an action answers, that is written down and the variant is refused.
+- **A new variant** of an enumeration is sent only to a side whose protocol has it. Every enumeration also names what an unknown variant is read as: an unknown field of a form as a line of text, unknown content of a preview as the text `render` gives. Where no reading is harmless, as for what an action answers, that is written down and the variant is refused; where one can be missing, as an action's place in the menu, it is passed over.
 - A name or key is never used again, never changes its type or meaning, and nothing is removed within a generation. An argument a call has had from the start goes on being sent, also beside one that says more. A receiver that misses one that is not marked optional answers with an error before it does anything, and never assumes a value.
 
 Each side tells the other the protocol it speaks when the plugin is loaded, so both can hold to these rules.
@@ -153,8 +155,8 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 
 - Ids, columns, scopes, titles, shortcuts and labels come once, at registration. A label may depend on the language and on nothing else.
 - The state of a connection, the availability of a search index and the info panel's section are kept until the plugin says *changed*. An answer is not kept when *changed* arrived while it was being asked for; it is asked for again.
-- Whether a decorator applies to a location is asked when the folder is listed, and kept until it is listed again or the decorator says *changed*.
-- The answers to opening a document, to setting a control and to drawing a frame each say which of the document's facts changed: sections, status, controls, content, text. Only those are asked for again. A document whose content the pane lays out itself never draws a frame.
+- Whether a decorator applies to a location is asked when the folder is listed, and kept until it is listed again or the decorator says *changed*. (Protocol 1 asks each time; it is one small call per frame.)
+- The answers to opening a document, to setting a control and to drawing a frame each say which of the document's facts changed: sections, status, controls, content, text. Only those come along with the answer. A document whose content the pane lays out itself never draws a frame.
 - A terminal's screen is asked for with the number of the last one, and *unchanged* is an answer.
 
 **The check in CI.** The structures with their size and the position of every field, and the names, keys, types and variants of the calls, are written to a committed file. A test fails when a line of it changes or goes; adding a line without raising the protocol version fails too.
