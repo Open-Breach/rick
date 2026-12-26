@@ -93,6 +93,13 @@ the pull request that brought the change.
   through the fonts of a collection. *File info* has the version, the
   designer, the licence and whether the font may be embedded. In the Icons
   view a font shows *Aa*. Nothing is installed (#435).
+- **E-books in the preview**: an EPUB shows its cover with title and
+  author, and every chapter can be picked in the toolbar by its name in
+  the table of contents, with the pictures of the book. *Copy* takes the
+  text of the chapter, *File info* has the publisher, the date and the
+  ISBN, and in the Icons view a book shows its cover. A book with DRM says
+  that its text is protected. The file list still opens an EPUB as an
+  archive (#PR).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
@@ -185,6 +192,14 @@ the pull request that brought the change.
 
 ### Fixed
 
+- The preview of an HTML or Markdown file no longer hangs or closes Rick
+  on a file with thousands of nested elements, line breaks or stray text in
+  a table, and shows text that follows an unclosed list or a video (#PR).
+- Pictures inside a line of text or a table show in the preview of HTML and
+  Markdown files, not only those on a line of their own. Large ones are
+  read when they come into view (#PR).
+- *Fit* and *1:1* no longer stand above a previewed table or text, where
+  they did nothing (#PR).
 - Rick in German is in German: the names of all commands and shortcuts, the
   side panel's places and sections, jobs and undo steps, notices, the search
   box, the compare view and the connection dialogue no longer have English
