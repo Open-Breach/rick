@@ -509,6 +509,7 @@ fn the_obj_and_3mf_render_too_and_an_empty_model_shows_its_grid() {
         objects: Some(0),
         unit: None,
         metadata: Vec::new(),
+        faces: None,
     };
     let mut doc = Doc3d::new(empty, settings::DEFAULT_BUDGET, None);
     assert_eq!(doc.dimensions(), "0 × 0 × 0 mm");
@@ -702,4 +703,41 @@ fn the_extension_registers_a_previewer_and_the_setting() {
     assert_eq!(registry.settings_schemas().len(), 1);
     assert_eq!(registry.extensions(), &[ID]);
     assert_eq!(Preview3d::default().manifest().points, Points::PREVIEWER);
+}
+
+#[test]
+fn step_is_claimed_by_its_name_and_its_opening_words() {
+    let p = Previewer3d::default();
+    let step = fixtures::step::cuboid([1.0; 3], fixtures::step::Length::Millimetre);
+    let size = step.len() as u64;
+    assert_eq!(p.score(&entry("part.stp", size), &step), 200);
+    assert_eq!(p.score(&entry("PART.STEP", size), &step), 200);
+    assert_eq!(p.score(&entry("part.stp", size), b""), 150);
+    let marked = [b"\xEF\xBB\xBF\r\n".as_slice(), &step].concat();
+    assert_eq!(p.score(&entry("part.stp", size), &marked), 200);
+    // Another file of that name, and other files of that syntax.
+    assert_eq!(p.score(&entry("notes.step", 9), b"step one:"), 0);
+    assert_eq!(p.score(&entry("house.ifc", size), &step), 0);
+    assert_eq!(p.score(&entry("part.txt", size), &step), 0);
+}
+
+#[test]
+fn a_step_file_opens_through_its_provider() {
+    let bytes = fixtures::step::assembly();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for (name, bytes) in [
+        ("assembly.stp", &bytes[..]),
+        ("cut.stp", &bytes[..bytes.len() / 2]),
+    ] {
+        std::fs::write(dir.path().join(name), bytes).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let previewer = Previewer3d::default();
+    let doc = open_local(&previewer, dir.path(), "assembly.stp");
+    assert_eq!(doc.status()[..2], ["STEP", "18 faces"]);
+    assert!(doc.text_layer().is_some());
+    let doc = open_local(&previewer, dir.path(), "cut.stp");
+    assert_eq!(
+        doc.status(),
+        ["STEP", "not rendered: the file is damaged or cut short"]
+    );
 }
