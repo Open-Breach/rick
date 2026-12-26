@@ -108,14 +108,18 @@ pub enum ManifestError {
     UnknownPlatform(String),
 }
 
-/// The library's file name on each platform.
+/// The library's file name on each platform; a plugin that does not run on
+/// one may leave it out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Library {
     /// On Linux: `libext_git.so`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub linux: String,
     /// On macOS: `libext_git.dylib`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub macos: String,
     /// On Windows: `ext_git.dll`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub windows: String,
 }
 
@@ -133,15 +137,16 @@ impl Library {
     }
 
     /// The name for the operating system `os`, as `std::env::consts::OS`
-    /// spells it; `None` for any other.
+    /// spells it; `None` for any other, and for one it does not name.
     #[must_use]
     pub fn for_os(&self, os: &str) -> Option<&str> {
-        match os {
-            "linux" => Some(&self.linux),
-            "macos" => Some(&self.macos),
-            "windows" => Some(&self.windows),
-            _ => None,
-        }
+        let name = match os {
+            "linux" => &self.linux,
+            "macos" => &self.macos,
+            "windows" => &self.windows,
+            _ => return None,
+        };
+        (!name.is_empty()).then_some(name.as_str())
     }
 }
 
@@ -210,7 +215,9 @@ pub struct PluginToml {
     /// The crate's version, from its `Cargo.toml`.
     pub version: String,
     /// The extension API version the library was built against. Information
-    /// for a plugin with a `protocol`, which decides for that kind.
+    /// for a plugin with a `protocol`, which decides for that kind and may
+    /// leave this out; 0 then, which no Rick had.
+    #[serde(default)]
     pub api_version: u32,
     /// The protocol of the C interface the plugin was built with
     /// (specs/plugin-boundary.md §8). Absent for a plugin that shares the
@@ -241,6 +248,8 @@ pub struct PluginToml {
     #[serde(default)]
     pub rick: String,
     /// The exact `rustc -V` line of the compiler that built the library.
+    /// Absent as `api_version` may be.
+    #[serde(default)]
     pub toolchain: String,
     /// The library's file name per platform.
     pub library: Library,
@@ -681,6 +690,18 @@ mod tests {
         assert!(matches!(parsed.points(), Err(ManifestError::UnknownPoint(p)) if p == "wizard"));
         assert_eq!(parsed.library.for_os("macos"), Some("b"));
         assert_eq!(parsed.library.for_os("plan9"), None);
+    }
+
+    #[test]
+    fn a_plugin_with_a_protocol_may_leave_out_what_does_not_decide() {
+        let text = "id = \"x\"\nname = \"x\"\nversion = \"1.0.0\"\nprotocol = 1\n\
+                    points = [\"action\"]\nplatforms = [\"linux\"]\n\
+                    [library]\nlinux = \"libx.so\"\n";
+        let parsed = PluginToml::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(parsed.protocols(), Some((1, 1)));
+        assert_eq!((parsed.api_version, &*parsed.toolchain), (0, ""));
+        assert_eq!(parsed.library.for_os("linux"), Some("libx.so"));
+        assert_eq!(parsed.library.for_os("windows"), None);
     }
 
     #[test]
