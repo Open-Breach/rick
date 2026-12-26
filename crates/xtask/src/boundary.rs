@@ -66,17 +66,30 @@ pub fn build(workspace: &Path, release: bool) -> Result<Vec<PathBuf>> {
 /// them loaded.
 fn stands_alone(library: &Path) -> Result<()> {
     let bytes = std::fs::read(library)?;
-    let named = |name: &str| {
-        // As the loader reads it: a name of its own, or the end of a path.
-        let mut found = bytes.windows(name.len() + 1);
-        found.any(|w| matches!(w[0], 0 | b'/') && &w[1..] == name.as_bytes())
-    };
-    let kernel = SHARED.map(|name| format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"));
-    let std = format!("{DLL_PREFIX}std-");
-    match kernel.iter().chain([&std]).find(|name| named(name)) {
+    match shared_in(&bytes) {
         None => Ok(()),
         Some(name) => Err(format!("{} links {name}", library.display()).into()),
     }
+}
+
+/// The first shared library `bytes` name, as the loader reads a name: from
+/// its start or the end of a path to a zero. The whole of it, since the
+/// symbols of macOS have the paths of the static libraries that were linked
+/// in, `…/libstd-<hash>.rlib(…)`.
+fn shared_in(bytes: &[u8]) -> Option<String> {
+    let kernel = SHARED.map(|name| format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"));
+    let std = format!("{DLL_PREFIX}std-");
+    let shared = |name: &str| {
+        let hash = name.strip_prefix(&std);
+        let hash = hash.and_then(|rest| rest.strip_suffix(DLL_SUFFIX));
+        kernel.iter().any(|kernel| kernel == name)
+            || hash.is_some_and(|hash| hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let names = bytes.split(|b| matches!(b, 0 | b'/'));
+    names
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .find(|name| shared(name))
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -95,6 +108,13 @@ mod tests {
         assert!(links(format!("\0{}\0", name("ext"))));
         assert!(links(format!("\0@rpath/{}\0", name("types"))));
         assert!(links(format!("\0{}\0", name("std-0123456789abcdef"))));
+        assert!(links(format!(
+            "\0@rpath/{}\0",
+            name("std-0123456789abcdef")
+        )));
+        assert!(!links(
+            "\0/lib/libstd-0123456789abcdef.rlib(std.o)\0".into()
+        ));
         assert!(!links(format!("\0my{}\0", name("ext"))));
         assert!(!links(format!("\0{}\0", name("ext_preview_hex"))));
     }
