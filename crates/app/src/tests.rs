@@ -3729,6 +3729,53 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
     assert_eq!(second.queries().len(), 3);
 }
 
+/// Issue 402: a table goes to the clipboard as tab-separated text that a
+/// spreadsheet pastes into the same cells.
+#[test]
+fn a_copied_table_is_tab_separated_text() {
+    struct Cells(Vec<Vec<String>>);
+    impl ext::Grid for Cells {
+        fn header(&self) -> &[String] {
+            &[]
+        }
+        fn rows(&self) -> usize {
+            self.0.len()
+        }
+        fn cells(&self, range: std::ops::Range<usize>) -> Vec<Vec<String>> {
+            self.0[range].to_vec()
+        }
+    }
+    let table = |rows: &[&[&str]]| {
+        let row = |row: &&[&str]| row.iter().map(|&cell| cell.to_owned()).collect();
+        Cells(rows.iter().map(row).collect())
+    };
+    let cancel = CancelToken::new();
+    let text = |cells: &Cells| {
+        super::tab_separated(cells, super::COPY_LIMIT, &cancel).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let cells = table(&[
+        &["a", "", "1.5"],
+        &[],
+        &["two\nlines", "a\ttab", "\"quoted\"", "5\" pipe"],
+    ]);
+    assert_eq!(
+        text(&cells),
+        "a\t\t1.5\n\n\"two\nlines\"\t\"a\ttab\"\t\"\"\"quoted\"\"\"\t5\" pipe\n"
+    );
+    assert_eq!(text(&table(&[])), "");
+    let many = Cells((0..1000).map(|n| vec![n.to_string()]).collect());
+    assert_eq!(text(&many).lines().count(), 1000);
+    assert!(text(&many).ends_with("998\n999\n"));
+    // 2,890 digits and 1,000 line ends, more than is allowed.
+    let answer = super::tab_separated(&many, 3889, &cancel);
+    assert!(matches!(answer, Err(Error::Unsupported(_))), "{answer:?}");
+    assert!(super::tab_separated(&many, 3890, &cancel).is_ok());
+
+    cancel.cancel();
+    let answer = super::tab_separated(&many, super::COPY_LIMIT, &cancel);
+    assert!(matches!(answer, Err(Error::Cancelled)), "{answer:?}");
+}
+
 /// Issue 83: the preview pane's *Copy* puts the inflated text of a
 /// gzip-compressed file (an SVGZ) on the clipboard, and the decoded text of
 /// any other file as before.

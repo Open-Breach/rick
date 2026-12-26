@@ -1,0 +1,38 @@
+[package]
+name = "ext-preview-sheet"
+version.workspace = true
+description = "Rick preview plugin for spreadsheets: XLSX, XLSM, XLS and ODS workbooks as a table, one sheet at a time, without LibreOffice."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A plugin: the `cdylib` the host loads from `plugins/preview-sheet/`, and
+# an `rlib` for the binary's opt-in `preview-sheet` feature and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+types = { workspace = true }
+ext = { workspace = true }
+# XLSX and ODS: XML in a zip, read as a stream, one sheet at a time.
+zip = { workspace = true }
+quick-xml = { workspace = true }
+# `zip` decodes DEFLATE through flate2, whose backend a direct dependent has
+# to pick, so the crate builds on its own as it does in the workspace.
+flate2 = { workspace = true }
+# XLS: the character sets of the versions before Unicode.
+codepage = { workspace = true }
+encoding_rs = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# Writes the compound files of the tests.
+cfb = { workspace = true }
+runtime = { workspace = true }
+vfs-local = { workspace = true }
+platform = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

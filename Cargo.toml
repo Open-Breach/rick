@@ -27,6 +27,7 @@ ext-preview-image = { path = "crates/ext-preview-image" }
 ext-preview-pdf = { path = "crates/ext-preview-pdf" }
 ext-preview-hex = { path = "crates/ext-preview-hex" }
 ext-preview-icons = { path = "crates/ext-preview-icons" }
+ext-preview-sheet = { path = "crates/ext-preview-sheet" }
 ext-git = { path = "crates/ext-git" }
 ext-vfs-trash = { path = "crates/ext-vfs-trash" }
 ext-vfs-archive = { path = "crates/ext-vfs-archive" }
@@ -124,6 +125,12 @@ csv = "1"
 memchr = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 html-escape = "0.3"
+# The spreadsheet previewer (issue 402): the XML of XLSX and ODS as a
+# stream; the character sets of the XLS versions before Unicode, decoded by
+# `encoding_rs`; and compound files, which only its tests write.
+quick-xml = "0.41"
+cfb = "0.17"
+codepage = "0.1"
 # The subdirectory search plugin's parallel walker (issue 22).
 ignore = "0.4"
 # The 3D previewer (issue 19): STL through `stl_io`, OBJ through `tobj`, 3MF

@@ -93,6 +93,8 @@ fn built_ins() -> Vec<Arc<dyn ext::Extension>> {
     extensions.push(Arc::new(ext_preview_3d::Preview3d::new()));
     #[cfg(feature = "preview-icons")]
     extensions.push(Arc::new(ext_preview_icons::IconsPreview::new()));
+    #[cfg(feature = "preview-sheet")]
+    extensions.push(Arc::new(ext_preview_sheet::SheetPreview::new()));
     #[cfg(feature = "git")]
     extensions.push(Arc::new(ext_git::GitExtension::new()));
     #[cfg(feature = "vfs-trash")]

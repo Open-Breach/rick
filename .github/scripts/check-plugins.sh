@@ -51,6 +51,7 @@ default_set=(
   "preview-markup|[^|]*|previewer"
   "preview-hex|[^|]*|previewer"
   "preview-icons|[^|]*|previewer"
+  "preview-sheet|[^|]*|previewer"
   "search-walk|Subdirectory search|search-index"
   "action-compress|Compress and extract|action"
   "action-compare|Compare|action"

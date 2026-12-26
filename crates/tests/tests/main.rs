@@ -70,6 +70,7 @@ mod preview_3d;
 mod preview_icons;
 mod preview_pane;
 mod preview_parts;
+mod preview_sheet;
 mod previewers;
 mod properties;
 mod providers;

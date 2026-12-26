@@ -10,6 +10,7 @@
 //! scrolls its code sideways, and a picture is scaled down to fit, never
 //! up.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use egui::{Align, Rect, RichText, TextureHandle, TextureOptions, pos2, vec2};
@@ -18,6 +19,10 @@ use types::EntryKind;
 
 use crate::table::Column;
 use crate::{format, icons};
+
+/// How many characters of a grid's cell are laid out: more than a line of a
+/// screen has, and a cell can hold a megabyte.
+const CELL_CHARS: usize = 1000;
 
 /// How far a nested row or block is indented, in points.
 const INDENT: f32 = 18.0;
@@ -390,9 +395,9 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
     let shown = header.len().clamp(1, MAX_COLUMNS);
     let mut columns: Vec<Column> = (0..shown)
         .map(|i| match header.get(i).filter(|title| !title.is_empty()) {
-            Some(title) => Column::new(title.clone()),
+            Some(title) => Column::new(title.clone()).plain(),
             // A column without a title is named by its number.
-            None => Column::new((i + 1).to_string()),
+            None => Column::new((i + 1).to_string()).plain(),
         })
         .collect();
     if header.len() > shown {
@@ -405,11 +410,18 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
         let defaults = vec![GRID_COLUMN; columns.len() - 1];
         state.widths = start_widths(remembered, &defaults);
     }
+    // The table asks cell by cell, a row's one after the other: the row is
+    // read once.
+    let last: RefCell<Option<(usize, Vec<String>)>> = RefCell::new(None);
     let cell_text = |row: usize, col: usize| {
-        grid.cells(row..row + 1)
-            .into_iter()
-            .next()
-            .and_then(|mut cells| (col < cells.len()).then(|| cells.swap_remove(col)))
+        let mut last = last.borrow_mut();
+        if last.as_ref().is_none_or(|(at, _)| *at != row) {
+            let cells = grid.cells(row..row + 1).into_iter().next();
+            *last = Some((row, cells.unwrap_or_default()));
+        }
+        last.as_ref()
+            .and_then(|(_, cells)| cells.get(col))
+            .map(|text| text.chars().take(CELL_CHARS).collect::<String>())
     };
     let drawn = crate::table::show(
         ui,
