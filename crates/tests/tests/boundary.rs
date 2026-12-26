@@ -120,7 +120,7 @@ pub(crate) fn ctx(selected: u64) -> ActionCtx {
     }
 }
 
-const REQUEST: RenderRequest = RenderRequest {
+pub(crate) const REQUEST: RenderRequest = RenderRequest {
     width: 64,
     height: 32,
     scale: 1.0,

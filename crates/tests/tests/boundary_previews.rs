@@ -17,7 +17,7 @@ use tests::local;
 use types::{Error, ExtId};
 use vfs_local::LocalProvider;
 
-use crate::boundary::{install_library, library, preview, registry, says_the_same};
+use crate::boundary::{REQUEST, install_library, library, preview, registry, says_the_same};
 use crate::plugins::install_shared;
 
 /// Settings in memory.
@@ -408,15 +408,29 @@ fn media_files_show_what_they_show_without_the_interface() {
     let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let dir = files.path();
     let tone = fixtures::sample_wav(1.0, 8000, 440.0);
-    // Not a film cut short: on one, GStreamer now and then never answers.
-    let noise: Vec<u8> = (0..4000_u32).map(|i| ((i * 37 + 11) % 251) as u8).collect();
     for (name, bytes) in [
         ("tone.wav", tone.as_slice()),
         ("cut.wav", &tone[..tone.len() / 2]),
-        ("noise.mp4", &noise),
     ] {
         assert!(compare(&both, &write(dir, name, bytes)).is_none());
     }
+    // What is no film. Which of its reasons GStreamer gives for it is a
+    // matter of time, so they are not compared.
+    let noise: Vec<u8> = (0..4000_u32).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+    let noise = write(dir, "noise.mp4", &noise);
+    let [there, here] = both.each_ref().map(|registry| {
+        let doc = runtime::block_on(preview(&*registry.previewers()[0], &noise));
+        let mut doc = doc.unwrap_or_else(|e| panic!("{e}"));
+        assert!(doc.transport().is_none());
+        assert!(matches!(doc.render(0, REQUEST), Ok(Frame::Text(_))));
+        let mut rows = doc.sections().remove(0).rows;
+        assert_eq!(
+            rows.pop().map(|(name, _)| name).as_deref(),
+            Some("Playback")
+        );
+        (doc.status(), rows)
+    });
+    assert_eq!(there, here);
     #[cfg(feature = "gstreamer")]
     plays_what_it_plays_without(&both, dir);
 }
