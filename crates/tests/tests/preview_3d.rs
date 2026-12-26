@@ -3,8 +3,8 @@
 //! pointer gestures a document declares reach it through `set_control`
 //! from the preview pane, with no 3D code in it;
 //! the preview keeps its frame while it orbits; a 12-triangle STL, a
-//! 500 000-triangle binary STL, an OBJ with three objects and a 3MF in
-//! millimetres each show a frame within 300 ms (release; recorded as
+//! 500 000-triangle binary STL, an OBJ with three objects, a 3MF in
+//! millimetres and a STEP assembly (issue 411) each show a frame within 300 ms (release; recorded as
 //! `3d-first`); the bounding box of a 10 mm cube reads 10 × 10 × 10 mm;
 //! and a 3 000 000-triangle STL decimates for the preview and says so.
 //! Frames render on the runner's software adapter (lavapipe on Linux, WARP

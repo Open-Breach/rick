@@ -500,8 +500,8 @@ preview pane, LibreOffice and GStreamer included where they are.
 Issue 19's target: 300 ms from opening the file to the first frame, for
 each of its fixtures (a 12-triangle STL, a 500 000-triangle binary STL, an
 OBJ with three objects, a 3MF in millimetres); the heaviest, the binary
-STL, is the one recorded, the other three are held to the same 300 ms in
-the test. Test: `each_fixture_shows_a_frame_within_300_ms` in
+STL, is the one recorded, the others, a STEP assembly of five parts
+among them since issue 411, are held to the same 300 ms in the test. Test: `each_fixture_shows_a_frame_within_300_ms` in
 `preview_3d.rs`, rendered at 800 × 600 through wgpu on the runner's
 software adapter (lavapipe on Linux, WARP on Windows; macOS skips with a
 note when it has no adapter), the device opened once before the runs. Not
