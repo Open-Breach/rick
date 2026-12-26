@@ -7,12 +7,12 @@
 #   RICK_OLD_PLUGIN="$(.github/scripts/old-plugin.sh)" \
 #     cargo test -p tests --test main -- boundary::a_plugin_of_an_older
 #
-# The commit is the first that speaks protocol 1 as it was settled. It
-# stays: a plugin built from it has to load for as long as
-# specs/plugin-boundary.md §8 promises.
+# The commit is the first that speaks protocol 1 as it was settled and
+# builds on every platform. It stays: a plugin built from it has to load for
+# as long as specs/plugin-boundary.md §8 promises.
 set -euo pipefail
 
-COMMIT="fef878d6ef0329a84d3f229ed9b78fd9dec702c6"
+COMMIT="421e17e3e3f3c721a74c74d4c87073c879023286"
 TOOLCHAIN="1.98.0"
 
 root="$(git rev-parse --show-toplevel)"
