@@ -870,6 +870,7 @@ mod tests {
 
     #[test]
     fn the_detail_line_grows_with_what_is_known() {
+        crate::english();
         let progress = Progress::Bytes {
             done: 64 << 20,
             total: Some(343 << 20),

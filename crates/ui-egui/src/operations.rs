@@ -160,7 +160,7 @@ pub struct Operations {
 pub(crate) fn throughput(progress: &Progress, rate: f64) -> String {
     match progress {
         Progress::Bytes { .. } => format!("{}/s", format::size(Some(rate as u64))),
-        Progress::Items { .. } => format!("{} items/s", rate.round() as u64),
+        Progress::Items { .. } => t!("jobs-items-per-second", count = rate.round() as u64),
         Progress::Message(_) => String::new(),
     }
 }
@@ -168,13 +168,13 @@ pub(crate) fn throughput(progress: &Progress, rate: f64) -> String {
 /// `53 s left`, `10 min left`, `2 h left`.
 pub(crate) fn remaining(left: f64) -> String {
     if left < 1.0 {
-        "less than a second left".to_owned()
+        t!("jobs-left-under-a-second")
     } else if left < 90.0 {
-        format!("{} s left", left.round() as u64)
+        t!("jobs-left-seconds", count = left.round() as u64)
     } else if left < 5400.0 {
-        format!("{} min left", (left / 60.0).round() as u64)
+        t!("jobs-left-minutes", count = (left / 60.0).round() as u64)
     } else {
-        format!("{} h left", (left / 3600.0).round() as u64)
+        t!("jobs-left-hours", count = (left / 3600.0).round() as u64)
     }
 }
 
@@ -190,16 +190,16 @@ fn counts(progress: &Progress) -> Option<(u64, Option<u64>)> {
 pub(crate) fn progress_text(progress: &Progress) -> String {
     match progress {
         Progress::Bytes { done, total } => match total {
-            Some(total) => format!(
-                "{} of {}",
-                format::size(Some(*done)),
-                format::size(Some(*total))
+            Some(total) => t!(
+                "jobs-size-of",
+                done = format::size(Some(*done)),
+                total = format::size(Some(*total))
             ),
             None => format::size(Some(*done)),
         },
         Progress::Items { done, total } => match total {
-            Some(total) => format!("{done} of {total} items"),
-            None => format!("{done} items"),
+            Some(total) => t!("jobs-items-of", done = *done, total = *total),
+            None => t!("jobs-items", count = *done),
         },
         Progress::Message(message) => message.clone(),
     }
@@ -831,6 +831,7 @@ mod tests {
 
     #[test]
     fn throughput_and_remaining_read_well() {
+        crate::english();
         let bytes = Progress::Bytes {
             done: 10,
             total: Some(20),
@@ -908,8 +909,8 @@ mod tests {
             },
         );
         assert!(overall(&model).is_some_and(|f| (f - 0.375).abs() < 1e-6));
-        // The summary's words come from the locale files, which the unit
-        // tests do not load; the acceptance tests read them.
+        // The summary's words come from the locale files, which this test
+        // does not load; the acceptance tests read them.
         assert!(summary_text(2, 0).len() < summary_text(2, 2).len());
         assert_eq!(kind_glyph(JobKind::Archive), Some(icons::ARCHIVE));
         assert_eq!(kind_glyph(JobKind::Copy), None);

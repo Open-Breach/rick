@@ -13,6 +13,7 @@
 //! [`verify`], [`copy_all`] — are what the dialogue draws with; the format
 //! is read and written through [`remembered`] and [`remember`].
 
+use ext::t;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -383,9 +384,10 @@ impl Action for Hash {
             .collect();
         let hashes = Hashes::pending_sized(files);
         let filled = Arc::clone(&hashes);
-        let handle = jobs.spawn_named(format!("Hash {}", describe(&ctx.selection)), move |job| {
-            hash_all(targets, filled, job)
-        });
+        let handle = jobs.spawn_named(
+            t!("job-hash", what = describe(&ctx.selection)),
+            move |job| hash_all(targets, filled, job),
+        );
         hashes.set_job(handle.id);
         Ok(ActionOutcome::Hashes(hashes))
     }

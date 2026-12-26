@@ -8,7 +8,7 @@ use ext::t;
 use ext::{Action, Availability, Invocation};
 use model::{PaneId, TimelineState};
 
-use crate::keys::{Intent, KeyMap, UI_INTENTS};
+use crate::keys::{Category, Intent, KeyMap, UI_INTENTS};
 
 /// One row of the palette.
 #[derive(Debug, Clone)]
@@ -53,10 +53,10 @@ pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<
     items.extend(
         UI_INTENTS
             .iter()
-            .filter(|spec| spec.group != "List")
+            .filter(|spec| spec.category != Category::List)
             .map(|spec| Item {
                 intent: spec.intent,
-                label: spec.label.to_owned(),
+                label: spec.name(),
                 shortcut: keys.text_for(spec.intent),
                 disabled: disabled(app, pane, spec.intent),
                 recency: recency(spec.intent),
@@ -70,7 +70,7 @@ pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<
             .filter_map(|(index, name)| u16::try_from(index).ok().map(|i| (i, name)))
             .map(|(index, name)| Item {
                 intent: Intent::Layout(index),
-                label: format!("Layout: {name}"),
+                label: t!("palette-layout", name = name.as_str()),
                 shortcut: None,
                 disabled: None,
                 recency: recency(Intent::Layout(index)),

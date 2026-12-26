@@ -810,9 +810,9 @@ impl App {
         ));
         let dir = self.plugins_dir();
         let tx = self.mailbox.clone();
-        let handle = self
-            .jobs
-            .spawn_named(format!("Install {name}"), move |job| async move {
+        let handle = self.jobs.spawn_named(
+            t!("suggest-install-plugin", name = name),
+            move |job| async move {
                 let total = Some(build.size);
                 job.progress.report(Progress::Bytes { done: 0, total });
                 std::fs::create_dir_all(&downloads)?;
@@ -843,7 +843,8 @@ impl App {
                 tx.send(Msg::PluginRecord(record));
                 tx.send(Msg::PluginInstalled(Ok(Box::new(plugin))));
                 Ok(())
-            });
+            },
+        );
         self.plugin_registry
             .installing
             .insert(id.to_owned(), handle.id);
@@ -889,9 +890,9 @@ impl App {
         let package = downloads.join(&name);
         let dir = self.plugins_dir();
         let tx = self.mailbox.clone();
-        let handle = self
-            .jobs
-            .spawn_named(format!("Install {name}"), move |job| async move {
+        let handle = self.jobs.spawn_named(
+            t!("suggest-install-plugin", name = name),
+            move |job| async move {
                 job.progress.report(Progress::Bytes {
                     done: 0,
                     total: None,
@@ -919,7 +920,8 @@ impl App {
                 tx.send(Msg::PluginRecord(record));
                 tx.send(Msg::PluginInstalled(Ok(Box::new(plugin))));
                 Ok(())
-            });
+            },
+        );
         self.plugin_registry.from_address.insert(handle.id);
     }
 

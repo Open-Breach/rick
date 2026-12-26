@@ -56,7 +56,7 @@ impl Action for Rename {
         let Some(entry) = ctx.selection.first() else {
             return Ok(ActionOutcome::Done);
         };
-        let Some(new_name) = ui.prompt("Rename", &entry.name) else {
+        let Some(new_name) = ui.prompt(&t!("action-rename"), &entry.name) else {
             return Ok(ActionOutcome::Done);
         };
         if new_name.is_empty() || new_name == entry.name {
@@ -67,7 +67,11 @@ impl Action for Rename {
         let command = RenameCommand {
             mounts: Arc::clone(&self.0.mounts),
             to: inside(&dir, new_name.as_bytes()),
-            label: format!("Rename {} to {new_name}", entry.name),
+            label: t!(
+                "job-rename",
+                name = entry.name.as_str(),
+                new = new_name.as_str(),
+            ),
             from,
             renamed: Track::new(false),
         };
@@ -115,7 +119,7 @@ impl UndoCommand for RenameCommand {
         if self.renamed.idle() && !*self.renamed.state() {
             return Err(nothing());
         }
-        self.spawn(jobs, format!("Undo {}", self.label), true);
+        self.spawn(jobs, t!("job-undo", step = self.label.as_str()), true);
         Ok(())
     }
 
@@ -160,7 +164,7 @@ impl UndoCommand for CreateCommand {
             Created::File => EntryKind::File,
             Created::Folder => EntryKind::Dir,
         };
-        jobs.spawn_named(format!("Undo {}", self.label), move |_job| {
+        jobs.spawn_named(t!("job-undo", step = self.label.as_str()), move |_job| {
             whole(async move {
                 let _turn = created.turn().await;
                 if !*created.state() {
@@ -219,10 +223,13 @@ fn create(
     ui: &dyn UiHost,
     jobs: &JobRunner,
     kind: Created,
-    title: &str,
-    suggested: &str,
 ) -> Result<ActionOutcome, Error> {
-    let Some(name) = ui.prompt(title, suggested) else {
+    // The suggested name is one on the disk, the same in every language.
+    let (title, suggested) = match kind {
+        Created::File => (t!("action-new-file"), "New file.txt"),
+        Created::Folder => (t!("action-new-folder"), "New folder"),
+    };
+    let Some(name) = ui.prompt(&title, suggested) else {
         return Ok(ActionOutcome::Done);
     };
     if name.is_empty() {
@@ -241,7 +248,10 @@ fn create(
         mounts: Arc::clone(&state.mounts),
         at,
         kind,
-        label: format!("{title} {name}"),
+        label: match kind {
+            Created::File => t!("job-new-file", name = name.as_str()),
+            Created::Folder => t!("job-new-folder", name = name.as_str()),
+        },
         created: Track::new(false),
     };
     command.redo(jobs)?;
@@ -275,15 +285,7 @@ impl Action for NewFile {
         jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        create(
-            &self.0,
-            &ctx,
-            ui,
-            jobs,
-            Created::File,
-            "New file",
-            "New file.txt",
-        )
+        create(&self.0, &ctx, ui, jobs, Created::File)
     }
 }
 
@@ -315,14 +317,6 @@ impl Action for NewFolder {
         jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        create(
-            &self.0,
-            &ctx,
-            ui,
-            jobs,
-            Created::Folder,
-            "New folder",
-            "New folder",
-        )
+        create(&self.0, &ctx, ui, jobs, Created::Folder)
     }
 }

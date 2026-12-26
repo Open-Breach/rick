@@ -157,7 +157,7 @@ impl Action for Paste {
                     Arc::clone(&self.0.mounts),
                     Arc::clone(&self.0.conflicts),
                     Arc::clone(&self.0.scheduler),
-                    format!("Copy {what}"),
+                    t!("job-copy", what = what),
                     JobKind::Copy,
                     pairs,
                 );
@@ -169,7 +169,7 @@ impl Action for Paste {
                     Arc::clone(&self.0.conflicts),
                     Arc::clone(&self.0.scheduler),
                     pairs,
-                    format!("Move {what}"),
+                    t!("job-move", what = what),
                 );
                 command.redo(jobs)?;
                 Ok(ActionOutcome::Undoable(Box::new(command)))
@@ -619,7 +619,7 @@ impl Action for Duplicate {
             Arc::clone(&self.0.mounts),
             Arc::clone(&self.0.conflicts),
             Arc::clone(&self.0.scheduler),
-            format!("Duplicate {}", describe(&ctx.selection)),
+            t!("job-duplicate", what = describe(&ctx.selection)),
             JobKind::Copy,
             sources.map(|from| (from.clone(), from)).collect(),
         );

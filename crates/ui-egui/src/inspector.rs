@@ -156,6 +156,35 @@ pub(crate) fn sections_for(app: &App, slot: Option<&Slot>, entry: Option<&Entry>
     sections
 }
 
+/// The row of `rows` that says how large the file is. A previewer that
+/// labels its rows in the language in use is recognised by the value: the
+/// last row that writes the file's `bytes`, after an archive's rows for
+/// what it holds.
+fn size_row(rows: &[(String, String)], bytes: Option<u64>) -> Option<usize> {
+    rows.iter()
+        .position(|(label, _)| label == "Size")
+        .or_else(|| {
+            let bytes = bytes?;
+            rows.iter()
+                .rposition(|(_, value)| writes_size(value, bytes))
+        })
+}
+
+/// Whether `value` is `bytes` as a previewer writes a size, `640 B` or
+/// `2.0 KiB`, with as many decimals as it has.
+fn writes_size(value: &str, bytes: u64) -> bool {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let Some((number, unit)) = value.split_once(' ') else {
+        return false;
+    };
+    let Some(power) = UNITS.iter().position(|u| *u == unit) else {
+        return false;
+    };
+    let decimals = number.split_once('.').map_or(0, |(_, d)| d.len());
+    let scaled = bytes as f64 / 1024_f64.powi(power as i32);
+    number == format!("{scaled:.decimals$}")
+}
+
 /// The File info card's rows (SPEC.md *File info card*, the fields): the
 /// sections' rows in order, each section after the first beginning under
 /// its title, with the entry's *Modified* time — which the pane supplies,
@@ -174,8 +203,8 @@ pub(crate) fn card_rows(
         rows.extend(modified);
         return rows;
     }
-    let size = t!("preview-size");
     let mut modified = modified;
+    let size = size_row(&sections[0].rows, entry.and_then(|entry| entry.size));
     for (index, section) in sections.iter().enumerate() {
         for (at, (label, value)) in section.rows.iter().enumerate() {
             let mut row = Row::new(label, value);
@@ -183,8 +212,7 @@ pub(crate) fn card_rows(
                 row.section = Some(section.title.clone());
             }
             rows.push(row);
-            // Previewers write the label in English.
-            if index == 0 && (label == "Size" || *label == size) {
+            if index == 0 && Some(at) == size {
                 rows.extend(modified.take());
             }
         }
@@ -912,7 +940,7 @@ fn status_bar(ui: &mut egui::Ui, width: f32, height: f32, view: &View<'_>, state
             (Some(entry), _) => crate::format::type_text(entry),
             // Nothing selected: the footer is empty.
             (None, 0) => String::new(),
-            (None, n) => format!("{n} items selected"),
+            (None, n) => t!("preview-items-selected", count = n),
         }
     } else {
         view.status.join(" · ")
@@ -1100,16 +1128,18 @@ fn standard_controls(
 ) {
     if view.is_text {
         let numbers = view.text_settings.line_numbers;
-        if toggle(ui, state, icons::LINE_NUMBERS, "Line numbers", numbers) {
+        let name = t!("preview-line-numbers");
+        if toggle(ui, state, icons::LINE_NUMBERS, &name, numbers) {
             acts.push(Act::Setting(SettingsChange::PreviewLineNumbers(!numbers)));
         }
         let wrap = view.text_settings.wrap;
-        if toggle(ui, state, icons::WRAP, "Word wrap", wrap) {
+        if toggle(ui, state, icons::WRAP, &t!("preview-word-wrap"), wrap) {
             acts.push(Act::Setting(SettingsChange::PreviewWrap(!wrap)));
         }
     }
     if let Some(pages) = view.pages {
-        if button(ui, state, icons::BACK, "Previous page", view.shown_page > 0) {
+        let previous = t!("preview-previous-page");
+        if button(ui, state, icons::BACK, &previous, view.shown_page > 0) {
             acts.push(Act::Page(-1));
         }
         ui.add(egui::Label::new(format!("{} / {pages}", view.shown_page + 1)).selectable(false));
@@ -1117,14 +1147,14 @@ fn standard_controls(
             ui,
             state,
             icons::FORWARD,
-            "Next page",
+            &t!("preview-next-page"),
             view.shown_page + 1 < pages,
         ) {
             acts.push(Act::Page(1));
         }
     }
     if view.is_raster {
-        if toggle(ui, state, icons::FIT, "Fit", !view.actual_size) {
+        if toggle(ui, state, icons::FIT, &t!("preview-fit"), !view.actual_size) {
             acts.push(Act::ActualSize(false));
         }
         if toggle(ui, state, icons::ACTUAL_SIZE, "1:1", view.actual_size) {
@@ -1339,4 +1369,42 @@ fn icon_button(ui: &mut egui::Ui, glyph: &str, label: &str, on: Option<bool>) ->
         );
     }
     response.on_hover_text(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_size_row_is_found_in_any_language() {
+        // A packed text: its own size is the packed one, and comes last.
+        let german = rows(&[
+            ("Format", "GZIP"),
+            ("Entpackt", "9.8 KiB"),
+            ("Gepackt", "2.0 KiB"),
+            ("Größe", "2.0 KiB"),
+            ("Verschlüsselt", "Nein"),
+        ]);
+        assert_eq!(size_row(&german, Some(2048)), Some(3));
+        assert_eq!(size_row(&german, Some(4096)), None);
+        assert_eq!(size_row(&german, None), None);
+        let english = rows(&[("Size", "2.0 KiB"), ("Shown", "1.0 KiB")]);
+        assert_eq!(size_row(&english, Some(1024)), Some(0));
+    }
+
+    #[test]
+    fn a_size_is_read_with_the_decimals_it_has() {
+        assert!(writes_size("640 B", 640));
+        assert!(writes_size("1.00 GiB", 1024 * 1024 * 1024));
+        assert!(writes_size("115 KiB", 117_964));
+        assert!(!writes_size("641 B", 640));
+        assert!(!writes_size("512 × 512 px", 512));
+        assert!(!writes_size("UTF-8", 8));
+    }
 }

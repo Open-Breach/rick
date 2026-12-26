@@ -8,6 +8,7 @@
 //! [`Elevate`](platform::Elevate), so the user sees one prompt, and the
 //! helper reports what they had before the same way.
 
+use ext::t;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -57,24 +58,23 @@ pub fn label(request: &PermissionRequest) -> String {
             || one.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         ),
-        many => format!("{} items", many.len()),
+        many => t!("job-items", count = many.len()),
     };
     let mut parts = Vec::new();
     if request.change.owner.is_some() || request.change.group.is_some() {
-        parts.push("owner");
+        parts.push(t!("job-change-owner"));
     }
     if request.change.mode.is_some() {
-        parts.push("permissions");
+        parts.push(t!("job-change-permissions"));
     }
     if request.change.acl.is_some() {
-        parts.push("access list");
+        parts.push(t!("job-change-access-list"));
     }
-    let changed = if parts.is_empty() {
-        "permissions".to_owned()
-    } else {
-        parts.join(" and ")
-    };
-    format!("Change {changed} of {what}")
+    let changed = parts
+        .into_iter()
+        .reduce(|first, second| t!("job-change-and", first = first, second = second))
+        .unwrap_or_else(|| t!("job-change-permissions"));
+    t!("job-change", changed = changed, what = what)
 }
 
 /// Starts the job for `request`: the targets, then, for a recursive
@@ -91,7 +91,7 @@ pub fn spawn(
         let progress = job.progress.clone();
         runtime::handle()
             .spawn_blocking(move || {
-                progress.report(Progress::Message("Collecting entries".to_owned()));
+                progress.report(Progress::Message(t!("job-collecting-entries")));
                 let items = expand(&request, &cancel)?;
                 apply(&*platform, items, &cancel, &progress)
             })
@@ -237,9 +237,9 @@ fn apply(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    progress.report(Progress::Message(format!(
-        "{} entries need the administrator",
-        refused.len()
+    progress.report(Progress::Message(t!(
+        "job-need-administrator",
+        count = refused.len()
     )));
     applied.elevated = true;
     let elevate: &dyn platform::Elevate = platform;
@@ -331,7 +331,7 @@ impl UndoCommand for PermissionsCommand {
         spawn_items(
             jobs,
             Arc::clone(&self.platform),
-            format!("Undo {}", self.label),
+            t!("job-undo", step = self.label.as_str()),
             items,
         );
         Ok(())
@@ -375,6 +375,7 @@ mod tests {
 
     #[test]
     fn labels_name_what_changes() {
+        crate::tests::job_names();
         let r = request(vec![PathBuf::from("/a/notes.txt")], 0o644, None);
         assert_eq!(label(&r), "Change permissions of notes.txt");
         let mut r = request(vec![PathBuf::from("/a"), PathBuf::from("/b")], 0o644, None);

@@ -97,7 +97,7 @@ pub fn show(
             ui,
             Some(icons::NETWORK),
             &t!("share-add-title"),
-            Virtual::Network.title(),
+            &crate::paths::virtual_title(Virtual::Network),
         );
         dialog::body(ui, |ui| {
             let focus = state.focus.take();
