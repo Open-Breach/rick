@@ -232,6 +232,9 @@ fn shows_what_it_shows_without(host: &Host) {
     let registry = registry(host, "preview-hex");
     let there = &registry.previewers()[0];
     let here = ext_preview_hex::HexPreviewer;
+    // No extension registers the texts of the one of this process, and a
+    // plugin of before they were translated brings none.
+    ext::i18n::add_bundled("en", include_str!("../../ext-preview-hex/locales/en.ftl"));
     assert_eq!(there.id(), here.id());
     assert_eq!(there.reads(), here.reads());
     assert_eq!(there.score(&entry(1), b"\0"), here.score(&entry(1), b"\0"));
