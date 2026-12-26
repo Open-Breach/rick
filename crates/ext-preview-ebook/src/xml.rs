@@ -80,6 +80,7 @@ pub(crate) fn pieces(text: &str) -> impl Iterator<Item = Piece> {
     config.expand_empty_elements = true;
     config.check_end_names = false;
     config.allow_unmatched_ends = true;
+    config.allow_dangling_amp = true;
     std::iter::from_fn(move || {
         loop {
             return Some(match reader.read_event().ok()? {

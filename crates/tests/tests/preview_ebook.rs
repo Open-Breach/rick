@@ -401,14 +401,14 @@ fn every_chapter_can_be_picked_and_copied() {
 #[test]
 fn a_protected_and_a_damaged_book_say_so() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let locked: String = ["text/one.xhtml", "text/two.xhtml"]
+    let locked = ["text/one.xhtml", "text/two.xhtml"]
         .iter()
         .map(|file| {
             format!(
                 r#"<EncryptedData><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc"/><CipherData><CipherReference URI="{file}"/></CipherData></EncryptedData>"#
             )
         })
-        .collect();
+        .collect::<Vec<_>>().concat();
     let locked = format!("<encryption>{locked}</encryption>");
     let path = dir.path().join("locked.epub");
     write_book(&path, Some(&locked));

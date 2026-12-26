@@ -33,6 +33,9 @@ pub(crate) struct Page {
     pub document: Document,
     /// Whether the chapter goes on after what is shown.
     pub cut: bool,
+    /// How many pictures are not read, since they are more than a preview
+    /// holds.
+    pub left_out: usize,
 }
 
 /// The pictures of a chapter read so far.
@@ -41,11 +44,16 @@ struct Pictures {
     /// By their files, so that one shown often is read once.
     read: HashMap<String, Option<Arc<[u8]>>>,
     bytes: usize,
+    /// Those beyond the limits.
+    left_out: HashSet<String>,
 }
 
 /// An opened book.
 pub(crate) struct Book {
     archive: zip::ZipArchive<Cursor<Vec<u8>>>,
+    /// The positions in it by name, all letters small; made when a file is
+    /// not there by the name the book has for it.
+    names: Option<HashMap<String, usize>>,
     /// The files that are encrypted.
     encrypted: HashSet<String>,
     pub facts: Facts,
@@ -54,7 +62,7 @@ pub(crate) struct Book {
     pub chapters: Vec<Chapter>,
     /// The picture of the cover, as the book holds it.
     pub cover: Option<Arc<[u8]>>,
-    /// Whether the text, or some of it, is encrypted.
+    /// Whether the text or the pictures, or some of them, are encrypted.
     pub protected: bool,
 }
 
@@ -64,6 +72,7 @@ impl Book {
         let archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(BookError::damaged)?;
         let mut book = Self {
             archive,
+            names: None,
             encrypted: HashSet::new(),
             facts: Facts::default(),
             files: Vec::new(),
@@ -83,7 +92,15 @@ impl Book {
         let Some(first) = paths.first().cloned() else {
             return Err(BookError::damaged("it names no chapters"));
         };
-        if let Some(cover) = book.find_cover(&package, &first)
+        if book.has_kobo_rights() {
+            for path in &paths {
+                check(cancel)?;
+                if !book.is_markup(path) {
+                    book.encrypted.insert(path.clone());
+                }
+            }
+        }
+        if let Some(cover) = book.find_cover(&package, &first, cancel)
             // The page that is nothing but the cover is what the book opens
             // on.
             && book.first_picture(&first, true) == Some(cover)
@@ -91,15 +108,43 @@ impl Book {
             paths.remove(0);
         }
         check(cancel)?;
-        let encrypted = |path: &String| book.encrypted.contains(path);
-        book.protected = paths.iter().any(encrypted);
-        let locked = paths.iter().all(encrypted);
+        let encrypted = |path: &str| book.encrypted.contains(path);
+        let locked = paths.iter().all(|path| encrypted(path));
+        book.protected =
+            paths.iter().any(|path| encrypted(path)) || package.pictures().any(encrypted);
         // Where no text can be read there is nothing to pick.
         if !locked {
             let entries = book.contents(&package);
+            // What the contents lead to and the reading order leaves out,
+            // notes for one, comes after it.
+            let mut left_out: HashSet<&str> = package.pages().collect();
+            for item in package.chapters() {
+                left_out.remove(item.path.as_str());
+            }
+            for entry in &entries {
+                if left_out.remove(entry.path.as_str()) {
+                    paths.push(entry.path.clone());
+                }
+            }
             (book.files, book.chapters) = chapters::list(&paths, entries, |path| book.size(path));
         }
         Ok(book)
+    }
+
+    /// Whether the book has the DRM of Kobo, which encrypts the text and
+    /// says so in a file of its own.
+    fn has_kobo_rights(&mut self) -> bool {
+        self.text("rights.xml", MAX_SMALL)
+            .is_ok_and(|text| text.contains("<kdrm"))
+    }
+
+    /// Whether a page begins as one can be read, where nothing says which
+    /// ones are encrypted.
+    fn is_markup(&mut self, path: &str) -> bool {
+        self.part(path, 512).is_ok_and(|(bytes, _)| {
+            encoding_rs::Encoding::for_bom(&bytes).is_some()
+                || bytes.trim_ascii_start().first() == Some(&b'<')
+        })
     }
 
     /// The entries of the table of contents; none where the book has none
@@ -118,10 +163,25 @@ impl Book {
 
     /// What the file at `path` unpacks to, as the zip says.
     fn size(&mut self, path: &str) -> u64 {
-        let index = self.archive.index_for_name(path);
-        index
+        self.locate(path)
             .and_then(|index| self.archive.by_index_raw(index).ok())
             .map_or(0, |file| file.size())
+    }
+
+    /// The position in the zip of the file at `path`. Some books write a name
+    /// in other letters than the file has, or a `%20` that is in the name as
+    /// it stands.
+    fn locate(&mut self, path: &str) -> Option<usize> {
+        let same = |name: &str| ext_preview_markup::percent_decode(name).to_lowercase();
+        self.archive.index_for_name(path).or_else(|| {
+            let archive = &self.archive;
+            let names = self.names.get_or_insert_with(|| {
+                (0..archive.len())
+                    .filter_map(|index| Some((same(&archive.name_for_index(index)?.ok()?), index)))
+                    .collect()
+            });
+            names.get(&same(path)).copied()
+        })
     }
 
     /// Where the package file is; a book that does not say so has one that
@@ -131,33 +191,37 @@ impl Book {
             .text("META-INF/container.xml", MAX_SMALL)
             .ok()
             .and_then(|text| package::package_path(&text))
-            .filter(|path| self.archive.index_for_name(path).is_some());
+            .filter(|path| self.locate(path).is_some());
         named
             .or_else(|| {
                 self.archive
                     .file_names()
                     .filter_map(Result::ok)
-                    .find(|name| name.to_ascii_lowercase().ends_with(".opf"))
+                    .find(|name| package::is_package(name))
                     .map(std::borrow::Cow::into_owned)
             })
             .ok_or_else(|| BookError::damaged("it has no package file"))
     }
 
     /// Finds the cover and reads it: what the package names, else the
-    /// picture on the page the guide names, else that of a first page that
-    /// has nothing else.
-    fn find_cover(&mut self, package: &Package, first: &str) -> Option<String> {
+    /// picture on the page that is named, else that of a first page that has
+    /// nothing else.
+    fn find_cover(
+        &mut self,
+        package: &Package,
+        first: &str,
+        cancel: &CancelToken,
+    ) -> Option<String> {
         for path in package.covers() {
+            if cancel.is_cancelled() {
+                return None;
+            }
             if self.take_cover(path) {
                 return Some(path.to_owned());
             }
         }
-        let page = package.cover_page.as_deref();
-        for (page, alone) in page
-            .map(|page| (page, false))
-            .into_iter()
-            .chain([(first, true)])
-        {
+        let pages = package.cover_pages().into_iter().map(|page| (page, false));
+        for (page, alone) in pages.chain([(first, true)]) {
             if let Some(path) = self.first_picture(page, alone)
                 && self.take_cover(&path)
             {
@@ -179,10 +243,13 @@ impl Book {
         true
     }
 
-    /// The picture that stands first on the page at `path`; `alone` when it
-    /// has to be all there is.
+    /// The picture that stands first on the page at `path`, or is all of it;
+    /// `alone` when it has to be all there is.
     fn first_picture(&mut self, path: &str, alone: bool) -> Option<String> {
         let (bytes, _) = self.part(path, WINDOW).ok()?;
+        if is_picture(&bytes) {
+            return Some(path.to_owned());
+        }
         let mut document = html::render(&decoded(&bytes, false));
         if alone && !matches!(document.blocks[..], [Block::Image(_)]) {
             return None;
@@ -208,7 +275,12 @@ impl Book {
             blocks.push(Block::Paragraph(vec![authors]));
         }
         if self.protected {
-            let notice = text(&ext::t!("preview-ebook-protected"), Style::ITALIC);
+            let notice = if self.chapters.is_empty() {
+                ext::t!("preview-ebook-protected")
+            } else {
+                ext::t!("preview-ebook-partly-protected")
+            };
+            let notice = text(&notice, Style::ITALIC);
             blocks.push(Block::Paragraph(vec![notice]));
         }
         if let Some(cover) = &self.cover {
@@ -221,6 +293,7 @@ impl Book {
         Page {
             document: Document { blocks },
             cut: false,
+            left_out: 0,
         }
     }
 
@@ -234,6 +307,7 @@ impl Book {
         let mut page = Page {
             document: Document::default(),
             cut: false,
+            left_out: 0,
         };
         let mut left = WINDOW;
         let mut pictures = Pictures::default();
@@ -249,13 +323,32 @@ impl Book {
                     break;
                 }
             };
+            if is_picture(&bytes) {
+                // A page may be a picture itself.
+                page.document.blocks.push(Block::Image(ext::Image {
+                    alt: String::new(),
+                    source: file.path.clone(),
+                    data: (!cut).then(|| bytes.into()),
+                }));
+                continue;
+            }
+            if !is_text(&bytes) {
+                let error = BookError::Damaged(format!("{} is no page of text", file.path));
+                if at == chapter.file {
+                    return Err(error);
+                }
+                tracing::debug!(%error, "ebook: the rest of a chapter");
+                continue;
+            }
             let text = decoded(&bytes, cut);
             let range = if at == chapter.file {
                 chapter.range(&file, &text)
             } else {
                 file.before_first(&text)
             };
-            page.cut = cut && range.end == text.len();
+            // Another chapter of the file follows, and has the rest.
+            let ends = range.end < text.len();
+            page.cut = cut && !ends;
             let mut text = &text[range];
             if text.len() > left {
                 text = chapters::cut(text, left);
@@ -265,10 +358,14 @@ impl Book {
             let mut document = html::render(text);
             self.load_pictures(&mut document, &file.path, &mut pictures, cancel)?;
             page.document.blocks.append(&mut document.blocks);
+            if ends {
+                break;
+            }
             if page.cut {
                 break;
             }
         }
+        page.left_out = pictures.left_out.len();
         Ok(page)
     }
 
@@ -291,13 +388,16 @@ impl Book {
             }
             let left = IMAGES_LIMIT.saturating_sub(pictures.bytes);
             if pictures.read.len() >= MAX_PICTURES || left == 0 {
-                tracing::debug!(%path, "ebook: too many pictures in a chapter");
+                pictures.left_out.insert(path);
                 continue;
             }
             check(cancel)?;
             image.data = match self.part(&path, IMAGE_LIMIT.min(left)) {
                 Ok((bytes, cut)) => {
                     pictures.bytes += bytes.len();
+                    if cut {
+                        pictures.left_out.insert(path.clone());
+                    }
                     (!cut).then(|| bytes.into())
                 }
                 Err(error) => {
@@ -316,9 +416,11 @@ impl Book {
         if self.encrypted.contains(path) {
             return Err(BookError::Protected);
         }
-        let file = self.archive.by_name(path).map_err(|error| match error {
+        let index = self
+            .locate(path)
+            .ok_or_else(|| BookError::Damaged(format!("{path} is missing")))?;
+        let file = self.archive.by_index(index).map_err(|error| match error {
             ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => BookError::Protected,
-            ZipError::FileNotFound => BookError::Damaged(format!("{path} is missing")),
             other => BookError::damaged(other),
         })?;
         let mut bytes = Vec::new();
@@ -333,16 +435,56 @@ impl Book {
     /// The file at `path` as text; one above `limit` is refused.
     fn text(&mut self, path: &str, limit: usize) -> Result<String, BookError> {
         match self.part(path, limit)? {
-            (_, true) => Err(BookError::TooLarge("its table of contents is over 8 MiB")),
+            (_, true) => Err(BookError::TooLarge("its package file is over 8 MiB")),
             (bytes, false) => Ok(decoded(&bytes, false)),
         }
     }
 }
 
-/// Bytes as text: by their byte-order mark, as UTF-8, or as what old files
-/// are in.
-fn decoded(bytes: &[u8], cut: bool) -> String {
+/// Bytes as text: by their byte-order mark, as UTF-8, or in the encoding
+/// the file says it is in. A file that is UTF-8 but for some bytes is read as
+/// that, whatever it says, and one that is not and says nothing else as
+/// Windows-1252.
+pub(crate) fn decoded(bytes: &[u8], cut: bool) -> String {
+    let marked = encoding_rs::Encoding::for_bom(bytes).is_some();
+    // One that is cut may end inside a character.
+    let wrong = std::str::from_utf8(bytes).is_err_and(|error| !cut || error.error_len().is_some());
+    if !marked && wrong {
+        let (mut right, mut wrong) = (0usize, 0usize);
+        for chunk in bytes.utf8_chunks() {
+            right += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+            wrong += usize::from(!chunk.invalid().is_empty());
+        }
+        if right > wrong {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).into_owned();
+        let said = ["encoding=", "charset="].iter().find_map(|key| {
+            let (_, value) = head.split_once(key)?;
+            let value = value.trim_start_matches(['"', '\'']);
+            let end = value.find(|c: char| !c.is_ascii_alphanumeric() && !"-_:.".contains(c));
+            encoding_rs::Encoding::for_label(&value.as_bytes()[..end.unwrap_or(value.len())])
+        });
+        let encoding = said
+            .filter(|said| {
+                said.is_single_byte() || said.is_ascii_compatible() && *said != encoding_rs::UTF_8
+            })
+            .unwrap_or(encoding_rs::WINDOWS_1252);
+        return encoding.decode_without_bom_handling(bytes).0.into_owned();
+    }
     ext_preview_code::decode(bytes, cut).0
+}
+
+/// Whether the bytes of a page are a picture.
+fn is_picture(bytes: &[u8]) -> bool {
+    image::guess_format(bytes).is_ok()
+}
+
+/// Whether the bytes of a page are text: those of an encrypted one that is
+/// not said to be are not.
+fn is_text(bytes: &[u8]) -> bool {
+    let start = &bytes[..bytes.len().min(4096)];
+    encoding_rs::Encoding::for_bom(bytes).is_some() || !start.contains(&0)
 }
 
 /// A reader for a picture's bytes, whatever its format.

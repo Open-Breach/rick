@@ -4,10 +4,9 @@
 //! A book opens on its title, author and cover. The pane's switcher, a
 //! [`PreviewControl::Choice`], has that first and then the chapters in
 //! reading order, by the names of the table of contents, or by those of
-//! their files where that has none. A chapter is the
-//! [`Document`](ext::Document) an HTML file is
-//! ([`ext_preview_markup::html`]), with the pictures the book holds; the
-//! book's fonts and styles are left out.
+//! their files where that has none. A chapter is the [`Document`] an HTML
+//! file is ([`ext_preview_markup::html`]), with the pictures the book holds;
+//! the book's fonts and styles are left out.
 //!
 //! Files from anywhere are looked at by selecting them. Nothing outside the
 //! book is read, on the disk or on the web, no script runs, and what each
@@ -201,6 +200,8 @@ pub struct EbookDoc {
     document: Arc<Document>,
     /// Whether the chapter goes on after what is shown.
     cut: bool,
+    /// How many of its pictures are more than a preview holds.
+    left_out: usize,
     file_size: usize,
 }
 
@@ -227,7 +228,11 @@ impl EbookDoc {
     pub fn open(bytes: Vec<u8>, name: &str, cancel: &CancelToken) -> Result<Self, Error> {
         let file_size = bytes.len();
         let book = guarded(|| Book::open(bytes, cancel))?;
-        let Page { document, cut } = book.front(name);
+        let Page {
+            document,
+            cut,
+            left_out,
+        } = book.front(name);
         let names = std::iter::once(ext::t!("preview-ebook-cover"))
             .chain(book.chapters.iter().map(|chapter| chapter.name.clone()))
             .collect();
@@ -238,6 +243,7 @@ impl EbookDoc {
             file_name: name.to_owned(),
             document: Arc::new(document),
             cut,
+            left_out,
             file_size,
         })
     }
@@ -399,6 +405,9 @@ impl PreviewDoc for EbookDoc {
         if self.cut {
             status.push("first 1 MiB of the chapter shown".to_owned());
         }
+        if self.left_out > 0 {
+            status.push(format!("{} pictures not shown", self.left_out));
+        }
         status
     }
 
@@ -429,6 +438,7 @@ impl PreviewDoc for EbookDoc {
         self.current = index;
         self.document = Arc::new(page.document);
         self.cut = page.cut;
+        self.left_out = page.left_out;
         Ok(())
     }
 

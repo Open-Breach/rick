@@ -2441,6 +2441,7 @@ dependencies = [
 name = "ext-preview-ebook"
 version = "0.6.2"
 dependencies = [
+ "encoding_rs",
  "ext",
  "ext-preview-code",
  "ext-preview-markup",

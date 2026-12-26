@@ -9,6 +9,14 @@ use crate::xml::{Piece, Words, pieces};
 /// How many chapters of a book are listed.
 pub(crate) const MAX_CHAPTERS: usize = 10_000;
 
+/// How many files of a book are known, and how long the path of one is.
+const MAX_ITEMS: usize = 50_000;
+const MAX_PATH: usize = 1024;
+
+/// How many authors are named, and how many pictures are tried as the cover.
+const MAX_AUTHORS: usize = 50;
+const MAX_COVERS: usize = 4;
+
 /// What the book says about itself, for its first view and *File info*.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Facts {
@@ -53,7 +61,7 @@ pub(crate) struct Package {
     /// What version 2 names as the cover: an id, or a path.
     cover: Option<String>,
     /// The page the guide of version 2 names as the cover.
-    pub cover_page: Option<String>,
+    cover_page: Option<String>,
 }
 
 impl Package {
@@ -108,6 +116,9 @@ impl Package {
         ) else {
             return;
         };
+        if self.items.len() >= MAX_ITEMS {
+            return;
+        }
         self.ids.insert(id.to_owned(), self.items.len());
         self.items.push(Item {
             id: id.to_owned(),
@@ -125,6 +136,34 @@ impl Package {
     /// The files of the book in reading order.
     pub fn chapters(&self) -> impl Iterator<Item = &Item> {
         self.spine.iter().filter_map(|id| self.item(id))
+    }
+
+    /// The pages of the book, in its reading order or not. The table of
+    /// contents of version 3 is none.
+    pub fn pages(&self) -> impl Iterator<Item = &str> {
+        self.items
+            .iter()
+            .filter(|item| !item.nav && item.media.contains("html"))
+            .map(|item| item.path.as_str())
+    }
+
+    /// Where the pictures of the book are.
+    pub fn pictures(&self) -> impl Iterator<Item = &str> {
+        self.items
+            .iter()
+            .filter(|item| item.media.starts_with("image/"))
+            .map(|item| item.path.as_str())
+    }
+
+    /// The pages whose first picture may be the cover: what the guide
+    /// names, and what is named as the picture and is a page.
+    pub fn cover_pages(&self) -> Vec<&str> {
+        let named = self.cover.as_deref().and_then(|name| self.item(name));
+        self.cover_page
+            .as_deref()
+            .into_iter()
+            .chain(named.map(|item| item.path.as_str()))
+            .collect()
     }
 
     /// Where the table of contents may be, the one of version 3 first.
@@ -158,12 +197,16 @@ impl Package {
             .items
             .iter()
             .filter(|item| usual.contains(&item.id.to_ascii_lowercase().as_str()));
-        declared
-            .chain(by_name)
-            .chain(by_id)
-            .filter(is_picture)
-            .map(|item| item.path.as_str())
-            .collect()
+        let mut covers: Vec<&str> = Vec::new();
+        for item in declared.chain(by_name).chain(by_id).filter(is_picture) {
+            if !covers.contains(&item.path.as_str()) {
+                covers.push(&item.path);
+            }
+            if covers.len() == MAX_COVERS {
+                break;
+            }
+        }
+        covers
     }
 }
 
@@ -264,7 +307,11 @@ impl Metadata {
         Facts {
             version: None,
             title: title.or_else(|| self.first("title")),
-            authors: authors.iter().map(|said| said.text.clone()).collect(),
+            authors: authors
+                .iter()
+                .take(MAX_AUTHORS)
+                .map(|said| said.text.clone())
+                .collect(),
             publisher: self.first("publisher"),
             language: self.first("language"),
             date: published.and_then(|date| day(&date.text)),
@@ -280,7 +327,11 @@ impl Metadata {
 /// as `2009-02-28`, `2009` as it is. A year before 1000 is what some
 /// programs write for none.
 fn day(text: &str) -> Option<String> {
-    let day = text.split('T').next().unwrap_or(text).trim();
+    let day = match text.split_once('T') {
+        Some((day, _)) if day.chars().all(|c| c.is_ascii_digit() || c == '-') => day,
+        _ => text,
+    };
+    let day = day.trim();
     (!day.is_empty() && !day.starts_with('0')).then(|| day.to_owned())
 }
 
@@ -321,12 +372,30 @@ fn isbn(text: &str, said: bool) -> Option<String> {
     valid.then(|| number.to_owned())
 }
 
-/// Where the package file is, from `META-INF/container.xml`.
+/// Where the package file is, from `META-INF/container.xml`: that may name
+/// the same book in another format too.
 pub(crate) fn package_path(container: &str) -> Option<String> {
-    pieces(container).find_map(|piece| match piece {
-        Piece::Start(tag) if tag.name == "rootfile" => resolve("", tag.attribute("full-path")?),
+    let files = pieces(container).filter_map(|piece| match piece {
+        Piece::Start(tag) if tag.name == "rootfile" => {
+            let is_package = tag.attribute("media-type") == Some("application/oebps-package+xml");
+            Some((is_package, resolve("", tag.attribute("full-path")?)?))
+        }
         _ => None,
-    })
+    });
+    let files: Vec<(bool, String)> = files.collect();
+    let sure = files.iter().find(|(is_package, _)| *is_package);
+    sure.or_else(|| files.iter().find(|(_, path)| is_package(path)))
+        .map(|(_, path)| path.clone())
+}
+
+/// Whether a file is a package file by its name. Those a Mac adds to a zip,
+/// `._book.opf`, are not.
+pub(crate) fn is_package(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let opf = std::path::Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("opf"));
+    opf && path.len() <= MAX_PATH && !name.starts_with("._") && !path.starts_with("__MACOSX/")
 }
 
 /// An entry of the table of contents.
@@ -345,38 +414,33 @@ pub(crate) fn contents(text: &str, path: &str) -> Vec<Entry> {
     // Version 3 has several lists in the file, of pages and landmarks too:
     // the contents are the one that says so. Version 2 has the map first.
     let is_ncx = !pieces(text).any(|piece| matches!(piece, Piece::Start(tag) if tag.name == "nav"));
-    let nests = if is_ncx { "navpoint" } else { "ol" };
+    let lists: &[&str] = if is_ncx { &["navpoint"] } else { &["ol", "ul"] };
+    let nests = |name: &str| lists.contains(&name);
     let mut inside = is_ncx;
-    let mut level = 0usize;
     let mut words = Words::default();
-    let mut target = None;
-    let mut label = None;
-    let mut entries = Vec::new();
-    let mut add = |name: Option<String>, target: Option<(String, Option<String>)>, level| {
-        if let Some((name, (path, anchor))) = name.zip(target)
-            && entries.len() < MAX_CHAPTERS
-        {
-            entries.push(Entry {
-                name,
-                level,
-                path,
-                anchor,
-            });
-        }
-    };
+    let mut pictures = Words::default();
+    let mut found = Found::default();
     for piece in pieces(text) {
         match piece {
             Piece::Start(tag) => match tag.name.as_str() {
-                "nav" => (inside, level) = (tag.has("type", "toc"), 0),
-                name if name == nests => level += 1,
+                "nav" => (inside, found.level) = (tag.has("type", "toc"), 0),
+                name if nests(name) => {
+                    // Its own name and address may stand in either order,
+                    // before those of the points inside it.
+                    found.finish();
+                    found.level += 1;
+                }
                 "a" if inside && !is_ncx => {
-                    target = tag.attribute("href").and_then(|href| place(path, href));
+                    found.target = tag.attribute("href").and_then(|href| place(path, href));
                     words = Words::default();
+                    pictures = Words::default();
+                }
+                "img" if inside && !is_ncx => {
+                    pictures.push(tag.attribute("alt").unwrap_or_default());
                 }
                 "text" if is_ncx => words = Words::default(),
                 "content" if is_ncx => {
-                    let target = tag.attribute("src").and_then(|src| place(path, src));
-                    add(label.take(), target, level);
+                    found.target = tag.attribute("src").and_then(|src| place(path, src));
                 }
                 _ => {}
             },
@@ -384,23 +448,64 @@ pub(crate) fn contents(text: &str, path: &str) -> Vec<Entry> {
             Piece::End(name) => match name.as_str() {
                 "nav" => inside = false,
                 "navmap" if is_ncx => break,
-                name if name == nests => level = level.saturating_sub(1),
-                "a" if inside && !is_ncx => add(words.take(), target.take(), level),
-                "text" if is_ncx => label = words.take(),
+                name if nests(name) => {
+                    found.finish();
+                    found.level = found.level.saturating_sub(1);
+                }
+                "a" if inside && !is_ncx => {
+                    // A picture is the name where there is no other.
+                    found.name = words.take().or_else(|| pictures.take());
+                    // A link outside a list is one at the top.
+                    found.level = found.level.max(1);
+                    found.finish();
+                }
+                "text" if is_ncx => found.name = words.take(),
                 _ => {}
             },
         }
     }
-    entries
+    found.entries
+}
+
+/// The entries of a table of contents found so far, and the one being read.
+#[derive(Default)]
+struct Found {
+    entries: Vec<Entry>,
+    level: usize,
+    name: Option<String>,
+    target: Option<(String, Option<String>)>,
+}
+
+impl Found {
+    /// Ends an entry; one without a name or a place is none.
+    fn finish(&mut self) {
+        if let Some((name, (path, anchor))) = self.name.take().zip(self.target.take())
+            && self.level > 0
+            && self.entries.len() < MAX_CHAPTERS
+        {
+            self.entries.push(Entry {
+                name,
+                level: self.level,
+                path,
+                anchor,
+            });
+        }
+    }
 }
 
 /// The file an address leads to, and where in that.
 fn place(from: &str, address: &str) -> Option<(String, Option<String>)> {
+    let address = address.trim();
     let anchor = address
         .split_once('#')
-        .map(|(_, anchor)| ext_preview_markup::percent_decode(anchor.trim()))
+        .map(|(_, anchor)| ext_preview_markup::percent_decode(anchor))
         .filter(|anchor| !anchor.is_empty());
-    Some((resolve(from, address)?, anchor))
+    let path = if address.starts_with('#') {
+        from.to_owned()
+    } else {
+        resolve(from, address)?
+    };
+    Some((path, anchor))
 }
 
 /// The files `META-INF/encryption.xml` names as encrypted. Fonts are often
@@ -452,7 +557,8 @@ pub(crate) fn resolve(from: &str, address: &str) -> Option<String> {
             step => path.push(step),
         }
     }
-    (!path.is_empty()).then(|| path.join("/"))
+    let length: usize = path.iter().map(|step| step.len() + 1).sum();
+    (1..=MAX_PATH).contains(&length).then(|| path.join("/"))
 }
 
 #[cfg(test)]
@@ -506,6 +612,7 @@ mod tests {
             day("2009-02-28T00:00:00+00:00").as_deref(),
             Some("2009-02-28")
         );
+        assert_eq!(day("15 OCT 2009").as_deref(), Some("15 OCT 2009"));
         assert_eq!(day("1897").as_deref(), Some("1897"));
         assert_eq!(day("0101-01-01T00:00:00+00:00"), None);
         assert_eq!(day(" "), None);

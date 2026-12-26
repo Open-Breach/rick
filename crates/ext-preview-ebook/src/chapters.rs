@@ -9,9 +9,19 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use ext_preview_markup::WINDOW;
+use ext_preview_markup::{WINDOW, html};
 
 use crate::package::Entry;
+
+/// A chapter that goes on in more files than this is cut into parts: the
+/// pages of a comic hold little text, and a picture each.
+const MAX_FILES: usize = 25;
+
+/// How much markup may stand above the first chapter of a file, and how many
+/// characters of text it may hold, to be a part of that chapter: its number,
+/// or an ornament. More is the end of the chapter before.
+const HEAD_MARKUP: usize = 8 * 1024;
+const HEAD_TEXT: usize = 100;
 
 /// How far back from an anchor the tags around it are looked for, in tags
 /// and in bytes.
@@ -76,8 +86,8 @@ pub(crate) fn list(
             length = length.saturating_add(size(path));
             let last = chapters.last_mut().filter(|_| named);
             let name = match last {
-                Some(last) if length <= WINDOW as u64 => {
-                    last.until = at;
+                Some(last) if length <= WINDOW as u64 && at - last.file < MAX_FILES => {
+                    extend(&mut chapters, at);
                     None
                 }
                 Some(last) => {
@@ -101,10 +111,8 @@ pub(crate) fn list(
                 until: at,
             }));
         } else {
-            if let Some(last) = chapters.last_mut()
-                && entries.iter().all(|entry| entry.anchor.is_some())
-            {
-                last.until = at;
+            if entries.iter().all(|entry| entry.anchor.is_some()) {
+                extend(&mut chapters, at);
             }
             chapters.extend(entries.iter().enumerate().map(|(index, entry)| Chapter {
                 name: entry.name.clone(),
@@ -122,26 +130,65 @@ pub(crate) fn list(
     (files, chapters)
 }
 
+/// Lets the last chapter go on in the file `at`. Which of those that begin
+/// in the same file is the last in it is not known before it is read, so each
+/// of them has it; [`Chapter::range`] tells.
+fn extend(chapters: &mut [Chapter], at: usize) {
+    let Some(file) = chapters.last().map(|last| last.file) else {
+        return;
+    };
+    for chapter in chapters.iter_mut().rev() {
+        if chapter.file != file {
+            break;
+        }
+        chapter.until = at;
+    }
+}
+
 impl Chapter {
-    /// What of `text`, the file it begins in, is the chapter's.
+    /// What of `text`, the file it begins in, is the chapter's. It goes on in
+    /// the next file only when that is all of the rest.
     pub fn range(&self, file: &File, text: &str) -> Range<usize> {
         let Some(anchor) = self.anchor else {
             return 0..text.len();
         };
         let found = file.find(text);
+        let mut places: Vec<usize> = found.iter().flatten().copied().collect();
+        places.sort_unstable();
         // One that leads nowhere shows what the one before it does.
         let begins = found[..=anchor].iter().rev().find_map(|at| *at);
         let begins = begins.unwrap_or(0);
-        let end = found.iter().flatten().copied().filter(|at| *at > begins);
         // What stands above the first chapter of all is its own, since there
         // is none before that it could be the end of.
-        let start = if self.file == 0 && anchor == 0 {
+        let first = places.first() == Some(&begins);
+        let start = if first && (self.file == 0 || is_head(&text[..begins])) {
             0
         } else {
             begins
         };
-        start..end.min().unwrap_or(text.len())
+        // An entry for a part and one for the chapter that begins it may lead
+        // to the same words.
+        let end = places
+            .into_iter()
+            .find(|at| *at > begins && !is_empty(&text[start..*at]));
+        start..end.unwrap_or(text.len())
     }
+}
+
+/// Whether some markup is no more than what stands above a heading.
+fn is_head(markup: &str) -> bool {
+    markup.len() <= HEAD_MARKUP
+        && html::render(markup)
+            .text()
+            .chars()
+            .take(HEAD_TEXT + 1)
+            .count()
+            <= HEAD_TEXT
+}
+
+/// Whether some markup shows nothing.
+fn is_empty(markup: &str) -> bool {
+    markup.len() <= HEAD_MARKUP && html::render(markup).blocks.is_empty()
 }
 
 impl File {
@@ -153,7 +200,7 @@ impl File {
         }
         let found = self.find(text);
         let end = found[0].and_then(|_| found.iter().flatten().min().copied());
-        0..end.unwrap_or(0)
+        0..end.filter(|end| !is_head(&text[..*end])).unwrap_or(0)
     }
 
     /// Where in `text` each of the anchors is.
@@ -200,8 +247,9 @@ fn start_of_block(text: &str, at: usize) -> usize {
         return at;
     };
     for _ in 0..TAGS_BACK {
-        let before = text[..start].trim_end();
-        let Some(tag) = tag_before(before.len()).map(|at| &before[at..]) else {
+        let from = start.saturating_sub(BYTES_BACK);
+        let end = from + bytes[from..start].trim_ascii_end().len();
+        let Some(tag) = tag_before(end).map(|at| &text[at..end]) else {
             break;
         };
         let name = tag[1..].split(|c: char| !c.is_ascii_alphanumeric()).next();
@@ -214,7 +262,7 @@ fn start_of_block(text: &str, at: usize) -> usize {
         if !opens {
             break;
         }
-        start = before.len() - tag.len();
+        start = end - tag.len();
     }
     start
 }
