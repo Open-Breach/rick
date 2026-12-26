@@ -185,6 +185,9 @@ the pull request that brought the change.
 
 ### Fixed
 
+- A setting or a place in the side panel changed right before Rick exits is
+  saved. It could be lost when Rick ended before it was
+  written (#NEW).
 - Rick in German is in German: the names of all commands and shortcuts, the
   side panel's places and sections, jobs and undo steps, notices, the search
   box, the compare view and the connection dialogue no longer have English
