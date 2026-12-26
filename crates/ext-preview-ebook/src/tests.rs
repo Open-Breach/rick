@@ -131,6 +131,7 @@ fn open(bytes: Vec<u8>) -> EbookDoc {
 }
 
 fn refused(bytes: Vec<u8>) -> String {
+    texts();
     match EbookDoc::open(bytes, "file", &CancelToken::new()) {
         Err(Error::Extension { source, .. }) => source.to_string(),
         other => panic!("{other:?}"),
@@ -392,6 +393,7 @@ fn a_protected_book_shows_its_cover_and_says_so() {
 /// Opens a book and all its chapters: each opens or has an error, and none
 /// is that of a panic.
 fn survives(bytes: Vec<u8>) {
+    texts();
     let check = |error: Option<Error>| {
         let error = error.map(|error| match error {
             Error::Extension { source, .. } => source.to_string(),

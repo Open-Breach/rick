@@ -41,7 +41,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -233,7 +233,7 @@ impl EbookDoc {
             cut,
             left_out,
         } = book.front(name);
-        let names = std::iter::once(ext::t!("preview-ebook-cover"))
+        let names = std::iter::once(t!("preview-ebook-cover"))
             .chain(book.chapters.iter().map(|chapter| chapter.name.clone()))
             .collect();
         Ok(Self {
@@ -268,11 +268,8 @@ impl EbookDoc {
 
     /// `1 chapter`, `24 chapters`; `None` where none can be read.
     fn chapters(&self) -> Option<String> {
-        match self.book.chapters.len() {
-            0 => None,
-            1 => Some("1 chapter".to_owned()),
-            count => Some(format!("{count} chapters")),
-        }
+        let count = self.book.chapters.len();
+        (count > 0).then(|| t!("preview-ebook-chapters", count = count))
     }
 
     fn format(&self) -> String {
@@ -287,7 +284,7 @@ impl EbookDoc {
 /// is as unreadable as a damaged one, and the plugin stays.
 fn guarded<T>(work: impl FnOnce() -> Result<T, BookError>) -> Result<T, Error> {
     std::panic::catch_unwind(AssertUnwindSafe(work))
-        .unwrap_or_else(|_| Err(BookError::damaged("reading it failed")))
+        .unwrap_or_else(|_| Err(BookError::damaged(t!("preview-ebook-reason-unread"))))
         .map_err(|error| match error {
             BookError::Cancelled => Error::Cancelled,
             other => Error::Extension {
@@ -337,7 +334,7 @@ impl PreviewDoc for EbookDoc {
             .ok_or(Error::Unsupported("the book has no cover"))?;
         guarded(|| {
             let picture = book::picture(cover)
-                .ok_or_else(|| BookError::damaged("its cover is no picture"))?
+                .ok_or_else(|| BookError::damaged(t!("preview-ebook-reason-no-cover")))?
                 .decode()
                 .map_err(BookError::damaged)?;
             let (width, height) = (req.width.max(1), req.height.max(1));
@@ -367,21 +364,21 @@ impl PreviewDoc for EbookDoc {
         let facts = &self.book.facts;
         let authors = (!facts.authors.is_empty()).then(|| facts.authors.join(", "));
         let author = if facts.authors.len() > 1 {
-            "Authors"
+            t!("preview-ebook-authors")
         } else {
-            "Author"
+            t!("preview-ebook-author")
         };
         let protection = self.book.protected.then(|| "DRM".to_owned());
         let rows = [
-            ("Format", Some(self.format())),
-            ("Title", facts.title.clone()),
+            (t!("preview-ebook-format"), Some(self.format())),
+            (t!("preview-ebook-title"), facts.title.clone()),
             (author, authors),
-            ("Publisher", facts.publisher.clone()),
-            ("Published", facts.date.clone()),
-            ("Language", facts.language.clone()),
-            ("ISBN", facts.isbn.clone()),
-            ("Protection", protection),
-            ("Size", Some(format_size(self.file_size))),
+            (t!("preview-ebook-publisher"), facts.publisher.clone()),
+            (t!("preview-ebook-published"), facts.date.clone()),
+            (t!("preview-ebook-language"), facts.language.clone()),
+            (t!("preview-ebook-isbn"), facts.isbn.clone()),
+            (t!("preview-ebook-protection"), protection),
+            (t!("preview-ebook-size"), Some(format_size(self.file_size))),
         ];
         vec![InfoSection {
             id: "file",
@@ -389,7 +386,7 @@ impl PreviewDoc for EbookDoc {
             icon: Icon::Info,
             rows: rows
                 .into_iter()
-                .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+                .filter_map(|(key, value)| Some((key, value?)))
                 .collect(),
         }]
     }
@@ -399,14 +396,14 @@ impl PreviewDoc for EbookDoc {
         let mut status = vec![self.format()];
         status.extend(self.chapters());
         if self.book.protected {
-            status.push("protected (DRM)".to_owned());
+            status.push(t!("preview-ebook-locked"));
         }
         status.push(format_size(self.file_size));
         if self.cut {
-            status.push("first 1 MiB of the chapter shown".to_owned());
+            status.push(t!("preview-ebook-first", size = "1 MiB"));
         }
         if self.left_out > 0 {
-            status.push(format!("{} pictures not shown", self.left_out));
+            status.push(t!("preview-ebook-left-out", count = self.left_out));
         }
         status
     }

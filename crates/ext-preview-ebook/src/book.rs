@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
 use std::sync::Arc;
 
-use ext::{Block, Document, Inline, Style};
+use ext::{Block, Document, Inline, Style, t};
 use ext_preview_markup::{IMAGE_LIMIT, IMAGES_LIMIT, WINDOW, document, html};
 use types::CancelToken;
 use zip::result::ZipError;
@@ -90,7 +90,7 @@ impl Book {
 
         let mut paths: Vec<String> = package.chapters().map(|item| item.path.clone()).collect();
         let Some(first) = paths.first().cloned() else {
-            return Err(BookError::damaged("it names no chapters"));
+            return Err(BookError::damaged(t!("preview-ebook-reason-no-chapters")));
         };
         if book.has_kobo_rights() {
             for path in &paths {
@@ -200,7 +200,7 @@ impl Book {
                     .find(|name| package::is_package(name))
                     .map(std::borrow::Cow::into_owned)
             })
-            .ok_or_else(|| BookError::damaged("it has no package file"))
+            .ok_or_else(|| BookError::damaged(t!("preview-ebook-reason-no-package")))
     }
 
     /// Finds the cover and reads it: what the package names, else the
@@ -276,9 +276,9 @@ impl Book {
         }
         if self.protected {
             let notice = if self.chapters.is_empty() {
-                ext::t!("preview-ebook-protected")
+                t!("preview-ebook-protected")
             } else {
-                ext::t!("preview-ebook-partly-protected")
+                t!("preview-ebook-partly-protected")
             };
             let notice = text(&notice, Style::ITALIC);
             blocks.push(Block::Paragraph(vec![notice]));
@@ -303,7 +303,7 @@ impl Book {
             .chapters
             .get(index)
             .cloned()
-            .ok_or_else(|| BookError::damaged("it has no such chapter"))?;
+            .ok_or_else(|| BookError::damaged(t!("preview-ebook-reason-no-such-chapter")))?;
         let mut page = Page {
             document: Document::default(),
             cut: false,
@@ -333,7 +333,10 @@ impl Book {
                 continue;
             }
             if !is_text(&bytes) {
-                let error = BookError::Damaged(format!("{} is no page of text", file.path));
+                let error = BookError::damaged(t!(
+                    "preview-ebook-reason-no-text",
+                    file = file.path.clone()
+                ));
                 if at == chapter.file {
                     return Err(error);
                 }
@@ -418,7 +421,7 @@ impl Book {
         }
         let index = self
             .locate(path)
-            .ok_or_else(|| BookError::Damaged(format!("{path} is missing")))?;
+            .ok_or_else(|| BookError::damaged(t!("preview-ebook-reason-missing", file = path)))?;
         let file = self.archive.by_index(index).map_err(|error| match error {
             ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => BookError::Protected,
             other => BookError::damaged(other),
@@ -435,7 +438,9 @@ impl Book {
     /// The file at `path` as text; one above `limit` is refused.
     fn text(&mut self, path: &str, limit: usize) -> Result<String, BookError> {
         match self.part(path, limit)? {
-            (_, true) => Err(BookError::TooLarge("its package file is over 8 MiB")),
+            (_, true) => Err(BookError::TooLarge(
+                "preview-ebook-reason-package-too-large",
+            )),
             (bytes, false) => Ok(decoded(&bytes, false)),
         }
     }
