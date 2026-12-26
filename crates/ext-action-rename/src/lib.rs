@@ -34,7 +34,7 @@ use ext::{
 use sys::fs::rename_no_replace;
 use types::{Entry, Error, ExtId, Location, Progress, ProviderId};
 
-pub use plan::{Case, Planned, Rules, plan};
+pub use plan::{Case, Folder, Planned, Rules, plan};
 
 /// The extension id.
 pub const ID: ExtId = ExtId("action-rename");
@@ -116,7 +116,7 @@ fn rules_of(values: &Values) -> Rules {
 }
 
 /// The preview rows for `entries` under the form's values.
-fn preview(entries: &[Entry], folder: Option<&Path>, values: &Values) -> Vec<PreviewRow> {
+fn preview(entries: &[Entry], folder: &Folder, values: &Values) -> Vec<PreviewRow> {
     let rules = rules_of(values);
     match plan(entries, &rules, folder) {
         Ok(planned) => planned
@@ -198,7 +198,9 @@ impl Action for BulkRename {
         ))?;
         let entries = ctx.selection.clone();
         let preview_entries = entries.clone();
-        let preview_folder = folder.clone();
+        // As it is now: read on every key, a large folder would hold the
+        // typing up. The names are looked at again before the renames.
+        let now = Folder::read(&folder);
         let form = Form::new(
             format!("Rename {} entries", entries.len()),
             t!("rename-rename"),
@@ -239,16 +241,17 @@ impl Action for BulkRename {
             "",
         ))
         .preview(Arc::new(move |values: &Values| {
-            preview(&preview_entries, Some(&preview_folder), values)
+            preview(&preview_entries, &now, values)
         }));
         let Some(values) = ui.form(form) else {
             return Ok(ActionOutcome::Done);
         };
         let rules = rules_of(&values);
-        let planned = plan(&entries, &rules, Some(&folder)).map_err(|e| Error::Extension {
-            ext: ID,
-            source: e.into(),
-        })?;
+        let planned =
+            plan(&entries, &rules, &Folder::read(&folder)).map_err(|e| Error::Extension {
+                ext: ID,
+                source: e.into(),
+            })?;
         if let Some(problem) = planned.iter().find_map(|p| p.problem.clone()) {
             return Err(Error::Extension {
                 ext: ID,
