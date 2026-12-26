@@ -172,6 +172,10 @@ the pull request that brought the change.
 
 ### Fixed
 
+- Rick in German is in German: the names of all commands and shortcuts, the
+  side panel's places and sections, jobs and undo steps, notices, the search
+  box, the compare view and the connection dialogue no longer have English
+  texts between the German ones. Plugins still bring their own (#NEW).
 - *Move* and *Copy* in the question after a drop with Alt are in the
   language you chose, no longer always in English (#431).
 - The number of running jobs in the title row is in the language you chose,
