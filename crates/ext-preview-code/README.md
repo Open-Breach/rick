@@ -8,5 +8,5 @@ with a Pretty print toggle for JSON, XML and HTML. Markdown and HTML are
 highlighted as source like any other language of the list: that is the
 view `ext-preview-markup` toggles to from its rendered document, built on
 this crate's `CodeDoc`, and what shows when that plugin is disabled. It
-depends on `ext` and `types` only; `rick`, `tests` and `ext-preview-markup`
-link it.
+depends on `ext` and `types` only; `rick`, `tests`, `ext-preview-markup`,
+`ext-preview-ebook` and `ext-preview-image` link it.

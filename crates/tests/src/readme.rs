@@ -318,8 +318,8 @@ const KINDS: &[PreviewerKinds] = &[
     ("ext-preview-code", Kind::Programming, &[]),
     ("ext-preview-media", Kind::Media, &[]),
     ("ext-preview-office", Kind::Documents, &[]),
-    // An eBook is a document (specs/readme.md, *File types*), though its
-    // preview is the list of what the book holds.
+    // An eBook is a document (specs/readme.md, *File types*), though the
+    // archive previewer declares it too.
     (
         "ext-preview-archive",
         Kind::Archives,

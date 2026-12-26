@@ -196,8 +196,11 @@ the pull request that brought the change.
   on a file with thousands of nested elements, line breaks or stray text in
   a table, and shows text that follows an unclosed list or a video (#PR).
 - Pictures inside a line of text or a table show in the preview of HTML and
-  Markdown files, not only those on a line of their own. Large ones are
-  read when they come into view (#PR).
+  Markdown files, not only those on a line of their own. They are decoded
+  when they come into view, so a large one no longer stops the window
+  (#PR).
+- A wide table in the preview of an HTML or Markdown file stays inside the
+  pane, and so does the text after it (#PR).
 - *Fit* and *1:1* no longer stand above a previewed table or text, where
   they did nothing (#PR).
 - Rick in German is in German: the names of all commands and shortcuts, the
