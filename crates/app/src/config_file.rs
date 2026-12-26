@@ -7,6 +7,9 @@
 //! unread nothing Rick records by itself is written to it, and the first
 //! change the user makes puts a copy beside it first,
 //! `rick.toml.broken-<date>`.
+//!
+//! Both are written off the loop's thread; what is still waiting when Rick
+//! exits is written by the exit, [`App::save_session`].
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -94,41 +97,106 @@ pub(crate) struct Kind<T> {
     pub(crate) parses: fn(&str) -> bool,
 }
 
-/// A writer that saves every snapshot sent to it, in order, off the
-/// caller's thread; only the latest of a burst is written. A file Rick has
-/// not read, or that does not parse any more, is copied beside itself
-/// first; `done` is told how each write ended, with the copy it made.
-pub(crate) fn saver<T: Send + 'static>(
+/// What the writer task and the exit share.
+struct Shared<T> {
     kind: Kind<T>,
-    done: impl Fn(Result<Option<PathBuf>, Error>) + Send + 'static,
-) -> mpsc::UnboundedSender<Save<T>> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Save<T>>();
-    let kind = Arc::new(kind);
-    // The text written last: what the file holds then is no edit to keep.
-    let written = Arc::new(Mutex::new(None::<String>));
-    runtime::handle().spawn(async move {
-        while let Some(mut save) = rx.recv().await {
-            while let Ok(newer) = rx.try_recv() {
-                save = Save {
-                    unread: save.unread || newer.unread,
-                    ..newer
-                };
-            }
-            let (kind, written) = (Arc::clone(&kind), Arc::clone(&written));
-            let result = runtime::handle()
-                .spawn_blocking(move || {
-                    let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-                    write(&kind, &save, &mut written)
-                })
-                .await
-                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-            if let Err(error) = &result {
-                warn!(%error, "configuration file not saved");
-            }
-            done(result);
+    /// The latest snapshot that is not written yet.
+    pending: Mutex<Option<Save<T>>>,
+    /// The text written last: what the file holds then is no edit to keep.
+    /// Locked from before a snapshot is taken until it is on the disk, so
+    /// two writes land in the order they were sent.
+    written: Mutex<Option<String>>,
+    done: Box<dyn Fn(Result<Option<PathBuf>, Error>) + Send + Sync>,
+}
+
+impl<T> Shared<T> {
+    /// Writes what is pending, if anything is, on the caller's thread.
+    fn write_pending(&self) {
+        let result = {
+            let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+            let pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let Some(save) = pending else {
+                return;
+            };
+            write(&self.kind, &save, &mut written)
+        };
+        if let Err(error) = &result {
+            warn!(%error, path = %self.kind.path.display(), "configuration file not saved");
         }
-    });
-    tx
+        (self.done)(result);
+    }
+}
+
+/// Saves the snapshots sent to it, off the caller's thread; only the latest
+/// of a burst is written. A file Rick has not read, or that does not parse
+/// any more, is copied beside itself first.
+pub(crate) struct Saver<T> {
+    wake: mpsc::UnboundedSender<()>,
+    shared: Arc<Shared<T>>,
+}
+
+impl<T: Send + 'static> Saver<T> {
+    /// Starts the writer; `done` is told how each write ended, with the
+    /// copy it made.
+    pub(crate) fn new(
+        kind: Kind<T>,
+        done: impl Fn(Result<Option<PathBuf>, Error>) + Send + Sync + 'static,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            kind,
+            pending: Mutex::new(None),
+            written: Mutex::new(None),
+            done: Box::new(done),
+        });
+        let (wake, mut woken) = mpsc::unbounded_channel::<()>();
+        let task = Arc::clone(&shared);
+        runtime::handle().spawn(async move {
+            while woken.recv().await.is_some() {
+                // One write covers every snapshot sent so far.
+                while woken.try_recv().is_ok() {}
+                let shared = Arc::clone(&task);
+                if let Err(join) = runtime::handle()
+                    .spawn_blocking(move || shared.write_pending())
+                    .await
+                {
+                    warn!(error = %join, path = %task.kind.path.display(), "configuration file not saved");
+                    (task.done)(Err(Error::Io(std::io::Error::other(join))));
+                }
+            }
+        });
+        Self { wake, shared }
+    }
+
+    /// Queues a snapshot in place of one that is not written yet.
+    pub(crate) fn send(&self, save: Save<T>) {
+        {
+            let mut pending = self
+                .shared
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let unread = pending.as_ref().is_some_and(|older| older.unread);
+            *pending = Some(Save {
+                unread: save.unread || unread,
+                ..save
+            });
+        }
+        // The task lives as long as the runtime; a closed channel means the
+        // process is going down.
+        let _ = self.wake.send(());
+    }
+
+    /// Writes the snapshot that is still waiting, on the caller's thread,
+    /// after a write that is under way; without one it writes nothing. A
+    /// write that failed is not tried again: the user may have repaired the
+    /// file since.
+    pub(crate) fn flush(&self) {
+        self.shared.write_pending();
+    }
 }
 
 /// Writes one snapshot; the copy made of the file it replaced, if any. A

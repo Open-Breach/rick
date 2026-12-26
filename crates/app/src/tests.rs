@@ -2950,6 +2950,116 @@ fn a_virtual_location_comes_back_with_the_session() {
     assert!(tab.note.is_none(), "{:?}", tab.note);
 }
 
+/// A change made right before the exit is in its file the moment the exit
+/// returns: no tick and no `settle` between the two, nor before the look at
+/// the file (issue 276).
+#[test]
+fn a_change_right_before_the_exit_is_on_the_disk_when_the_exit_returns() {
+    for run in 0..20 {
+        let mut h = harness();
+        h.settle();
+        let settings = h.app.settings_path().to_path_buf();
+        let places = h.fake.config_dir().join(super::places::PLACES_FILE);
+        let row = model::Place {
+            title: "Inbox".into(),
+            location: local(&h.root.path().join("sub")),
+            icon: "STAR".into(),
+        };
+        h.send(Command::Settings(SettingsChange::Sort(
+            Column::Modified,
+            SortDir::Ascending,
+        )));
+        h.send(Command::Settings(SettingsChange::Sort(
+            Column::Size,
+            SortDir::Descending,
+        )));
+        h.send(Command::PlaceAdd {
+            place: row.clone(),
+            at: Some(0),
+        });
+        h.app.save_session().unwrap_or_else(|e| panic!("{e}"));
+
+        let saved = super::settings::load(&settings).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            (saved.sort_by, saved.sort_dir),
+            (Column::Size, SortDir::Descending),
+            "run {run}"
+        );
+        let saved = super::places::load(&places).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            saved.and_then(|rows| rows.first().cloned()),
+            Some(row),
+            "run {run}"
+        );
+    }
+}
+
+/// The user edits these files by hand: an exit with nothing left to write
+/// leaves them as they are, also after Rick wrote them itself.
+#[test]
+fn an_exit_with_nothing_to_write_leaves_the_files_as_they_are() {
+    let mut h = harness();
+    h.settle();
+    let settings = h.app.settings_path().to_path_buf();
+    let places = h.fake.config_dir().join(super::places::PLACES_FILE);
+    h.send(Command::Settings(SettingsChange::Sort(
+        Column::Size,
+        SortDir::Descending,
+    )));
+    h.app.save_session().unwrap_or_else(|e| panic!("{e}"));
+    let by_hand = [
+        (&settings, "# mine\nfont_size   =  15\n"),
+        (&places, "# mine\nplace = []\n"),
+    ];
+    for (path, text) in by_hand {
+        fs::write(path, text).unwrap_or_else(|e| panic!("{e}"));
+    }
+    h.app.save_session().unwrap_or_else(|e| panic!("{e}"));
+    drop(h.app);
+    for (path, text) in by_hand {
+        assert_eq!(fs::read_to_string(path).unwrap_or_default(), text);
+    }
+}
+
+/// A file that does not parse is copied before the exit replaces it, as
+/// before any other write, and not touched without a change of the user's.
+#[test]
+fn an_exit_keeps_a_copy_of_a_file_it_could_not_read() {
+    let mut h = harness();
+    h.settle();
+    let settings = h.app.settings_path().to_path_buf();
+    let copies = || {
+        fs::read_dir(settings.parent().unwrap_or(&settings))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.to_string_lossy().contains(".broken-"))
+            .collect::<Vec<_>>()
+    };
+    fs::write(&settings, "font_size = ").unwrap_or_else(|e| panic!("{e}"));
+    h.app.save_session().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(copies(), [] as [std::path::PathBuf; 0]);
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap_or_default(),
+        "font_size = "
+    );
+
+    h.send(Command::Settings(SettingsChange::Sort(
+        Column::Size,
+        SortDir::Descending,
+    )));
+    h.app.save_session().unwrap_or_else(|e| panic!("{e}"));
+    let copy = copies();
+    assert_eq!(copy.len(), 1, "{copy:?}");
+    assert_eq!(
+        fs::read_to_string(&copy[0]).unwrap_or_default(),
+        "font_size = "
+    );
+    let saved = super::settings::load(&settings).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(saved.sort_by, Column::Size);
+}
+
 #[test]
 fn the_volumes_reach_the_model() {
     let mut h = harness();
