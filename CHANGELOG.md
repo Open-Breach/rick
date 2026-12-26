@@ -74,6 +74,12 @@ the pull request that brought the change.
 - AVIF pictures show in the preview, with transparency, upright and with
   their camera data. Of an animated one the first picture shows
   (#422).
+- STEP files (`.stp`, `.step`) show in the 3D preview: parts and whole
+  assemblies in their own colours and at their right size, turned and
+  zoomed as the other models. The footer counts the faces, and says how
+  many could not be read. *Rendered* in the toolbar switches to the
+  source, and *File info* names the schema, the parts, the author and the
+  program (#427).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 

@@ -1,7 +1,7 @@
-//! 3D model previews: STL, OBJ and 3MF meshes rendered through wgpu.
+//! 3D model previews: STL, OBJ, 3MF and STEP models rendered through wgpu.
 //!
 //! `open` reads the file through its provider and parses it off the UI
-//! thread ([`stl`], [`obj`], [`threemf`]) into a [`Mesh`] in millimetres;
+//! thread ([`stl`], [`obj`], [`threemf`], [`step`]) into a [`Mesh`] in millimetres;
 //! a model over the triangle budget ([`settings`]) is decimated for the
 //! preview and the status bar says so. `render` draws the mesh through
 //! wgpu ([`render`]) into an off-screen target the size of the request, a
@@ -13,7 +13,8 @@
 //! ([`RESET`]), which the pane forwards through `set_control`; the
 //! [`Camera`] lives in the document, so the view is kept per file while it
 //! is open. Without a graphics adapter `render` returns the facts as text
-//! and says that rendering is unavailable.
+//! and says that rendering is unavailable. A STEP file is text, and its
+//! source is one toggle away ([`step::StepDoc`]).
 
 #![deny(unsafe_code)]
 
@@ -24,6 +25,7 @@ pub mod mesh;
 pub mod obj;
 pub mod render;
 pub mod settings;
+pub mod step;
 pub mod stl;
 #[cfg(test)]
 mod tests;
@@ -95,7 +97,7 @@ impl Preview3d {
                 requires: Capabilities::empty(),
                 points: Points::PREVIEWER,
                 platforms: Platforms::ALL,
-                previews: &["stl", "obj", "3mf"],
+                previews: &["stl", "obj", "3mf", "stp", "step"],
                 markers: &[],
                 connections: &[],
                 commands: &[],
@@ -120,7 +122,7 @@ impl Extension for Preview3d {
 
 ext::plugin!(|| Arc::new(Preview3d::new()) as Arc<dyn Extension>);
 
-/// The three formats.
+/// The formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     /// `solid … endsolid`.
@@ -131,6 +133,8 @@ pub enum Format {
     Obj,
     /// 3D Manufacturing Format: a zip with a model part.
     ThreeMf,
+    /// ISO 10303-21: the surfaces of a part or an assembly.
+    Step,
 }
 
 impl Format {
@@ -142,6 +146,7 @@ impl Format {
             Self::StlBinary => "STL (binary)",
             Self::Obj => "OBJ",
             Self::ThreeMf => "3MF",
+            Self::Step => "STEP",
         }
     }
 }
@@ -191,6 +196,16 @@ pub fn detect(name: &str, sniff: &[u8], size: Option<u64>) -> Option<(Format, u8
                 60
             },
         )),
+        // Without the opening words of an exchange file the name is all
+        // there is, and the file is left to the text and hex views. IFC
+        // opens the same way, so the content alone claims nothing.
+        Some("stp" | "step") => {
+            if sniff.is_empty() {
+                Some((Format::Step, 150))
+            } else {
+                step::is_step(sniff).then_some((Format::Step, 200))
+            }
+        }
         _ => match stl {
             Some(stl::Kind::Binary) => Some((Format::StlBinary, 120)),
             Some(stl::Kind::Ascii) if sniff.windows(12).any(|w| w == b"facet normal") => {
@@ -213,6 +228,9 @@ pub enum ParseError {
     /// Not a 3MF.
     #[error("not a 3MF file: {0}")]
     ThreeMf(#[from] threemf::ThreeMfError),
+    /// A STEP file that is not drawn.
+    #[error("not rendered: {0}")]
+    Step(#[from] step::StepError),
 }
 
 /// A parsed model, before the budget.
@@ -226,8 +244,24 @@ pub struct Model {
     pub objects: Option<usize>,
     /// The unit a 3MF declared.
     pub unit: Option<Unit>,
-    /// A 3MF's metadata, name and value.
+    /// What the file says of itself, name and value: a 3MF's metadata, or
+    /// the schema, parts, author and program of a STEP file.
     pub metadata: Vec<(String, String)>,
+    /// The faces of a STEP file, and those that could not be drawn.
+    pub faces: Option<step::Faces>,
+}
+
+impl From<step::Step> for Model {
+    fn from(step: step::Step) -> Self {
+        Self {
+            format: Format::Step,
+            mesh: step.mesh,
+            objects: None,
+            unit: None,
+            metadata: step.metadata,
+            faces: Some(step.faces),
+        }
+    }
 }
 
 impl Model {
@@ -254,6 +288,7 @@ impl Model {
                     objects: None,
                     unit: None,
                     metadata: Vec::new(),
+                    faces: None,
                 })
             }
             Format::Obj => {
@@ -264,6 +299,7 @@ impl Model {
                     objects: Some(obj.objects),
                     unit: None,
                     metadata: Vec::new(),
+                    faces: None,
                 })
             }
             Format::ThreeMf => {
@@ -274,8 +310,10 @@ impl Model {
                     objects: Some(model.objects),
                     unit: Some(model.unit),
                     metadata: model.metadata,
+                    faces: None,
                 })
             }
+            Format::Step => Ok(step::parse(bytes, &CancelToken::new())?.into()),
         }
     }
 }
@@ -314,6 +352,41 @@ impl Previewer3d {
     pub fn triangle_budget(&self) -> usize {
         self.budget
             .unwrap_or_else(|| settings::triangle_budget(self.config_dir.as_deref()))
+    }
+}
+
+impl Previewer3d {
+    /// Opens a STEP file: the model, or its source with the reason.
+    async fn open_step(
+        &self,
+        loc: &Location,
+        provider: &dyn Provider,
+        size: Option<u64>,
+        cancel: CancelToken,
+    ) -> Result<Box<dyn PreviewDoc>, Error> {
+        // A file too large to draw is read no further than it is shown.
+        let limit = if size.is_some_and(|size| size > step::MAX_BYTES as u64) {
+            step::WINDOW
+        } else {
+            step::MAX_BYTES
+        };
+        let bytes = ext::read_bytes(provider, loc, Some(limit + 1), &cancel).await?;
+        let budget = self.triangle_budget();
+        let doc = ext::blocking(move || {
+            let source = step::Source::of(&bytes);
+            let model = if bytes.len() > limit {
+                Err(step::StepError::TooLarge)
+            } else {
+                step::parse(bytes, &cancel)
+            };
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let model = model.map(|model| Doc3d::new(model.into(), budget, size));
+            Ok(step::StepDoc::new(model, source, size))
+        })
+        .await?;
+        Ok(Box::new(doc))
     }
 }
 
@@ -375,6 +448,12 @@ impl Previewer for Previewer3d {
         cancel: CancelToken,
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let entry = provider.stat(loc).await?;
+        if matches!(
+            detect(&entry.name, &[], entry.size),
+            Some((Format::Step, _))
+        ) {
+            return self.open_step(loc, &*provider, entry.size, cancel).await;
+        }
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
             return Err(Error::Unsupported("3D model larger than 1 GiB"));
@@ -415,6 +494,7 @@ pub struct Doc3d {
     objects: Option<usize>,
     unit: Option<Unit>,
     metadata: Vec<(String, String)>,
+    faces: Option<step::Faces>,
     size: Option<u64>,
     budget: usize,
     /// The triangle count shown when the file was decimated.
@@ -461,6 +541,7 @@ impl Doc3d {
             objects: model.objects,
             unit: model.unit,
             metadata: model.metadata,
+            faces: model.faces,
             size,
             budget,
             decimated,
@@ -565,11 +646,15 @@ impl Doc3d {
 
     /// The File info rows.
     fn rows(&self) -> Vec<(String, String)> {
-        let mut rows = vec![
-            ("Format".to_owned(), self.format.name().to_owned()),
-            ("Triangles".to_owned(), count(self.triangles)),
-            ("Bounding box".to_owned(), self.dimensions()),
-        ];
+        let mut rows = vec![("Format".to_owned(), self.format.name().to_owned())];
+        if let Some(faces) = self.faces {
+            rows.push(("Faces".to_owned(), count(faces.total)));
+            if faces.missing > 0 {
+                rows.push(("Faces not shown".to_owned(), count(faces.missing)));
+            }
+        }
+        rows.push(("Triangles".to_owned(), count(self.triangles)));
+        rows.push(("Bounding box".to_owned(), self.dimensions()));
         if let Some(objects) = self.objects {
             rows.push(("Objects".to_owned(), count(objects)));
         }
@@ -642,6 +727,11 @@ pub fn count(n: usize) -> String {
     out
 }
 
+/// `face` or `faces`.
+fn named(faces: usize) -> &'static str {
+    if faces == 1 { "face" } else { "faces" }
+}
+
 /// A byte count as `n B`, `n.n KiB` or `n.n MiB`.
 fn format_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -700,11 +790,21 @@ impl PreviewDoc for Doc3d {
     }
 
     fn status(&self) -> Vec<String> {
-        let mut facts = vec![
-            self.format.name().to_owned(),
-            format!("{} triangles", count(self.triangles)),
-            self.dimensions(),
-        ];
+        let mut facts = vec![self.format.name().to_owned()];
+        if let Some(faces) = self.faces {
+            facts.push(format!("{} {}", count(faces.total), named(faces.total)));
+        }
+        facts.push(format!("{} triangles", count(self.triangles)));
+        facts.push(self.dimensions());
+        if let Some(faces) = self.faces
+            && faces.missing > 0
+        {
+            facts.push(format!(
+                "{} {} not shown",
+                count(faces.missing),
+                named(faces.missing)
+            ));
+        }
         if self.format == Format::Obj
             && let Some(objects) = self.objects
         {

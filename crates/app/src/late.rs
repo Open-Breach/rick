@@ -371,7 +371,7 @@ impl App {
             .collect();
         let previewers = self.registry.previewers();
         self.thumbnails
-            .again(|entry| thumbnails::through_office(previewers, entry));
+            .again(|entry| thumbnails::alone(previewers, entry));
         self.start_thumbnails();
         for pane in panes {
             self.restart_preview(pane);

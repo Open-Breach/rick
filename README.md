@@ -19,7 +19,7 @@ I also believe more and more people will move to Linux, and those coming from Wi
 ## Features
 
 <!-- generated:features -->
-- **Previews 116 file types**, listed by kind below.
+- **Previews 118 file types**, listed by kind below.
 - **Multi-pane, multi-tab view:** split panes side by side, drag them around, keep as many tabs as you like.
 - **Browses** local disks, Archives, SSH, ZFS and the cloud (S3, Azure Blob, Google Cloud Storage), and **searches** through Tracker and Baloo on Linux, Spotlight on macOS and Windows Search on Windows.
 - **Works with the tools you already use**, like Git and SVN: status badges in the file list and actions in the context menu.
@@ -43,9 +43,9 @@ PDF, Markdown, HTML, CSV, TSV, TXT, LOG, RST, NFO, SRT, VTT, DOCX, XLSX, PPTX, O
 </details>
 
 <details>
-<summary>3D (3)</summary>
+<summary>3D (5)</summary>
 
-STL, OBJ, 3MF
+STL, OBJ, 3MF, STP, STEP
 
 </details>
 

@@ -2355,8 +2355,11 @@ name = "ext-preview-3d"
 version = "0.6.2"
 dependencies = [
  "bytemuck",
+ "encoding_rs",
  "ext",
  "flate2",
+ "oxideav-ifc",
+ "oxideav-step",
  "platform",
  "pollster 0.4.0",
  "roxmltree 0.21.2",
@@ -6394,6 +6397,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "oxideav-ifc"
+version = "0.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc040cd2d2e0fbe6f6cb646394312eb21770b419d26cdadf59ea04322c454765"
+
+[[package]]
+name = "oxideav-step"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "762d8d2a94d690a257e0f59e180c0211d0f521a2db5f053b9e1a20e83971e05d"
+dependencies = [
+ "oxideav-ifc",
 ]
 
 [[package]]
