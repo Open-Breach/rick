@@ -688,15 +688,7 @@ fn apply_acts(
                 previews.get_mut(pane).set_control(id, value);
             }
             (Act::Choose(id, index), Some(pane)) => previews.get_mut(pane).choose(id, index),
-            (Act::PlayPause, Some(pane)) => {
-                if let Some(transport) = previews.get_mut(pane).transport() {
-                    if transport.playing() {
-                        transport.pause();
-                    } else {
-                        transport.play();
-                    }
-                }
-            }
+            (Act::PlayPause, Some(pane)) => previews.get_mut(pane).play_pause(),
             (Act::Seek(to), Some(pane)) => {
                 if let Some(transport) = previews.get_mut(pane).transport() {
                     transport.seek(to);
@@ -734,12 +726,8 @@ fn apply_acts(
 /// Plays or pauses the media the pane shows, if any: Space while the
 /// preview pane has the focus.
 pub fn play_pause(previews: &mut Previews, pane: Option<PaneId>) {
-    if let Some(transport) = pane.and_then(|pane| previews.get_mut(pane).transport()) {
-        if transport.playing() {
-            transport.pause();
-        } else {
-            transport.play();
-        }
+    if let Some(pane) = pane {
+        previews.get_mut(pane).play_pause();
     }
 }
 

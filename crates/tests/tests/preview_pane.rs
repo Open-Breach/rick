@@ -967,6 +967,7 @@ struct Reel {
     drawn: Mutex<(usize, bool)>,
     go: Condvar,
     playing: AtomicBool,
+    torn: AtomicBool,
 }
 
 impl Reel {
@@ -1047,6 +1048,7 @@ impl PreviewDoc for Shown {
         let wait = Duration::from_secs(20);
         let held = self.0.go.wait_timeout_while(drawn, wait, |drawn| drawn.1);
         drop(held);
+        assert!(!self.0.torn.load(Ordering::SeqCst), "the reel is torn");
         Ok(Frame::Rgba {
             width: 4,
             height: 4,
@@ -1075,7 +1077,8 @@ impl PreviewDoc for Shown {
 }
 
 /// While a frame is drawn on another thread the pane has no document, but
-/// the transport stays in the toolbar and takes a click.
+/// the transport stays in the toolbar and takes a click. It goes with a
+/// document that does not come back.
 #[test]
 fn a_click_on_pause_while_a_frame_is_drawn_is_not_lost() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -1114,19 +1117,41 @@ fn a_click_on_pause_while_a_frame_is_drawn_is_not_lost() {
     let before = reel.asked_for();
     click(&mut harness, icons::PLAY);
     assert!(reel.playing());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while reel.asked_for() == before {
-        assert!(Instant::now() < deadline, "no frame is asked for");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    let until = |harness: &mut Harness<'_, RickUi>, what: &str, done: &dyn Fn(&RickUi) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(harness.state()) {
+            assert!(Instant::now() < deadline, "{what}");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until(&mut harness, "no frame is asked for", &|_| {
+        reel.asked_for() > before
+    });
     harness.step();
     let pane = harness.state().app().model().focused;
     let slot = harness.state().previews().get(pane);
     assert!(slot.is_some_and(ui_egui::preview::Slot::rendering));
+    let before = reel.asked_for();
     click(&mut harness, icons::PAUSE);
     assert!(!reel.playing(), "the click was lost");
+    // The frame under way is from before the pause, so there is another.
     reel.hold(false);
+    until(
+        &mut harness,
+        "the picture of the pause is not drawn",
+        &|_| reel.asked_for() > before,
+    );
+
+    reel.torn.store(true, Ordering::SeqCst);
+    click(&mut harness, icons::PLAY);
+    until(&mut harness, "the document came back", &|ui| {
+        let slot = ui.previews().get(pane);
+        slot.is_some_and(|slot| slot.error().is_some())
+    });
+    harness.step();
+    assert!(harness.query_by_label(icons::PLAY).is_none());
+    assert!(harness.query_by_label(icons::PAUSE).is_none());
 }
 
 /// Presses the primary button at `from`, moves to `to` in small steps and

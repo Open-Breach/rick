@@ -286,6 +286,9 @@ pub struct Slot {
     doc: Option<Box<dyn PreviewDoc>>,
     /// The document's playback, also while the document is out.
     transport: Option<Arc<dyn Transport>>,
+    /// Playback was stopped or started while a frame was drawn, which may
+    /// show the moment before.
+    outrun: bool,
     pending: Option<(RenderKey, oneshot::Receiver<Rendered>)>,
     textures: Vec<Cached>,
     tick: u64,
@@ -731,9 +734,25 @@ impl Slot {
             Err(oneshot::error::TryRecvError::Closed) => {
                 self.choosing = None;
                 self.wanted = None;
+                self.transport = None;
                 self.error = Some("the task ended without the part".to_owned());
             }
         }
+    }
+
+    /// Starts playback, or pauses it, and has the picture drawn once more:
+    /// it stays where playback stands then.
+    pub fn play_pause(&mut self) {
+        let Some(transport) = self.transport() else {
+            return;
+        };
+        if transport.playing() {
+            transport.pause();
+        } else {
+            transport.play();
+        }
+        self.outrun = self.pending.is_some();
+        self.outdate();
     }
 
     /// Marks every frame stale, to be rendered again, and drops the text
@@ -879,7 +898,7 @@ impl Slot {
                     }
                     Err(error) => self.error = Some(error.to_string()),
                 }
-                if changed {
+                if std::mem::take(&mut self.outrun) || changed {
                     // The frame is of the document before the change: shown
                     // until the next request renders it again.
                     self.outdate();
@@ -890,6 +909,7 @@ impl Slot {
             }
             Err(oneshot::error::TryRecvError::Closed) => {
                 self.pending = None;
+                self.transport = None;
                 self.error = Some("the render task ended without a frame".to_owned());
             }
         }
