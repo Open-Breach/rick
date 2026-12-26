@@ -12,7 +12,6 @@ use model::{Column, SortDir, Tab};
 use crate::menus;
 use crate::shell::{PaneCx, Request};
 use crate::theme::{self, TEXT_SECONDARY};
-use crate::views::NAME_INSET;
 
 /// The list's own columns in their default order; the decorators' columns
 /// follow them.
@@ -74,12 +73,6 @@ fn all(tab: &Tab, extra: &[ColumnDef]) -> Vec<&'static str> {
     ids
 }
 
-/// Whether the user chose to see the column: it keeps its place in a
-/// narrow pane.
-pub(crate) fn chosen(tab: &Tab, id: &str) -> bool {
-    tab.columns_shown.get(id) == Some(&true)
-}
-
 /// The ids of the columns the tab shows, in order: all but Created and
 /// Accessed unless the user chose otherwise, and always Name.
 pub(crate) fn wanted(tab: &Tab, extra: &[ColumnDef]) -> Vec<&'static str> {
@@ -123,13 +116,14 @@ impl Header {
     }
 
     /// One title: 12 px `text/secondary`, the sort glyph after the sorted
-    /// column's. The whole cell is one widget, so that it can be taken by
+    /// column's, over the text of its column, which stands `left` and
+    /// `right` from the cell's edges. The whole cell is one widget, so that it can be taken by
     /// anything beside the text too.
     pub(crate) fn cell(
         &mut self,
         ui: &mut egui::Ui,
         id: &'static str,
-        is_last: bool,
+        (left, right): (f32, f32),
         cx: &PaneCx<'_>,
         extra: &[ColumnDef],
     ) {
@@ -151,18 +145,10 @@ impl Header {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text.clone())
         });
-        // The first title starts where the rows' content does, and a last
-        // column's text on the right ends as far from the pane's edge.
         let (at, align) = if id == key(Column::Size) {
-            let inset = if is_last { NAME_INSET } else { 0.0 };
-            (rect.right() - inset, egui::Align2::RIGHT_CENTER)
+            (rect.right() - right, egui::Align2::RIGHT_CENTER)
         } else {
-            let inset = if self.cells.is_empty() {
-                NAME_INSET
-            } else {
-                0.0
-            };
-            (rect.left() + inset, egui::Align2::LEFT_CENTER)
+            (rect.left() + left, egui::Align2::LEFT_CENTER)
         };
         let scheme = theme::scheme(ui);
         let dragged = cx.tab_ui.column_drag.is_some_and(|drag| drag.id == id);

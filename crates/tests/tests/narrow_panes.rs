@@ -1,7 +1,6 @@
 //! Acceptance of a pane with little room (specs/gui-main-area.md *File
-//! list*, *Footer*): the names stay readable while the default columns
-//! give way one after the other, a width the user set stays, and in the
-//! footer the filter field shrinks before the counts and the selection.
+//! list*, *Footer*): every column stays and Name gives way to them, a width
+//! the user set stays, and in the footer the filter field shrinks before the counts and the selection.
 
 use std::fs;
 use std::path::Path;
@@ -139,32 +138,52 @@ fn drag(harness: &mut Harness<'_, RickUi>, from: Pos2, to: Pos2) {
     settle(harness);
 }
 
-/// As the pane narrows Type goes first, then Modified, then Size, and the
-/// names keep about 160 px throughout; as it widens they come back.
-#[test]
-fn the_default_columns_give_way_to_the_names_and_come_back() {
-    let dir = files();
-    let mut harness = window(dir.path());
-    let steps: [(f32, &[&str]); 7] = [
-        (700.0, &["Name", "Size", "Type", "Modified"]),
-        (430.0, &["Name", "Size", "Modified"]),
-        (330.0, &["Name", "Size"]),
-        (220.0, &["Name"]),
-        (330.0, &["Name", "Size"]),
-        (430.0, &["Name", "Size", "Modified"]),
-        (700.0, &["Name", "Size", "Type", "Modified"]),
-    ];
-    for (width, expected) in steps {
-        pane_width(&mut harness, width);
-        assert_eq!(titles(&harness), expected, "in {width}");
-        let name = name_width(&harness);
-        assert!(name >= 158.0, "Name is {name} wide in {width}");
-        harness.get_by_label("budget.txt");
-    }
+/// The widths of the columns after Name but the last one.
+fn widths_between(harness: &Harness<'_, RickUi>) -> Vec<f32> {
+    let boundaries = harness.state().column_boundaries(tab_id(harness));
+    boundaries.windows(2).map(|x| x[1] - x[0]).collect()
 }
 
-/// A width the user set is kept, and its column stays while the others
-/// give way.
+const ALL: [&str; 4] = ["Name", "Size", "Type", "Modified"];
+
+/// No column leaves by itself, Type included: as the pane narrows Name
+/// gives its room down to 48 px while the others keep the width of their
+/// content, and in the end the last one is cut by the pane's edge. The
+/// names stay whole for a screen reader.
+#[test]
+fn every_column_stays_and_name_gives_way() {
+    let dir = files();
+    let mut harness = window(dir.path());
+    pane_width(&mut harness, 700.0);
+    let beside = widths_between(&harness);
+    let mut last = f32::INFINITY;
+    for width in [700.0, 430.0, 300.0, 220.0] {
+        pane_width(&mut harness, width);
+        assert_eq!(titles(&harness)[..3], ALL[..3], "in {width}");
+        assert_eq!(widths_between(&harness), beside, "in {width}");
+        let name = name_width(&harness);
+        assert!(name >= ui_egui::views::COLUMN_MIN, "{name} in {width}");
+        assert!(name <= last, "Name is {name} after {last} in {width}");
+        last = name;
+        harness.get_by_label("budget.txt");
+    }
+    // The 48 px, and half the room between two columns.
+    assert!((last - 51.0).abs() < 1.0, "Name ends at {last}");
+    // Modified starts where it always does and runs past the edge.
+    let band = band(&harness);
+    let boundaries = harness.state().column_boundaries(tab_id(&harness));
+    let modified = boundaries.last().copied().unwrap_or_default();
+    let date = harness
+        .query_all_by_label_contains("Today")
+        .map(|n| n.rect())
+        .find(|at| (band.bottom()..band.bottom() + 40.0).contains(&at.top()));
+    let needs = date.map_or(0.0, |at| at.width());
+    assert!(modified < band.right() && modified + needs > band.right());
+    pane_width(&mut harness, 700.0);
+    assert_eq!(titles(&harness), ALL);
+}
+
+/// A width the user set is kept, and every column stays beside it.
 #[test]
 fn a_column_the_user_sized_stays_as_it_is() {
     let dir = files();
@@ -176,19 +195,12 @@ fn a_column_the_user_sized_stays_as_it_is() {
     drag(&mut harness, from, from - egui::vec2(before - 100.0, 0.0));
     let set = name_width(&harness);
     assert!((set - 100.0).abs() < 4.0, "Name is {set} wide");
-    pane_width(&mut harness, 260.0);
-    let kept = name_width(&harness);
-    assert!((kept - set).abs() < 1.0, "{kept} against {set}");
-    let shown = titles(&harness);
-    assert!(
-        shown.starts_with(&["Name", "Size"]),
-        "the sized columns stay: {shown:?}"
-    );
-    assert!(!shown.contains(&"Modified"), "{shown:?}");
-    pane_width(&mut harness, 700.0);
-    assert_eq!(titles(&harness), ["Name", "Size", "Type", "Modified"]);
-    let again = name_width(&harness);
-    assert!((again - set).abs() < 1.0, "{again} against {set}");
+    for width in [320.0, 700.0] {
+        pane_width(&mut harness, width);
+        let kept = name_width(&harness);
+        assert!((kept - set).abs() < 1.0, "{kept} against {set}");
+        assert_eq!(titles(&harness), ALL, "in {width}");
+    }
 }
 
 /// Dragging a boundary never pushes the last column out of the list, from

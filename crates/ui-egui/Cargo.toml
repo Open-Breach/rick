@@ -45,6 +45,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 percent-encoding = { workspace = true }
+# The characters of a name as they are read, so that none is cut in two
+# where a long name loses its middle (specs/gui-main-area.md *Long names*).
+unicode-segmentation = { workspace = true }
 
 [dev-dependencies]
 egui_kittest = { workspace = true }

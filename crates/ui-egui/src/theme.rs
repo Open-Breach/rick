@@ -1159,7 +1159,7 @@ mod tests {
             }
             assert!(contrast(s.trash_mid_text, s.trash_mid_bg) >= 4.5);
             assert!(contrast(s.trash_high_text, s.trash_high_bg) >= 4.5);
-            let control_pairs: [(&str, Color32, Color32); 17] = [
+            let control_pairs: [(&str, Color32, Color32); 21] = [
                 ("icon on window", s.icon_default, s.bg_window),
                 ("icon on panel", s.icon_default, s.bg_panel),
                 ("icon on pane", s.icon_default, s.bg_pane),
@@ -1180,6 +1180,10 @@ mod tests {
                 ),
                 ("switch off on pane", s.bg_switch_off, s.bg_pane),
                 ("usage on track", s.accent_usage, s.bg_track),
+                ("folder on pane", s.accent_usage, s.bg_pane),
+                ("folder on subtle", s.accent_usage, s.bg_subtle),
+                ("folder on soft", s.accent_usage, s.bg_selected_soft),
+                ("folder on inactive", s.accent_usage, s.bg_selected_inactive),
                 ("button on dialog", s.accent_button, s.dialog_bg),
             ];
             for (what, fg, bg) in control_pairs {

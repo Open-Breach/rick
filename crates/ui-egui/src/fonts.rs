@@ -88,6 +88,16 @@ pub fn definitions(system: &Fonts) -> FontDefinitions {
         icons::FILL_FAMILY,
         egui_phosphor::Variant::Fill.font_bytes(),
     );
+    // Both weights have the same code points, and the regular one leads the
+    // proportional fonts the family is made from: the fill weight has to
+    // come before it.
+    if let Some(keys) = fonts
+        .families
+        .get_mut(&FontFamily::Name(icons::FILL_FAMILY.into()))
+    {
+        keys.retain(|key| key != icons::FILL_FAMILY);
+        keys.insert(0, icons::FILL_FAMILY.to_owned());
+    }
     fonts
 }
 
@@ -287,11 +297,10 @@ mod tests {
                 .families
                 .contains_key(&FontFamily::Name(PHOSPHOR.into()))
         );
-        assert!(
-            fonts
-                .families
-                .contains_key(&FontFamily::Name(icons::FILL_FAMILY.into()))
-        );
+        // The regular weight has the same code points: behind it the fill
+        // weight would never be drawn.
+        let filled = &fonts.families[&FontFamily::Name(icons::FILL_FAMILY.into())];
+        assert_eq!(filled[0], icons::FILL_FAMILY);
     }
 
     #[test]

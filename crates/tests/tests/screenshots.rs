@@ -1950,6 +1950,80 @@ fn screenshots_of_the_column_header() {
     }
 }
 
+/// Long names shortened in their middle and folders in blue, in the
+/// details view of a wide pane beside a narrow one, where every column
+/// stays, and in the List view, with a folder and a file selected, in Light
+/// and Dark.
+#[test]
+#[ignore = "needs a wgpu adapter; CI runs it and uploads the images"]
+fn screenshots_of_long_names_in_wide_and_narrow_panes() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = "Photographs of the appartment in Zurich, all rooms, 2026";
+    for name in ["Camera", folder] {
+        fs::create_dir(dir.path().join(name)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let video = "Camera white appartment 5-14-2026 1.32.41pm GMT2 - 1.33.08pm GMT2.mp4";
+    for (name, size) in [
+        (video, 48_300_000),
+        (
+            "Invoice Muster & Partner AG March 2026 final version.pdf",
+            1_071_000,
+        ),
+        ("LICENSE", 1070),
+        ("notes.md", 420),
+        ("quarterly-report-with-all-the-appendices.xlsx", 87_000),
+        ("scan.tiff", 7_300_000),
+    ] {
+        fs::File::create(dir.path().join(name))
+            .and_then(|file| file.set_len(size))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = shell(dir.path(), egui::vec2(1100.0, 560.0));
+    let pane = harness.state().app().model().focused;
+    let handle = |harness: &mut Harness<'_, RickUi>, command: app::Command| {
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(command, &mut Vec::new());
+        settle(harness);
+    };
+    let dir = model::SplitDir::Right;
+    handle(&mut harness, app::Command::Split { pane, dir });
+    handle(&mut harness, app::Command::FocusPane(pane));
+    let folder_and_video = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .map_or_default(|(_, tab)| {
+            tab.rows()
+                .filter(|entry| entry.name == folder || entry.name == video)
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        });
+    let change = SelectionChange::Set(folder_and_video);
+    handle(&mut harness, app::Command::Select { pane, change });
+    for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let change = SettingsChange::Theme(theme);
+        handle(&mut harness, app::Command::Settings(change));
+        for (view, view_name) in [
+            (model::ViewMode::Details, "details"),
+            (model::ViewMode::List, "list"),
+            (model::ViewMode::Icons(model::IconSize::Large), "icons"),
+        ] {
+            handle(&mut harness, app::Command::SetView { pane, mode: view });
+            for width in [1500.0, 900.0] {
+                harness.set_size(egui::vec2(width, 560.0));
+                settle(&mut harness);
+                shoot(
+                    &mut harness,
+                    &format!("long-names-{view_name}-{width}-{name}"),
+                );
+            }
+        }
+    }
+}
+
 /// Issue 79 item 5: the path field in edit mode — Mod+L on the focused
 /// pane — in Light and Dark at both densities, for the comparison with
 /// the frame *Toolbar — path editing*.
