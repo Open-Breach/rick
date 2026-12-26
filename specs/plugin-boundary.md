@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phase 1 (§13) is being built since 2026-12-25; it changes nothing at the library boundary. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand, and nothing else here is built. Numbers marked *proposed* are open.
+Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 and 2 (§13) are built, and phase 3 has begun: the hex, icon, markup and archive previews ship behind the C interface. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for all other plugins. Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 
@@ -260,7 +260,7 @@ If they do not hold, the work stops there, phase 1 is kept, and the boundary sta
 
 - **A native plugin can still take Rick down.** A crash in a plugin is a crash of the process. The boundary does not change that, nor what a plugin may touch.
 - **A plugin gets larger**, since it carries what it shared before. The three kernel libraries and the shared standard library go in exchange, once the last plugin has moved.
-- **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs. A moved plugin then has only the features of its libraries that it names itself: what another crate of the workspace turned on for it is gone.
+- **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs. A moved plugin names every feature of its libraries that it needs: those the rest of the workspace turns on no longer reach it.
 - **Unsafe code** is allowed in `platform`, in `sys`, which was cut out of it, and, for the loader, in `plugins-native`; the host adapter there uses the wrappers of `plugin-abi`. The C interface needs it in `plugin-abi` and in the thin layer of the SDK too (§12, decision 4); `specs/engineering.md` follows when this draft is accepted.
 - **Two copies of one library.** `pdfium-render` guards pdfium with a lock of its own. The binary (PDF) and the Office plugin each carry a copy, so two locks guard one loaded pdfium. That is so today and stays so; it needs a lock the host lends, or one user of pdfium.
 - **An action that asks a question runs twice**, once to ask and once with the answer. That is so today; the SDK's documentation has to say it, since a plugin author elsewhere will not expect it.

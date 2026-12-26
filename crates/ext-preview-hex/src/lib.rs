@@ -11,8 +11,8 @@
 //! characters alike. Nothing here writes to the file.
 //!
 //! This crate is a plugin: it builds as a `cdylib` that the plugin host
-//! loads from `plugins/preview-hex/` through the entry point
-//! [`ext::plugin!`] declares, and as an `rlib` for the binary's opt-in
+//! loads from `plugins/preview-hex/` through the entry point its
+//! last lines declare, and as an `rlib` for the binary's opt-in
 //! `preview-hex` feature and the tests.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own

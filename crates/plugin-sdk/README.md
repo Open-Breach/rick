@@ -33,8 +33,9 @@ What differs for the plugin:
   settings those that are text; the others answer *not supported*.
 - Of a preview's controls the toggles cross; another one is left out, and
   logged.
-- It is built with the features it asks for itself, not with those another
-  crate of the workspace turns on in a library both use.
+- It is built with the features that it and the plugins built with it ask
+  for, not with those the rest of the workspace turns on in a library both
+  use, so it names every feature it needs.
 - What the interface has no call for yet is refused when the plugin
   registers, with the name of the contribution.
 - An action that shows a form (`UiHost::form`) fails when it runs, since
