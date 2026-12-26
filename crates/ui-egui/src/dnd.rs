@@ -809,10 +809,16 @@ impl Dnd {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.button(format!("{} Move", icons::FORWARD)).clicked() {
+                        if ui
+                            .button(format!("{} {}", icons::FORWARD, t!("dnd-move")))
+                            .clicked()
+                        {
                             choice = Some(Some(TransferMode::Move));
                         }
-                        if ui.button(format!("{} Copy", icons::PLUS)).clicked() {
+                        if ui
+                            .button(format!("{} {}", icons::PLUS, t!("action-copy")))
+                            .clicked()
+                        {
                             choice = Some(Some(TransferMode::Copy));
                         }
                         if ui.button(t!("cancel")).clicked() {
