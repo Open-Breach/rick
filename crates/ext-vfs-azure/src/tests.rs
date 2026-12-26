@@ -449,20 +449,18 @@ fn a_put_without_a_body_carries_a_content_length() {
     assert_eq!(put.header("content-length"), Some("0"), "{put:?}");
 }
 
+/// An endpoint on this machine that refuses a connection. The system never
+/// hands out port 1, so no server of another test can come to listen on it,
+/// as it can on a port that was bound and let go.
+const REFUSING: &str = "http://127.0.0.1:1";
+
 /// A store that does not answer is a lost connection, which keeps the pane
 /// where it is, and no error of the plugin's own (SPEC.md *Removed and
 /// unreachable locations*).
 #[test]
 fn a_store_that_refuses_the_connection_is_a_lost_connection() {
     use futures::StreamExt as _;
-    // A port that was free a moment ago and has no listener.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let endpoint = format!(
-        "http://{}",
-        listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
-    );
-    drop(listener);
-    let provider = provider_at(&endpoint);
+    let provider = provider_at(REFUSING);
     let first = runtime::block_on(async {
         provider
             .list(
@@ -1104,20 +1102,13 @@ fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     assert_eq!(outcomes(&lines), [Passed, Passed, Failed]);
     assert!(lines[2].1.contains("AuthorizationFailure"), "{lines:?}");
 
-    // A port that was free a moment ago and has no listener.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let refusing = format!(
-        "http://{}",
-        listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
-    );
-    drop(listener);
-    let (good, lines) = test_of(&refusing);
+    let (good, lines) = test_of(REFUSING);
     assert!(!good);
     assert_eq!(outcomes(&lines), [Failed, NotRun, NotRun]);
     assert_ne!(lines[0].1, "");
 
     let (good, lines) = tested(
-        &refusing,
+        REFUSING,
         "not base64!",
         Duration::from_secs(10),
         &types::CancelToken::new(),

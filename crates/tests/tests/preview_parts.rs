@@ -324,17 +324,18 @@ fn pick(harness: &mut Harness<'_, RickUi>, name: &str) {
     harness.step();
 }
 
-/// How far the first row in view stands below the header, nothing at the
-/// top, and whether the first row of the part `name` is in view. That row
-/// goes by its whole label: a time in the file list has a ` 0` too.
-fn scrolled(harness: &Harness<'_, RickUi>, name: &str) -> (f32, bool) {
+/// How far the first row in view stands below the header: nothing at the
+/// top.
+fn scrolled(harness: &Harness<'_, RickUi>) -> (f32, bool) {
     let table = slot(harness)
         .content_state()
         .table
         .clone()
         .unwrap_or_else(|| panic!("a table"));
     let first = table.first_row.unwrap_or_else(|| panic!("rows"));
-    let top = harness.query_by_label(&format!("{name} 0")).is_some();
+    // By its whole name: the file list has *Today 09:30* in the morning.
+    let title = drawn(harness).unwrap_or_else(|| panic!("no grid"));
+    let top = harness.query_all_by_label(&format!("{title} 0")).count() > 0;
     (first.top() - table.header.bottom(), top)
 }
 
@@ -367,17 +368,14 @@ fn a_document_of_several_grids_switches_between_them_and_each_starts_at_its_top(
     for _ in 0..40 {
         harness.step();
     }
-    assert!(
-        !scrolled(&harness, "Income").1,
-        "the first row is out of view"
-    );
+    assert!(!scrolled(&harness).1, "the first row is out of view");
 
     for (name, status) in [("Costs", "sheet 2"), ("Income", "sheet 1")] {
         pick(&mut harness, name);
         until(&mut harness, name, |h| drawn(h).as_deref() == Some(name));
         harness.step();
         assert_eq!(named(&harness).as_deref(), Some(name));
-        let (gap, top) = scrolled(&harness, name);
+        let (gap, top) = scrolled(&harness);
         assert!(gap.abs() < 0.1 && top, "{name} starts at its top: {gap}");
         assert_eq!(slot(&harness).status(), [status]);
         assert!(

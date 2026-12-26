@@ -488,19 +488,17 @@ fn a_flat_listing_gives_the_files_and_each_folder_once() {
     );
 }
 
-/// An address on this machine that refuses a connection: a port that was
-/// free a moment ago and has no listener.
-fn refusing_address() -> std::net::SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
-}
+/// An address on this machine that refuses a connection. The system never
+/// hands out port 1, so no server of another test can come to listen on it,
+/// as it can on a port that was bound and let go.
+const REFUSING_ADDRESS: &str = "127.0.0.1:1";
 
 /// A request that never reaches the service is a lost connection, which
 /// keeps the pane where it is, and no error of the plugin's own (SPEC.md
 /// *Removed and unreachable locations*).
 #[test]
 fn a_refused_connection_is_a_lost_connection() {
-    let url = format!("http://{}/", refusing_address());
+    let url = format!("http://{REFUSING_ADDRESS}/");
     super::client::install_crypto();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -728,7 +726,7 @@ fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     assert!(lines[1].1.contains("/nowhere/rick-key.json"), "{lines:?}");
 
     // A host that cannot be reached.
-    let (good, lines) = test_of(&format!("http://{}", refusing_address()), "");
+    let (good, lines) = test_of(&format!("http://{REFUSING_ADDRESS}"), "");
     assert!(!good);
     assert_eq!(outcomes(&lines), [Failed, NotRun, NotRun]);
     assert_ne!(lines[0].1, "");
@@ -824,6 +822,6 @@ fn against_a_store_the_connection_test_is_good() {
     };
     let (good, lines) = test_of(&endpoint, "");
     assert!(good, "{lines:?}");
-    let (good, lines) = test_of(&format!("http://{}", refusing_address()), "");
+    let (good, lines) = test_of(&format!("http://{REFUSING_ADDRESS}"), "");
     assert!(!good, "{lines:?}");
 }
