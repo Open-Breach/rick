@@ -244,6 +244,7 @@
 //! assert!(matches!(doc.controls()[0], PreviewControl::Choice { current: 1, .. }));
 //! ```
 
+use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -700,7 +701,7 @@ fn write_block(block: &Block, indent: &str, text: &mut String) {
                     text.push_str(indent);
                 }
                 if *ordered {
-                    text.push_str(&format!("{}. ", start.saturating_add(index)));
+                    let _ = write!(text, "{}. ", start.saturating_add(index));
                 } else {
                     text.push_str("• ");
                 }

@@ -483,6 +483,8 @@ fn a_part_that_cannot_be_read_shows_the_error_and_the_others_stay_to_pick() {
         "the card says what is wrong"
     );
     assert_eq!(named(&harness).as_deref(), Some("Broken"));
+    // The sheet that is not there is no picture to fit.
+    assert!(harness.query_by_label("Fit").is_none());
     // The part before is there again when it is picked.
     pick(&mut harness, "Income");
     until(&mut harness, "Income", |h| {

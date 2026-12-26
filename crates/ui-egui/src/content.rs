@@ -13,9 +13,11 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use egui::{Align, Rect, RichText, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use egui::{Align, ColorImage, Rect, RichText, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use ext::{Block, Content, Document, Grid, Image, Inline, Listing, ListingEntry, Style};
+use runtime::oneshot;
 use types::EntryKind;
 
 use crate::table::Column;
@@ -40,13 +42,49 @@ const LISTING_MODIFIED: f32 = 112.0;
 const LISTING_SIZE: f32 = 88.0;
 /// A grid's column as it starts.
 const GRID_COLUMN: f32 = 132.0;
+/// What stands between the columns of a document's table, the least one of
+/// them has, and what a letter in it may take.
+const TABLE_GAP: f32 = 12.0;
+const MIN_COLUMN: f32 = 24.0;
+const WIDE_LETTER: f32 = 10.0;
+const FULL_LETTER: f32 = 16.0;
+
 /// The heading sizes, level 1 to 6, as factors of the body size.
 const HEADING_SCALE: [f32; 6] = [1.8, 1.5, 1.3, 1.15, 1.05, 1.0];
 
 /// A picture of a document with more pixels than this shows its alt text.
 const MAX_PIXELS: u64 = 64_000_000;
-/// The longest side of a picture's texture.
-const MAX_TEXTURE: u32 = 2048;
+/// The widest a picture's texture is, and the most pixels it has: it is
+/// fitted to the width of the pane, however tall it is.
+const MAX_TEXTURE_WIDTH: f64 = 2048.0;
+const MAX_TEXTURE_PIXELS: f64 = 16_000_000.0;
+/// How many pictures are decoded at a time, those of documents that are gone
+/// again included.
+const MAX_DECODING: usize = 2;
+static DECODING: AtomicUsize = AtomicUsize::new(0);
+
+/// One picture being decoded. The pane draws again at its end, however that
+/// comes.
+struct Decoding(egui::Context);
+
+impl Decoding {
+    /// `None` while enough others are.
+    fn start(ctx: &egui::Context) -> Option<Self> {
+        DECODING
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_DECODING).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(ctx.clone()))
+    }
+}
+
+impl Drop for Decoding {
+    fn drop(&mut self) {
+        DECODING.fetch_sub(1, Ordering::AcqRel);
+        self.0.request_repaint();
+    }
+}
 /// How many pixels the textures of a document's pictures may have together
 /// before those out of view are let go: 128 MiB.
 const MAX_HELD: usize = 32 * 1024 * 1024;
@@ -65,6 +103,10 @@ pub struct State {
     images: HashMap<usize, Option<Picture>>,
     /// How many pixels their textures have together.
     held: usize,
+    /// The number of the frame, and whether a picture in view in it waits
+    /// for its texture.
+    frame: u64,
+    waiting: bool,
     /// What the last frame laid out, for tests.
     pub drawn: Drawn,
     /// The widths of a table's columns, every one but the last: the
@@ -82,6 +124,9 @@ impl std::fmt::Debug for State {
             .field("visible", &self.visible.as_ref().map(Vec::len))
             .field("images", &self.images.len())
             .field("drawn", &self.drawn)
+            .field("held", &self.held)
+            .field("frame", &self.frame)
+            .field("waiting", &self.waiting)
             .field("widths", &self.widths)
             .field("table", &self.table)
             .finish()
@@ -96,6 +141,10 @@ struct Picture {
     size: Vec2,
     /// Decoded when the picture first comes into view.
     texture: Option<TextureHandle>,
+    /// The answer of the task that decodes it.
+    pending: Option<oneshot::Receiver<Option<ColorImage>>>,
+    /// The frame it was last in view in.
+    seen: u64,
 }
 
 /// What the content layout drew in the last frame.
@@ -138,6 +187,83 @@ impl State {
     #[must_use]
     pub fn is_collapsed(&self, path: &str) -> bool {
         self.collapsed.contains(path)
+    }
+
+    /// The picture of an image; `None` without bytes or when they are none the
+    /// pane can show.
+    fn picture(&mut self, image: &Image) -> Option<&mut Picture> {
+        let data = image.data.as_ref()?;
+        self.images
+            .entry(data.as_ptr().addr())
+            .or_insert_with(|| measure(data))
+            .as_mut()
+    }
+
+    /// The texture of an image in view, once it is decoded; a few are at a
+    /// time, the others wait for a later frame.
+    fn texture(&mut self, ctx: &egui::Context, image: &Image) -> Option<TextureHandle> {
+        let frame = self.frame;
+        let picture = self.picture(image)?;
+        picture.seen = frame;
+        if picture.texture.is_some() {
+            return picture.texture.clone();
+        }
+        if picture.pending.is_none()
+            && let Some(decoding) = Decoding::start(ctx)
+        {
+            let (tx, rx) = oneshot::channel();
+            let data = Arc::clone(&picture.data);
+            let most = ctx.input(|input| input.max_texture_side);
+            runtime::handle().spawn_blocking(move || {
+                // Taken along, and let go of after the answer.
+                let _decoding = decoding;
+                let tx = tx;
+                if !tx.is_closed() {
+                    let _ = tx.send(decode(&data, most));
+                }
+            });
+            picture.pending = Some(rx);
+        }
+        self.waiting = true;
+        None
+    }
+
+    /// Takes the pictures that are decoded, in view or not.
+    fn take_decoded(&mut self, ctx: &egui::Context) {
+        for slot in self.images.values_mut() {
+            let Some(pending) = slot.as_mut().and_then(|picture| picture.pending.as_mut()) else {
+                continue;
+            };
+            let decoded = match pending.try_recv() {
+                Ok(decoded) => decoded,
+                Err(oneshot::error::TryRecvError::Empty) => continue,
+                // The task ended without an answer.
+                Err(oneshot::error::TryRecvError::Closed) => None,
+            };
+            if let (Some(picture), Some(decoded)) = (slot.as_mut(), decoded) {
+                let texture = ctx.load_texture("preview-document", decoded, TextureOptions::LINEAR);
+                self.held += pixels(&texture);
+                picture.texture = Some(texture);
+                picture.pending = None;
+            } else {
+                // Its size could be read and the rest could not.
+                *slot = None;
+            }
+        }
+    }
+
+    /// Lets the textures out of view go, when there are many.
+    fn let_go(&mut self) {
+        for picture in self.images.values_mut().flatten() {
+            if self.held <= MAX_HELD {
+                return;
+            }
+            if picture.seen != self.frame
+                && let Some(texture) = picture.texture.take()
+            {
+                self.held -= pixels(&texture);
+            }
+        }
     }
 
     /// The rows the fold state leaves visible, as indexes into `listing`.
@@ -478,6 +604,9 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
 /// code, quotes, tables, pictures and rules.
 fn draw_document(ui: &mut egui::Ui, document: &Document, state: &mut State) {
     let width = ui.available_width();
+    state.take_decoded(ui.ctx());
+    state.frame += 1;
+    state.waiting = false;
     egui::ScrollArea::vertical()
         .id_salt("preview-document")
         .auto_shrink([false, false])
@@ -486,23 +615,28 @@ fn draw_document(ui: &mut egui::Ui, document: &Document, state: &mut State) {
             ui.add_space(6.0);
             let mut position = 0usize;
             for block in &document.blocks {
-                draw_block(ui, block, state, &mut position);
+                draw_block(ui, block, state, &mut position, width);
                 ui.add_space(ui.spacing().item_spacing.y * 2.0);
             }
         });
+    state.let_go();
     state.drawn = Drawn::Document {
         blocks: document.blocks.len(),
     };
 }
 
 /// One block; `position` counts the blocks and nested blocks laid out so
-/// far, what sets one table or code block apart from the next.
-fn draw_block(ui: &mut egui::Ui, block: &Block, state: &mut State, position: &mut usize) {
+/// far, what sets one table or code block apart from the next. `width` is
+/// what the block may take: the pane's, whatever a wide block before it took.
+fn draw_block(
+    ui: &mut egui::Ui,
+    block: &Block,
+    state: &mut State,
+    position: &mut usize,
+    width: f32,
+) {
     *position += 1;
     let here = *position;
-    let left = ui.cursor().left();
-    let right = ui.max_rect().right();
-    let width = (right - left).max(0.0);
     match block {
         Block::Heading { level, text } => {
             let scale = HEADING_SCALE[usize::from(level.clamp(&1, &6) - 1)];
@@ -517,7 +651,7 @@ fn draw_block(ui: &mut egui::Ui, block: &Block, state: &mut State, position: &mu
         } => {
             for (i, item) in items.iter().enumerate() {
                 let marker = if *ordered {
-                    format!("{}.", start + i as u64)
+                    format!("{}.", start.saturating_add(i as u64))
                 } else {
                     "•".to_owned()
                 };
@@ -558,9 +692,10 @@ fn draw_indented(
             egui::Label::new(RichText::new(marker).weak()),
         );
         ui.vertical(|ui| {
-            ui.set_max_width((width - INDENT - ui.spacing().item_spacing.x).max(0.0));
+            let width = (width - INDENT - ui.spacing().item_spacing.x).max(0.0);
+            ui.set_max_width(width);
             for block in blocks {
-                draw_block(ui, block, state, position);
+                draw_block(ui, block, state, position, width);
             }
         });
     })
@@ -602,23 +737,85 @@ fn draw_table(
     key: usize,
     width: f32,
 ) {
+    let widths = column_widths(header, rows, state, width);
     egui::Grid::new(("preview-table", key))
         .striped(true)
-        .spacing(vec2(12.0, 4.0))
+        .spacing(vec2(TABLE_GAP, 4.0))
+        .min_col_width(MIN_COLUMN)
         .show(ui, |ui| {
             if !header.is_empty() {
-                for cell in header {
-                    ui.vertical(|ui| draw_inlines_strong(ui, cell, state, width));
+                for (cell, width) in header.iter().zip(&widths) {
+                    ui.vertical(|ui| draw_inlines_strong(ui, cell, state, *width));
                 }
                 ui.end_row();
             }
             for row in rows {
-                for cell in row {
-                    ui.vertical(|ui| draw_inlines(ui, cell, state, None, width));
+                for (cell, width) in row.iter().zip(&widths) {
+                    ui.vertical(|ui| draw_inlines(ui, cell, state, None, *width));
                 }
                 ui.end_row();
             }
         });
+}
+
+/// How wide each column of a table may be, so that all of them fit: one that
+/// needs less than its share leaves the rest to the others.
+fn column_widths(
+    header: &[Vec<Inline>],
+    rows: &[Vec<Vec<Inline>>],
+    state: &mut State,
+    width: f32,
+) -> Vec<f32> {
+    let mut needs: Vec<f32> = Vec::new();
+    for row in std::iter::once(header).chain(rows.iter().map(Vec::as_slice)) {
+        needs.resize(needs.len().max(row.len()), 0.0);
+        for (need, cell) in needs.iter_mut().zip(row) {
+            *need = need.max(needed(cell, state));
+        }
+    }
+    // Counts of columns; the precision loss is immaterial.
+    #[allow(clippy::cast_precision_loss)]
+    let count = |columns: usize| columns as f32;
+    let mut left = (width - TABLE_GAP * count(needs.len().saturating_sub(1))).max(0.0);
+    let mut order: Vec<usize> = (0..needs.len()).collect();
+    order.sort_by(|a, b| needs[*a].total_cmp(&needs[*b]));
+    let mut widths = vec![0.0; needs.len()];
+    for (done, column) in order.into_iter().enumerate() {
+        let share = left / count(needs.len() - done);
+        widths[column] = needs[column].min(share).max(MIN_COLUMN);
+        left = (left - widths[column]).max(0.0);
+    }
+    widths
+}
+
+/// About how wide text is on one line, with each letter as wide as a wide one
+/// of its script: Chinese and Japanese ones, and emoji, fill a square.
+fn text_width(text: &str) -> f32 {
+    let widths = text.chars().take(1000).map(|c| match c {
+        '\0'..'\u{1100}' => WIDE_LETTER,
+        _ => FULL_LETTER,
+    });
+    widths.sum()
+}
+
+/// About how wide a cell is on one line.
+fn needed(cell: &[Inline], state: &mut State) -> f32 {
+    let (mut widest, mut line) = (0f32, 0f32);
+    for inline in cell {
+        match inline {
+            Inline::Text { text, .. } | Inline::Link { text, .. } => line += text_width(text),
+            Inline::Image(image) => {
+                line += match state.picture(image) {
+                    Some(picture) => picture.size.x,
+                    // The sign of a picture stands before its words.
+                    None => 2.0 * FULL_LETTER + text_width(described(image)),
+                };
+            }
+            Inline::Break => line = 0.0,
+        }
+        widest = widest.max(line);
+    }
+    widest
 }
 
 /// A header cell: its inlines in bold.
@@ -697,60 +894,59 @@ fn is_url(href: &str) -> bool {
 
 /// A picture, scaled to the width and never above its own size; its alt
 /// text when the bytes are missing or no picture. It is decoded when it
-/// first comes into view, so that a document of many opens at once.
+/// comes into view, away from the thread of the window; its place is there
+/// before.
 fn draw_image(ui: &mut egui::Ui, image: &Image, state: &mut State, width: f32) {
-    if let Some(data) = &image.data {
-        let slot = state
-            .images
-            .entry(data.as_ptr().addr())
-            .or_insert_with(|| measure(data));
-        if let Some(picture) = slot {
-            let scale = (width / picture.size.x).min(1.0);
-            let (rect, response) =
-                ui.allocate_exact_size(picture.size * scale, egui::Sense::hover());
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Image, true, image.alt.clone())
-            });
-            if ui.is_rect_visible(rect) {
-                if picture.texture.is_none() {
-                    picture.texture = decode(ui.ctx(), &picture.data);
-                    state.held += pixels(picture.texture.as_ref());
-                }
-                if let Some(texture) = &picture.texture {
-                    egui::Image::from_texture(texture).paint_at(ui, rect);
-                } else {
-                    // Its size could be read and the rest could not.
-                    *slot = None;
-                    ui.ctx().request_repaint();
-                }
-            } else if state.held > MAX_HELD {
-                state.held -= pixels(picture.texture.take().as_ref());
-            }
-            if !image.alt.is_empty() {
-                response.on_hover_text(&image.alt);
-            }
-            return;
+    if let Some(picture) = state.picture(image) {
+        let scale = (width / picture.size.x).min(1.0);
+        let (rect, response) = ui.allocate_exact_size(picture.size * scale, egui::Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Image, true, image.alt.clone())
+        });
+        if ui.is_rect_visible(rect)
+            && let Some(texture) = state.texture(ui.ctx(), image)
+        {
+            egui::Image::from_texture(&texture).paint_at(ui, rect);
         }
+        if !image.alt.is_empty() {
+            response.on_hover_text(&image.alt);
+        }
+        return;
     }
-    let text = if image.alt.is_empty() {
-        &image.source
-    } else {
-        &image.alt
-    };
-    ui.add(
-        egui::Label::new(
-            RichText::new(format!("{} {text}", icons::PREVIEW))
-                .weak()
-                .italics(),
-        )
-        .wrap(),
-    )
-    .on_hover_text(&image.source);
+    let text = described(image);
+    let label = egui::Label::new(
+        RichText::new(format!("{} {text}", icons::PREVIEW))
+            .weak()
+            .italics(),
+    );
+    let response = ui.add(label.wrap());
+    let source = address(image);
+    if !source.is_empty() {
+        response.on_hover_text(source);
+    }
+}
+
+/// Where a picture is; nothing where the address holds the picture itself,
+/// which is nothing to read.
+fn address(image: &Image) -> &str {
+    let start = image.source.get(..5).unwrap_or_default();
+    if start.eq_ignore_ascii_case("data:") {
+        return "";
+    }
+    &image.source
+}
+
+/// What stands for a picture that cannot be shown.
+fn described(image: &Image) -> &str {
+    if image.alt.is_empty() {
+        return address(image);
+    }
+    &image.alt
 }
 
 /// How many pixels a texture has.
-fn pixels(texture: Option<&TextureHandle>) -> usize {
-    texture.map_or(0, |texture| texture.size().iter().product())
+fn pixels(texture: &TextureHandle) -> usize {
+    texture.size().iter().product()
 }
 
 /// Reads the size of a picture from its first bytes; `None` for a format
@@ -768,23 +964,226 @@ fn measure(data: &Arc<[u8]>) -> Option<Picture> {
         data: Arc::clone(data),
         size: vec2(width as f32, height as f32),
         texture: None,
+        pending: None,
+        seen: 0,
     })
 }
 
-/// Decodes a picture's bytes into a texture, scaled down where it is larger
-/// than any pane.
-fn decode(ctx: &egui::Context, data: &[u8]) -> Option<TextureHandle> {
-    let mut decoded = image::load_from_memory(data).ok()?;
-    let most = ctx
-        .input(|input| input.max_texture_side)
-        .min(MAX_TEXTURE as usize);
-    let most = u32::try_from(most).unwrap_or(MAX_TEXTURE);
-    if decoded.width().max(decoded.height()) > most {
-        decoded = decoded.thumbnail(most, most);
-    }
+/// Decodes a picture's bytes, scaled down to what a pane shows of it; no
+/// side is longer than `most`, which a texture may be.
+fn decode(data: &[u8], most: usize) -> Option<ColorImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data));
+    reader = reader.with_guessed_format().ok()?;
+    let decoded = reader.decode().ok()?;
+    let (width, height) = (f64::from(decoded.width()), f64::from(decoded.height()));
+    // A side of a texture is far below the numbers this is exact for.
+    #[allow(clippy::cast_precision_loss)]
+    let most = most as f64;
+    let scale = (MAX_TEXTURE_WIDTH / width)
+        .min(most / width)
+        .min(most / height)
+        .min((MAX_TEXTURE_PIXELS / (width * height)).sqrt());
+    let decoded = if scale < 1.0 {
+        // Below the side it had, which is a `u32`.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let side = |side: f64| (side * scale).max(1.0) as u32;
+        decoded.thumbnail_exact(side(width), side(height))
+    } else {
+        decoded
+    };
     let decoded = decoded.into_rgba8();
     let (w, h) = decoded.dimensions();
-    let color =
-        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], decoded.as_raw());
-    Some(ctx.load_texture("preview-document", color, TextureOptions::LINEAR))
+    Some(ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        decoded.as_raw(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+
+    use super::*;
+
+    fn png(width: u32, height: u32) -> Arc<[u8]> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::GrayImage::from_pixel(width, height, image::Luma([90]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap_or_else(|e| panic!("{e}"));
+        bytes.into_inner().into()
+    }
+
+    fn picture(alt: &str, data: Option<Arc<[u8]>>) -> Image {
+        Image {
+            alt: alt.to_owned(),
+            source: "data:image/png;base64,AAAA".to_owned(),
+            data,
+        }
+    }
+
+    fn words(text: &str) -> Vec<Inline> {
+        vec![Inline::Text {
+            text: text.to_owned(),
+            style: Style::empty(),
+        }]
+    }
+
+    /// A pane of 500 points with a document in it, once its pictures are
+    /// decoded.
+    fn pane(blocks: Vec<Block>) -> (Harness<'static>, Rc<RefCell<State>>) {
+        let state = Rc::new(RefCell::new(State::default()));
+        let drawn = Rc::clone(&state);
+        let document = Document { blocks };
+        let mut harness = Harness::builder()
+            .with_size(vec2(500.0, 900.0))
+            .build_ui(move |ui| draw_document(ui, &document, &mut drawn.borrow_mut()));
+        let started = Instant::now();
+        loop {
+            harness.step();
+            harness.step();
+            if !state.borrow().waiting {
+                return (harness, state);
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "not decoded");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_table_of_wide_pictures_stays_in_the_pane() {
+        let cell = |alt| vec![Inline::Image(picture(alt, Some(png(1000, 600))))];
+        let long = "word ".repeat(60);
+        let table = Block::Table {
+            header: Vec::new(),
+            rows: vec![
+                vec![cell("one"), cell("two")],
+                vec![words("short"), words(&long)],
+            ],
+        };
+        let after = Block::Paragraph(words(&format!("after {long}")));
+        let (harness, state) = pane(vec![table, after]);
+        let one = harness.get_by_role_and_label(Role::Image, "one").rect();
+        let two = harness.get_by_role_and_label(Role::Image, "two").rect();
+        assert!(one.width() > 200.0 && one.width() < 260.0, "{one:?}");
+        assert!(two.left() >= one.right(), "{one:?} {two:?}");
+        let mut lines = 0;
+        for node in harness.query_all_by_label_contains("word") {
+            lines += 1;
+            assert!(node.rect().right() <= 500.0, "{:?}", node.rect());
+        }
+        assert!(lines >= 2, "{lines}");
+        assert!(two.right() <= 500.0, "{two:?}");
+        assert_eq!(
+            state
+                .borrow()
+                .images
+                .values()
+                .flatten()
+                .filter(|picture| picture.texture.is_some())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_column_that_needs_less_leaves_it_to_the_others() {
+        let row = vec![words("ab"), words(&"x".repeat(300)), words("cd")];
+        let widths = column_widths(&[], &[row], &mut State::default(), 500.0);
+        assert_eq!(widths.len(), 3);
+        assert!(widths[0] < 30.0 && widths[2] < 30.0, "{widths:?}");
+        assert!(widths[1] > 400.0, "{widths:?}");
+        let total: f32 = widths.iter().sum();
+        assert!(total + 2.0 * TABLE_GAP <= 500.5, "{widths:?}");
+    }
+
+    #[test]
+    fn short_words_stay_on_one_line_and_narrow_columns_in_the_pane() {
+        let mut row: Vec<Vec<Inline>> = ["1", "2", "3", "4", "5", "東京都", "四文字列"]
+            .map(words)
+            .into();
+        row.push(vec![Inline::Image(picture("Linux", None))]);
+        row.push(words(&"word ".repeat(60)));
+        let (harness, _) = pane(vec![Block::Table {
+            header: Vec::new(),
+            rows: vec![row],
+        }]);
+        let one = harness.get_by_label("1").rect();
+        for text in ["東京都", "四文字列"] {
+            let rect = harness.get_by_label(text).rect();
+            assert!(rect.height() < one.height() * 1.6, "{text}: {rect:?}");
+        }
+        let mut left: f32 = 0.0;
+        for node in harness.query_all_by_label_contains("word") {
+            assert!(node.rect().right() <= 500.0, "{:?}", node.rect());
+            left = left.max(node.rect().width());
+        }
+        assert!(left > 60.0, "{left}");
+    }
+
+    #[test]
+    fn a_tall_picture_keeps_the_width_it_is_shown_at() {
+        let decoded = decode(&png(1200, 12_000), 16_384).unwrap_or_else(|| panic!("a picture"));
+        assert_eq!(decoded.size, [1200, 12_000]);
+        // One almost without height has one row.
+        let decoded = decode(&png(100_000, 1), 16_384).unwrap_or_else(|| panic!("a picture"));
+        assert_eq!(decoded.size, [2048, 1]);
+        assert!(decode(b"no picture", 2048).is_none());
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_shown_leaves_no_address_to_read() {
+        let whole = png(40, 20);
+        let half: Arc<[u8]> = whole[..whole.len() - 20].into();
+        let last = Block::List {
+            ordered: true,
+            start: u64::MAX,
+            items: vec![vec![], vec![]],
+        };
+        let (harness, _) = pane(vec![
+            Block::Image(picture("", None)),
+            Block::Image(picture("its size is there", Some(half))),
+            last,
+        ]);
+        assert!(harness.query_by_label_contains("base64").is_none());
+        assert!(
+            harness
+                .query_by_role_and_label(Role::Image, "its size is there")
+                .is_none()
+        );
+        harness.get_by_label_contains("its size is there");
+    }
+
+    #[test]
+    fn textures_out_of_view_go_when_there_are_many() {
+        let mut state = State::default();
+        let image = picture("", Some(png(4, 2)));
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "t",
+            ColorImage::filled([4, 2], egui::Color32::RED),
+            TextureOptions::LINEAR,
+        );
+        state
+            .picture(&image)
+            .unwrap_or_else(|| panic!("a picture"))
+            .texture = Some(texture);
+        state.held = MAX_HELD;
+        state.frame = 1;
+        state.let_go();
+        assert_eq!(state.held, MAX_HELD);
+        state.held += 8;
+        // One in view stays, also when it stands elsewhere as well.
+        assert!(state.texture(&ctx, &image).is_some());
+        state.let_go();
+        assert_eq!(state.held, MAX_HELD + 8);
+        state.frame = 2;
+        state.let_go();
+        assert_eq!(state.held, MAX_HELD);
+        assert!(state.picture(&image).is_some_and(|p| p.texture.is_none()));
+    }
 }
