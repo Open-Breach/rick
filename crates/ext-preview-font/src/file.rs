@@ -87,23 +87,23 @@ impl FontFile {
             Kind::Woff => {
                 check_woff(&bytes)?;
                 wuff::decompress_woff1(&bytes)
-                    .map_err(|_| FontError::Damaged("it does not unpack"))?
+                    .map_err(|_| FontError::Damaged("preview-font-reason-unpacks-not"))?
             }
             // `wuff` has limits of its own for what is packed: 128 MiB, and
             // a hundred times the size of the file.
             Kind::Woff2 => {
                 check_woff2(&bytes)?;
                 wuff::decompress_woff2(&bytes)
-                    .map_err(|_| FontError::Damaged("it does not unpack"))?
+                    .map_err(|_| FontError::Damaged("preview-font-reason-unpacks-not"))?
             }
         };
         let fonts = match FileRef::new(&data) {
             Ok(FileRef::Font(_)) => 1,
             Ok(FileRef::Collection(collection)) => collection.len().min(MAX_FONTS),
-            Err(_) => return Err(FontError::Damaged("its list of tables cannot be read")),
+            Err(_) => return Err(FontError::Damaged("preview-font-reason-tables-unread")),
         };
         if fonts == 0 {
-            return Err(FontError::Damaged("it holds no font"));
+            return Err(FontError::Damaged("preview-font-reason-no-font"));
         }
         let file = Self { kind, data, fonts };
         file.font(0)?;
@@ -130,21 +130,19 @@ impl FontFile {
     /// Fails for a font that is cut off or lacks one of them.
     pub fn font(&self, index: u32) -> Result<FontRef<'_>, FontError> {
         let font = FontRef::from_index(&self.data, index)
-            .map_err(|_| FontError::Damaged("its list of tables cannot be read"))?;
+            .map_err(|_| FontError::Damaged("preview-font-reason-tables-unread"))?;
         for record in font.table_directory().table_records() {
             let end = u64::from(record.offset()) + u64::from(record.length());
             if NEEDED.contains(&record.tag()) && end > self.data.len() as u64 {
-                return Err(FontError::Damaged("it is cut off"));
+                return Err(FontError::Damaged("preview-font-reason-cut-off"));
             }
         }
         let units = font.head().map_or(0, |head| head.units_per_em());
         if units == 0 {
-            return Err(FontError::Damaged(
-                "it does not say how large its glyphs are",
-            ));
+            return Err(FontError::Damaged("preview-font-reason-no-size"));
         }
         if font.cmap().is_err() {
-            return Err(FontError::Damaged("its list of characters cannot be read"));
+            return Err(FontError::Damaged("preview-font-reason-characters-unread"));
         }
         Ok(font)
     }
@@ -169,7 +167,7 @@ const NEEDED: [Tag; 9] = [
 fn check_woff(bytes: &[u8]) -> Result<(), FontError> {
     const HEADER: usize = 44;
     const ENTRY: usize = 20;
-    let damaged = || FontError::Damaged("its list of tables cannot be read");
+    let damaged = || FontError::Damaged("preview-font-reason-tables-unread");
     let number = |at: usize| {
         bytes
             .get(at..at + 4)
@@ -193,7 +191,7 @@ fn check_woff(bytes: &[u8]) -> Result<(), FontError> {
         total += u64::from(packed.max(unpacked));
     }
     if total > MAX_UNPACKED {
-        return Err(FontError::TooLarge("it unpacks to more than 128 MiB"));
+        return Err(FontError::TooLarge("preview-font-reason-unpacks-too-large"));
     }
     Ok(())
 }
@@ -206,9 +204,9 @@ fn check_woff2(bytes: &[u8]) -> Result<(), FontError> {
         .get(20..24)
         .and_then(|b| b.try_into().ok())
         .map(u32::from_be_bytes)
-        .ok_or(FontError::Damaged("it is cut off"))?;
+        .ok_or(FontError::Damaged("preview-font-reason-cut-off"))?;
     if (bytes.len() as u64).saturating_sub(u64::from(packed)) > MAX_BESIDE {
-        return Err(FontError::TooLarge("its list of fonts is over 1 MiB"));
+        return Err(FontError::TooLarge("preview-font-reason-list-too-large"));
     }
     Ok(())
 }
