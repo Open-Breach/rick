@@ -6,7 +6,7 @@ on:
     paths: [.github/workflows/mac-probe.yml]
 jobs:
   probe:
-    runs-on: macos-latest
+    runs-on: ${{ vars.RUNNER_MACOS || 'macos-latest' }}
     timeout-minutes: 40
     env: { CARGO_INCREMENTAL: "0" }
     steps:
