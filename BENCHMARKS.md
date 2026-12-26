@@ -612,7 +612,8 @@ Test: `a_large_folder_of_a_plugin`.
 
 Whether each action applies, asked as the context menu asks: once for all
 actions of a plugin, with the whole selection. The selection is nearly all
-of it, so every plugin with an action in the menu costs this much. Test:
+of it, so every plugin with an action in the menu costs this much. It is
+paid when the menu opens and not in every frame it is open. Test:
 `the_menu_of_a_plugin_for_a_large_selection`.
 
 | OS | Target | Median | Worst |

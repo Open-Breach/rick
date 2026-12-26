@@ -156,6 +156,7 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 - Ids, columns, scopes, titles, shortcuts and labels come once, at registration. A label may depend on the language and on nothing else.
 - The state of a connection, the availability of a search index and the info panel's section are kept until the plugin says *changed*. An answer is not kept when *changed* arrived while it was being asked for; it is asked for again.
 - Whether a decorator applies to a location is asked when the folder is listed, and kept until it is listed again or the decorator says *changed*. (Protocol 1 asks each time; it is one small call per frame.)
+- Whether its actions apply is asked when a context menu, the application menu or the command list opens, and again when what it is about changes under it: the selection and its rows, the folder, or that of the other pane. It is not asked in every frame, since the question brings the whole selection. Here it is the menu that keeps the answers, not the adapter, which does not know when one opens. An answer that changes for another reason shows when the menu is opened again. (The menu of a row of the side panel has no selection and asks each time.)
 - The answers to opening a document, to setting a control and to drawing a frame each say which of the document's facts changed: sections, status, controls, content, text. Only those come along with the answer. A document whose content the pane lays out itself never draws a frame.
 - A terminal's screen is asked for with the number of the last one, and *unchanged* is an answer.
 
@@ -185,7 +186,7 @@ In `ext` itself:
 **What the boundary needs from the traits.** Found by going through the contract and its callers on 2026-12-25. Each is done before the first plugin that needs it moves (§13):
 
 - `Decorator::decorate` runs on the UI thread and gets every entry of the folder, again after each change. The host hands the entries over in pieces and looks at its time budget in between, and a decorator that does not look at them says so and gets none; ZFS is one.
-- `Action::availability` gets a way to be asked once for all actions of a plugin. Today each is asked on every frame a menu is open, with the whole selection.
+- *(done)* `Action::availability` gets a way to be asked once for all actions of a plugin, and a menu keeps the answers while it is open (§6).
 - `Frame::Rgba` and the pictures of a document get a pixel type that can own foreign memory. With `Arc<[u8]>` every video frame is copied once more.
 - `Grid::cells` is asked for the visible rows and not for each cell.
 - `HeaderIcon::Glyph` takes an icon's name. Git's clone dialogue passes the code point of the icon font, which ties the plugin to one version of that font.
