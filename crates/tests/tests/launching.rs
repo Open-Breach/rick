@@ -233,6 +233,10 @@ fn run_starts_a_script_in_the_system_terminal_the_setting_names() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let harness = &mut w.harness;
+    step_until(harness, "the setting is read", |h| {
+        let settings = h.state().app().ext_settings();
+        settings.get("action-terminal", "console") == Some(ext::Value::Choice(1))
+    });
 
     let at = row(harness, "deploy.sh");
     double_click(harness, at);

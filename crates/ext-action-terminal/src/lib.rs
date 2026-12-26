@@ -3,8 +3,8 @@
 //!
 //! [`Session`] runs the user's shell in a pseudo-terminal and keeps its
 //! output as a [`Screen`] of cells through the kernel's terminal emulator
-//! ([`ext::terminal`]); the UI draws the screen and writes what is typed. The action returns the
-//! session as an [`ext::View::Console`], and the application opens the tab.
+//! ([`ext::terminal`]); the UI draws the screen and writes what is typed. The
+//! action returns the session as an [`ext::View::Console`], and the application opens the tab.
 //! The setting `console` of `action-terminal.toml` (`embedded` or
 //! `system`) picks the system terminal instead, through
 //! [`Host::open_terminal`].
@@ -26,7 +26,8 @@ use ext::Host;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
     Capabilities, Extension, Field, Invocation, JobRunner, Key, Manifest, MenuPlace, Modifiers,
-    Platforms, Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
+    Platforms, Points, Registry, SettingsSchema, SettingsStore, Shortcut, Text, UiHost, Value,
+    Version, View,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -93,6 +94,7 @@ impl Extension for TerminalExtension {
         ]);
         reg.action(Arc::new(OpenConsole {
             host: reg.host().cloned(),
+            settings: reg.settings_store().cloned(),
         }));
         reg.settings(SettingsSchema {
             ext: ID,
@@ -112,6 +114,7 @@ ext::plugin!(|| Arc::new(TerminalExtension::new()) as Arc<dyn Extension>);
 /// Opens a terminal at the pane's location.
 pub struct OpenConsole {
     host: Option<Arc<dyn Host>>,
+    settings: Option<Arc<dyn SettingsStore>>,
 }
 
 /// The OS path of a local location.
@@ -121,18 +124,9 @@ fn local_path(loc: &Location) -> Option<PathBuf> {
         .flatten()
 }
 
-/// Whether the setting sends the console to the system terminal: the
-/// `console` key of `action-terminal.toml` in the config directory.
-fn wants_system_terminal(host: Option<&Arc<dyn Host>>) -> bool {
-    let Some(dir) = host.and_then(|host| host.config_dir().ok()) else {
-        return false;
-    };
-    let file = dir.join(format!("{}.toml", ID.0));
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get(CONSOLE_SETTING)?.as_str().map(str::to_owned))
-        .is_some_and(|value| value == CONSOLE_OPTIONS[1])
+/// Whether the setting sends the console to the system terminal.
+fn wants_system_terminal(settings: Option<&Arc<dyn SettingsStore>>) -> bool {
+    settings.and_then(|settings| settings.get(ID, CONSOLE_SETTING)) == Some(Value::Choice(1))
 }
 
 impl Action for OpenConsole {
@@ -190,7 +184,7 @@ impl Action for OpenConsole {
         let dir = local_path(&folder).ok_or(Error::Unsupported(
             "the console opens in a folder on the local disk",
         ))?;
-        if wants_system_terminal(self.host.as_ref()) {
+        if wants_system_terminal(self.settings.as_ref()) {
             let host = self
                 .host
                 .as_ref()

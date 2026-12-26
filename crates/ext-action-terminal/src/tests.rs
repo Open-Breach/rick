@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use ext::{
     ActionCtx, ActionOutcome, Availability, Invocation, Level, PaneId, Registry, UiHost, View,
 };
-use platform::{ConfigDir as _, Fake};
+use platform::Fake;
 use runtime::JobRunner;
 use types::Location;
 
@@ -144,18 +144,24 @@ fn osc_7_from_the_shell_is_the_consoles_working_directory() {
     );
 }
 
+/// Settings whose only value is the system's terminal.
+struct System;
+
+impl ext::SettingsStore for System {
+    fn get(&self, ext: ExtId, key: &str) -> Option<ext::Value> {
+        ((ext, key) == (ID, CONSOLE_SETTING)).then_some(ext::Value::Choice(1))
+    }
+    fn set(&self, _: ExtId, _: &str, _: ext::Value) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 #[test]
 fn the_setting_sends_the_console_to_the_system_terminal() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let config = fake.config_dir();
-    std::fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(
-        config.join(format!("{}.toml", ID.0)),
-        "console = \"system\"\n",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let mut registry = Registry::with_host(platform::lend(fake.clone()));
+    let mut registry =
+        Registry::with_host(platform::lend(fake.clone())).with_settings_store(Arc::new(System));
     registry
         .load(&TerminalExtension::new())
         .unwrap_or_else(|e| panic!("{e}"));

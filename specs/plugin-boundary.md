@@ -193,8 +193,8 @@ In `ext` itself:
 - `Error::Unsupported` holds a text that may be owned, since one that arrives from a plugin is not `'static`.
 - `Connector`, `SearchIndex` and `Decorator`, for its panel, get a way to say *changed*. Today the UI asks them again and again, and the ZFS panel, for one, never says that its job has ended.
 - *(done)* `PreviewDoc::transport` gives the playback as an object of its own that can be used while a frame is drawn, and not as a borrow of the document.
-- The terminal, SSH and 3D preview plugins read their settings through `SettingsStore` and not from the file *(done for the 3D preview)*.
-- Places that wait inside an immediate call stop doing so: Git's log, blame and add, and the clipboard read of its clone; SVN's log, which asks the server, and its add before a commit; Git and SVN looking for the work tree in `applies_to`; the installer reading the volumes and removing an orphaned folder; SSH reading its files in `schema`, `update` and `source_properties`; Compress collecting its sources; Rename reading the folder on every key.
+- The terminal, SSH and 3D preview plugins read their settings through `SettingsStore` and not from the file *(done for the terminal and the 3D preview)*.
+- Places that wait inside an immediate call stop doing so: Git's log, blame and add, and the clipboard read of its clone; SVN's log, which asks the server, and its add before a commit; Git and SVN looking for the work tree in `applies_to`; the installer reading the volumes and removing an orphaned folder; SSH reading its files in `schema`, `update` and `source_properties`; Compress collecting its sources *(done)*; Rename reading the folder on every key *(done)*.
 
 ## 8. Compatibility
 
