@@ -4,7 +4,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 /// Cooperative cancellation shared between a job and whoever started it.
@@ -28,7 +28,14 @@ pub struct CancelToken(Arc<Inner>);
 #[derive(Default)]
 struct Inner {
     cancelled: AtomicBool,
-    wakers: Mutex<Vec<Waker>>,
+    waiting: Mutex<Waiting>,
+}
+
+/// The futures that wait, each with the task to wake.
+#[derive(Default)]
+struct Waiting {
+    next: u64,
+    wakers: Vec<(u64, Waker)>,
 }
 
 impl CancelToken {
@@ -44,8 +51,8 @@ impl CancelToken {
         if self.0.cancelled.swap(true, Ordering::SeqCst) {
             return;
         }
-        let wakers = std::mem::take(&mut *self.lock_wakers());
-        for waker in wakers {
+        let wakers = std::mem::take(&mut self.waiting().wakers);
+        for (_, waker) in wakers {
             waker.wake();
         }
     }
@@ -59,13 +66,19 @@ impl CancelToken {
     /// Resolves when the token is cancelled. The future owns a handle to the
     /// token, so it can be moved into a spawned task or a `select!`.
     pub fn cancelled(&self) -> Cancelled {
-        Cancelled(self.clone())
+        Cancelled {
+            token: self.clone(),
+            place: None,
+        }
     }
 
-    fn lock_wakers(&self) -> std::sync::MutexGuard<'_, Vec<Waker>> {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
         // A poisoned lock only means another thread panicked while holding a
-        // plain `Vec<Waker>`; the vector itself is still usable.
-        self.0.wakers.lock().unwrap_or_else(PoisonError::into_inner)
+        // plain list; the list itself is still usable.
+        self.0
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -77,34 +90,64 @@ impl fmt::Debug for CancelToken {
     }
 }
 
-/// Future returned by [`CancelToken::cancelled`].
+/// Future returned by [`CancelToken::cancelled`]. Dropped, it leaves nothing
+/// in the token, which may live on for long.
 #[must_use = "futures do nothing unless polled"]
-pub struct Cancelled(CancelToken);
+pub struct Cancelled {
+    token: CancelToken,
+    /// Its number in the list, once it has waited.
+    place: Option<u64>,
+}
 
 impl Future for Cancelled {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0.is_cancelled() {
+        let Self { token, place } = self.get_mut();
+        if token.is_cancelled() {
             return Poll::Ready(());
         }
-        let mut wakers = self.0.lock_wakers();
+        let mut waiting = token.waiting();
         // Re-check under the lock: `cancel` sets the flag before draining the
         // list, so a cancellation that landed in between is seen here and one
         // that lands later finds our waker in the list.
-        if self.0.is_cancelled() {
+        if token.is_cancelled() {
             return Poll::Ready(());
         }
-        if !wakers.iter().any(|w| w.will_wake(cx.waker())) {
-            wakers.push(cx.waker().clone());
-        }
+        let Waiting { next, wakers } = &mut *waiting;
+        let mine = place.and_then(|place| wakers.iter_mut().find(|(n, _)| *n == place));
+        let old = match mine {
+            Some((_, waker)) if waker.will_wake(cx.waker()) => None,
+            Some((_, waker)) => Some(std::mem::replace(waker, cx.waker().clone())),
+            None => {
+                *next += 1;
+                *place = Some(*next);
+                wakers.push((*next, cx.waker().clone()));
+                None
+            }
+        };
+        // A waker may hold the last of a task, which may hold a future like
+        // this one: it is dropped without the lock.
+        drop(waiting);
+        drop(old);
         Poll::Pending
+    }
+}
+
+impl Drop for Cancelled {
+    fn drop(&mut self) {
+        let Some(place) = self.place else { return };
+        let mut waiting = self.token.waiting();
+        let mine = waiting.wakers.iter().position(|(n, _)| *n == place);
+        let old = mine.map(|at| waiting.wakers.swap_remove(at));
+        drop(waiting);
+        drop(old);
     }
 }
 
 impl fmt::Debug for Cancelled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Cancelled").field(&self.0).finish()
+        f.debug_tuple("Cancelled").field(&self.token).finish()
     }
 }
 
@@ -147,7 +190,7 @@ mod tests {
         assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
         assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
         assert_eq!(
-            token.lock_wakers().len(),
+            token.waiting().wakers.len(),
             1,
             "same waker is not stored twice"
         );
@@ -155,7 +198,24 @@ mod tests {
         token.cancel();
         assert_eq!(waker_impl.0.load(Ordering::SeqCst), 1);
         assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Ready(()));
-        assert!(token.lock_wakers().is_empty());
+        assert!(token.waiting().wakers.is_empty());
+    }
+
+    #[test]
+    fn a_future_that_is_dropped_leaves_nothing_and_takes_nothing_from_others() {
+        let token = CancelToken::new();
+        let waker_impl = Arc::new(CountingWaker(AtomicUsize::new(0)));
+        let waker = Waker::from(waker_impl.clone());
+        let mut cx = Context::from_waker(&waker);
+        // Two of the same task, as two branches of one `select!` are.
+        let (mut stays, mut goes) = (token.cancelled(), token.cancelled());
+        assert_eq!(Pin::new(&mut stays).poll(&mut cx), Poll::Pending);
+        assert_eq!(Pin::new(&mut goes).poll(&mut cx), Poll::Pending);
+        drop(goes);
+        assert_eq!(token.waiting().wakers.len(), 1);
+        token.cancel();
+        assert_eq!(waker_impl.0.load(Ordering::SeqCst), 1);
+        drop(stays);
     }
 
     #[test]
