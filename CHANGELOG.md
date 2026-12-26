@@ -80,6 +80,12 @@ the pull request that brought the change.
   many could not be read. *Rendered* in the toolbar switches to the
   source, and *File info* names the schema, the parts, the author and the
   program (#427).
+- Spreadsheets (`.xlsx`, `.xlsm`, `.xls`, `.ods`) show in the preview as a
+  table, without LibreOffice: every sheet through the menu in the toolbar,
+  formulas with their last result, dates as dates. *Copy* puts the sheet
+  on the clipboard, ready to paste into another one. In the Icons view
+  they have the icon of their type, no longer a picture of the first page
+  (#432).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
