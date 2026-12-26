@@ -6,8 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ext::{
-    Content, ControlValue, Extension, PreviewControl, Previewer, Registry, SettingsStore, Value,
+    Content, ControlValue, Extension, Frame, Gesture, PreviewControl, PreviewDoc, Previewer,
+    Registry, RenderRequest, SettingsStore, Value,
 };
+use ext_preview_3d::fixtures as meshes;
 use ext_preview_archive::fixtures as archives;
 use platform::Fake;
 use plugins_native::{Host, Options, PluginStatus, Source};
@@ -63,7 +65,8 @@ fn both(
 }
 
 /// Shows `path` with the previewer of each that takes it, and compares what
-/// they say, also with every toggle the other way. Returns the content.
+/// they say, also with every toggle the other way and after every gesture.
+/// Returns the content.
 fn compare(registries: &[Registry; 2], path: &Path) -> Option<Content> {
     let name = path.display().to_string();
     runtime::block_on(async {
@@ -95,12 +98,20 @@ fn compare(registries: &[Registry; 2], path: &Path) -> Option<Content> {
         };
         says_the_same(&mut *there, &mut *here, &name);
         for control in here.controls() {
-            let PreviewControl::Toggle { id, on, .. } = control else {
-                panic!("{name}: a control that is not carried yet");
+            let moved = ControlValue::Delta { x: 31.5, y: -12.25 };
+            let (id, values) = match control {
+                PreviewControl::Toggle { id, on, .. } => {
+                    (id, vec![ControlValue::Bool(!on), ControlValue::Bool(on)])
+                }
+                PreviewControl::Pointer { id, gesture, .. } => match gesture {
+                    Gesture::Drag | Gesture::Wheel => (id, vec![moved]),
+                    Gesture::DoubleClick => (id, vec![ControlValue::Pressed]),
+                },
+                _ => panic!("{name}: a control that is not carried yet"),
             };
-            for on in [!on, on] {
+            for value in values {
                 for doc in [&mut there, &mut here] {
-                    doc.set_control(id, ControlValue::Bool(on))
+                    doc.set_control(id, value.clone())
                         .unwrap_or_else(|e| panic!("{name}: {e}"));
                 }
                 says_the_same(&mut *there, &mut *here, &name);
@@ -269,12 +280,80 @@ fn archives_show_what_they_show_without_the_interface() {
     }
 }
 
+/// The first frame of `doc`, or why there is none.
+fn frame(doc: &mut dyn PreviewDoc) -> Frame {
+    let request = RenderRequest {
+        width: 160,
+        height: 120,
+        scale: 1.0,
+        dark: true,
+    };
+    doc.render(0, request).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn models_show_what_they_show_without_the_interface() {
+    let models = ext_preview_3d::Preview3d::new();
+    let settings = Arc::<Memory>::default();
+    let (_dir, _host, both) = both("ext_preview_3d", &models, &settings);
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let dir = files.path();
+    let [there, here] = both.each_ref().map(|r| r.settings_schemas().to_vec());
+    assert_eq!(there, here);
+    assert_eq!(there.len(), 1);
+    let cube = write(dir, "cube.stl", &meshes::cube_stl_ascii(10.0));
+    // Which adapter draws is said once it has drawn: here another test may
+    // have done so already. And a drag turns the model: what is compared
+    // below is not twice the same picture.
+    for registry in &both {
+        let mut doc = runtime::block_on(preview(&*registry.previewers()[0], &cube))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let before = frame(&mut *doc);
+        doc.set_control(
+            ext_preview_3d::ORBIT,
+            ControlValue::Delta { x: 90.0, y: 20.0 },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let turned = frame(&mut *doc);
+        match before {
+            Frame::Rgba { .. } => assert!(before != turned),
+            _ => assert!(before == turned),
+        }
+    }
+    let (cubes, materials) = meshes::three_cubes_obj();
+    write(dir, meshes::OBJ_MATERIALS, &materials);
+    for (name, bytes) in [
+        ("cube.stl", meshes::cube_stl_ascii(10.0)),
+        ("cubes.obj", cubes),
+        ("cube.3mf", meshes::cube_3mf(2.0, "centimeter")),
+        ("notes.stl", b"nothing like a model".to_vec()),
+    ] {
+        assert!(compare(&both, &write(dir, name, &bytes)).is_none());
+    }
+    // The budget is asked for at every open.
+    let torus = write(dir, "torus.stl", &meshes::torus_stl(3_000));
+    for (budget, cut) in [(1_000, true), (5_000, false)] {
+        settings
+            .set(
+                ext_preview_3d::ID,
+                "triangle_budget",
+                Value::Integer(budget),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        compare(&both, &torus);
+        let doc = runtime::block_on(preview(&*both[0].previewers()[0], &torus));
+        let status = doc.unwrap_or_else(|e| panic!("{e}")).status();
+        let says = status.iter().any(|fact| fact.starts_with("decimated to"));
+        assert_eq!(says, cut, "{status:?}");
+    }
+}
+
 /// What a release has: every previewer of the default set in one folder,
 /// some behind the interface and some not.
 #[test]
 fn moved_and_unmoved_previewers_load_from_one_folder() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    for stem in ["ext_preview_3d", "ext_preview_office", "ext_vfs_archive"] {
+    for stem in ["ext_preview_media", "ext_preview_office", "ext_vfs_archive"] {
         install_shared(dir.path(), stem);
     }
     for name in xtask::boundary::MOVED {
@@ -284,10 +363,10 @@ fn moved_and_unmoved_previewers_load_from_one_folder() {
         dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
         ..Options::default()
     });
-    assert_eq!(host.plugins().len(), 7);
+    assert_eq!(host.plugins().len(), 3 + xtask::boundary::MOVED.len());
     for plugin in host.plugins() {
         assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
     }
     let behind = host.loaded().iter().filter(|p| p.protocols().is_some());
-    assert_eq!(behind.count(), 4);
+    assert_eq!(behind.count(), xtask::boundary::MOVED.len());
 }

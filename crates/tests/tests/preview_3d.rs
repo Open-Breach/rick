@@ -87,6 +87,21 @@ fn load_plugins() -> &'static Host {
     Box::leak(Box::new(host))
 }
 
+/// The 3D preview as it ships: the plugin the host loaded.
+fn shipped() -> Arc<dyn Extension> {
+    let mut extensions = load_plugins().extensions().into_iter();
+    extensions
+        .find(|extension| extension.manifest().id == ext_preview_3d::ID)
+        .unwrap_or_else(|| panic!("not loaded"))
+}
+
+/// Its previewer.
+fn shipped_previewer() -> Arc<dyn Previewer> {
+    let mut registry = Registry::new();
+    registry.load(&*shipped()).unwrap_or_else(|e| panic!("{e}"));
+    Arc::clone(&registry.previewers()[0])
+}
+
 fn built_ins() -> Vec<Arc<dyn Extension>> {
     vec![
         Arc::new(ext_preview_text::TextPreview::new()),
@@ -228,6 +243,38 @@ fn the_3d_plugin_loads_through_the_host_and_claims_the_fixtures_by_sniff() {
     assert!(
         ids.contains(&ExtId("preview-hex")) && ids.contains(&ExtId("preview-archive")),
         "{ids:?}"
+    );
+}
+
+/// The budget the user set, from the file Rick keeps it in to the plugin.
+#[test]
+fn the_triangle_budget_in_the_settings_file_reaches_the_plugin() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let plugins = dir.path().join("plugins");
+    install(&plugins, "ext_preview_3d");
+    fs::write(
+        dir.path().join("preview-3d.toml"),
+        "triangle_budget = 1000\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let settings = Arc::new(app::ExtSettings::new(dir.path()));
+    let host = Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, plugins)],
+        settings: Some(Arc::clone(&settings) as _),
+        ..Options::default()
+    });
+    let mut registry = Registry::new();
+    for extension in host.extensions() {
+        registry.load(&*extension).unwrap_or_else(|e| panic!("{e}"));
+    }
+    settings.load(registry.settings_schemas());
+    let path = dir.path().join("torus.stl");
+    fs::write(&path, fixtures::torus_stl(3_000)).unwrap_or_else(|e| panic!("{e}"));
+    let doc = open(&registry.previewers()[0], &provider(), &path);
+    assert!(
+        doc.status().iter().any(|f| f.starts_with("decimated to")),
+        "{:?}",
+        doc.status()
     );
 }
 
@@ -657,7 +704,7 @@ fn the_3d_preview_keeps_its_frame_while_it_orbits() {
         .unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let mut extensions = built_ins();
-    extensions.push(Arc::new(ext_preview_3d::Preview3d::new()));
+    extensions.push(shipped());
     let mut harness = window(&fake, dir.path(), extensions);
     let pane = harness.state().app().model().focused;
     select(&mut harness, "cube.stl");
@@ -726,7 +773,7 @@ fn each_fixture_shows_a_frame_within_300_ms() {
     }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fixtures = fixtures(dir.path());
-    let previewer: Arc<dyn Previewer> = Arc::new(ext_preview_3d::Previewer3d::new(None));
+    let previewer = shipped_previewer();
     let provider = provider();
     let request = RenderRequest {
         width: 800,
@@ -777,7 +824,7 @@ fn a_3_million_triangle_stl_decimates_for_the_preview_and_says_so() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = dir.path().join("big.stl");
     fs::write(&path, fixtures::torus_stl(3_000_000)).unwrap_or_else(|e| panic!("{e}"));
-    let previewer: Arc<dyn Previewer> = Arc::new(ext_preview_3d::Previewer3d::new(None));
+    let previewer = shipped_previewer();
     let provider = provider();
     let started = Instant::now();
     let mut doc = open(&previewer, &provider, &path);

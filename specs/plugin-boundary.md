@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 and 2 (§13) are built, and phase 3 has begun: the hex, icon, markup and archive previews ship behind the C interface. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for all other plugins. Numbers marked *proposed* are open.
+Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 and 2 (§13) are built, and phase 3 has begun: the hex, icon, markup, archive and 3D previews ship behind the C interface. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for all other plugins. Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 
@@ -92,9 +92,9 @@ The host offers two more, because they are called too often or too early for a n
 | Buffer | Bytes of a file, pixels, pictures: memory with an owner |
 | Error, progress, change of a folder | As in `types` |
 
-Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them, in phase 3. Protocol 2 came with the icon, markup and archive previews: table rows, archive rows, document nodes, the toggles of a document, the message about a missing library, and at registration the config folder and the settings that are text. The playback, the other controls and the rows of a form's preview are to come.
+Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them, in phase 3. Protocol 2 came with the icon, markup, archive and 3D previews: table rows, archive rows, document nodes, the toggles and pointer gestures of a document, the message about a missing library, and at registration the config folder and the settings that are a text or a whole number. The playback, the other controls and the rows of a form's preview are to come.
 
-Not there yet either are a provider's writes, watching and transfers, connectors, search indexes, settings a plugin declares, commands, forms, name conflicts, and a decorator's panel and timelines. Until a call for one of them exists, the SDK refuses a plugin that registers it, with its name; what cannot be known at registration, a form or a question about a name, ends the action or the job instead of looking like an answer of the user.
+Not there yet either are a provider's writes, watching and transfers, connectors, search indexes, settings that are a checkbox or a choice, commands, forms, name conflicts, and a decorator's panel and timelines. Until a call for one of them exists, the SDK refuses a plugin that registers it, with its name; what cannot be known at registration, a form or a question about a name, ends the action or the job instead of looking like an answer of the user.
 
 **How a structure grows:**
 
@@ -193,7 +193,7 @@ In `ext` itself:
 - `Error::Unsupported` holds a text that may be owned, since one that arrives from a plugin is not `'static`.
 - `Connector`, `SearchIndex` and `Decorator`, for its panel, get a way to say *changed*. Today the UI asks them again and again, and the ZFS panel, for one, never says that its job has ended.
 - `PreviewDoc::transport` gives the playback as an object of its own that can be used while a frame is drawn, and not as a borrow of the document.
-- The terminal, SSH and 3D preview plugins read their settings through `SettingsStore` and not from the file.
+- The terminal, SSH and 3D preview plugins read their settings through `SettingsStore` and not from the file *(done for the 3D preview)*.
 - Places that wait inside an immediate call stop doing so: Git's log, blame and add, and the clipboard read of its clone; SVN's log, which asks the server, and its add before a commit; Git and SVN looking for the work tree in `applies_to`; the installer reading the volumes and removing an orphaned folder; SSH reading its files in `schema`, `update` and `source_properties`; Compress collecting its sources; Rename reading the folder on every key.
 
 ## 8. Compatibility
