@@ -1095,6 +1095,35 @@ mod with_gstreamer {
         };
         assert!(block.text.contains("GStreamer"), "{}", block.text);
     }
+
+    /// The pipeline can have failed before its error is on the bus, which
+    /// many at once bring about.
+    #[test]
+    fn a_file_that_cannot_be_played_always_says_why() {
+        if !gstreamer_or_skip() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("noise.mp4");
+        let noise: Vec<u8> = (0..=250).cycle().step_by(37).take(4000).collect();
+        std::fs::write(&path, noise).unwrap_or_else(|e| panic!("{e}"));
+        let reasons = || -> Vec<String> {
+            (0..40)
+                .map(|_| match Player::open(&path, true, &CancelToken::new()) {
+                    Ok(_) => panic!("noise plays"),
+                    Err(error) => error.to_string(),
+                })
+                .collect()
+        };
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..24).map(|_| scope.spawn(reasons)).collect();
+            for thread in threads {
+                for reason in thread.join().unwrap_or_else(|_| panic!("a thread failed")) {
+                    assert!(!reason.contains("failed to preroll"), "{reason}");
+                }
+            }
+        });
+    }
 }
 
 /// The probed dimensions of a document, from its File info rows.

@@ -37,6 +37,8 @@ use crate::waveform::Waveform;
 
 /// How long a pipeline may take to preroll before the preview gives up.
 pub const PREROLL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a pipeline that has failed may take to say why.
+const REASON_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the Discoverer may take per file.
 pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -400,7 +402,7 @@ impl Player {
                     break;
                 }
                 Err(_) => {
-                    let error = self.poll_bus_for_error().unwrap_or_else(|| {
+                    let error = self.wait_for_error().unwrap_or_else(|| {
                         GstError::Pipeline("the pipeline failed to preroll".to_owned())
                     });
                     let _ = self.pipeline.set_state(gst::State::Null);
@@ -478,6 +480,23 @@ impl Player {
             }
         }
         None
+    }
+
+    /// The error of a pipeline that has failed. The failure can be seen a
+    /// moment before the message that says why is on the bus.
+    fn wait_for_error(&self) -> Option<GstError> {
+        let bus = self.pipeline.bus()?;
+        let deadline = Instant::now() + REASON_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let message = bus.timed_pop_filtered(
+                gst::ClockTime::try_from(left).ok()?,
+                &[gst::MessageType::Error, gst::MessageType::Element],
+            )?;
+            if let Some(error) = bus_error(&message) {
+                return Some(error);
+            }
+        }
     }
 
     /// The latest video frame, if the stream has video and one arrived.
