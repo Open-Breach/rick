@@ -316,8 +316,8 @@ fn models_show_what_they_show_without_the_interface() {
         .unwrap_or_else(|e| panic!("{e}"));
         let turned = frame(&mut *doc);
         match before {
-            Frame::Rgba { .. } => assert!(before != turned),
-            _ => assert!(before == turned),
+            Frame::Rgba { .. } => assert_ne!(before, turned),
+            _ => assert_eq!(before, turned),
         }
     }
     let (cubes, materials) = meshes::three_cubes_obj();
