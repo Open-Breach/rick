@@ -736,3 +736,36 @@ fn every_action_declares_the_look_and_the_place_it_had() {
     }
     assert!(seen > 40, "only {seen} actions looked at");
 }
+
+/// A plugin's name and description are in the language in use, in the
+/// list, the details and the shortcuts; English is the manifest's own.
+#[test]
+fn a_plugin_is_named_in_the_language_in_use() {
+    // The language is one for the whole process.
+    if !tests::alone("extensions::a_plugin_is_named_in_the_language_in_use") {
+        return;
+    }
+    let Setup {
+        mut harness,
+        scratch: _scratch,
+        ..
+    } = setup();
+    for (language, name, described) in [
+        ("en", "Azure Blob", "Browse Azure Blob Storage"),
+        ("de", "PDF-Vorschau", "Zeigt PDF-Dateien"),
+        ("en", "Azure Blob", "Browse Azure Blob Storage"),
+    ] {
+        harness.state_mut().app_mut().handle(
+            app::Command::Settings(model::SettingsChange::Language(Some(language.to_owned()))),
+            &mut Vec::new(),
+        );
+        steps(&mut harness);
+        choose(&mut harness, name);
+        assert!(
+            harness.query_by_label_contains(described).is_some(),
+            "{described}"
+        );
+        // One that is not loaded has only its manifest.
+        assert!(harness.query_by_label("Office preview").is_some());
+    }
+}
