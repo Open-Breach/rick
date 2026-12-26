@@ -119,7 +119,7 @@ pub struct Triggers {
     pub previews: Vec<String>,
     /// The names of an entry that make a folder the plugin's business.
     pub markers: Vec<String>,
-    /// The kinds of connection it adds to *Add…* in the side panel.
+    /// The kinds of connection it adds to *Connect…* in the side panel.
     pub connections: Vec<Connection>,
 }
 

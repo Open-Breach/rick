@@ -181,8 +181,8 @@ pub struct Plugin {
     /// The names of an entry directly inside a folder that make the folder
     /// its business, as its manifest lists them: `.git`.
     pub markers: Vec<String>,
-    /// The kinds of connection it adds to *Add…* in the side panel, as its
-    /// manifest lists them.
+    /// The kinds of connection it adds to *Connect…* in the side panel, as
+    /// its manifest lists them.
     pub connections: Vec<ConnectionKind>,
     /// The kinds of contribution its manifest lists that this Rick does not
     /// know, by the names it gives them.
@@ -6640,6 +6640,16 @@ impl App {
                 Ok(())
             });
         self.internal.insert(handle.id);
+    }
+
+    /// The folder the shell of the console in `tab` is in, as it last
+    /// reported it; `None` for any other tab, and for a shell that reports
+    /// none.
+    #[must_use]
+    pub fn console_folder(&self, tab: TabId) -> Option<Location> {
+        let folder = self.console_links.get(&tab)?.console.cwd()?;
+        let path = platform::paths::from_path(&folder);
+        Some(Location::new(ProviderId::LOCAL, path))
     }
 
     /// Keeps each console and the explorer tab it was opened from in step

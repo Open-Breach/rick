@@ -369,6 +369,16 @@ impl Dnd {
         })
     }
 
+    /// Where the cursor of the drag is: for an external one where the
+    /// platform says, if it does.
+    pub(crate) fn position(&self, ctx: &egui::Context) -> Option<Pos2> {
+        if self.drag.as_ref()?.source.is_external() {
+            self.external_pos
+        } else {
+            ctx.input(|i| i.pointer.latest_pos())
+        }
+    }
+
     /// Whether the move/copy/cancel prompt is up.
     #[must_use]
     pub fn prompt_open(&self) -> bool {

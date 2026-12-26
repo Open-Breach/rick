@@ -501,6 +501,10 @@ fn the_search_in_subfolders_finds_a_blob_three_levels_below_and_is_disabled_wher
     let mut w = window(&[&mem, &host], &Location::new(STORE, CONTAINER));
     let harness = &mut w.harness;
 
+    // The toggle is in the filter field, which Ctrl+F opens.
+    let focused = pane(harness);
+    harness.state_mut().queue(Intent::Filter, focused);
+    settle(harness);
     let toggle = harness.get_by_label("Include subfolders");
     assert!(!toggle.accesskit_node().is_disabled());
     let focused = pane(harness);
@@ -529,6 +533,9 @@ fn the_search_in_subfolders_finds_a_blob_three_levels_below_and_is_disabled_wher
     // disabled, and it says why.
     navigate(harness, &Location::new(ProviderId("nas"), "/srv"));
     assert!(!tab(harness).1.subtree, "the search ended with the move");
+    let focused = pane(harness);
+    harness.state_mut().queue(Intent::Filter, focused);
+    settle(harness);
     let toggle = harness.get_by_label("Include subfolders");
     assert!(toggle.accesskit_node().is_disabled());
     toggle.hover();

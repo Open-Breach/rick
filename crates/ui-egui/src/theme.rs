@@ -144,8 +144,8 @@ scheme! {
     trash_high_text => "trash/high-text", "#a61b12", "#ff9c93";
     /// Cards, menus, the operations drawer, the tables in dialogues.
     bg_card => "bg/card", "#ffffff", "#2e2e2e";
-    /// The column header band, drive cards, the parent chip, hovered rows
-    /// and buttons, the tracks of the drawer's bars.
+    /// The breadcrumb bar of the focused pane, hovered rows and buttons,
+    /// the tracks of the drawer's bars.
     bg_subtle => "bg/subtle", "#ececec", "#333333";
     /// Text on `bg/selected-soft`.
     text_on_selected => "text/on-selected", "#1f528c", "#a9d2ff";
@@ -1159,7 +1159,7 @@ mod tests {
             }
             assert!(contrast(s.trash_mid_text, s.trash_mid_bg) >= 4.5);
             assert!(contrast(s.trash_high_text, s.trash_high_bg) >= 4.5);
-            let control_pairs: [(&str, Color32, Color32); 21] = [
+            let control_pairs: [(&str, Color32, Color32); 22] = [
                 ("icon on window", s.icon_default, s.bg_window),
                 ("icon on panel", s.icon_default, s.bg_panel),
                 ("icon on pane", s.icon_default, s.bg_pane),
@@ -1170,6 +1170,7 @@ mod tests {
                 ("focus on pane", s.accent_focus, s.bg_pane),
                 ("focus on subtle", s.accent_focus, s.bg_subtle),
                 ("focus on soft", s.accent_focus, s.bg_selected_soft),
+                ("focus on inactive", s.accent_focus, s.bg_selected_inactive),
                 ("strong border on card", s.border_strong, s.bg_card),
                 ("strong border on pane", s.border_strong, s.bg_pane),
                 ("warning border on pane", s.status_warning_border, s.bg_pane),

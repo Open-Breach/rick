@@ -490,8 +490,8 @@ fn plugin_toml_lists_what_each_plugin_contributes_and_its_labels_have_their_text
 /// Issue 250, item 3: a manifest says what the plugin is for, and
 /// `plugin.toml` carries it (specs/plugin-distribution.md §5). Git and
 /// Subversion name the entry that marks their folders, SSH and the three
-/// object stores the kind of connection they add, titled as its entry of
-/// *Add…* is; a plugin with neither has two empty lists.
+/// object stores the kind of connection they add, titled as its entry in
+/// the menu of *Connect…* is; a plugin with neither has two empty lists.
 #[test]
 fn plugin_toml_carries_what_each_plugin_is_for() {
     let triggers = |stem: &str| {
@@ -513,47 +513,18 @@ fn plugin_toml_carries_what_each_plugin_is_for() {
     };
     assert_eq!(triggers("ext_git"), marker(".git"));
     assert_eq!(triggers("ext_svn"), marker(".svn"));
-    assert_eq!(triggers("ext_ssh"), connection("network", "SSH"));
-    assert_eq!(triggers("ext_vfs_s3"), connection("cloud", "S3"));
-    assert_eq!(triggers("ext_vfs_azure"), connection("cloud", "Azure Blob"));
+    assert_eq!(triggers("ext_ssh"), connection("network", "SSH server"));
+    assert_eq!(triggers("ext_vfs_s3"), connection("cloud", "Amazon S3"));
+    assert_eq!(
+        triggers("ext_vfs_azure"),
+        connection("cloud", "Azure Blob Storage")
+    );
     assert_eq!(
         triggers("ext_vfs_gcs"),
         connection("cloud", "Google Cloud Storage")
     );
     for stem in ["ext_vfs_trash", "ext_preview_hex", "plugin_probe"] {
         assert_eq!(triggers(stem), (Vec::new(), Vec::new()), "{stem}");
-    }
-
-    // The titles are those of the entries of *Add…*: the English of each
-    // dialogue's title.
-    for (english, key, title) in [
-        (
-            include_str!("../../ext-ssh/locales/en.ftl"),
-            "ssh-ssh",
-            "SSH",
-        ),
-        (
-            include_str!("../../ext-vfs-s3/locales/en.ftl"),
-            ext_vfs_s3::schema().title.0,
-            "S3",
-        ),
-        (
-            include_str!("../../ext-vfs-azure/locales/en.ftl"),
-            ext_vfs_azure::schema().title.0,
-            "Azure Blob",
-        ),
-        (
-            include_str!("../../ext-vfs-gcs/locales/en.ftl"),
-            ext_vfs_gcs::schema().title.0,
-            "Google Cloud Storage",
-        ),
-    ] {
-        assert!(
-            english
-                .lines()
-                .any(|line| line == format!("{key} = {title}")),
-            "{key} is not titled {title}"
-        );
     }
 
     // The file as the bundler writes it, for Git and for S3.
@@ -569,7 +540,9 @@ fn plugin_toml_carries_what_each_plugin_is_for() {
     let s3 = written("ext_vfs_s3");
     assert!(s3.contains("\nmarkers = []\n"), "{s3}");
     assert!(
-        s3.contains("\n[[connections]]\nprovider = \"s3\"\nsection = \"cloud\"\ntitle = \"S3\"\n"),
+        s3.contains(
+            "\n[[connections]]\nprovider = \"s3\"\nsection = \"cloud\"\ntitle = \"Amazon S3\"\n"
+        ),
         "{s3}"
     );
 }
@@ -855,7 +828,7 @@ fn a_disabled_plugin_is_suggested_from_the_manifest_the_host_read() {
             .iter()
             .map(|kind| (kind.title.as_str(), kind.plugin.id.as_str()))
             .collect::<Vec<_>>(),
-        [("S3", "vfs-s3")]
+        [("Amazon S3", "vfs-s3")]
     );
     assert_eq!(
         enable(cloud.into_iter().next().map(|kind| kind.plugin)).as_deref(),

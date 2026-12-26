@@ -1,7 +1,7 @@
 //! Acceptance (issue 60, context menu): the file menu's groups in the
 //! spec's order with Open, Edit, Change and Info, the *Copy as* submenu,
 //! the empty area's menu with Select all, Refresh and Folder properties,
-//! and the 260 px card. And (issue 391) the entries of a plugin Rick has
+//! and the card at least 260 px wide. And (issue 391) the entries of a plugin Rick has
 //! never heard of, where its actions ask to stand.
 
 use std::fs;
@@ -107,7 +107,7 @@ fn y_of(harness: &Harness<'_, RickUi>, label: &str) -> f32 {
 }
 
 #[test]
-fn a_files_menu_has_the_groups_in_the_specs_order_on_a_260_px_card() {
+fn a_files_menu_has_the_groups_in_the_specs_order_on_a_card() {
     let dir = tree();
     let mut harness = harness(dir.path());
     let row = harness.get_by_label("notes.md").rect().center();
@@ -126,19 +126,15 @@ fn a_files_menu_has_the_groups_in_the_specs_order_on_a_260_px_card() {
     ];
     let ys: Vec<f32> = order.iter().map(|l| y_of(&harness, l)).collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
-    // 30 px entries on a card 260 px wide (the entries fill it inside its
-    // 7 px padding).
+    // 30 px entries on a card at least 260 px wide (the entries fill it
+    // inside its 7 px padding).
     let properties = harness.get_by_label("Properties").rect();
     assert!(
         (properties.height() - 30.0).abs() < 1.0,
         "{}",
         properties.height()
     );
-    assert!(
-        (properties.width() - 246.0).abs() < 2.0,
-        "{}",
-        properties.width()
-    );
+    assert!(properties.width() > 245.0, "{}", properties.width());
     // The entries' shortcuts are there, read with the key map's spelling.
     harness.get_by_label("Copy as ⏵").hover();
     harness.step();
@@ -367,6 +363,73 @@ impl ext::Extension for Stranger {
             }));
         }
         Ok(())
+    }
+}
+
+/// A plugin whose one entry has a very long name.
+struct Wordy(Stranger);
+
+const WORDY: &str = "Turn everything in this folder into one very long list of the names of all \
+                     the things that are in it";
+
+impl ext::Extension for Wordy {
+    fn manifest(&self) -> &ext::Manifest {
+        self.0.manifest()
+    }
+    fn register(&self, reg: &mut ext::Registry) -> Result<(), types::Error> {
+        reg.action(Arc::new(Declared {
+            id: "s.wordy",
+            label: WORDY,
+            icon: "STAR",
+            group: ext::ActionGroup::Core,
+            place: Some(ext::MenuPlace::Open),
+            role: None,
+            ran: Arc::clone(&self.0.1),
+            together: None,
+        }));
+        Ok(())
+    }
+}
+
+/// A menu is as wide as its longest entry needs and no label of Rick's own
+/// is cut; only a name from outside is, where the card would grow past
+/// 400 px (specs/gui-look.md *Controls*).
+#[test]
+fn a_menu_is_as_wide_as_it_needs_and_only_a_name_from_outside_is_cut() {
+    fn cut(shape: &egui::Shape, within: egui::Rect, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) if within.contains(text.pos) && text.galley.elided => {
+                found.push(text.galley.job.text.clone());
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| cut(s, within, found)),
+            _ => {}
+        }
+    }
+    let dir = tree();
+    for wordy in [false, true] {
+        let extensions: Vec<Arc<dyn ext::Extension>> = if wordy {
+            vec![Arc::new(Wordy(Stranger::new(&Ran::default())))]
+        } else {
+            Vec::new()
+        };
+        let mut harness = harness_with(dir.path(), extensions);
+        let row = harness.get_by_label("notes.md").rect().center();
+        click_at(&mut harness, row, egui::PointerButton::Secondary);
+        let first = harness.get_by_label("Open").rect();
+        let last = harness.get_by_label("Properties").rect();
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            cut(&clipped.shape, first.union(last), &mut found);
+        }
+        // The entries fill the card inside its 7 px padding.
+        if wordy {
+            assert!((first.width() - 386.0).abs() < 1.0, "{first:?}");
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].ends_with(WORDY), "{found:?}");
+        } else {
+            assert!(first.width() < 385.0, "{first:?}");
+            assert_eq!(found, Vec::<String>::new());
+        }
     }
 }
 
@@ -642,7 +705,8 @@ const ENTRIES: [&str; 9] = [
 #[test]
 fn a_context_menu_taller_than_the_window_scrolls_8_px_clear_of_its_edges() {
     let dir = repository();
-    let mut harness = git_harness(dir.path(), egui::vec2(900.0, 400.0));
+    // Wide enough for the submenus at the right in any font.
+    let mut harness = git_harness(dir.path(), egui::vec2(1400.0, 400.0));
     let room = room(&harness);
     let row = harness.get_by_label("notes.md").rect().center();
     click_at(&mut harness, row, egui::PointerButton::Secondary);
@@ -739,7 +803,7 @@ fn a_submenu_scrolls_too_and_a_menu_that_fits_is_placed_as_before() {
     }
 
     // A low window: the Git submenu has more entries than room.
-    let mut low = git_harness(dir.path(), egui::vec2(900.0, 260.0));
+    let mut low = git_harness(dir.path(), egui::vec2(1400.0, 260.0));
     let room = room(&low);
     let row = low.get_by_label("notes.md").rect().center();
     click_at(&mut low, row, egui::PointerButton::Secondary);

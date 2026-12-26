@@ -64,6 +64,9 @@ pub struct TabUi {
     pub bar_clipboard: Option<String>,
     /// Focus the filter on the next frame.
     pub focus_filter: bool,
+    /// The footer's filter field in the last frame, `None` while the
+    /// filter is its icon.
+    pub(crate) filter_field: Option<egui::Rect>,
     /// Scroll this row into view on the next frame.
     pub scroll_to: Option<usize>,
     /// The context menu the keyboard asked for, until it is open.
@@ -79,8 +82,7 @@ pub struct TabUi {
     pub toolbar_row: Option<egui::Rect>,
     /// The footer row in the last frame, for tests.
     pub footer_row: Option<egui::Rect>,
-    /// The footer's filter field in the last frame, or the icon it shrank
-    /// to, for tests.
+    /// The footer's filter field in the last frame, or its icon at rest.
     pub filter_rect: Option<egui::Rect>,
     /// The details list's column header band in the last frame, for tests.
     pub header_band: Option<egui::Rect>,
@@ -212,7 +214,7 @@ pub enum Request {
     /// again with its session.
     Restart,
     /// A suggestion was answered (specs/plugin-distribution.md §8): on
-    /// the bar, on the *No previewer* card or in a list of *Add…*.
+    /// the bar, on the *No previewer* card or in the menu of *Connect…*.
     Suggestion {
         /// The plugin's id.
         id: String,
@@ -1036,8 +1038,8 @@ pub struct RickUi {
     settings: settings_ui::SettingsWindow,
     shortcuts: ShortcutsScreen,
     extensions: ExtensionsDialog,
-    /// The plugins whose install was chosen in a list of *Add…*: when
-    /// one is installed, a notice says so with **Restart now**.
+    /// The plugins whose install was chosen in the menu of *Connect…*:
+    /// when one is installed, a notice says so with **Restart now**.
     installs_from_lists: std::collections::BTreeSet<String>,
     /// The About dialog (specs/about-dialog.md), with the binary's build
     /// details once it says them.
@@ -1208,8 +1210,9 @@ const WINDOW_GROUP_GAP: f32 = 25.0;
 /// 16 px icon in a step of the icon and its 12 px gap, as tall as a tool
 /// button, which answers over the whole of it — so the controls are
 /// neither crowded nor small to hit. It is drawn on the band, in the
-/// band's colours; `on` makes it a toggle, which on a band that agrees with
-/// the scheme is `accent/focus` while it is active.
+/// band's colours; `on` makes it a toggle, which has a tint while it is
+/// active: `accent/focus` on `bg/selected-soft` on a band that agrees with
+/// the scheme, the band's own hover under its icon on another.
 /// `name` is its accessible name and its tooltip.
 fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) -> egui::Response {
     use crate::theme::ICON;
@@ -1220,11 +1223,24 @@ fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) 
         egui::vec2(ICON + WINDOW_ICON_GAP, metrics.button_size),
         egui::Sense::click(),
     );
-    if response.hovered() {
+    let active = on == Some(true);
+    if active {
+        // Smaller than what answers, so that two tints do not touch.
+        let tile = egui::Rect::from_center_size(
+            rect.center(),
+            egui::Vec2::splat(crate::theme::FOOTER_CONTROL),
+        );
+        let fill = if band.contrary {
+            band.hover
+        } else {
+            scheme.bg_selected_soft
+        };
+        ui.painter()
+            .rect_filled(tile, metrics.corner_radius(), fill);
+    } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, metrics.corner_radius(), band.hover);
     }
-    let active = on == Some(true);
     let colour = if active && !band.contrary {
         scheme.accent_focus
     } else {
@@ -1736,7 +1752,7 @@ impl RickUi {
     }
 
     /// Where the footer's filter field of a tab was in the last frame, or
-    /// the icon it shrank to, for tests.
+    /// its icon at rest, for tests.
     #[must_use]
     pub fn filter_rect(&self, tab: TabId) -> Option<egui::Rect> {
         self.tabs.get(&tab).and_then(|t| t.filter_rect)
@@ -2179,8 +2195,8 @@ impl RickUi {
     /// A suggestion was answered (specs/plugin-distribution.md §8).
     /// **Install** on a Rick a package manager installed opens the
     /// Extensions dialogue on the plugin, where the command stands; such
-    /// a Rick downloads nothing. An answer given in a list of *Add…*,
-    /// which is gone with the choice, has what came of it said in a
+    /// a Rick downloads nothing. An answer given in the menu of
+    /// *Connect…*, which is gone with the choice, has what came of it said in a
     /// notice with **Restart now**; a bar and a card say it themselves.
     fn answer_suggestion(
         &mut self,
@@ -2216,7 +2232,7 @@ impl RickUi {
     }
 
     /// A plugin was unpacked into `path`: when its install was chosen in
-    /// a list of *Add…*, the notice says that it is installed.
+    /// the menu of *Connect…*, the notice says that it is installed.
     fn say_installed(&mut self, path: &std::path::Path) {
         let id = self
             .app
@@ -2481,7 +2497,8 @@ impl RickUi {
 
     /// What Escape calls off before the key clears a filter or the
     /// selection: Properties that is on its way, its entry still being
-    /// read (issue 178), a column on its way to another place, and a
+    /// read (issue 178), a column or a row of the side panel's places on its
+    /// way to another place, and a
     /// download for the preview (SPEC.md *Remote
     /// sources*). Returns whether the key was taken for one of them.
     fn escape_calls_off(&mut self, ctx: &egui::Context) -> bool {
@@ -2496,6 +2513,14 @@ impl RickUi {
         if self.tabs.values().any(|tab| tab.column_drag.is_some()) && escape(ctx) {
             for tab in self.tabs.values_mut() {
                 tab.column_drag = None;
+            }
+            ctx.stop_dragging();
+            return true;
+        }
+        if self.windows.values().any(|w| w.panel_rows.dragging()) && escape(ctx) {
+            let now = ctx.input(|i| i.time);
+            for w in self.windows.values_mut() {
+                w.panel_rows.cancel_drag(now);
             }
             ctx.stop_dragging();
             return true;
@@ -5091,6 +5116,7 @@ impl RickUi {
                     &mut self.requests,
                     &mut w.dnd,
                     height,
+                    still,
                 );
                 if jobs {
                     // Drawn after the lists, so it floats over their end.

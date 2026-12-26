@@ -5262,6 +5262,17 @@ fn a_console_follows_its_tab_and_the_tab_follows_the_console() {
     h.app.poll(&mut h.events);
     h.settle();
     assert_eq!(explorer(&h), local(&sub));
+    // The console's own tab keeps the folder it was opened in; where its
+    // shell is, the app says.
+    let folders: Vec<Location> = h
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ViewOpened { tab, .. } => h.app.console_folder(*tab),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(folders, [local(&sub)]);
     assert!(
         console
             .typed

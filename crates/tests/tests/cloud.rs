@@ -4,7 +4,7 @@
 //! its native mode: a move within one account, and one across two buckets
 //! of it, goes through `transfer` and streams nothing through `open_read`,
 //! while a copy to the local disk streams every byte; the side panel's
-//! *Add connection…* opens the plugin's dialogue, and a connection's row
+//! *Connect…* opens the plugin's dialogue, and a connection's row
 //! connects and removes through its menu, the secret in the keychain and
 //! never in `rick.toml`; the three plugins load through the host like the
 //! others. Against the containers (`RICK_S3_ENDPOINT` and friends, set by
@@ -357,6 +357,16 @@ fn panel_rects(harness: &Harness<'_, RickUi>, text: &str) -> Vec<egui::Rect> {
     rects
 }
 
+/// Chooses `kind` in the menu of the side panel's *Connect…* row.
+fn connect(harness: &mut Harness<'_, RickUi>, kind: &str) {
+    let row = harness.get_by_label("Connect…").rect().center();
+    click_at(harness, row, egui::PointerButton::Primary);
+    harness.step();
+    let entry = harness.get_by_label(kind).rect().center();
+    click_at(harness, entry, egui::PointerButton::Primary);
+    harness.step();
+}
+
 fn click_at(harness: &mut Harness<'_, RickUi>, at: egui::Pos2, button: egui::PointerButton) {
     harness
         .input_mut()
@@ -399,20 +409,12 @@ fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_men
         .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
     settle(&mut harness);
 
-    // The Cloud section is there, with the plugin's Add connection… row.
-    assert_eq!(
-        ui_egui::side_panel::sections_shown(harness.state().app()),
-        [
-            model::Section::Machine,
-            model::Section::Network,
-            model::Section::Cloud
-        ]
-    );
-    // Network, above it, offers a network share alone, so it reads the same.
-    let add = panel_rects(&harness, "Add connection");
-    assert_eq!(add.len(), 2, "{add:?}");
-    click_at(&mut harness, add[1].center(), egui::PointerButton::Primary);
-    harness.step();
+    // No account and no host yet: neither section is there, whatever
+    // plugin is loaded, and Connect… offers what it adds.
+    let shown =
+        |harness: &Harness<'_, RickUi>| ui_egui::side_panel::sections_shown(harness.state().app());
+    assert_eq!(shown(&harness), [model::Section::Machine]);
+    connect(&mut harness, "Amazon S3");
     assert!(
         harness
             .query_by_label_contains("Add S3 connection")
@@ -478,8 +480,8 @@ fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_men
         egui::PointerButton::Secondary,
     );
     harness.step();
-    assert!(harness.query_by_label_contains("Connect").is_some());
-    assert!(harness.query_by_label_contains("Disconnect").is_none());
+    assert!(harness.query_by_label("Connect").is_some());
+    assert!(harness.query_by_label("Disconnect").is_none());
     let remove = harness
         .get_by_label_contains("Remove connection")
         .rect()
@@ -494,12 +496,8 @@ fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_men
     });
     assert!(!settings.contains("acme-prod"), "{settings}");
     assert!(fake.secrets().is_empty());
-    // The empty section offers Add connection… again (the finished job's
-    // row in the operations area may still carry the words).
-    assert_ne!(
-        panel_rects(&harness, "Add connection"),
-        Vec::<egui::Rect>::new()
-    );
+    // The section goes with its last row.
+    assert_eq!(shown(&harness), [model::Section::Machine]);
 }
 
 /// The whole pipeline against a real S3 store (issue 21): a 100 MB file
@@ -693,10 +691,7 @@ fn pasting_an_r2_bucket_address_fills_the_s3_dialogue() {
     let shows = |harness: &Harness<'_, RickUi>, value: &str| {
         harness.query_all_by_value(value).next().is_some()
     };
-    let add = panel_rects(&harness, "Add connection");
-    // The first is Network's, for a network share.
-    click_at(&mut harness, add[1].center(), egui::PointerButton::Primary);
-    harness.step();
+    connect(&mut harness, "Amazon S3");
     // An empty endpoint is AWS, and says so.
     assert!(harness.query_by_label("Amazon S3").is_some());
     assert!(shows(&harness, "us-east-1"));
@@ -921,10 +916,7 @@ fn s3_dialogue(dir: &Path, buckets: &str) -> (Harness<'static, RickUi>, Arc<Fake
         .with_step_dt(0.05)
         .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
     settle(&mut harness);
-    let add = panel_rects(&harness, "Add connection");
-    // The first is Network's, for a network share.
-    click_at(&mut harness, add[1].center(), egui::PointerButton::Primary);
-    harness.step();
+    connect(&mut harness, "Amazon S3");
     assert!(shows(&harness, "Test"), "the S3 dialogue has a Test button");
     // The name has the focus when the dialogue opens.
     harness.event(egui::Event::Paste("scoped".to_owned()));

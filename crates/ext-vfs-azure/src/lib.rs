@@ -172,7 +172,7 @@ impl AzureExtension {
                 connections: &[ConnectionSpec {
                     provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,
-                    title: "Azure Blob",
+                    title: "Azure Blob Storage",
                 }],
                 commands: &[],
             },

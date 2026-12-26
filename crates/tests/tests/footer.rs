@@ -1,7 +1,8 @@
 //! Acceptance (issue 60, footer): the footer row is the toolbar's height
-//! under the list; the hidden-files toggle, the folder and file counts,
-//! the selection pill, the counts while a filter narrows the list, and
-//! Escape clearing the filter.
+//! under the list; the hidden-files toggle, the folder and file counts in
+//! words, the selection pill in the colours of the rows it counts, the
+//! counts while a filter narrows the list, the filter that is an icon
+//! until it is used, and Escape clearing it.
 
 use std::fs;
 use std::path::Path;
@@ -20,7 +21,7 @@ fn harness(start: &Path, fake: &Arc<Fake>) -> Harness<'static, RickUi> {
     let app = app::App::new(app::Config {
         platform: fake.clone(),
         ui: host.clone(),
-        extensions: Vec::new(),
+        extensions: vec![Arc::new(ext_search_walk::WalkExtension::new())],
         config_dir: Some(fake.config_dir()),
         start: Some(local(start)),
     });
@@ -149,10 +150,8 @@ fn the_footer_is_the_status_bars_height_under_one_hairline_and_counts_the_folder
         (toggle.height() - 26.0).abs() < 0.5,
         "toggle {toggle:?} is 26 px tall"
     );
-    // The counts, read aloud with their nouns; no pill without a selection.
-    harness.get_by_label("2 folders");
-    harness.get_by_label("3 files");
-    harness.get_by_label("18 B in files");
+    // The counts in words; no pill without a selection.
+    harness.get_by_label("2 folders, 3 files \u{b7} 18 B");
     assert!(harness.query_by_label_contains("selected").is_none());
     // A selection brings the pill.
     let apple = entry_id(&harness, "apple.txt");
@@ -177,7 +176,7 @@ fn the_footer_is_the_status_bars_height_under_one_hairline_and_counts_the_folder
             .is_some_and(|(_, t)| t.show_hidden)
     );
     harness.get_by_label("Hide hidden files");
-    harness.get_by_label("4 files");
+    harness.get_by_label("2 folders, 4 files \u{b7} 19 B");
     harness.get_by_label(".hidden");
 }
 
@@ -196,8 +195,17 @@ fn a_filter_narrows_the_counts_and_escape_clears_it() {
     );
     harness.get_by_label("banana.md");
     assert!(harness.query_by_label("apple.txt").is_none());
-    harness.get_by_label("0 of 2 folders");
-    harness.get_by_label("1 of 3 files");
+    // Of the folders nothing is left, so nothing is said of them.
+    harness.get_by_label("1 of 3 files \u{b7} 6 B");
+    // With nothing left at all, of how many.
+    command(
+        &mut harness,
+        app::Command::Filter {
+            pane,
+            text: "nothing like it".to_owned(),
+        },
+    );
+    harness.get_by_label("0 of 2 folders, 0 of 3 files");
     // Escape clears the filter; the counts are whole again.
     harness.key_press(egui::Key::Escape);
     harness.step();
@@ -210,8 +218,180 @@ fn a_filter_narrows_the_counts_and_escape_clears_it() {
             .active_tab(pane)
             .is_some_and(|(_, t)| t.filter.is_empty())
     );
-    harness.get_by_label("3 files");
+    harness.get_by_label("2 folders, 3 files \u{b7} 18 B");
     harness.get_by_label("apple.txt");
+    // Ticking a type narrows the list as well.
+    let markdown = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .and_then(|(_, t)| t.rows().find(|e| e.name == "banana.md"))
+        .map_or_default(ui_egui::format::type_text);
+    let types = Some(std::collections::BTreeSet::from([markdown]));
+    command(&mut harness, app::Command::TypeFilter { pane, types });
+    harness.get_by_label("1 of 3 files \u{b7} 6 B");
+}
+
+/// A count of none is left out, and an empty folder says so.
+#[test]
+fn a_count_of_none_is_left_out_and_an_empty_folder_reads_empty() {
+    let dir = tree();
+    fs::create_dir(dir.path().join("alpha/inner")).unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(&dir.path().join("alpha"), &fake);
+    let pane = harness.state().app().model().focused;
+    harness.get_by_label("1 folder");
+    command(
+        &mut harness,
+        app::Command::Navigate {
+            pane,
+            to: local(&dir.path().join("alpha/inner")),
+        },
+    );
+    harness.get_by_label("Empty");
+}
+
+fn tab_of(harness: &Harness<'_, RickUi>, pane: model::PaneId) -> model::TabId {
+    harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .map_or_else(|| panic!("no tab"), |(id, _)| id)
+}
+
+/// The filter of the focused pane as it was last drawn.
+fn filter(harness: &Harness<'_, RickUi>) -> egui::Rect {
+    let tab = tab_of(harness, harness.state().app().model().focused);
+    harness
+        .state()
+        .filter_rect(tab)
+        .unwrap_or_else(|| panic!("no filter"))
+}
+
+fn click(harness: &mut Harness<'_, RickUi>, at: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(at));
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        // Each in frames of its own, as a hand's click is.
+        harness.step();
+        harness.step();
+    }
+    settle(harness);
+}
+
+/// At rest the filter is an icon, in a wide pane too. A click or Ctrl+F
+/// opens the field, a toggle inside it is used without folding it, and
+/// empty and without the focus it is the icon again; with a filter in it
+/// the field stays.
+#[test]
+fn the_filter_is_an_icon_until_it_is_used_and_folds_only_when_empty() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let icon = filter(&harness);
+    assert!((icon.width() - 26.0).abs() < 0.5, "an icon: {icon:?}");
+    let is_field = |harness: &Harness<'_, RickUi>| (filter(harness).width() - 200.0).abs() < 0.5;
+    // The tooltip has the shortcut.
+    harness.event(egui::Event::PointerMoved(icon.center()));
+    for _ in 0..20 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let hint = format!(
+        "Filter ({})",
+        harness
+            .state()
+            .keys()
+            .text_for(ui_egui::keys::Intent::Filter)
+            .unwrap_or_default()
+    );
+    assert!(harness.query_by_label(&hint).is_some(), "{hint}");
+
+    // A click opens it, a click into the list folds it.
+    click(&mut harness, icon.center());
+    assert!(is_field(&harness), "{:?}", filter(&harness));
+    let row = harness.get_by_label("apple.txt").rect().center();
+    click(&mut harness, row);
+    assert_eq!(filter(&harness), icon);
+
+    // Ctrl+F opens it. The toggle in it, and the glass, leave it open.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut harness);
+    assert!(is_field(&harness));
+    let field = filter(&harness);
+    click(&mut harness, field.left_center() + egui::vec2(12.0, 0.0));
+    assert!(is_field(&harness), "the glass");
+    for on in [true, false] {
+        let toggle = harness.get_by_label("Include subfolders").rect().center();
+        click(&mut harness, toggle);
+        let model = harness.state().app().model();
+        let searched = model
+            .active_tab(model.focused)
+            .is_some_and(|(_, t)| t.subtree);
+        assert_eq!(searched, on);
+        assert!(is_field(&harness), "subfolders {on}");
+    }
+    // Come to with Tab, the toggle keeps the empty field open too.
+    harness.key_press(egui::Key::Tab);
+    settle(&mut harness);
+    assert!(is_field(&harness), "the focus is on the toggle");
+    assert!(harness.get_by_label("Include subfolders").is_focused());
+    // Escape gives the empty field up.
+    harness.key_press(egui::Key::Escape);
+    settle(&mut harness);
+    assert_eq!(filter(&harness), icon);
+
+    // What is typed in the list opens it, and with a text it stays.
+    harness.event(egui::Event::Text("an".to_owned()));
+    settle(&mut harness);
+    assert!(is_field(&harness));
+    let row = harness.get_by_label("banana.md").rect().center();
+    click(&mut harness, row);
+    assert!(is_field(&harness), "a narrowed list shows why");
+}
+
+/// The pill has the colours of the rows it counts: blue in the focused
+/// pane, grey in the other.
+#[test]
+fn the_selection_pill_is_blue_only_in_the_focused_pane() {
+    let dir = tree();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    let scheme = ui_egui::theme::scheme_of(&harness.ctx);
+    let first = harness.state().app().model().focused;
+    let apple = entry_id(&harness, "apple.txt");
+    command(
+        &mut harness,
+        app::Command::Select {
+            pane: first,
+            change: SelectionChange::Set(vec![apple]),
+        },
+    );
+    let pill = |harness: &Harness<'_, RickUi>| {
+        let at = harness.get_by_label("1 selected \u{b7} 5 B").rect();
+        harness.output().shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.rect == at => Some(r.fill),
+            _ => None,
+        })
+    };
+    assert_eq!(pill(&harness), Some(scheme.bg_selected_soft));
+    command(
+        &mut harness,
+        app::Command::Split {
+            pane: first,
+            dir: model::SplitDir::Right,
+        },
+    );
+    assert_ne!(harness.state().app().model().focused, first);
+    assert_eq!(pill(&harness), Some(scheme.bg_selected_inactive));
 }
 
 /// A folder's size is not known until it is asked for: the size the file

@@ -99,9 +99,6 @@ pane-edit-path = Edit path
 pane-path-missing = { $path } does not exist here
 pane-view-options = View options
 pane-drag-pane = Drag pane
-pane-group-view = View
-pane-group-refresh = Refresh
-pane-group-filter = Filter
 pane-view-details = Details
 pane-view-list = List
 pane-view-icons = Icons
@@ -127,6 +124,20 @@ timeline-missing = { $folder } did not exist then; showing the nearest folder th
 pane-refresh-now = Refresh now
 pane-show-all = Show all
 pane-type-folders = Folders
+pane-types-all = All
+pane-columns = Columns
+pane-columns-details-only = The columns are chosen here in the Details view only
+pane-file-types = File types
+kind-images = Images
+kind-documents = Documents
+kind-audio = Audio
+kind-video = Video
+kind-archives = Archives
+kind-programs = Programs
+kind-code = Code
+kind-other = Other
+kind-unfold = Show the types of { $kind }
+kind-fold = Hide the types of { $kind }
 footer-hide-hidden = Hide hidden files
 footer-folders = { $count ->
     [one] { $count } folder
@@ -137,9 +148,17 @@ footer-files = { $count ->
    *[other] { $count } files
 }
 footer-of = { $shown } of { $total }
-footer-folders-of = { $shown } of { $total } folders
-footer-files-of = { $shown } of { $total } files
-footer-total-size = { $size } in files
+footer-folders-of = { $total ->
+    [one] { $shown } of { $total } folder
+   *[other] { $shown } of { $total } folders
+}
+footer-files-of = { $total ->
+    [one] { $shown } of { $total } file
+   *[other] { $shown } of { $total } files
+}
+footer-counts = { $folders }, { $files }
+footer-counts-size = { $counts } · { $size }
+footer-empty = Empty
 footer-listing = listing…
 footer-selected = { $count } selected · { $size }
 footer-selected-unsized = { $count } selected
@@ -588,8 +607,10 @@ about-version = Version { $version }
 panel-open-overview = Open the { $section } overview
 panel-fold-section = Fold { $section }
 panel-unfold-section = Unfold { $section }
-panel-add = Add…
-panel-add-connection = Add connection…
+panel-connect-row = Connect…
+panel-connect-share = Network share
+panel-current-place = Current place
+panel-dragging-place = Moving { $title }
 panel-add-a-connection = Add { $kind } connection…
 panel-connect = Connect
 panel-disconnect = Disconnect

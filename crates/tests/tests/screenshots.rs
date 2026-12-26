@@ -2675,7 +2675,7 @@ fn screenshots_of_the_side_panels_menus() {
         drawn(&mut harness);
         for (row, shot) in [
             ("Documents", "place"),
-            ("This Machine", "header"),
+            ("This machine", "header"),
             ("HOLIDAY", "drive"),
         ] {
             // The row by its name; a drive's card is named with more.
@@ -2780,7 +2780,8 @@ fn screenshots_of_a_drives_properties() {
 
 /// Issue 60: the side panel — the Places rows with the Trash pill, the
 /// section headers, the drive cards and the operations drawer with two
-/// running jobs — in Light and Dark at both densities.
+/// running jobs — in Light and Dark at both densities, with the pane under
+/// no row and then at Home while Pictures is dragged down the list.
 #[test]
 #[ignore = "needs a wgpu adapter; CI runs it and uploads the images"]
 fn screenshots_of_the_side_panel() {
@@ -2956,6 +2957,55 @@ fn screenshots_of_the_side_panel() {
             &mut harness,
             &format!("side-panel-{theme_name}-{density_name}"),
         );
+        let row = |harness: &Harness<'_, RickUi>, name: &str| {
+            let mut rows = harness.query_all_by_label(name).map(|node| node.rect());
+            rows.find(|rect| rect.center().x < 220.0)
+                .unwrap_or_else(|| panic!("no row {name}"))
+        };
+        let home = row(&harness, "Home").center();
+        click_point(&mut harness, home, egui::PointerButton::Primary);
+        // The jobs keep the app busy, so it never settles.
+        let listed = |harness: &mut Harness<'_, RickUi>, folder: &Path| {
+            let folder = local(folder);
+            step_until(harness, Duration::from_secs(5), |h| {
+                let model = h.state().app().model();
+                let tab = model.active_tab(model.focused).map(|(_, tab)| tab);
+                tab.is_some_and(|tab| tab.location == folder)
+            });
+        };
+        listed(&mut harness, &fake.home_dir());
+        let from = row(&harness, "Pictures");
+        let to = from.center() + egui::vec2(10.0, from.height() * 1.3);
+        harness.event(egui::Event::PointerMoved(from.center()));
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: from.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        harness.event(egui::Event::PointerMoved(to));
+        hold_still(&mut harness, 40);
+        shoot(
+            &mut harness,
+            &format!("side-panel-moving-{theme_name}-{density_name}"),
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        let pane = harness.state().app().model().focused;
+        let back = app::Command::Back(pane);
+        harness.state_mut().app_mut().handle(back, &mut Vec::new());
+        harness.event(egui::Event::PointerMoved(egui::pos2(960.0, 30.0)));
+        listed(&mut harness, &deep);
+        hold_still(&mut harness, 20);
     }
     let _ = go_tx.send(true);
     step_until(&mut harness, Duration::from_secs(20), |h| {
@@ -4069,8 +4119,7 @@ fn suggestions_window(
 /// row of the *No previewer* card where the hex view is not loaded. In
 /// the file list: the bar between the toolbar and the list of a pane
 /// that entered a Git work tree, beside a pane that did not. In the side
-/// panel: *Add…* of Cloud, shown because the registry offers cloud
-/// plugins, and of Network, each listing the kinds with their sizes.
+/// panel: the menu of *Connect…*, listing the kinds with their sizes.
 /// After **Install**: the bar that reads *Git is installed. Restart Rick
 /// to use it.* The Behaviour page with *Suggest plugins*, and the
 /// Extensions dialogue on a plugin that is *Not suggested*.
@@ -4231,36 +4280,19 @@ fn screenshots_of_the_plugin_suggestions() {
     std::mem::drop(harness);
 
     // The side panel: no cloud plugin is loaded and the registry offers
-    // three, so the Cloud section is there with *Add…*, which lists them
-    // with their sizes; Network's lists SSH.
+    // three, and SSH, which *Connect…* lists with their sizes.
     let (mut harness, _server) = suggestions_window(&projects, previewers());
-    for (section, scene) in [("Cloud", "cloud"), ("Network", "network")] {
+    {
         for (theme, mode) in modes {
             set(&mut harness, theme);
-            let header = harness.get_by_label(section).rect();
-            let add = harness
-                .query_all_by_label("Add…")
-                .map(|node| node.rect())
-                .filter(|rect| rect.top() >= header.bottom() - 1.0)
-                .min_by(|a, b| a.top().total_cmp(&b.top()))
-                .unwrap_or_else(|| panic!("no Add… under {section}"));
-            harness.event(egui::Event::PointerMoved(add.center()));
-            harness.step();
-            for pressed in [true, false] {
-                harness.event(egui::Event::PointerButton {
-                    pos: add.center(),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.step();
-            }
+            let row = harness.get_by_label("Connect…").rect().center();
+            click_point(&mut harness, row, egui::PointerButton::Primary);
             // The pointer rests on the first entry, as it does after the
             // click that opened the list.
             for _ in 0..6 {
                 harness.step();
             }
-            shoot(&mut harness, &format!("suggest-add-{scene}-{mode}"));
+            shoot(&mut harness, &format!("suggest-connect-{mode}"));
             harness.key_press(egui::Key::Escape);
             for _ in 0..4 {
                 harness.step();
@@ -7107,8 +7139,7 @@ fn readme_window(theme: Theme) -> Harness<'static, RickUi> {
 }
 
 /// One provider's connection dialogue in the shell: only its plugin is
-/// loaded, so a cloud section offers the one *Add connection…* row, and
-/// Network *Add…* with the network share beside it.
+/// loaded, so *Connect…* offers its kind beside the network share.
 fn connection_shell(
     extension: Arc<dyn ext::Extension>,
     theme: Theme,
@@ -7230,21 +7261,16 @@ fn screenshots_of_network_shares_and_unmounted_drives() {
         }
         hold_still(&mut harness, 8);
         shoot(&mut harness, &format!("shares-panel-{look}"));
-        for (at, name) in [("This Machine", "machine"), ("Network", "network")] {
+        for (at, name) in [("This machine", "machine"), ("Network", "network")] {
             let header = harness.get_by_label(at).rect().center();
             click_point(&mut harness, header, egui::PointerButton::Primary);
             settle(&mut harness);
             shoot(&mut harness, &format!("shares-overview-{name}-{look}"));
         }
-        let header = harness
-            .query_all_by_label("Network")
-            .map(|node| node.rect().center())
-            .find(|at| at.x < 250.0)
-            .unwrap_or_else(|| panic!("no Network header"));
-        click_point(&mut harness, header, egui::PointerButton::Secondary);
-        let add = harness.get_by_label("Add network share…").rect().center();
-        shoot(&mut harness, &format!("shares-menu-{look}"));
-        click_point(&mut harness, add, egui::PointerButton::Primary);
+        for step in ["Connect…", "Network share"] {
+            let at = harness.get_by_label(step).rect().center();
+            click_point(&mut harness, at, egui::PointerButton::Primary);
+        }
         hold_still(&mut harness, 8);
         shoot(&mut harness, &format!("shares-add-{look}"));
         harness.event(egui::Event::Text("smb://nas".into()));
@@ -7281,7 +7307,7 @@ fn screenshots_of_the_connection_dialogues() {
     let providers: [(&str, &str, Make, &[(&str, &str)]); 4] = [
         (
             "s3",
-            "s3",
+            "Amazon S3",
             || Arc::new(ext_vfs_s3::S3Extension::new()),
             &[
                 ("endpoint", "https://abc123.r2.cloudflarestorage.com"),
@@ -7294,44 +7320,31 @@ fn screenshots_of_the_connection_dialogues() {
         ),
         (
             "azure",
-            "azure",
+            "Azure Blob Storage",
             || Arc::new(ext_vfs_azure::AzureExtension::new()),
             &[("account", "rickstorage"), ("key", "bm90LWEtcmVhbC1rZXk=")],
         ),
         (
             "gcs",
-            "gcs",
+            "Google Cloud Storage",
             || Arc::new(ext_vfs_gcs::GcsExtension::new()),
             &[("project", "rick-project")],
         ),
         (
             "ssh",
-            "ssh",
+            "SSH server",
             || Arc::new(ext_ssh::SshExtension::new()),
             &[("host", "nas.example.org"), ("user", "serge")],
         ),
     ];
-    for (name, provider, make, values) in providers {
+    for (name, kind, make, values) in providers {
         for (theme, density) in LOOKS {
             let look = look(theme, density);
             let (mut harness, _dir) = connection_shell(make(), theme, density);
-            let row = if name == "ssh" {
-                "Add…"
-            } else {
-                "Add connection…"
-            };
-            let add = harness
-                .query_all_by_label(row)
-                .last()
-                .unwrap_or_else(|| panic!("{name}: the {row} row"))
-                .rect()
-                .center();
-            click_point(&mut harness, add, egui::PointerButton::Primary);
-            if name == "ssh" {
-                let kind = harness.get_by_label("Add SSH connection…");
-                let at = kind.rect().center();
-                click_point(&mut harness, at, egui::PointerButton::Primary);
-            }
+            let row = harness.get_by_label("Connect…").rect().center();
+            click_point(&mut harness, row, egui::PointerButton::Primary);
+            let kind = harness.get_by_label(kind).rect().center();
+            click_point(&mut harness, kind, egui::PointerButton::Primary);
             // A long form finds its height over a few frames.
             hold_still(&mut harness, 8);
             shoot(&mut harness, &format!("connection-add-{name}-{look}"));
@@ -7342,7 +7355,7 @@ fn screenshots_of_the_connection_dialogues() {
             // A saved connection, and its Edit… dialogue from the row's menu.
             harness.state_mut().app_mut().handle(
                 app::Command::AddConnection {
-                    provider: types::ProviderId::intern(provider),
+                    provider: types::ProviderId::intern(name),
                     name: "acme-prod".into(),
                     values: values
                         .iter()
@@ -7669,6 +7682,31 @@ fn screenshots_of_groups_columns_and_a_folder_size() {
         harness.get_by_label_contains("Group by").hover();
         settle(&mut harness);
         shoot(&mut harness, &format!("group-by-menu-{name}"));
+        // The columns, then the file types with a kind unfolded and a filter
+        // of a kind and of one type of another.
+        for (entry, shot) in [("Columns", "columns"), ("File types", "file-types")] {
+            harness
+                .get_by_label_contains(&format!("{entry} \u{23f5}"))
+                .hover();
+            settle(&mut harness);
+            shoot(&mut harness, &format!("view-options-{shot}-{name}"));
+        }
+        harness.get_by_label("Show the types of Documents").click();
+        settle(&mut harness);
+        for row in ["PDF", "Images, PNG, 9"] {
+            let at = harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, row)
+                .rect();
+            harness.hover_at(at.center());
+            harness.step();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, row)
+                .click();
+            settle(&mut harness);
+        }
+        settle(&mut harness);
+        shoot(&mut harness, &format!("view-options-filtered-{name}"));
+        handle(&mut harness, app::Command::TypeFilter { pane, types: None });
         harness.key_press(egui::Key::Escape);
         settle(&mut harness);
         harness.key_press(egui::Key::Escape);

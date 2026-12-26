@@ -432,9 +432,6 @@ shell-console-tab = Konsole
 shell-compare-tab = Vergleich
 pane-view-options = Ansichtsoptionen
 pane-drag-pane = Bereich ziehen
-pane-group-view = Ansicht
-pane-group-refresh = Aktualisieren
-pane-group-filter = Filter
 pane-view-details = Details
 pane-view-list = Liste
 pane-view-icons = Symbole
@@ -460,6 +457,20 @@ timeline-missing = { $folder } gab es damals nicht; gezeigt wird der nächste Or
 pane-refresh-now = Jetzt aktualisieren
 pane-show-all = Alle anzeigen
 pane-type-folders = Ordner
+pane-types-all = Alle
+pane-columns = Spalten
+pane-columns-details-only = Die Spalten werden hier nur in der Detailansicht gewählt
+pane-file-types = Dateitypen
+kind-images = Bilder
+kind-documents = Dokumente
+kind-audio = Audio
+kind-video = Video
+kind-archives = Archive
+kind-programs = Programme
+kind-code = Code
+kind-other = Andere
+kind-unfold = Typen anzeigen: { $kind }
+kind-fold = Typen ausblenden: { $kind }
 footer-hide-hidden = Versteckte Dateien ausblenden
 footer-folders = { $count ->
     [one] { $count } Ordner
@@ -470,9 +481,17 @@ footer-files = { $count ->
    *[other] { $count } Dateien
 }
 footer-of = { $shown } von { $total }
-footer-folders-of = { $shown } von { $total } Ordnern
-footer-files-of = { $shown } von { $total } Dateien
-footer-total-size = { $size } in Dateien
+footer-folders-of = { $total ->
+    [one] { $shown } von { $total } Ordner
+   *[other] { $shown } von { $total } Ordnern
+}
+footer-files-of = { $total ->
+    [one] { $shown } von { $total } Datei
+   *[other] { $shown } von { $total } Dateien
+}
+footer-counts = { $folders }, { $files }
+footer-counts-size = { $counts } · { $size }
+footer-empty = Leer
 footer-listing = wird gelesen…
 footer-selected = { $count } ausgewählt · { $size }
 footer-selected-unsized = { $count } ausgewählt
@@ -531,8 +550,10 @@ jobs-collapse = Vorgänge einklappen
 jobs-expand = Vorgänge ausklappen
 panel-fold-section = { $section } einklappen
 panel-unfold-section = { $section } ausklappen
-panel-add = Hinzufügen…
-panel-add-connection = Verbindung hinzufügen…
+panel-connect-row = Verbinden…
+panel-connect-share = Netzwerkfreigabe
+panel-current-place = Aktueller Ort
+panel-dragging-place = { $title } wird verschoben
 panel-add-a-connection = { $kind }-Verbindung hinzufügen…
 panel-connect = Verbinden
 panel-disconnect = Trennen

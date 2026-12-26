@@ -66,9 +66,14 @@ impl Places {
         self.rows.is_empty()
     }
 
-    /// Replaces every row.
+    /// Replaces every row. A location is in the list once: of several rows
+    /// opening the same one, as where two of the system's folders are one,
+    /// the first stays.
     pub fn set(&mut self, rows: Vec<Place>) {
-        self.rows = rows;
+        self.rows.clear();
+        for row in rows {
+            self.add(row, None);
+        }
     }
 
     /// The index of the row opening `location`, if one does.
@@ -231,6 +236,16 @@ mod tests {
         assert!(text.contains("location = \"local:/b\""), "{text}");
         let back: Place = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back, places.rows()[0]);
+    }
+
+    #[test]
+    fn a_location_is_listed_once() {
+        let mut places = Places::default();
+        let mut again = place("a");
+        again.title = "Again".into();
+        places.set(vec![place("a"), place("b"), again]);
+        let titles: Vec<&str> = places.rows().iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b"]);
     }
 
     #[test]

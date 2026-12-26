@@ -2,7 +2,8 @@
 //! (filtered, sorted, grouped) that the list shows.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rayon::prelude::*;
@@ -152,6 +153,9 @@ pub struct Listing {
     counts: Memo<Revision, Counts>,
     /// The counts without the filter, with the two flags they are for.
     all_counts: Memo<(Revision, bool, bool), Counts>,
+    /// The number of entries of each type without the filter, with the two
+    /// flags they are for.
+    type_counts: Memo<(Revision, bool, bool), BTreeMap<String, usize>>,
 }
 
 impl Listing {
@@ -187,6 +191,19 @@ impl Listing {
     pub fn unfiltered_counts(&self, hidden: bool, system: bool) -> Counts {
         *self.all_counts.get((self.revision, hidden, system), || {
             Counts::of(self.unfiltered(hidden, system))
+        })
+    }
+
+    /// How many of the entries [`unfiltered`](Self::unfiltered) lists are of
+    /// each type ([`type_of`]), counted once per change of the entries.
+    #[must_use]
+    pub fn type_counts(&self, hidden: bool, system: bool) -> Arc<BTreeMap<String, usize>> {
+        self.type_counts.get((self.revision, hidden, system), || {
+            let mut counts = BTreeMap::new();
+            for entry in self.unfiltered(hidden, system) {
+                *counts.entry(type_of(entry)).or_default() += 1;
+            }
+            counts
         })
     }
 

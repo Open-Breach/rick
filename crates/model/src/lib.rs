@@ -784,6 +784,13 @@ impl Tab {
             .unfiltered(self.show_hidden, settings.show_system)
     }
 
+    /// How many entries of each type those are ([`type_of`]).
+    #[must_use]
+    pub fn type_counts(&self, settings: &Settings) -> Arc<BTreeMap<String, usize>> {
+        self.listing
+            .type_counts(self.show_hidden, settings.show_system)
+    }
+
     /// How many entries of the folder the tab does not show because they
     /// are hidden, and *Select all* therefore leaves out (SPEC.md *Select
     /// all*): zero while hidden entries are shown, and in Tree view, whose
@@ -1156,8 +1163,7 @@ pub struct Model {
     /// Whether the system has a tool of its own for formatting a drive:
     /// without one the side panel's *Format…* is disabled.
     pub format_tool: bool,
-    /// The cloud providers mounted, sorted; the Cloud section shows while
-    /// there is one.
+    /// The cloud providers mounted, sorted.
     pub cloud_providers: Vec<ProviderId>,
     /// The cloud rows: what the cloud providers list at their roots, their
     /// accounts or containers.
