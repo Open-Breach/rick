@@ -1130,9 +1130,9 @@ fn a_connection_test_that_lists_the_containers_is_good_and_only_reads() {
 
 /// 3.6: a test that is not good, each outcome of each check. A wrong key
 /// fails the credentials with the service's code and the listing is not
-/// run; a key the service knows but does not let list fails the third; a
-/// host that cannot be reached, a key that is no key and a host that does
-/// not answer in time fail the first.
+/// run; a request that is not authorized fails the third, and says nothing
+/// about the key; a host that cannot be reached, a key that is no key and a
+/// host that does not answer in time fail the first.
 #[test]
 fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     use ext::CheckOutcome::{Failed, NotRun, Passed};
@@ -1156,8 +1156,19 @@ fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     });
     let (good, lines) = test_of(&endpoint);
     assert!(!good);
-    assert_eq!(outcomes(&lines), [Passed, Passed, Failed]);
+    assert_eq!(outcomes(&lines), [Passed, NotRun, Failed]);
     assert!(lines[2].1.contains("AuthorizationFailure"), "{lines:?}");
+
+    let (endpoint, _) = recording_server(|_, _| {
+        (
+            "403 Forbidden",
+            r#"<?xml version="1.0" encoding="utf-8"?><Error><Code>KeyBasedAuthenticationNotPermitted</Code><Message>Key based authentication is not permitted on this storage account.</Message></Error>"#,
+        )
+    });
+    let (good, lines) = test_of(&endpoint);
+    assert!(!good);
+    assert_eq!(outcomes(&lines), [Passed, Failed, NotRun]);
+    assert!(lines[1].1.contains("not permitted"), "{lines:?}");
 
     let (good, lines) = test_of(REFUSING);
     assert!(!good);
@@ -1173,6 +1184,32 @@ fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     assert!(!good);
     assert_eq!(outcomes(&lines), [Failed, NotRun, NotRun]);
     assert!(lines[0].1.contains("base64"), "{lines:?}");
+}
+
+/// A refusal that says nothing about the account key does not pass the
+/// credentials: the service answers a wrong address with `InvalidUri`
+/// before it looks at the key, and a busy or broken service has not
+/// looked either. The check is not run, and the listing has the reason.
+#[test]
+fn a_refusal_before_the_sign_in_does_not_pass_the_credentials() {
+    use ext::CheckOutcome::{Failed, NotRun, Passed};
+    let (endpoint, _) = recording_server(|_, _| {
+        (
+            "400 Bad Request",
+            r#"<?xml version="1.0" encoding="utf-8"?><Error><Code>InvalidUri</Code><Message>The requested URI does not represent any resource on the server.</Message></Error>"#,
+        )
+    });
+    let (good, lines) = test_of(&endpoint);
+    assert!(!good);
+    assert_eq!(outcomes(&lines), [Passed, NotRun, Failed]);
+    assert_eq!(lines[1].1, "", "{lines:?}");
+    assert!(lines[2].1.contains("InvalidUri (400)"), "{lines:?}");
+
+    let (endpoint, _) = recording_server(|_, _| ("503 Service Unavailable", "busy"));
+    let (good, lines) = test_of(&endpoint);
+    assert!(!good);
+    assert_eq!(outcomes(&lines), [Passed, NotRun, Failed]);
+    assert!(lines[2].1.contains("503"), "{lines:?}");
 }
 
 /// specs/s3-connection.md 3.5: the check gives up after its limit, and a
@@ -1275,4 +1312,6 @@ fn against_a_store_the_connection_test_is_good_and_a_wrong_key_is_not() {
     let (good, lines) = tested(&endpoint, wrong, limit, &types::CancelToken::new());
     assert!(!good, "{lines:?}");
     assert_eq!(lines[0].0, ext::CheckOutcome::Passed, "{lines:?}");
+    // The emulator answers a wrong key with `AuthorizationFailure`.
+    assert_ne!(lines[1].0, ext::CheckOutcome::Passed, "{lines:?}");
 }
