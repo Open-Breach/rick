@@ -191,13 +191,38 @@ impl Object for ServedReader {
 pub struct Proxy {
     id: ProviderId,
     remote: Remote,
+    cancel: CancelToken,
+}
+
+/// What `work` gives, or that it was cancelled.
+async fn unless<T>(
+    cancel: &CancelToken,
+    work: impl Future<Output = Result<T, Fault>>,
+) -> Result<T, Fault> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(Fault::Failed(Error::Cancelled)),
+        result = work => result,
+    }
 }
 
 impl Proxy {
     /// The provider behind `remote`, whose locations carry `id`.
     #[must_use]
     pub fn new(id: ProviderId, remote: Remote) -> Self {
-        Self { id, remote }
+        Self::until(id, remote, CancelToken::new())
+    }
+
+    /// The same, for work that ends with `cancel`: what is waited for then
+    /// is not answered any more, so that nobody waits for good on a server
+    /// that says nothing.
+    #[must_use]
+    pub fn until(id: ProviderId, remote: Remote, cancel: CancelToken) -> Self {
+        Self { id, remote, cancel }
+    }
+
+    async fn wanted<T>(&self, work: impl Future<Output = Result<T, Fault>>) -> Result<T, Error> {
+        unless(&self.cancel, work).await.map_err(Error::from)
     }
 
     /// Asks something that is answered at once. Without an answer it is
@@ -285,6 +310,7 @@ impl Provider for Proxy {
             Ok(batches) => batches
                 .map(|batch| batch.map_err(Error::from))
                 .take_until(cancel.cancelled())
+                .take_until(self.cancel.cancelled())
                 .boxed(),
             Err(fault) => futures::stream::iter([Err(fault.into())]).boxed(),
         }
@@ -296,7 +322,7 @@ impl Provider for Proxy {
             |args| args.location("at", loc),
             |end| end.entry("entry"),
         );
-        Ok(entry.await?)
+        self.wanted(entry).await
     }
 
     async fn open_read(&self, loc: &Location) -> Result<ReadHandle, Error> {
@@ -313,7 +339,8 @@ impl Provider for Proxy {
             |mut end| end.object("reader"),
         );
         Ok(Box::new(Reader {
-            remote: reader.await?,
+            remote: self.wanted(reader).await?,
+            cancel: self.cancel.clone(),
             next: Next::Read(Buffer::default(), 0),
         }))
     }
@@ -367,6 +394,7 @@ enum Next {
 /// An open file of the other side.
 struct Reader {
     remote: Remote,
+    cancel: CancelToken,
     next: Next,
 }
 
@@ -390,11 +418,12 @@ impl AsyncRead for Reader {
                 }
                 Next::Read(..) => {
                     let max = buf.remaining().clamp(LEAST, MOST);
-                    let remote = self.remote.clone();
+                    let (remote, cancel) = (self.remote.clone(), self.cancel.clone());
                     self.next = Next::Wait(Box::pin(async move {
                         let fill = |args: &mut Pack<'_>| args.uint("max", max as u64);
                         let read = |mut end: Args<'_>| end.buffer("bytes");
-                        let bytes = remote.ask(&READER_READ, fill, read).await?;
+                        let bytes = remote.ask(&READER_READ, fill, read);
+                        let bytes = unless(&cancel, bytes).await?;
                         if bytes.len() > max {
                             return Err(bad("more bytes than were asked for"));
                         }

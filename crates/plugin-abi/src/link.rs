@@ -593,12 +593,11 @@ impl Link {
                 Said::Failed(fault)
             }
             (event::DONE, Ok(args)) => Said::Done(args),
-            (event::DONE, Err(fault)) => Said::Failed(fault),
             (event::ITEM, Ok(args)) => Said::Item(args),
-            // No more is asked for after it, so the call would never end.
-            // It stays noted: whoever hears this drops it, and it is
-            // cancelled.
-            (event::ITEM, Err(fault)) => Said::Failed(fault),
+            // After an item that cannot be read no more is asked for, so
+            // the call would never end. It stays noted: whoever hears this
+            // drops it, and it is cancelled.
+            (event::DONE | event::ITEM, Err(fault)) => Said::Failed(fault),
             (event::PROGRESS, Ok(mut args)) => match crate::convert::read_progress(&mut args) {
                 Ok(progress) => Said::Progress(progress),
                 Err(_) => return,

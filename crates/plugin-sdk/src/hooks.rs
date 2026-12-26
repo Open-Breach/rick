@@ -25,8 +25,17 @@ const WAITING: usize = 1024;
 pub(crate) fn install(link: &Arc<Link>, level: Level) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        // Each of them says when there was something before it. Then this
-        // is no copy of its own, and what is there is Rick's.
+        let guest = runtime::be_a_guest(Guest {
+            thread_name: "rick-plugin",
+            blocking: on(link, pool::BLOCKING),
+            compute: on(link, pool::COMPUTE),
+        });
+        // Not when Rick's own runtime is found here: then this library was
+        // built with the shared crates and has no copies of its own, and
+        // what would be handed on to Rick is what Rick does.
+        if !guest {
+            return;
+        }
         let log = Forwarder(Arc::new(Log {
             link: Arc::clone(link),
             level,
@@ -47,11 +56,6 @@ pub(crate) fn install(link: &Arc<Link>, level: Level) {
                 tell();
             }
         }));
-        let _ = runtime::be_a_guest(Guest {
-            thread_name: "rick-plugin",
-            blocking: on(link, pool::BLOCKING),
-            compute: on(link, pool::COMPUTE),
-        });
     });
 }
 

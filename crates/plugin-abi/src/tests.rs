@@ -16,7 +16,8 @@ use ext::{
 use futures::StreamExt as _;
 use tokio::io::AsyncReadExt as _;
 use types::{
-    Attrs, Entry, EntryId, EntryKind, Error, ExtId, Location, Mime, Progress, ProviderId, VPath,
+    Attrs, CancelToken, Entry, EntryId, EntryKind, Error, ExtId, Location, Mime, Progress,
+    ProviderId, VPath,
 };
 
 use crate::args::{Args, Fault, Pack};
@@ -672,7 +673,7 @@ fn a_buffer_is_asked_for_its_bytes_once() {
     struct Restless(AtomicUsize);
     impl AsRef<[u8]> for Restless {
         fn as_ref(&self) -> &[u8] {
-            &[7; 8][..self.0.fetch_add(1, SeqCst) + 1]
+            &[7; 8][..=self.0.fetch_add(1, SeqCst)]
         }
     }
     let (host, ..) = sides(nothing());
@@ -923,6 +924,48 @@ fn a_listing_with_an_item_that_cannot_be_read_ends() {
     let all = all.unwrap();
     assert!(matches!(&all[..], [Err(Fault::Bad(_))]), "{}", all.len());
     eventually("the other side hears of it", || cancelled.load(SeqCst));
+}
+
+#[test]
+fn a_provider_that_says_nothing_is_not_waited_for_after_a_cancel() {
+    // It gives a reader and then says no more, or says nothing at all.
+    let kept: Arc<Mutex<Vec<Started>>> = Arc::default();
+    fn silent(kept: Arc<Mutex<Vec<Started>>>) -> Arc<dyn Object> {
+        starts(move |args, _, started| {
+            let gives = args
+                .location("at")
+                .is_ok_and(|at| at.path.to_string() == "/file");
+            if gives {
+                let reader = silent(Arc::clone(&kept));
+                started.done(|end| end.object("reader", reader));
+            } else {
+                kept.lock().unwrap().push(started);
+            }
+            Ok(())
+        })
+    }
+    let (host, ..) = sides(silent(kept));
+    let cancel = CancelToken::new();
+    let id = ProviderId("shelf");
+    let proxy = Proxy::until(id, host.other_side(), cancel.clone());
+    let (file, gone) = (at("/file"), at("/gone"));
+    ext::runtime::block_on(async {
+        let all = async {
+            let mut reader = proxy.open_read(&file).await.unwrap();
+            let mut bytes = Vec::new();
+            let read = reader.read_to_end(&mut bytes);
+            let list = proxy.list(&gone, ListOptions::default(), CancelToken::new());
+            let stop = async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                cancel.cancel();
+            };
+            futures::join!(read, proxy.stat(&gone), list.collect::<Vec<_>>(), stop)
+        };
+        let (read, stat, list, ()) = tokio::time::timeout(WAIT, all).await.unwrap();
+        assert!(read.is_err());
+        assert!(matches!(stat, Err(Error::Cancelled)));
+        assert!(list.is_empty());
+    });
 }
 
 /// The numbers other libraries were built with. Both sides of every other

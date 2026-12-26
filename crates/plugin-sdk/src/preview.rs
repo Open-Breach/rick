@@ -36,12 +36,14 @@ impl Object for Preview {
             return Err(Fault::UnknownCall);
         }
         let at = args.location("at")?.clone();
-        let provider = Arc::new(Proxy::new(at.provider, args.object("provider")?));
-        let previewer = Arc::clone(&self.0);
         let cancel = started.cancel().clone();
+        let rick = args.object("provider")?;
+        let provider = Arc::new(Proxy::until(at.provider, rick, cancel.clone()));
+        let previewer = Arc::clone(&self.0);
         let open = async move { previewer.open(&at, provider, cancel).await };
         // A cancelled one is not dropped: what it still does on another
-        // thread takes the memory Rick counts it for.
+        // thread takes the memory Rick counts it for. Only what it waits
+        // for from Rick, a file on a server that is gone, ends at once.
         started.answer_to_the_end(open, |end, doc| {
             let mut told = Told::default();
             end.record("facts", |facts| told.tell(&*doc, facts));
