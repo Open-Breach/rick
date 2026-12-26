@@ -523,6 +523,27 @@ mod with_gstreamer {
         assert_eq!(doc.status()[1], "0:03");
     }
 
+    /// The pane draws a song over and over as long as it says that it plays.
+    #[test]
+    fn a_song_that_is_drawn_to_its_end_has_stopped() {
+        if !gstreamer_or_skip() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("short.wav");
+        std::fs::write(&path, sample_wav(0.4, 22_050, 440.0)).unwrap_or_else(|e| panic!("{e}"));
+        let mut doc = open(&path);
+        let transport = doc.transport().unwrap_or_else(|| panic!("transport"));
+        for _ in 0..2 {
+            transport.play();
+            wait_until("playing", || transport.playing());
+            wait_until("the end", || {
+                doc.render(0, req(50, 50)).unwrap_or_else(|e| panic!("{e}"));
+                !transport.playing()
+            });
+        }
+    }
+
     #[test]
     fn an_mp4_plays_seeks_and_steps() {
         if !gstreamer_or_skip() {

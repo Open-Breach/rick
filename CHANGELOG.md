@@ -330,6 +330,8 @@ the pull request that brought the change.
 - Media preview: a click on play or pause, in the seek bar or on the volume
   is no longer lost while the next frame is drawn, and the controls no
   longer flicker meanwhile (#416).
+- Media preview: a song that has come to its end shows the play button
+  again, and a film that breaks off says why (#416).
 
 ### Security
 

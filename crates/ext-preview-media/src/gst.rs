@@ -423,10 +423,12 @@ impl Player {
     /// Where playback stands, after the messages waiting on the bus: an
     /// error ends playback, an end of stream loops or stops.
     fn course(&self) -> MutexGuard<'_, Course> {
-        let mut course = self.course.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = || self.course.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut course = lock();
         let Some(bus) = self.pipeline.bus() else {
             return course;
         };
+        let mut broke = false;
         while let Some(message) = bus.pop() {
             match message.view() {
                 gst::MessageView::Eos(_) => {
@@ -444,10 +446,17 @@ impl Player {
                     if let Some(error) = bus_error(&message) {
                         tracing::warn!(%error, "playback stopped");
                         course.error = Some(error);
-                        let _ = self.pipeline.set_state(gst::State::Null);
+                        broke = true;
                     }
                 }
             }
+        }
+        if broke {
+            // This waits for a read that hangs, and nobody who asks whether
+            // it plays has to wait with it.
+            drop(course);
+            let _ = self.pipeline.set_state(gst::State::Null);
+            return lock();
         }
         course
     }
@@ -474,7 +483,6 @@ impl Player {
     /// The latest video frame, if the stream has video and one arrived.
     #[must_use]
     pub fn frame(&self) -> Option<VideoFrame> {
-        drop(self.course());
         self.shared
             .latest
             .lock()
@@ -482,14 +490,11 @@ impl Player {
             .clone()
     }
 
-    /// Why playback stopped, if it did.
+    /// Why playback stopped, if it did. This also notices that a stream has
+    /// ended, so it is asked before each picture, with sound alone too.
     #[must_use]
     pub fn error(&self) -> Option<GstError> {
-        self.course
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .error
-            .clone()
+        self.course().error.clone()
     }
 
     /// Whether the audio goes nowhere because no device could be opened.
