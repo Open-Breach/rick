@@ -17,13 +17,17 @@ mod console;
 mod decorator;
 mod jobs;
 mod preview;
+mod settings;
 
 use std::mem::ManuallyDrop;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use ext::i18n::FluentValue;
-use ext::{API_VERSION, ColumnDef, ColumnId, Manifest, Platforms, Points, Registry, Text, Version};
+use ext::{
+    API_VERSION, ColumnDef, ColumnId, Manifest, Platforms, Points, Registry, SettingsStore, Text,
+    Version,
+};
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
     Call, ENTRY_POINT, HOST_ATTENTION, HOST_LOG, HOST_TRANSLATE, PLUGIN_REGISTER, PROTOCOL,
@@ -150,15 +154,24 @@ fn all_kept(texts: &[&str]) -> &'static [&'static str] {
     Box::leak(texts.iter().map(|text| kept(text)).collect())
 }
 
+/// What Rick lends a plugin while it registers.
+#[derive(Default)]
+pub struct Services {
+    /// The folder of `rick.toml` and of the plugins' own files.
+    pub config_dir: Option<PathBuf>,
+    /// The values of the settings.
+    pub settings: Option<Arc<dyn SettingsStore>>,
+}
+
 /// Opens the library at `path`, calls its entry point and returns the
-/// plugin with its contributions. The caller has looked at the protocols in
+/// plugin with its contributions, lending it `services`. The caller has looked at the protocols in
 /// the plugin's manifest file; they are looked at again here.
 ///
 /// # Errors
 ///
 /// [`LoadError::NoEntryPoint`] for a library that is no plugin of this
 /// kind, which is unmapped again; for the others see [`LoadError`].
-pub fn load(path: &Path) -> Result<Loaded, LoadError> {
+pub fn load(path: &Path, services: Services) -> Result<Loaded, LoadError> {
     debug!(path = %path.display(), "loading");
     // A library built with Rick's own copy of `runtime` must find it
     // running, or it would take it for its own.
@@ -181,7 +194,7 @@ pub fn load(path: &Path) -> Result<Loaded, LoadError> {
     let met = unsafe { link.meet(entry(link.table())) };
     let registered = met
         .map_err(|fault| LoadError::Failed(fault.to_string()))
-        .and_then(|()| register(&link, &id));
+        .and_then(|()| register(&link, &id, services));
     match registered {
         Ok((manifest, contributions)) => Ok(Loaded::behind_the_boundary(
             manifest,
@@ -198,7 +211,11 @@ pub fn load(path: &Path) -> Result<Loaded, LoadError> {
 }
 
 /// Has the plugin behind `link` register.
-fn register(link: &Arc<Link>, id: &Name) -> Result<(Manifest, Registry), LoadError> {
+fn register(
+    link: &Arc<Link>,
+    id: &Name,
+    services: Services,
+) -> Result<(Manifest, Registry), LoadError> {
     let (protocol, protocol_min) = link.their_protocol().unwrap_or((0, 0));
     if let Some(reason) = misfit(protocol, protocol_min) {
         return Err(LoadError::Failed(reason.to_owned()));
@@ -207,7 +224,15 @@ fn register(link: &Arc<Link>, id: &Name) -> Result<(Manifest, Registry), LoadErr
     link.other_side()
         .call(
             &PLUGIN_REGISTER,
-            |args| args.named("log", level),
+            |args| {
+                args.named("log", level);
+                if let Some(dir) = services.config_dir {
+                    args.path("config_dir", dir.as_path().into());
+                }
+                if let Some(settings) = services.settings {
+                    args.object("settings", Arc::new(settings::Settings(settings)));
+                }
+            },
             |answer| read(answer, id),
         )
         .map_err(|fault| match fault {

@@ -2,9 +2,13 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ext::{InfoSection, PreviewDoc, Previewer, RenderRequest};
+use ext::{
+    Content, ControlValue, Grid, InfoSection, PreviewControl, PreviewDoc, Previewer, RenderRequest,
+};
 use plugin_abi::args::{Args, Fault, Pack, bad};
-use plugin_abi::contract::{Call, DOCUMENT_RENDER, PREVIEWER_OPEN, PREVIEWER_SCORE};
+use plugin_abi::contract::{
+    Call, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PREVIEWER_OPEN, PREVIEWER_SCORE,
+};
 use plugin_abi::link::{Object, Started};
 use plugin_abi::provider::Proxy;
 
@@ -63,6 +67,9 @@ impl Object for Document {
         args: Args<'_>,
         answer: &mut Pack<'_>,
     ) -> Result<(), Fault> {
+        if call.name == DOCUMENT_SET_CONTROL.name {
+            return self.set_control(&args, answer);
+        }
         if call.name != DOCUMENT_RENDER.name {
             return Err(Fault::UnknownCall);
         }
@@ -86,11 +93,53 @@ impl Object for Document {
     }
 }
 
+impl Document {
+    fn set_control(&self, args: &Args<'_>, answer: &mut Pack<'_>) -> Result<(), Fault> {
+        let id = args.some_text("id")?;
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (doc, told) = &mut *held;
+        let toggle = doc
+            .controls()
+            .into_iter()
+            .find_map(|control| match control {
+                PreviewControl::Toggle { id: this, .. } if this.0 == id => Some(this),
+                _ => None,
+            });
+        let toggle = toggle.ok_or_else(|| bad("no such control"))?;
+        doc.set_control(toggle, ControlValue::Bool(args.bool("on")))?;
+        answer.record("facts", |facts| told.tell(&**doc, facts));
+        Ok(())
+    }
+}
+
+/// A table whose rows Rick asks for as they come into view.
+struct Rows(Arc<dyn Grid>);
+
+impl Object for Rows {
+    fn call(
+        &self,
+        call: &'static Call,
+        args: Args<'_>,
+        answer: &mut Pack<'_>,
+    ) -> Result<(), Fault> {
+        if call.name != GRID_CELLS.name {
+            return Err(Fault::UnknownCall);
+        }
+        let rows = self.0.rows();
+        let row = |name| {
+            let row = args.uint(name).and_then(|n| usize::try_from(n).ok());
+            row.map_or(rows, |row| row.min(rows))
+        };
+        let (start, end) = (row("start"), row("end"));
+        answer.table_rows("rows", self.0.cells(start..end.max(start)));
+        Ok(())
+    }
+}
+
 /// What Rick knows of a document, so that only what changed is sent.
 #[derive(Default)]
 struct Told(Option<Facts>);
 
-#[derive(PartialEq)]
 struct Facts {
     pages: Option<usize>,
     /// How many pages of text, and bytes in them: what Rick, too, tells one
@@ -98,6 +147,8 @@ struct Facts {
     text: Option<(usize, usize)>,
     sections: Vec<InfoSection>,
     status: Vec<String>,
+    controls: Vec<PreviewControl>,
+    content: Option<Content>,
 }
 
 impl Told {
@@ -108,6 +159,8 @@ impl Told {
             text: layer.map(|l| (l.pages.len(), l.pages.iter().map(String::len).sum())),
             sections: doc.sections(),
             status: doc.status(),
+            controls: doc.controls(),
+            content: doc.content(),
         };
         let was = self.0.as_ref();
         if was.is_none_or(|was| was.pages != now.pages) {
@@ -136,6 +189,75 @@ impl Told {
         if was.is_none_or(|was| was.status != now.status) {
             facts.texts("status", now.status.iter().cloned());
         }
+        if was.is_none_or(|was| was.controls != now.controls) {
+            let toggles = now.controls.iter().filter_map(|control| match control {
+                PreviewControl::Toggle {
+                    id,
+                    icon,
+                    label,
+                    on,
+                } => Some((id, icon, label, on)),
+                other => {
+                    tracing::warn!(control = ?other, "not carried to Rick yet");
+                    None
+                }
+            });
+            facts.records("controls", toggles, |control, (id, icon, label, on)| {
+                control.text("id", id.0);
+                control.name("kind", "toggle");
+                control.text("label", *label);
+                control.named("icon", *icon);
+                control.bool("on", *on);
+            });
+        }
+        if was.is_none_or(|was| !same(was.content.as_ref(), now.content.as_ref())) {
+            match now.content.clone() {
+                Some(content) => facts.record("content", |record| describe(record, content)),
+                None => facts.nothing("content"),
+            }
+        }
         self.0 = Some(now);
+    }
+}
+
+/// Whether it is the very same content, which the document has not made
+/// anew.
+fn same(was: Option<&Content>, now: Option<&Content>) -> bool {
+    match (was, now) {
+        (None, None) => true,
+        (Some(Content::Listing(was)), Some(Content::Listing(now))) => Arc::ptr_eq(was, now),
+        (Some(Content::Grid(was)), Some(Content::Grid(now))) => Arc::ptr_eq(was, now),
+        (Some(Content::Document(was)), Some(Content::Document(now))) => Arc::ptr_eq(was, now),
+        (Some(Content::MissingLibrary(was)), Some(Content::MissingLibrary(now))) => was == now,
+        _ => false,
+    }
+}
+
+fn describe(record: &mut Pack<'_>, content: Content) {
+    match content {
+        Content::Listing(listing) => record.record("listing", |r| {
+            r.text("stats", listing.stats.clone());
+            r.bool("truncated", listing.truncated);
+            r.listed_entries("entries", listing);
+        }),
+        Content::Grid(grid) => record.record("grid", |r| {
+            r.texts("header", grid.header().iter().cloned());
+            r.uint("rows", grid.rows() as u64);
+            r.object("object", Arc::new(Rows(grid)));
+        }),
+        Content::Document(document) => record.record("document", |r| {
+            r.document("blocks", "pictures", document);
+        }),
+        Content::MissingLibrary(missing) => record.record("missing_library", |r| {
+            r.text("name", missing.name.clone());
+            r.text("install", missing.install.clone());
+            r.text("extension", missing.setting.0.0);
+            r.text("setting", missing.setting.1);
+            r.records("filters", &missing.filters, |filter, from| {
+                filter.text("name", from.name);
+                filter.texts("extensions", from.extensions.iter().copied());
+            });
+            r.text("detail", missing.detail.clone());
+        }),
     }
 }

@@ -19,7 +19,8 @@ line is another one:
 plugin_sdk::plugin!(|| Arc::new(Hello::new()) as Arc<dyn Extension>);
 ```
 
-It is built apart from the workspace, by `cargo xtask boundary`, since the
+It is built apart from the workspace, by `cargo xtask boundary` and for the
+bundle, since the
 libraries of a workspace build share the kernel crates.
 
 What differs for the plugin:
@@ -28,6 +29,12 @@ What differs for the plugin:
   while the plugin waits; it holds no lock that Rick may need meanwhile.
 - Its jobs run on a runtime of its own with one thread, `rick-plugin`. Long
   computing belongs on the compute pool, as before.
+- Of the services (`ext::Host`) it has the config folder, and of the
+  settings those that are text; the others answer *not supported*.
+- Of a preview's controls the toggles cross; another one is left out, and
+  logged.
+- It is built with the features it asks for itself, not with those another
+  crate of the workspace turns on in a library both use.
 - What the interface has no call for yet is refused when the plugin
   registers, with the name of the contribution.
 - An action that shows a form (`UiHost::form`) fails when it runs, since

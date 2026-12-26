@@ -1,13 +1,17 @@
 //! A plugin's previewers.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use ext::{
-    ControlId, ControlValue, Frame, InfoSection, PreviewControl, PreviewDoc, Previewer, Provider,
-    Reads, RenderRequest, Text, TextLayer, Transport, async_trait,
+    Content, ControlId, ControlValue, DialogFilter, Frame, Grid, InfoSection, Listing,
+    MissingLibrary, PreviewControl, PreviewDoc, Previewer, Provider, Reads, RenderRequest, Text,
+    TextLayer, Transport, async_trait,
 };
-use plugin_abi::args::{Args, Fault};
-use plugin_abi::contract::{DOCUMENT_RENDER, PREVIEWER_OPEN, PREVIEWER_SCORE};
+use plugin_abi::args::{Args, Fault, bad};
+use plugin_abi::contract::{
+    DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PREVIEWER_OPEN, PREVIEWER_SCORE,
+};
 use plugin_abi::link;
 use plugin_abi::provider::Served;
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -92,6 +96,8 @@ struct Facts {
     text: Option<TextLayer>,
     sections: Vec<InfoSection>,
     status: Vec<String>,
+    controls: Vec<PreviewControl>,
+    content: Option<Content>,
 }
 
 impl Facts {
@@ -131,7 +137,116 @@ impl Facts {
                 })
                 .collect::<Result<_, Fault>>()?;
         }
+        if facts.mentions("controls") {
+            let link = Arc::clone(facts.link());
+            let controls = facts.records("controls");
+            let known = controls
+                .iter()
+                .filter_map(|c| c.text("kind").map(|kind| (kind, c)))
+                .filter(|(kind, _)| *kind == "toggle");
+            self.controls = known
+                .map(|(_, control)| {
+                    Ok(PreviewControl::Toggle {
+                        id: ControlId(name(&link, control.some_text("id")?)?),
+                        icon: control.named("icon")?,
+                        label: name(&link, control.some_text("label")?)?,
+                        on: control.bool("on"),
+                    })
+                })
+                .collect::<Result<_, Fault>>()?;
+        }
+        if facts.mentions("content") {
+            self.content = match facts.record("content") {
+                Ok(record) => content(record)?,
+                Err(_) => None,
+            };
+        }
         Ok(())
+    }
+}
+
+/// What the pane lays out itself; `None` for what this Rick does not know,
+/// which it shows as the text that is drawn.
+fn content(mut record: Args<'_>) -> Result<Option<Content>, Fault> {
+    let Some(kind) = record.first() else {
+        return Ok(None);
+    };
+    let mut of = record.record(kind)?;
+    let link = Arc::clone(of.link());
+    let text = |of: &Args<'_>, key| of.some_text(key).map(str::to_owned);
+    Ok(Some(match kind {
+        "listing" => Content::Listing(Arc::new(Listing {
+            entries: of.listed_entries("entries")?,
+            stats: text(&of, "stats")?,
+            truncated: of.bool("truncated"),
+        })),
+        "grid" => Content::Grid(Arc::new(Table {
+            header: owned(of.texts("header")),
+            rows: usize::try_from(of.uint("rows").unwrap_or(0))
+                .map_err(|_| bad("too many rows"))?,
+            remote: of.object("object")?,
+        })),
+        "document" => Content::Document(Arc::new(of.document("blocks", "pictures")?)),
+        "missing_library" => Content::MissingLibrary(Arc::new(MissingLibrary {
+            name: text(&of, "name")?,
+            install: text(&of, "install")?,
+            setting: (
+                ExtId(name(&link, of.some_text("extension")?)?),
+                name(&link, of.some_text("setting")?)?,
+            ),
+            filters: of
+                .records("filters")
+                .iter()
+                .map(|filter| {
+                    let extensions = link.names(&filter.texts("extensions"));
+                    Ok(DialogFilter {
+                        name: name(&link, filter.some_text("name")?)?,
+                        extensions: extensions.ok_or_else(|| bad("a name too many"))?,
+                    })
+                })
+                .collect::<Result<_, Fault>>()?,
+            detail: text(&of, "detail")?,
+        })),
+        _ => return Ok(None),
+    }))
+}
+
+/// A table of a plugin, which gives the rows in view.
+struct Table {
+    header: Vec<String>,
+    rows: usize,
+    remote: link::Remote,
+}
+
+impl Grid for Table {
+    fn header(&self) -> &[String] {
+        &self.header
+    }
+
+    fn rows(&self) -> usize {
+        self.rows
+    }
+
+    fn cells(&self, range: Range<usize>) -> Vec<Vec<String>> {
+        let end = range.end.min(self.rows);
+        if range.start >= end {
+            return Vec::new();
+        }
+        let rows = self.remote.call(
+            &GRID_CELLS,
+            |args| {
+                args.uint("start", range.start as u64);
+                args.uint("end", end as u64);
+            },
+            |answer| answer.table_rows("rows"),
+        );
+        let mut rows = rows.unwrap_or_else(|fault| {
+            tracing::warn!(%fault, "no rows of a table");
+            Vec::new()
+        });
+        // A row that is missing is empty: none takes another's place.
+        rows.resize(end - range.start, Vec::new());
+        rows
     }
 }
 
@@ -182,11 +297,27 @@ impl PreviewDoc for Document {
     }
 
     fn controls(&self) -> Vec<PreviewControl> {
-        Vec::new()
+        self.facts.controls.clone()
     }
 
-    fn set_control(&mut self, _: ControlId, _: ControlValue) -> Result<(), Error> {
-        Err(Error::Unsupported("the document has no controls"))
+    fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error> {
+        let ControlValue::Bool(on) = value else {
+            return Err(Error::Unsupported("the document has toggles only"));
+        };
+        let facts = &mut self.facts;
+        let set = self.remote.call(
+            &DOCUMENT_SET_CONTROL,
+            |args| {
+                args.text("id", id.0);
+                args.bool("on", on);
+            },
+            |mut answer| facts.hear(answer.record("facts")?),
+        );
+        Ok(set?)
+    }
+
+    fn content(&self) -> Option<Content> {
+        self.facts.content.clone()
     }
 
     fn transport(&mut self) -> Option<&mut dyn Transport> {

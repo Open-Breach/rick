@@ -467,7 +467,13 @@ fn check_and_load(
         return Ok(None);
     }
     let load = || match protocols {
-        Some(_) => boundary::load(&path),
+        Some(_) => boundary::load(
+            &path,
+            boundary::Services {
+                config_dir: Some(options.platform().config_dir()),
+                settings: options.settings.clone(),
+            },
+        ),
         None => load_library(
             &path,
             options.platform(),

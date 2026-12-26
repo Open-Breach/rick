@@ -12,7 +12,7 @@ use types::Error;
 
 use crate::decorator::Decorates;
 use crate::preview::Preview;
-use crate::{action, hooks};
+use crate::{action, hooks, services};
 
 pub(crate) struct Plugin {
     link: Weak<Link>,
@@ -33,11 +33,11 @@ impl Plugin {
         self.actions.get().map_or(&[], Vec::as_slice)
     }
 
-    fn register(&self, args: &Args<'_>, answer: &mut Pack<'_>) -> Result<(), Fault> {
+    fn register(&self, mut args: Args<'_>, answer: &mut Pack<'_>) -> Result<(), Fault> {
         let link = args.link();
         hooks::install(link, args.named("log")?);
         let extension = (self.ctor)();
-        let mut registry = Registry::new();
+        let mut registry = services::registry(&mut args);
         registry.load(&*extension)?;
         let manifest = extension.manifest();
         carried(manifest, &registry)?;
@@ -63,7 +63,7 @@ impl Object for Plugin {
         answer: &mut Pack<'_>,
     ) -> Result<(), Fault> {
         if call.name == PLUGIN_REGISTER.name {
-            self.register(&args, answer)
+            self.register(args, answer)
         } else if call.name == ACTIONS_AVAILABILITY.name {
             action::availability(self.actions(), args, answer)
         } else if call.name == ACTIONS_RUN.name {
@@ -75,7 +75,7 @@ impl Object for Plugin {
     }
 }
 
-/// Refuses what protocol 1 has no call for, rather than leave it out.
+/// Refuses what the protocol has no call for, rather than leave it out.
 fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
     let timelines = registry.decorators().iter().any(|d| d.offers_timelines());
     let missing = [

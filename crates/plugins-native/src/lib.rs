@@ -91,7 +91,7 @@ pub struct Inspected {
 ///
 /// [`LoadError`] when the library is not a plugin of this build.
 pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
-    let loaded = match boundary::load(path) {
+    let loaded = match boundary::load(path, boundary::Services::default()) {
         Err(LoadError::NoEntryPoint(..)) => load_library(
             path,
             std::sync::Arc::new(platform::Native::new()),
