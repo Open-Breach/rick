@@ -559,7 +559,7 @@ fn row(
             name,
             scheme.text_primary,
         );
-        ui.painter().text(
+        let version = ui.painter().text(
             pos2(rect.left() + PAD + name_width + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
             &component.version,
@@ -574,15 +574,22 @@ fn row(
             FontId::proportional(theme::ICON),
             scheme.icon_default,
         );
-        let pill = ui.painter().layout_no_wrap(
+        // A long licence expression is cut short: it may not cover the
+        // version.
+        let pill_right = caret_x - theme::ICON / 2.0 - 12.0;
+        let mut job = egui::text::LayoutJob::simple_singleline(
             component.license.clone(),
             FontId::proportional(theme::TEXT_CAPS),
             scheme.trash_low_text,
         );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            (pill_right - version.right() - 8.0 - 16.0).max(0.0),
+        );
+        let pill = ui.painter().layout_job(job);
         let pill_size = pill.size() + vec2(16.0, 4.0);
         let pill_rect = Rect::from_min_size(
             pos2(
-                caret_x - theme::ICON / 2.0 - 12.0 - pill_size.x,
+                pill_right - pill_size.x,
                 rect.center().y - pill_size.y / 2.0,
             ),
             pill_size,
@@ -785,5 +792,39 @@ mod tests {
         let partial = export_text("0.3.0-dev", &list, false);
         assert!(!partial.contains(&t!("about-export-generated")));
         assert!(text.contains(&t!("about-export-generated")));
+    }
+
+    /// Every bundled row keeps its version readable: the licence pill ends
+    /// short of it, however long the expression is.
+    #[test]
+    fn the_licence_pill_never_covers_the_version() {
+        for bundled in crate::about::bundled() {
+            let version = bundled.version.clone();
+            let name = bundled.name.clone();
+            let harness = egui_kittest::Harness::builder()
+                .with_size(vec2(520.0, 60.0))
+                .build_ui(move |ui| {
+                    row(ui, &bundled, false, (0, 0));
+                });
+            // The version's right edge and the left edge of each filled,
+            // rounded rectangle: the pill.
+            let mut text = None;
+            let mut pill = None;
+            for clipped in &harness.output().shapes {
+                match &clipped.shape {
+                    egui::Shape::Text(shape) if shape.galley.text() == version => {
+                        text = Some(shape.visual_bounding_rect());
+                    }
+                    egui::Shape::Rect(shape) if shape.corner_radius != egui::CornerRadius::ZERO => {
+                        pill = Some(shape.rect);
+                    }
+                    _ => {}
+                }
+            }
+            let (Some(text), Some(pill)) = (text, pill) else {
+                panic!("{name}: no version or no pill: {text:?} {pill:?}");
+            };
+            assert!(text.right() < pill.left(), "{name}: {text:?} {pill:?}");
+        }
     }
 }

@@ -87,6 +87,10 @@ const TAB_COLUMNS: u32 = 4;
 pub const KIND_TEXT: &str = "text";
 /// Content kind of a single raster, for the pinned section setting.
 pub const KIND_IMAGE: &str = "image";
+
+/// The previewers whose pictures show over the checkerboard where they are
+/// transparent.
+const PICTURES: [ExtId; 2] = [ExtId("preview-image"), ExtId("preview-icons")];
 /// Content kind of a paged document, for the pinned section setting.
 pub const KIND_PAGES: &str = "pages";
 
@@ -110,6 +114,8 @@ struct Cached {
     texture: TextureHandle,
     /// The frame's size in pixels, which is at most the requested one.
     size: (u32, u32),
+    /// Some of it shows what is behind it.
+    transparent: bool,
     /// The slot's tick when it was last drawn, for eviction.
     used: u64,
     /// Rendered before a control changed the document: shown until the
@@ -849,12 +855,13 @@ impl Slot {
                             [width as usize, height as usize],
                             &data,
                         );
+                        let transparent = image.pixels.iter().any(|p| !p.is_opaque());
                         let texture = ctx.load_texture(
                             format!("preview-{}-{}-{}", pane.0, key.page, key.width),
                             image,
                             TextureOptions::LINEAR,
                         );
-                        self.remember(key, texture, (width, height));
+                        self.remember(key, texture, (width, height), transparent);
                         self.text = None;
                         self.error = None;
                     }
@@ -885,7 +892,13 @@ impl Slot {
     }
 
     /// Keeps a frame, dropping the least recently drawn one past the cap.
-    fn remember(&mut self, key: RenderKey, texture: TextureHandle, size: (u32, u32)) {
+    fn remember(
+        &mut self,
+        key: RenderKey,
+        texture: TextureHandle,
+        size: (u32, u32),
+        transparent: bool,
+    ) {
         self.textures.retain(|c| c.key != key);
         if self.textures.len() >= CACHE
             && let Some(oldest) = self
@@ -902,6 +915,7 @@ impl Slot {
             key,
             texture,
             size,
+            transparent,
             used: self.tick,
             stale: false,
         });
@@ -948,6 +962,18 @@ impl Slot {
         let cached = self.textures.iter_mut().find(|c| c.key == key)?;
         cached.used = tick;
         Some((cached.texture.clone(), cached.size))
+    }
+
+    /// Whether a frame shows over the checkerboard: a picture or an icon
+    /// that is transparent somewhere. The frames of the other previewers
+    /// keep the pane's background, such as the waveform of a song.
+    #[must_use]
+    pub fn over_checkerboard(&self, texture: &TextureHandle) -> bool {
+        self.previewer.is_some_and(|id| PICTURES.contains(&id))
+            && self
+                .textures
+                .iter()
+                .any(|c| c.transparent && c.texture.id() == texture.id())
     }
 
     /// The most recently drawn frame of `page` at any size, to show while
@@ -1274,6 +1300,36 @@ impl Previews {
     }
 }
 
+/// The side of a square of the checkerboard, in points.
+const CHECKER: f32 = 8.0;
+
+/// Draws the checkerboard behind a picture that is transparent somewhere,
+/// as far as it is seen, so that a picture far larger than the pane costs
+/// no more than the pane.
+fn draw_checkerboard(ui: &egui::Ui, rect: Rect) {
+    let scheme = theme::scheme(ui);
+    let seen = rect.intersect(ui.clip_rect());
+    if !seen.is_positive() {
+        return;
+    }
+    ui.painter().rect_filled(seen, 0.0, scheme.bg_card);
+    let mut squares = egui::Mesh::default();
+    let first = ((seen.min - rect.min) / CHECKER).floor();
+    let count = ((seen.max - rect.min) / CHECKER).ceil();
+    #[allow(clippy::cast_possible_truncation)] // whole, and as small as the screen is
+    for row in first.y as i64..count.y as i64 {
+        for column in first.x as i64..count.x as i64 {
+            if (row + column) % 2 != 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let min = rect.min + vec2(column as f32, row as f32) * CHECKER;
+                let square = Rect::from_min_size(min, egui::Vec2::splat(CHECKER));
+                squares.add_colored_rect(square.intersect(seen), scheme.bg_track);
+            }
+        }
+    }
+    ui.painter().add(squares);
+}
+
 /// Draws a rendered frame into `body`: fitted and centred, or at actual
 /// pixels in a scroll area that pans; the gestures the document claims go
 /// to it. While media plays, every frame is rendered again.
@@ -1288,6 +1344,7 @@ fn draw_texture(
 ) {
     let ctx = ui.ctx().clone();
     let native = vec2(w as f32 / ppp, h as f32 / ppp);
+    let checkers = slot.over_checkerboard(texture);
     // The gestures the document claims are sensed under one stable id,
     // so a drag survives the frame being rendered again under it.
     let gestures = slot
@@ -1303,7 +1360,11 @@ fn draw_texture(
             .scroll_source(source)
             .on_drag_cursor(egui::CursorIcon::Grabbing)
             .show(ui, |ui| {
-                let image = ui.add(egui::Image::from_texture(texture).fit_to_exact_size(native));
+                let (rect, image) = ui.allocate_exact_size(native, egui::Sense::hover());
+                if checkers {
+                    draw_checkerboard(ui, rect);
+                }
+                egui::Image::from_texture(texture).paint_at(ui, rect);
                 match gestures {
                     Some(id) => ui.interact(image.rect, id, egui::Sense::click_and_drag()),
                     None => image,
@@ -1325,6 +1386,9 @@ fn draw_texture(
         let size = native * scale;
         // Centred in the content both ways.
         let rect = Rect::from_center_size(body.center(), size);
+        if checkers {
+            draw_checkerboard(ui, rect);
+        }
         let response = ui.put(
             rect,
             egui::Image::from_texture(texture).fit_to_exact_size(size),

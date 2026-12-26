@@ -5,8 +5,8 @@ components Rick ships outside Cargo, from about/bundled.toml.
     bundled-licenses.py <about/bundled.toml> >> THIRD-PARTY-LICENSES.md
 
 cargo-about lists the crates of Cargo.lock (about.hbs). What ships beside
-them — pdfium, 7-Zip and GStreamer, the Rust standard library, the fonts and
-the icon font compiled into the binary — is listed by hand in
+them — pdfium, 7-Zip and GStreamer, the Rust standard library, the fonts, the
+icon font and the syntax grammars compiled into the binary — is listed in
 about/bundled.toml for the About dialog (specs/about-dialog.md). This script
 prints the same list as Markdown, each component with its licence text, so
 that the file a release carries names everything the release ships and the
@@ -31,7 +31,8 @@ INTRO = """\
 
 Shipped with Rick outside Cargo: the native libraries beside the binary and
 its plugins, the Rust standard library the binary and the plugins share, and
-the fonts and the icon font compiled into the binary. Not every build
+the fonts, the icon font and the syntax grammars compiled into the binary.
+Not every build
 carries every one of them: GStreamer comes with the audio and video plugin
 on macOS and Windows and is the system's on Linux.
 

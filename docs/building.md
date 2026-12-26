@@ -7,7 +7,7 @@ cargo xtask bundle
 ./target/debug/bundle/rick
 ```
 
-You need the stable Rust toolchain (`rust-toolchain.toml` pins it) and, on Linux, the usual Wayland/X11 development packages for an egui app.
+You need the stable Rust toolchain (`rust-toolchain.toml` pins it) and, on Linux, the usual Wayland/X11 development packages for an egui app. On x86-64 (Linux and Windows) you also need `nasm` 2.14 or newer, which the AVIF decoder builds its assembly with: `apt install nasm`, `dnf install nasm`, or on Windows `choco install nasm`, with `C:\Program Files\NASM` on the PATH.
 
 `cargo xtask bundle` builds the workspace and lays out the binary, the shared libraries it links and every plugin in `target/debug/bundle/` (`--release` for `target/release/bundle/`). A release archive is that tree without the separate plugins (see below). Build and test the workspace as a whole (`cargo test --workspace`), since the kernel crates are shared libraries built once per feature set (QUESTIONS.md 81).
 
@@ -25,7 +25,7 @@ Release archives are built for Linux (x64 and arm64), macOS (Apple silicon) and 
 - a `plugins/` folder with one folder per plugin of the **default set**: the trash and archive providers (the 7-Zip library for disk images beside the archive plugin, with its licence), the archive, markup, hex and icon previewers, the subdirectory search and the platform's search-index connector (Windows Search, Spotlight, or Tracker and Baloo on Linux), the compress, compare, console and bulk-rename actions and the tarball installer, and on Linux the media previewer, which uses the system GStreamer;
 - on Windows, the Visual C++ runtime beside `rick.exe`;
 - on Linux, the desktop entry and the icons in the XDG layout under `share/`; on macOS all of it inside `Rick.app`;
-- the license, the README, the changelog and the third-party licenses: `THIRD-PARTY-LICENSES.md` lists the crates and, after them, what ships outside Cargo (pdfium, 7-Zip, GStreamer, the Rust standard library, the fonts and the icon font);
+- the license, the README, the changelog and the third-party licenses: `THIRD-PARTY-LICENSES.md` lists the crates and, after them, what ships outside Cargo (pdfium, 7-Zip, GStreamer, the Rust standard library, the fonts, the icon font and the syntax grammars);
 - a `licenses/` folder with the texts two of those bring with them: `licenses/pdfium/`, pdfium's licence and those of the libraries built into it, and `licenses/rust/COPYRIGHT-library.html`, the notices of the Rust standard library and of the crates it is built from.
 
 Every file on the release page has a GitHub build attestation: a record, signed by GitHub, of the workflow that built the file and the commit it was built from. The Linux files, the packages and archives and the Linux plugin packages, are built and attested by Trebuchet's workflow; the macOS and Windows files and `SHA256SUMS.txt` by Rick's release workflow. To check a file with the GitHub CLI:

@@ -1526,15 +1526,12 @@ fn a_host_that_refuses_shows_the_connection_lost_card_with_retry_not_a_dialogue(
     }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let home = remote_home();
-    // A port nothing listens on yet.
-    let port = {
-        let listener =
-            std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap_or_else(|e| panic!("{e}"));
-        listener
-            .local_addr()
-            .unwrap_or_else(|e| panic!("{e}"))
-            .port()
-    };
+    // A port nothing listens on yet. The socket has it and does not listen,
+    // which refuses a connection; no server of another test can take it.
+    let held = tokio::net::TcpSocket::new_v4().unwrap_or_else(|e| panic!("{e}"));
+    held.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let port = held.local_addr().unwrap_or_else(|e| panic!("{e}")).port();
     let fake = fake_with_ssh_dir();
     let host = Arc::new(ui_egui::EguiHost::new());
     let app = App::with_prompts(
@@ -1611,6 +1608,7 @@ fn a_host_that_refuses_shows_the_connection_lost_card_with_retry_not_a_dialogue(
 
     // The server comes up; Retry lists again, which asks for the host key
     // this time and then shows the listing with the card gone.
+    drop(held);
     let server = runtime::block_on(FakeSshd::start(
         Options {
             home: home.path().to_path_buf(),
