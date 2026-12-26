@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use ext::i18n::FluentValue;
 use ext::runtime::{self, Guest, Pool};
-use plugin_abi::contract::{HOST_ATTENTION, HOST_LOG, HOST_TRANSLATE, pool};
+use plugin_abi::args::Fault;
+use plugin_abi::contract::{HOST_ATTENTION, HOST_LOG, HOST_TEXTS, HOST_TRANSLATE, pool};
 use plugin_abi::link::{Link, noting};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
@@ -44,7 +45,11 @@ pub(crate) fn install(link: &Arc<Link>, level: Level) {
         }));
         let _ = tracing::subscriber::set_global_default(log);
         let texts = Arc::clone(link);
-        let _ = ext::i18n::forward(Box::new(move |key, args| translate(&texts, key, args)));
+        let files = Arc::clone(link);
+        let _ = ext::i18n::forward(
+            Box::new(move |key, args| translate(&texts, key, args)),
+            Box::new(move |language, source| add_texts(&files, language, source)),
+        );
         let reports = Arc::clone(link);
         let _ = ext::attention::forward(Box::new(move |id, reason| {
             let link = Arc::clone(&reports);
@@ -83,6 +88,23 @@ fn attention(link: &Arc<Link>, id: ExtId, reason: Option<String>) {
     );
     if let Err(fault) = told {
         tracing::warn!(%fault, "Rick was not told that the plugin needs attention");
+    }
+}
+
+/// Gives Rick a translation file.
+fn add_texts(link: &Arc<Link>, language: &str, source: &str) {
+    let added = link.other_side().call(
+        &HOST_TEXTS,
+        |args| {
+            args.text("language", language.to_owned());
+            args.text("source", source.to_owned());
+        },
+        |_| Ok(()),
+    );
+    match added {
+        // An older Rick has them once the plugin has registered.
+        Ok(()) | Err(Fault::UnknownCall) => {}
+        Err(fault) => tracing::warn!(%fault, "a translation file was not taken"),
     }
 }
 

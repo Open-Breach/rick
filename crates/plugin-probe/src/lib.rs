@@ -89,7 +89,11 @@ impl ProbeExtension {
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
                 points: if stands_in() {
-                    Points::PREVIEWER | Points::ACTION | Points::PROVIDER | Points::DECORATOR
+                    Points::PREVIEWER
+                        | Points::ACTION
+                        | Points::PROVIDER
+                        | Points::DECORATOR
+                        | Points::SEARCH_INDEX
                 } else {
                     Points::PREVIEWER | Points::ACTION
                 },

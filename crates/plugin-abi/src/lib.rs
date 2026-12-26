@@ -14,7 +14,8 @@
 //! - [`content`]: what a preview shows besides its frame;
 //! - [`form`]: a form, what was typed into it, and its preview;
 //! - [`compare`]: what a comparison found;
-//! - [`provider`]: a provider of the other side, and this side's for it.
+//! - [`provider`]: a provider of the other side, and this side's for it;
+//! - [`search`]: what a search asks, and what it found.
 //!
 //! All but [`raw`] are safe to use; `plugin-sdk` and `plugins-native` are
 //! written against them. The committed list `protocol.txt` holds what was
@@ -87,6 +88,7 @@ pub mod form;
 pub mod link;
 pub mod provider;
 pub mod raw;
+pub mod search;
 
 #[cfg(test)]
 mod tests;

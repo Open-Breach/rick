@@ -617,6 +617,10 @@ protocol 2
   structure RickComparedSide at 48: modified_nanos u32, 4 bytes
   structure RickComparedSide at 52: given u32, 4 bytes
   structure RickComparedSide takes 56 bytes
+  enumeration query-kind: an unknown one is refused
+  enumeration query-kind 1 name
+  enumeration query-kind 2 content
+  enumeration query-kind 3 both
   enumeration outcome 4 undoable
   enumeration outcome 5 compare
   enumeration outcome 6 later
@@ -684,6 +688,7 @@ protocol 2
   flags compared-given 2 size
   flags compared-given 4 modified
   record contribution has setting: record field, optional
+  record contribution has search_index: record search-index, optional
   record field has key: text
   record field has kind: text of field-kind
   record field has label: text, optional
@@ -739,6 +744,9 @@ protocol 2
   record conflict-side has is_dir: bool
   record conflict-side has size: uint, optional
   record conflict-side has modified: time, optional
+  record search-index has object: handle
+  record search-index has id: text
+  record search-index has under: location, optional
   record facts has controls: list of record control, optional
   record facts has content: record content, optional
   record facts has playback: handle, optional
@@ -768,6 +776,9 @@ protocol 2
   record missing-library has detail: text
   record file-filter has name: text
   record file-filter has extensions: list of text
+  call host.texts answers at once
+  call host.texts takes language: text
+  call host.texts takes source: text
   call settings.get answers at once
   call settings.get takes extension: text
   call settings.get takes key: text
@@ -856,3 +867,18 @@ protocol 2
   call job.answer takes resolution: text of resolution
   call job.answer takes name: text, optional
   call job.answer takes all: bool
+  call search.availability answers at once
+  call search.availability gives availability: structures RickAvailability
+  call search.query is started, and its items wait for credit
+  call search.query takes text: text
+  call search.query takes root: location, optional, must-be-understood
+  call search.query takes kind: text of query-kind, must-be-understood
+  call search.query takes extensions: list of text, optional, must-be-understood
+  call search.query takes min_size: uint, optional, must-be-understood
+  call search.query takes max_size: uint, optional, must-be-understood
+  call search.query takes modified_after: time, optional, must-be-understood
+  call search.query takes modified_before: time, optional, must-be-understood
+  call search.query takes no_hidden: bool, optional, must-be-understood
+  call search.query takes skip_names: list of text, optional, must-be-understood
+  call search.query sends entries: structures RickEntry
+  call search.query sends snippets: list of text, optional

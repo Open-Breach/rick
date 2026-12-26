@@ -5,15 +5,17 @@ use std::sync::{Arc, OnceLock};
 
 use ext::{
     Action, ActionGroup, Decorator, Extension, Field, Manifest, Previewer, Provider, Registry,
+    SearchIndex, SearchScope,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{ACTIONS_AVAILABILITY, ACTIONS_RUN, Call, PLUGIN_REGISTER};
-use plugin_abi::link::Object;
+use plugin_abi::link::{Link, Object};
 use plugin_abi::provider::Served;
 use types::Error;
 
 use crate::decorator::Decorates;
 use crate::preview::Preview;
+use crate::search::Searches;
 use crate::{action, hooks, services};
 
 pub(crate) struct Plugin {
@@ -34,8 +36,8 @@ impl Plugin {
     }
 
     fn register(&self, mut args: Args<'_>, answer: &mut Pack<'_>) -> Result<(), Fault> {
-        let link = args.link();
-        hooks::install(link, args.named("log")?);
+        let link = Arc::clone(args.link());
+        hooks::install(&link, args.named("log")?);
         let extension = (self.ctor)();
         let mut registry = services::registry(&mut args);
         registry.load(&*extension)?;
@@ -45,7 +47,9 @@ impl Plugin {
             return Err(bad("the plugin has registered"));
         }
         answer.record("manifest", |record| describe(record, manifest));
-        answer.records("contributions", all(&registry), |r, c| contribute(r, &c));
+        answer.records("contributions", all(&registry), |r, c| {
+            contribute(&link, r, &c);
+        });
         let files = registry.translation_files();
         answer.records("translations", files, |file, (language, source)| {
             file.text("language", *language);
@@ -83,7 +87,6 @@ fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
     let other = fields.any(|field| !field.kind.is_setting());
     let missing = [
         (!registry.connectors().is_empty(), "a connector"),
-        (!registry.search_indexes().is_empty(), "a search index"),
         (foreign, "a setting of another plugin"),
         (other, "a setting of a kind that is for forms"),
         (!registry.commands().is_empty(), "a command"),
@@ -119,6 +122,7 @@ enum Contribution<'a> {
     View(&'a (String, Arc<dyn Provider>)),
     Decorator(&'a Arc<dyn Decorator>),
     Setting(&'a Field),
+    SearchIndex(&'a Arc<dyn SearchIndex>),
 }
 
 fn all(registry: &Registry) -> impl Iterator<Item = Contribution<'_>> {
@@ -129,15 +133,18 @@ fn all(registry: &Registry) -> impl Iterator<Item = Contribution<'_>> {
     let decorators = registry.decorators().iter().map(Contribution::Decorator);
     let schemas = registry.settings_schemas().iter();
     let settings = schemas.flat_map(|schema| schema.fields.iter().map(Contribution::Setting));
+    let indexes = registry.search_indexes().iter();
+    let indexes = indexes.map(Contribution::SearchIndex);
     previewers
         .chain(actions)
         .chain(providers)
         .chain(views)
         .chain(decorators)
         .chain(settings)
+        .chain(indexes)
 }
 
-fn contribute(record: &mut Pack<'_>, contribution: &Contribution<'_>) {
+fn contribute(link: &Arc<Link>, record: &mut Pack<'_>, contribution: &Contribution<'_>) {
     match contribution {
         Contribution::Previewer(previewer) => record.record("previewer", |r| {
             r.object("object", Arc::new(Preview(Arc::clone(previewer))));
@@ -162,6 +169,15 @@ fn contribute(record: &mut Pack<'_>, contribution: &Contribution<'_>) {
             });
         }),
         Contribution::Setting(field) => record.record("setting", |r| r.field(field)),
+        Contribution::SearchIndex(index) => record.record("search_index", |r| {
+            r.object_with("object", |number| {
+                Searches::behind(link, number, Arc::clone(index))
+            });
+            r.text("id", index.id().0);
+            if let SearchScope::Under(at) = index.scope() {
+                r.own_location("under", at);
+            }
+        }),
     }
 }
 

@@ -25,7 +25,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use types::{CancelToken, Error, Progress};
 
 use crate::args::{Args, Fault, Pack, Packed, RawError, bad};
-use crate::contract::{self, Call, Key, Kind, PROTOCOL, PROTOCOL_MIN, event, pool};
+use crate::contract::{self, BATCH, Call, Key, Kind, PROTOCOL, PROTOCOL_MIN, event, pool};
 use crate::raw::{
     CallFn, CreditFn, EventFn, NumberFn, RickAnswer, RickArray, RickBytes, RickError, RickPeer,
     RunFn, StartFn, Structure, TaskFn, alone, size_field,
@@ -1063,6 +1063,29 @@ impl Started {
             result = caught(work) => result,
         }
     }
+}
+
+/// `stream` in batches of no more than [`BATCH`], for
+/// [`stream_with`](Started::stream_with).
+pub fn in_batches<T: Send + 'static>(
+    stream: BoxStream<'static, Result<Vec<T>, Error>>,
+) -> BoxStream<'static, Result<Vec<T>, Error>> {
+    let split = |batch: Result<Vec<T>, Error>| {
+        let pieces = match batch {
+            Ok(mut rest) => {
+                let mut pieces = Vec::with_capacity(rest.len() / BATCH + 1);
+                while rest.len() > BATCH {
+                    let after = rest.split_off(BATCH);
+                    pieces.push(Ok(std::mem::replace(&mut rest, after)));
+                }
+                pieces.push(Ok(rest));
+                pieces
+            }
+            Err(error) => vec![Err(error)],
+        };
+        futures::stream::iter(pieces)
+    };
+    stream.flat_map(split).boxed()
 }
 
 /// `work`, whose panic is an error.

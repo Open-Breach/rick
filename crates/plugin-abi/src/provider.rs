@@ -26,10 +26,10 @@ use types::{CancelToken, Entry, Error, Location, ProviderId, VPath};
 
 use crate::args::{Args, Fault, Pack, bad};
 use crate::contract::{
-    BATCH, Call, PROVIDER_CAPABILITIES, PROVIDER_LIST, PROVIDER_LOCAL_PATH, PROVIDER_OPEN_READ,
+    Call, PROVIDER_CAPABILITIES, PROVIDER_LIST, PROVIDER_LOCAL_PATH, PROVIDER_OPEN_READ,
     PROVIDER_REASON, PROVIDER_SOURCE, PROVIDER_STAT, READER_READ,
 };
-use crate::link::{Object, Remote, Started};
+use crate::link::{Object, Remote, Started, in_batches};
 
 /// The most bytes one read answers with.
 const MOST: usize = 1024 * 1024;
@@ -104,7 +104,7 @@ impl Object for Served {
                 depth: args.named("depth")?,
             };
             let cancel = started.cancel().clone();
-            let entries = move || pieces(provider.list(&at, options, cancel));
+            let entries = move || in_batches(provider.list(&at, options, cancel));
             started.stream_with(entries, |item, entries| {
                 item.own_entries("entries", entries);
             });
@@ -127,26 +127,6 @@ impl Object for Served {
         }
         Ok(())
     }
-}
-
-/// A listing in batches of no more than [`BATCH`].
-fn pieces(entries: EntryStream) -> EntryStream {
-    let split = |batch: Result<Vec<Entry>, Error>| {
-        let pieces = match batch {
-            Ok(mut rest) => {
-                let mut pieces = Vec::with_capacity(rest.len() / BATCH + 1);
-                while rest.len() > BATCH {
-                    let after = rest.split_off(BATCH);
-                    pieces.push(Ok(std::mem::replace(&mut rest, after)));
-                }
-                pieces.push(Ok(rest));
-                pieces
-            }
-            Err(error) => vec![Err(error)],
-        };
-        futures::stream::iter(pieces)
-    };
-    entries.flat_map(split).boxed()
 }
 
 /// An open file of this side.

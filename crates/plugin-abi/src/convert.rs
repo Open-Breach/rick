@@ -12,7 +12,7 @@ use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
     ActionCtx, ActionRole, Availability, Badge, Buffer, CellValue, Color, ColumnId, Decoration,
     Depth, Frame, Gesture, HunkKind, Icon, Invocation, JobKind, Level, MenuPlace, PaneId,
-    Platforms, Points, Reads, RowStatus, TextBlock, TextSpan,
+    Platforms, Points, QueryKind, Reads, RowStatus, TextBlock, TextSpan,
 };
 use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId, Mime, Progress, ProviderId, VPath};
 
@@ -921,6 +921,7 @@ named! {
         Other OTHER, Copy COPY, Move MOVE, Archive ARCHIVE, Download DOWNLOAD,
     }
     Depth = DEPTH depth { One ONE, Unlimited UNLIMITED, }
+    QueryKind = QUERY_KIND query_kind { Name NAME, Content CONTENT, Both BOTH, }
     Reads = READS reads { Whole WHOLE, Prefix PREFIX, }
     Icon = ICON icon {
         Info INFO, Camera CAMERA, Branch BRANCH, Film FILM, Tag TAG,

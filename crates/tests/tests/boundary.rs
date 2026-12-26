@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 
 use app::{App, Command, Config};
 use ext::{
-    Action, ActionCtx, ActionId, ActionOutcome, Capabilities, Console, Content, DecorateCtx,
-    Decorator, Form, Frame, Invocation, JobRunner, Level, ListOptions, PaneId, PreviewDoc,
-    Previewer, Provider, RenderRequest, UiHost, Values, View,
+    Action, ActionCtx, ActionId, ActionOutcome, Availability, Capabilities, Console, Content,
+    DecorateCtx, Decorator, Filter, Form, Frame, Invocation, JobRunner, Level, ListOptions, PaneId,
+    PreviewDoc, Previewer, Provider, Query, QueryKind, RenderRequest, SearchHit, SearchIndex,
+    UiHost, Values, View,
 };
 use futures::StreamExt as _;
 use model::JobState;
@@ -798,6 +799,79 @@ fn a_plugin_decorates_at_once_and_later() {
     );
     there.invalidate(&at("/"));
     assert_eq!(decorate(&**there), decorate(&Badges));
+}
+
+/// What it finds, what it says of itself, and what becomes of a search
+/// nobody wants any more.
+#[test]
+fn a_search_index_of_a_plugin_finds_and_says_when_it_changed() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let there = &registry.search_indexes()[0];
+    let here = stand_in::Numbers::new();
+    assert_eq!((there.id(), there.scope()), (here.id(), here.scope()));
+
+    let query = |text: &str, kind, filters| Query {
+        text: text.to_owned(),
+        root: Some(at("/n/2500")),
+        kind,
+        filters,
+    };
+    let find = |index: &dyn SearchIndex, query: &Query| {
+        let batches = index.query(query, CancelToken::new());
+        runtime::block_on(batches.collect::<Vec<_>>())
+    };
+    let hits = |batches: Vec<Result<Vec<SearchHit>, Error>>| -> Vec<SearchHit> {
+        let batches = batches.into_iter();
+        batches
+            .flat_map(|batch| batch.unwrap_or_else(|e| panic!("{e}")))
+            .collect()
+    };
+    for query in [
+        query("file", QueryKind::Name, Vec::new()),
+        query("file", QueryKind::Content, vec![Filter::MinSize(2000)]),
+        query("no such", QueryKind::Both, Vec::new()),
+    ] {
+        let found = find(&**there, &query);
+        assert!(found.iter().flatten().all(|batch| batch.len() <= 1024));
+        assert_eq!(hits(found), hits(find(&here, &query)), "{query:?}");
+    }
+    let elsewhere = Query {
+        root: None,
+        ..query("file", QueryKind::Name, Vec::new())
+    };
+    let refused = find(&**there, &elsewhere);
+    assert!(matches!(&refused[..], [Err(Error::NotFound)]));
+
+    // Its availability is asked for again when it says so, and the reason is
+    // a text of its own that was there from the start.
+    let (tell, told) = std::sync::mpsc::channel();
+    there.on_change(Arc::new(move || {
+        let _ = tell.send(());
+    }));
+    let off = Availability::Disabled("The index is off".to_owned());
+    let next = || told.recv_timeout(Duration::from_secs(30));
+    assert_eq!(there.availability(), Availability::Enabled);
+    assert!(find(&**there, &query("off", QueryKind::Name, Vec::new())).is_empty());
+    assert_eq!(next(), Ok(()));
+    assert_eq!(there.availability(), off);
+    assert!(find(&**there, &query("on", QueryKind::Name, Vec::new())).is_empty());
+    assert_eq!(next(), Ok(()));
+    assert_eq!(there.availability(), Availability::Enabled);
+
+    // Cancelled, a search ends here at once and is dropped over there.
+    let cancel = CancelToken::new();
+    let mut waits = there.query(&query("waits", QueryKind::Name, Vec::new()), cancel.clone());
+    let ended = runtime::block_on(async {
+        let first = tokio::time::timeout(Duration::from_millis(50), waits.next()).await;
+        assert!(first.is_err(), "{first:?}");
+        cancel.cancel();
+        waits.next().await
+    });
+    assert!(ended.is_none());
+    drop(waits);
+    assert_eq!(next(), Ok(()));
+    assert_eq!(there.availability(), off);
 }
 
 #[test]

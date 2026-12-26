@@ -446,6 +446,17 @@ numbers! {
         1 UNLIMITED = 2 "unlimited",
     }
 
+    /// What a search looks at. Refused when unknown: what it found would
+    /// look like what was asked for.
+    QUERY_KIND query_kind = "query-kind", unknown Unknown::Refused, {
+        /// The names.
+        2 NAME = 1 "name",
+        /// What the files hold.
+        2 CONTENT = 2 "content",
+        /// Either.
+        2 BOTH = 3 "both",
+    }
+
     /// How much of a file a previewer reads.
     READS reads = "reads", unknown Unknown::Reads("whole"), {
         /// All of it.
@@ -1066,6 +1077,7 @@ records! {
         may("view", Type::Record(&VIEW)),
         may("decorator", Type::Record(&DECORATOR)),
         may("setting", Type::Record(&FIELD)).from(2),
+        may("search_index", Type::Record(&SEARCH_INDEX)).from(2),
     ];
     /// A field of a form, or a setting of the plugin's own for the Settings
     /// screen. Its kind says which of the others it has; `text`, `number`,
@@ -1192,6 +1204,14 @@ records! {
         need("id", Type::Text),
         need("columns", Type::List(&Type::Record(&COLUMN))),
     ];
+    /// A search index: of the whole machine, or of what lies `under` a
+    /// location, which every query's root must lie in. It says *changed* when
+    /// its availability did.
+    SEARCH_INDEX = "search-index" [
+        need("object", Type::Handle).from(2),
+        need("id", Type::Text).from(2),
+        may("under", Type::Location).from(2),
+    ];
     /// A column a decorator adds.
     COLUMN = "column" [
         need("id", Type::Text),
@@ -1310,6 +1330,15 @@ calls! {
         ..IMMEDIATE
     };
 
+    /// Adds a translation file of the plugin while it registers, so that a
+    /// text of it is there for whatever the plugin starts then. What it
+    /// registers has the same files.
+    HOST_TEXTS = Call {
+        name: "host.texts",
+        since: 2,
+        takes: &[need("language", Type::Text).from(2), need("source", Type::Text).from(2)],
+        ..IMMEDIATE
+    };
     /// Says that the plugin needs the user's attention, and why; without a
     /// reason it does not any more.
     HOST_ATTENTION = Call {
@@ -1761,6 +1790,43 @@ calls! {
         takes: &[need("at", Type::Location)],
         gives: &[need("locations", Type::List(&Type::Location))],
         ..IMMEDIATE
+    };
+
+    // A search index. It says *changed* when its availability did.
+
+    /// Whether it can be asked: one answer.
+    SEARCH_AVAILABILITY = Call {
+        name: "search.availability",
+        since: 2,
+        gives: &[need("availability", Type::Structures(&RickAvailability::SHAPE)).from(2)],
+        ..IMMEDIATE
+    };
+    /// Looks for `text`, below `root` where one is given. All that follows
+    /// `kind` narrows what is found, and each must hold: every one of the
+    /// `extensions`, without the dot; no fewer bytes than `min_size` and no
+    /// more than `max_size`; modified after and before a time; nothing
+    /// hidden and nothing in a hidden folder; no entry with a name in
+    /// `skip_names` and nothing below one. The `snippets` are the text around
+    /// what was found in each of the entries, empty where there is none; they
+    /// are left out when no entry has one.
+    SEARCH_QUERY = Call {
+        name: "search.query",
+        since: 2,
+        stream: true,
+        takes: &[
+            need("text", Type::Text).from(2),
+            may("root", Type::Location).must().from(2),
+            need("kind", Type::Name(&QUERY_KIND)).must().from(2),
+            may("extensions", TEXTS).must().from(2),
+            may("min_size", Type::Uint).must().from(2),
+            may("max_size", Type::Uint).must().from(2),
+            may("modified_after", Type::Time).must().from(2),
+            may("modified_before", Type::Time).must().from(2),
+            may("no_hidden", Type::Bool).must().from(2),
+            may("skip_names", TEXTS).must().from(2),
+        ],
+        items: &[need("entries", ENTRIES).from(2), may("snippets", TEXTS).from(2)],
+        ..STARTED
     };
 
     // A terminal. It says *changed* when its screen did.

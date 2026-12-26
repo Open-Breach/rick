@@ -6,19 +6,20 @@
 //! are public so that a test can ask them directly, which is what a call
 //! costs that crosses nothing.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ext::i18n::FluentValue;
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Badge, Buffer,
-    Capabilities, Cell, CellStyle, CellValue, ChangeStream, Color, ColumnDef, ColumnId, Console,
-    ConsoleWaker, ControlId, ControlValue, CopyOptions, DecorateCtx, Decoration, Decorator,
-    EntryStream, Frame, Host, InfoSection, JobRunner, Level, LinkKind, ListOptions, PanelSection,
-    PreviewControl, PreviewDoc, Previewer, ProgressSink, Provider, ReadHandle, Registry,
-    RemoveMode, RenderRequest, Screen, Shortcut, TermColor, Text, TextLayer, Transport, UiHost,
-    View, WriteHandle, WriteOptions, async_trait,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Badge, BoxStream,
+    Buffer, Capabilities, Cell, CellStyle, CellValue, ChangeStream, Color, ColumnDef, ColumnId,
+    Console, ConsoleWaker, ControlId, ControlValue, CopyOptions, DecorateCtx, Decoration,
+    Decorator, EntryStream, Filter, Frame, Host, InfoSection, JobRunner, Level, LinkKind,
+    ListOptions, PanelSection, PreviewControl, PreviewDoc, Previewer, ProgressSink, Provider,
+    Query, QueryKind, ReadHandle, Registry, RemoveMode, RenderRequest, Screen, SearchHit,
+    SearchIndex, SearchScope, Shortcut, TermColor, Text, TextLayer, Transport, UiHost, View,
+    WriteHandle, WriteOptions, async_trait,
 };
 use futures::StreamExt as _;
 use types::{
@@ -52,6 +53,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.provider(Arc::new(Folders));
     reg.view("probe", Arc::new(Folders));
     reg.decorator(Arc::new(Badges));
+    reg.search_index(Arc::new(Numbers::new()));
     for action in Many::all() {
         reg.action(Arc::new(action));
     }
@@ -175,6 +177,118 @@ impl Provider for Folders {
 
     fn watch(&self, _: &Location) -> Result<ChangeStream, Error> {
         Err(READ_ONLY)
+    }
+}
+
+/// An index of the files of `/n/2500` by name. What it finds by content has
+/// a text beside it. `off` and `on` switch it, and `waits` finds
+/// nothing until nobody wants it any more, and is off then.
+pub struct Numbers(Arc<Switch>);
+
+struct Switch {
+    on: AtomicBool,
+    /// Why it is off. Looked up where it registers, when what it registered
+    /// before has to be there.
+    why: String,
+    tell: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Switch {
+    fn turn(&self, on: bool) {
+        self.on.store(on, Ordering::SeqCst);
+        let tell = self
+            .tell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+impl Default for Numbers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Numbers {
+    /// The index, on.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Arc::new(Switch {
+            on: AtomicBool::new(true),
+            why: ext::t!("probe-index-off"),
+            tell: Mutex::new(None),
+        }))
+    }
+}
+
+impl SearchIndex for Numbers {
+    fn id(&self) -> ExtId {
+        ID
+    }
+
+    fn availability(&self) -> Availability {
+        if self.0.on.load(Ordering::SeqCst) {
+            Availability::Enabled
+        } else {
+            Availability::Disabled(self.0.why.clone())
+        }
+    }
+
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        *self.0.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell);
+    }
+
+    fn scope(&self) -> SearchScope {
+        SearchScope::Under(Location::new(PROVIDER, "/n"))
+    }
+
+    fn query(
+        &self,
+        q: &Query,
+        _: CancelToken,
+    ) -> BoxStream<'static, Result<Vec<SearchHit>, Error>> {
+        struct Off(Arc<Switch>);
+        impl Drop for Off {
+            fn drop(&mut self) {
+                self.0.turn(false);
+            }
+        }
+        if !matches!(&q.root, Some(root) if self.scope().covers(root)) {
+            return futures::stream::iter([Err(Error::NotFound)]).boxed();
+        }
+        match &*q.text {
+            "on" | "off" => {
+                self.0.turn(q.text == "on");
+                futures::stream::empty().boxed()
+            }
+            "waits" => {
+                let off = Off(Arc::clone(&self.0));
+                let never = async move {
+                    let _off = off;
+                    std::future::pending().await
+                };
+                futures::stream::once(never).boxed()
+            }
+            text => {
+                let least = q.filters.iter().find_map(|filter| match filter {
+                    Filter::MinSize(least) => Some(*least),
+                    _ => None,
+                });
+                let snippet = (q.kind != QueryKind::Name).then(|| format!("a {text} in it"));
+                let hits = (least.unwrap_or(0)..2500).map(entry);
+                let hits = hits.filter(|entry| entry.name.contains(text));
+                let hits = hits.map(|entry| SearchHit {
+                    entry,
+                    snippet: snippet.clone(),
+                });
+                // All at once, which is more than goes over in one piece.
+                futures::stream::iter([Ok(hits.collect())]).boxed()
+            }
+        }
     }
 }
 

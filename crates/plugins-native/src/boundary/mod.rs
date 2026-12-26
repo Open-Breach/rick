@@ -19,6 +19,7 @@ mod desktop;
 mod jobs;
 mod outcome;
 mod preview;
+mod search;
 mod settings;
 
 use std::mem::ManuallyDrop;
@@ -27,13 +28,13 @@ use std::sync::{Arc, OnceLock};
 
 use ext::i18n::FluentValue;
 use ext::{
-    API_VERSION, ColumnDef, ColumnId, Host, Manifest, Platforms, Points, Registry, SettingsSchema,
-    SettingsStore, Text, Version,
+    API_VERSION, ColumnDef, ColumnId, Host, Manifest, Platforms, Points, Registry, SearchScope,
+    SettingsSchema, SettingsStore, Text, Version,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    Call, ENTRY_POINT, HOST_ATTENTION, HOST_LOG, HOST_TRANSLATE, PLUGIN_REGISTER, PROTOCOL,
-    PROTOCOL_MIN,
+    Call, ENTRY_POINT, HOST_ATTENTION, HOST_LOG, HOST_TEXTS, HOST_TRANSLATE, PLUGIN_REGISTER,
+    PROTOCOL, PROTOCOL_MIN,
 };
 use plugin_abi::link::{Link, Object, Side, Task, run_here};
 use plugin_abi::provider::Proxy;
@@ -108,6 +109,8 @@ impl Object for Desk {
             }
             let text = ext::i18n::lookup(args.some_text("key")?, &values);
             answer.text("text", text);
+        } else if call.name == HOST_TEXTS.name {
+            ext::i18n::add_bundled(args.some_text("language")?, args.some_text("source")?);
         } else if call.name == HOST_ATTENTION.name {
             // Whatever it calls itself, once its name is known.
             let id = match self.0.get() {
@@ -292,6 +295,16 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
                 let id = ExtId(name(&link, one.some_text("id")?)?);
                 let remote = one.object("object")?;
                 registry.decorator(Arc::new(decorator::Remote::new(id, columns, remote)));
+            }
+            "search_index" => {
+                let id = ExtId(name(&link, one.some_text("id")?)?);
+                let scope = if one.given("under") {
+                    SearchScope::Under(one.location("under")?.clone())
+                } else {
+                    SearchScope::Everywhere
+                };
+                let remote = one.object("object")?;
+                registry.search_index(Arc::new(search::Remote::new(id, scope, remote)));
             }
             "setting" => {
                 let field = one.field()?;

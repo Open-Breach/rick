@@ -192,24 +192,27 @@ fn write() -> RwLockWriteGuard<'static, State> {
 /// Looks a key up elsewhere; see [`forward`].
 pub type Lookup = Box<dyn Fn(&str, &[(&str, FluentValue<'_>)]) -> String + Send + Sync>;
 
-static ELSEWHERE: OnceLock<Lookup> = OnceLock::new();
+/// Takes a language and the text of its Fluent file; see [`forward`].
+pub type Add = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+static ELSEWHERE: OnceLock<(Lookup, Add)> = OnceLock::new();
 
 /// Has every [`lookup`] of this copy of the crate, [`t!`](crate::t!)
-/// included, answered by `lookup`, for good: a plugin with a copy of its own
-/// asks Rick, which knows the language in use and the user's own texts.
-/// [`add_bundled`] does nothing from then on, since Rick has the plugin's
-/// files too. `false` when it was done before.
+/// included, answered by `lookup`, and what [`add_bundled`] adds handed to
+/// `add`, for good: a plugin with a copy of its own asks Rick, which knows
+/// the language in use and the user's own texts. `false` when it was done
+/// before.
 #[must_use]
-pub fn forward(lookup: Lookup) -> bool {
-    ELSEWHERE.set(lookup).is_ok()
+pub fn forward(lookup: Lookup, add: Add) -> bool {
+    ELSEWHERE.set((lookup, add)).is_ok()
 }
 
 /// Adds the messages of `source`, a Fluent file's text, to `language`
 /// (`en`, `de`, `pt-BR`): what the kernel and every plugin do at start. A
 /// key given twice takes the later message.
 pub fn add_bundled(language: &str, source: &str) {
-    if ELSEWHERE.get().is_some() {
-        return;
+    if let Some((_, add)) = ELSEWHERE.get() {
+        return add(language, source);
     }
     let Ok(tag) = language.parse::<LanguageIdentifier>() else {
         tracing::warn!(
@@ -359,7 +362,7 @@ fn message_of(language: &Language, key: &str, args: &FluentArgs<'_>) -> Option<S
 /// English's, else the key itself.
 #[must_use]
 pub fn lookup(key: &str, args: &[(&str, FluentValue<'_>)]) -> String {
-    if let Some(elsewhere) = ELSEWHERE.get() {
+    if let Some((elsewhere, _)) = ELSEWHERE.get() {
         return elsewhere(key, args);
     }
     let mut fluent_args = FluentArgs::new();

@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime};
 use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
     ActionCtx, Availability, Badge, Buffer, Capabilities, CellValue, Color, ColumnId, Decoration,
-    Frame, Invocation, ListOptions, PaneId, Provider, TextBlock, TextSpan,
+    Filter, Frame, Invocation, ListOptions, PaneId, Provider, Query, QueryKind, SearchHit,
+    TextBlock, TextSpan,
 };
 use futures::StreamExt as _;
 use tokio::io::AsyncReadExt as _;
@@ -1458,6 +1459,106 @@ fn an_action_context_crosses_whole() {
 }
 
 #[test]
+fn a_query_crosses_whole() {
+    let ask = |query: &Query| {
+        let takes = contract::SEARCH_QUERY.takes;
+        across(takes, |pack| pack.query(query), |args| args.query())
+    };
+    let (early, late) = (
+        SystemTime::UNIX_EPOCH - Duration::from_millis(1500),
+        SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 100),
+    );
+    let plain = Query {
+        text: "näme".into(),
+        root: None,
+        kind: QueryKind::Name,
+        filters: Vec::new(),
+    };
+    let narrow = Query {
+        text: String::new(),
+        root: Some(at("")),
+        kind: QueryKind::Both,
+        filters: vec![
+            Filter::Extension("gz".into()),
+            Filter::Extension("tar".into()),
+            Filter::MinSize(0),
+            Filter::MaxSize(u64::MAX),
+            Filter::ModifiedAfter(early),
+            Filter::ModifiedBefore(late),
+            Filter::NoHidden,
+            Filter::SkipNames(vec!["target".into(), String::new()]),
+        ],
+    };
+    assert_eq!(ask(&plain).unwrap(), plain);
+    assert_eq!(ask(&narrow).unwrap(), narrow);
+
+    // Of two that both must hold, the one that says more.
+    let twice = |filters| Query {
+        filters,
+        ..plain.clone()
+    };
+    let said = twice(vec![
+        Filter::MinSize(9),
+        Filter::MinSize(3),
+        Filter::MaxSize(20),
+        Filter::MaxSize(30),
+        Filter::ModifiedAfter(late),
+        Filter::ModifiedAfter(early),
+        Filter::ModifiedBefore(early),
+        Filter::ModifiedBefore(late),
+        Filter::SkipNames(vec!["a".into()]),
+        Filter::SkipNames(vec!["b".into()]),
+    ]);
+    let meant = twice(vec![
+        Filter::MinSize(9),
+        Filter::MaxSize(20),
+        Filter::ModifiedAfter(late),
+        Filter::ModifiedBefore(early),
+        Filter::SkipNames(vec!["a".into(), "b".into()]),
+    ]);
+    assert_eq!(ask(&said).unwrap(), meant);
+
+    // Nothing that narrows a search is passed over by one who does not know
+    // it.
+    for key in contract::SEARCH_QUERY.takes {
+        let must = key.marks & marks::MUST_BE_UNDERSTOOD != 0;
+        assert_eq!(must, key.name != "text", "{}", key.name);
+    }
+}
+
+#[test]
+fn hits_cross_whole() {
+    let hits = |snippets: [Option<&str>; 3]| -> Vec<SearchHit> {
+        let entries = entries().into_iter();
+        let hit = |(entry, snippet): (Entry, Option<&str>)| SearchHit {
+            entry,
+            snippet: snippet.map(str::to_owned),
+        };
+        entries.zip(snippets).map(hit).collect()
+    };
+    let items = contract::SEARCH_QUERY.items;
+    for hits in [
+        Vec::new(),
+        hits([None, None, None]),
+        hits([None, Some("around the text"), None]),
+    ] {
+        let sent = hits.clone();
+        let read = across(items, |pack| pack.hits(sent), |args| args.hits());
+        assert_eq!(read.unwrap(), hits);
+    }
+    // Fewer texts than entries belong to nobody.
+    let short = across(
+        items,
+        |pack| {
+            pack.own_entries("entries", entries());
+            pack.texts("snippets", ["whose"]);
+        },
+        |args| args.hits(),
+    );
+    assert!(short.unwrap().iter().all(|hit| hit.snippet.is_none()));
+}
+
+#[test]
 fn decorations_cross_whole() {
     let full = Decoration {
         badge: Some(Badge {
@@ -1654,6 +1755,7 @@ fn ricks_own_names_and_bits_are_those_of_the_contract() {
     each::<ext::JobKind>();
     each::<ext::Depth>();
     each::<ext::Reads>();
+    each::<ext::QueryKind>();
     each::<ext::Icon>();
     each::<tracing::Level>();
 
