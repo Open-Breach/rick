@@ -5,7 +5,9 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ext::{ActionCtx, ActionId, Continuation, Decoration, FsChange, Level, PreviewDoc, Values};
+use ext::{
+    ActionCtx, ActionId, Continuation, Decoration, FsChange, Grid, Level, PreviewDoc, Values,
+};
 use model::{
     Column, Dock, DockTarget, Geometry, PaneId, Place, SelectionChange, SettingsChange, Side,
     SidePanelChange, SortDir, SplitDir, TabId, ViewMode, WindowId, WorkspaceId,
@@ -16,6 +18,19 @@ use types::{
     Answer, Conflict, ConflictAnswer, ConflictId, Entry, EntryId, Error, ExtId, JobId, Location,
     Progress, ProviderId, Question, QuestionId,
 };
+
+/// The table a preview shows, as a [`Command`] carries it.
+#[derive(Clone)]
+pub struct PreviewTable(pub Arc<dyn Grid>);
+
+impl fmt::Debug for PreviewTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreviewTable")
+            .field("columns", &self.0.header().len())
+            .field("rows", &self.0.rows())
+            .finish()
+    }
+}
 
 /// Whether a transfer moves or copies, or asks on drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -596,6 +611,10 @@ pub enum Command {
     /// file (read again as a job, not the window the pane has loaded), the
     /// raw source for a rendered format, never the file itself.
     PreviewCopy(PaneId),
+    /// The pane's *Copy* for a table whose file has no text of its own, a
+    /// sheet of a workbook: put the rows shown on the clipboard as
+    /// tab-separated text.
+    PreviewCopyTable(PaneId, PreviewTable),
     /// Open Properties on the pane's selected entry: its location, sizes
     /// and dates, what a link resolves to and, for a local entry, its
     /// owner, group, mode bits and ACL; answered by `Event::Properties`,

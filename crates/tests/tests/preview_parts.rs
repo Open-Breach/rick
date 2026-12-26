@@ -580,5 +580,6 @@ fn a_document_without_the_control_has_no_button() {
         .iter()
         .map(|item| item.label.as_str())
         .collect();
-    assert_eq!(labels, ["File", "Fit", "1:1"]);
+    // *Copy* is there for every table without a text of its own.
+    assert_eq!(labels, ["File", "Fit", "1:1", "Copy"]);
 }
