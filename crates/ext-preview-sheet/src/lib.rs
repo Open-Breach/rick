@@ -9,12 +9,10 @@
 //! marked. It opens on the first sheet that is not hidden.
 //!
 //! Every format is told from its content, not its name, so an XLSX saved as
-//! `.xls` opens too. An XLSX is read with `calamine`. An ODS and an XLS are
-//! read here, a sheet at a time, because `calamine` unfolds all of their
-//! sheets in memory. Files from anywhere are looked at by selecting them, so all three
-//! have limits: a sheet shows at most [`table::MAX_ROWS`] rows and
-//! [`table::MAX_MEMORY`] of cells and says when there is more, and a file
-//! made to unpack to gigabytes is refused.
+//! `.xls` opens too. Files from anywhere are looked at by selecting them,
+//! so the readers read a sheet at a time and have limits: a sheet shows at
+//! most [`table::MAX_ROWS`] rows and [`table::MAX_MEMORY`] of cells and says
+//! when there is more, and a file made to unpack to gigabytes is refused.
 //!
 //! The table has no text layer, since the file has no text of its own to
 //! show; the pane's *Copy* puts the shown sheet on the clipboard as
@@ -29,6 +27,7 @@
 // allowance (QUESTIONS.md 82).
 #![deny(unsafe_code)]
 
+mod compound;
 mod error;
 mod ods;
 pub mod table;
@@ -40,7 +39,6 @@ mod xml;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use calamine::WorkbookProperties;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Grid, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
@@ -63,6 +61,12 @@ pub const MAX_BYTES: usize = 128 * 1024 * 1024;
 
 /// A workbook with more sheets is refused.
 const MAX_SHEETS: usize = 10_000;
+
+/// How long the names of all sheets of a workbook are at most, together.
+const MAX_NAMES: usize = 4 * 1024 * 1024;
+
+/// How many characters File info shows of a title or a name.
+const FACT_CHARS: usize = 1000;
 
 /// How many rows the textual fallback gives.
 const FALLBACK_ROWS: usize = 1000;
@@ -141,7 +145,7 @@ enum Container {
 
 impl Container {
     fn of(bytes: &[u8]) -> Option<Self> {
-        if bytes.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
+        if bytes.starts_with(compound::MAGIC) {
             Some(Self::Compound)
         } else if bytes.starts_with(b"PK\x03\x04") {
             // OpenDocument stores its type as the first entry, unpacked: the
@@ -233,20 +237,6 @@ struct Facts {
     application: Option<String>,
 }
 
-impl From<WorkbookProperties> for Facts {
-    fn from(properties: WorkbookProperties) -> Self {
-        Self {
-            title: properties.title,
-            subject: properties.subject,
-            author: properties.creator,
-            last_author: properties.last_modified_by,
-            created: properties.created,
-            modified: properties.modified,
-            application: properties.application,
-        }
-    }
-}
-
 impl Facts {
     /// The rows of File info, without what the workbook does not say.
     fn rows(&self) -> Vec<(String, String)> {
@@ -263,7 +253,7 @@ impl Facts {
         ]
         .into_iter()
         .filter_map(|(key, value)| {
-            let value = value?.trim().to_owned();
+            let value: String = value?.trim().chars().take(FACT_CHARS).collect();
             (!value.is_empty()).then(|| (key.to_owned(), value))
         })
         .collect()
@@ -325,7 +315,11 @@ impl SheetDoc {
 
     fn read(bytes: Vec<u8>, cancel: &CancelToken) -> Result<Self, SheetError> {
         let file_size = bytes.len();
-        let (book, format, sheets, current, table, facts) = match Container::of(&bytes) {
+        let container = match Container::of(&bytes) {
+            Some(Container::Zip) if ods::is_ods(&bytes) => Some(Container::Ods),
+            container => container,
+        };
+        let (book, format, sheets, current, table, facts) = match container {
             Some(Container::Ods) => {
                 let found = ods::open(&bytes, cancel)?;
                 let (current, table) = found.table.ok_or(SheetError::NoSheets)?;
@@ -352,7 +346,7 @@ impl SheetDoc {
                 let mut book = xlsx::Workbook::open(bytes, cancel)?;
                 let current = first_shown(&book.names);
                 let table = Arc::new(book.sheet(current, cancel)?);
-                let facts = book.facts();
+                let facts = std::mem::take(&mut book.facts);
                 let names = book.names.clone();
                 (
                     Book::Xlsx(Box::new(book)),

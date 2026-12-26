@@ -2,15 +2,19 @@
 //! comes from: numbers unrounded with a point, dates as `2026-12-25`, times
 //! as `14:30:00`.
 
-use calamine::{ExcelDateTime, ExcelDateTimeType};
-
 /// The first day number after 9999-12-31, the last date a workbook knows.
 const LAST_DAY: f64 = 2_958_466.0;
 
 const MS_PER_DAY: f64 = 86_400_000.0;
 
-/// The longest length of time, in days: 240,000 hours. As a date the number
-/// is one of 1927.
+/// How many days later the days start that are counted from 1904.
+const DAYS_TO_1904: f64 = 1462.0;
+
+/// 1970-01-01 as a day number.
+const DAY_OF_1970: i64 = 25_569;
+
+/// The longest time, in days, of a cell that shows times of day: 240,000
+/// hours. As a date the number is one of 1927.
 const LONGEST: f64 = 10_000.0;
 
 /// What a number in a cell means, by the format of the cell.
@@ -21,18 +25,20 @@ pub enum Kind {
     Number,
     /// A date, with the time or without.
     Date,
-    /// A time without a date: a time of day, or a length of time.
+    /// A time without a date: `hh:mm`.
     Time,
+    /// A length of time for certain: `[h]:mm`.
+    Length,
 }
 
 impl Kind {
     /// The kind a number format makes of a number: `yyyy-mm-dd` a date,
-    /// `[h]:mm` a time. The part for positive numbers counts, which is the
+    /// `hh:mm` a time. The part for positive numbers counts, which is the
     /// first one.
     #[must_use]
     pub fn of(format: &str) -> Self {
         let mut chars = format.chars().peekable();
-        let (mut date, mut month, mut time, mut days) = (false, false, false, 0);
+        let (mut date, mut month, mut time, mut length, mut days) = (false, false, false, false, 0);
         while let Some(c) = chars.next() {
             days = if matches!(c, 'a' | 'A') { days + 1 } else { 0 };
             match c.to_ascii_lowercase() {
@@ -47,7 +53,7 @@ impl Kind {
                 '[' => {
                     let inside: String = chars.by_ref().take_while(|c| *c != ']').collect();
                     let inside = inside.to_ascii_lowercase();
-                    time |= ['h', 'm', 's']
+                    length |= ['h', 'm', 's']
                         .iter()
                         .any(|unit| !inside.is_empty() && inside.chars().all(|c| c == *unit));
                 }
@@ -70,7 +76,9 @@ impl Kind {
                 _ => {}
             }
         }
-        if date || month && !time {
+        if length {
+            Self::Length
+        } else if date || month && !time {
             Self::Date
         } else if time {
             Self::Time
@@ -82,9 +90,10 @@ impl Kind {
     /// The kind of a number format that has a number only, one of those
     /// every Excel knows.
     #[must_use]
-    pub fn built_in(format: u16) -> Self {
+    pub fn built_in(format: u32) -> Self {
         match format {
-            18..=21 | 45..=47 => Self::Time,
+            18..=21 | 45 | 47 => Self::Time,
+            46 => Self::Length,
             14..=17 | 22 | 27..=36 | 50..=58 => Self::Date,
             _ => Self::Number,
         }
@@ -94,11 +103,13 @@ impl Kind {
     /// counts the days from 1904.
     #[must_use]
     pub fn text(self, value: f64, is_1904: bool) -> String {
-        let date = ExcelDateTime::new(value, ExcelDateTimeType::DateTime, is_1904);
         match self {
             Self::Number => number(value),
-            Self::Date => excel_date(&date),
-            Self::Time => excel_time(&date),
+            Self::Date => excel_date(value, is_1904),
+            // The time of a date, such as that of the last calculation, of
+            // which the cell shows the time only: it is shown whole.
+            Self::Time if value > LONGEST => excel_date(value, is_1904),
+            Self::Time | Self::Length => excel_time(value),
         }
     }
 }
@@ -132,16 +143,10 @@ fn clock(hours: u64, minutes: u64, seconds: u64, ms: u64) -> String {
     text
 }
 
-/// A time of day or a length of time as hours, minutes and seconds. More
-/// than [`LONGEST`] is a date and time of which the cell shows the time
-/// only, such as the time of the last calculation: that is shown whole.
-#[must_use]
-pub fn excel_time(value: &ExcelDateTime) -> String {
-    let days = value.as_f64();
-    if days > LONGEST {
-        return excel_date(value);
-    }
-    if days.is_nan() || days < -LAST_DAY {
+/// A time of day or a length of time, in days, as hours, minutes and
+/// seconds.
+fn excel_time(days: f64) -> String {
+    if days.is_nan() || days.abs() > LAST_DAY {
         return number(days);
     }
     let ms = (days.abs() * MS_PER_DAY).round();
@@ -160,22 +165,44 @@ fn clock_of(ms: u64) -> String {
 /// days: the date, the time where there is one, and the time alone for less
 /// than a day. A number that is no date stays a number.
 #[must_use]
-pub fn excel_date(value: &ExcelDateTime) -> String {
-    let days = value.as_f64();
-    if !(0.0..LAST_DAY).contains(&days) {
+pub fn excel_date(days: f64, is_1904: bool) -> String {
+    let first = if is_1904 { DAYS_TO_1904 } else { 0.0 };
+    if !(0.0..LAST_DAY - first).contains(&days) {
         return number(days);
     }
     if days < 1.0 {
-        return excel_time(value);
+        return excel_time(days);
     }
-    let (year, month, day, hours, minutes, seconds, ms) = value.to_ymd_hms_milli();
-    let date = format!("{year:04}-{month:02}-{day:02}");
-    if (hours, minutes, seconds, ms) == (0, 0, 0, 0) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ms = ((days + first) * MS_PER_DAY).round() as u64;
+    let (day, ms) = (ms / 86_400_000, ms % 86_400_000);
+    let date = date_of(i64::try_from(day).unwrap_or(0));
+    if ms == 0 {
         date
     } else {
-        let time = clock(hours.into(), minutes.into(), seconds.into(), ms.into());
-        format!("{date} {time}")
+        format!("{date} {}", clock_of(ms))
     }
+}
+
+/// The date of a day number: 1 is 1900-01-01, and 60 the 29th of February
+/// of that year, which there never was.
+fn date_of(day: i64) -> String {
+    if day == 60 {
+        return "1900-02-29".to_owned();
+    }
+    let day = day - DAY_OF_1970 + i64::from(day < 60);
+    // By years that begin in March and eras of 400 of them, each of which
+    // has as many days.
+    let from_era = day + 719_468;
+    let era = from_era.div_euclid(146_097);
+    let day = from_era.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// A date as ISO 8601 writes it, `2026-12-25T14:30:00`, in the form of
@@ -278,13 +305,7 @@ mod tests {
 
     #[test]
     fn dates_show_as_dates_and_what_is_none_as_the_number() {
-        let date = |days| {
-            excel_date(&ExcelDateTime::new(
-                days,
-                ExcelDateTimeType::DateTime,
-                false,
-            ))
-        };
+        let date = |days| excel_date(days, false);
         assert_eq!(date(46_381.0), "2026-12-25");
         assert_eq!(date(46_381.0 + 14.5 / 24.0), "2026-12-25 14:30:00");
         assert_eq!(date(0.5), "12:00:00");
@@ -292,8 +313,26 @@ mod tests {
         assert_eq!(date(-1.0), "-1");
         assert_eq!(date(1e30), "1E30");
         assert_eq!(date(f64::NAN), "NaN");
-        let since_1904 = ExcelDateTime::new(1.0, ExcelDateTimeType::DateTime, true);
-        assert_eq!(excel_date(&since_1904), "1904-01-02");
+        for (day, text) in [
+            (1.0, "1900-01-01"),
+            (59.0, "1900-02-28"),
+            (60.0, "1900-02-29"),
+            (61.0, "1900-03-01"),
+            (36_584.0, "2000-02-28"),
+            (36_585.0, "2000-02-29"),
+            (36_586.0, "2000-03-01"),
+            (73_109.0, "2100-02-28"),
+            (73_110.0, "2100-03-01"),
+            (2_958_465.0, "9999-12-31"),
+            (2_958_466.0, "2958466"),
+            // Rounded up to the next day.
+            (45_657.999_999_999_9, "2025-01-01"),
+        ] {
+            assert_eq!(date(day), text);
+        }
+        assert_eq!(excel_date(1.0, true), "1904-01-02");
+        assert_eq!(excel_date(2_957_003.0, true), "9999-12-31");
+        assert_eq!(excel_date(2_957_004.0, true), "2957004");
     }
 
     #[test]
@@ -304,6 +343,7 @@ mod tests {
         assert_eq!(text(30.25 / 24.0), "30:15:00");
         assert_eq!(text(-0.5), "-12:00:00");
         assert_eq!(text(9000.0), "216000:00:00");
+        assert_eq!(Kind::Length.text(12_000.0, false), "288000:00:00");
         // The time of a date.
         assert_eq!(text(46_381.5), "2026-12-25 12:00:00");
         assert_eq!(Kind::Time.text(44_919.0, true), "2026-12-25");
@@ -333,8 +373,8 @@ mod tests {
             ("h:mm AM/PM", Kind::Time),
             ("[$-F400]h:mm:ss\\ AM/PM", Kind::Time),
             ("mm:ss.0", Kind::Time),
-            ("[h]:mm:ss", Kind::Time),
-            ("[mm]", Kind::Time),
+            ("[h]:mm:ss", Kind::Length),
+            ("[mm]", Kind::Length),
         ] {
             assert_eq!(Kind::of(format), kind, "{format}");
         }

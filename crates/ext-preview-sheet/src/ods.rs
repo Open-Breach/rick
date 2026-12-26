@@ -14,13 +14,10 @@ use types::CancelToken;
 use crate::error::{SheetError, Watch};
 use crate::table::{Builder, MAX_COLUMNS, MAX_MEMORY, MAX_ROWS, Table};
 use crate::xml::{Piece, Tag, Xml, append};
-use crate::{Facts, MAX_SHEETS, SheetName, value};
+use crate::{Facts, MAX_NAMES, MAX_SHEETS, SheetName, value};
 
 /// What the stored `mimetype` entry of the zip starts with.
 pub(crate) const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
-
-/// How long the names of all sheets are at most, together.
-const MAX_NAMES: usize = 1024 * 1024;
 
 /// The largest `META-INF/manifest.xml` and `meta.xml` that are read.
 const MAX_PART: u64 = 4 * 1024 * 1024;
@@ -55,6 +52,17 @@ fn part(archive: &mut Archive<'_>, name: &str) -> Option<String> {
     let file = archive.by_name(name).ok()?;
     file.take(MAX_PART).read_to_end(&mut text).ok()?;
     Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Whether the zip is an OpenDocument spreadsheet though its first entry
+/// does not say so, as after it was unpacked and packed again.
+pub(crate) fn is_ods(bytes: &[u8]) -> bool {
+    let Ok(mut archive) = archive(bytes) else {
+        return false;
+    };
+    ["mimetype", "META-INF/manifest.xml"]
+        .iter()
+        .any(|name| part(&mut archive, name).is_some_and(|text| text.contains(MIME)))
 }
 
 /// Reads the names of the sheets and the first one that is not hidden, or
@@ -94,35 +102,32 @@ pub(crate) fn read(
     let mut names = 0usize;
     loop {
         match xml.next()? {
-            Piece::Start(tag) => match tag.name.as_str() {
-                "style:style" => style = tag.attribute("style:name"),
+            Piece::Start(tag) => match tag.name() {
+                "style:style" => style = tag.attribute("style:name").map(str::to_owned),
                 // The cells of another file that formulas refer to, kept
                 // for when it is not there. LibreOffice names such a table
                 // after the file, `'file:///a.ods'#Sheet`.
-                "table:table"
-                    if tag
-                        .attribute("table:name")
-                        .is_some_and(|name| is_link(&name)) =>
-                {
+                "table:table" if tag.attribute("table:name").is_some_and(is_link) => {
                     xml.skip()?;
                 }
-                "style:table-properties"
-                    if tag.attribute("table:display").as_deref() == Some("false") =>
-                {
+                "style:table-properties" if tag.attribute("table:display") == Some("false") => {
                     let style = style.take().unwrap_or_default();
                     names += style.len();
                     hidden.push(style);
+                    if hidden.len() > MAX_SHEETS || names > MAX_NAMES {
+                        return Err(SheetError::TooLarge("more than 10,000 hidden sheets"));
+                    }
                 }
                 "table:table" => {
                     let index = found.names.len();
-                    let name = tag.attribute("table:name").unwrap_or_default();
+                    let name = tag.attribute("table:name").unwrap_or_default().to_owned();
                     names += name.len();
-                    if index >= MAX_SHEETS || hidden.len() > MAX_SHEETS || names > MAX_NAMES {
+                    if index >= MAX_SHEETS || names > MAX_NAMES {
                         return Err(SheetError::TooLarge("more than 10,000 sheets"));
                     }
                     let is_hidden = tag
                         .attribute("table:style-name")
-                        .is_some_and(|style| hidden.contains(&style));
+                        .is_some_and(|style| hidden.iter().any(|hidden| hidden == style));
                     found.names.push(SheetName {
                         name,
                         hidden: is_hidden,
@@ -177,7 +182,7 @@ pub(crate) fn facts(bytes: &[u8]) -> Facts {
             Piece::Eof => break,
             Piece::End | Piece::Text(_) => continue,
         };
-        let field = match tag.name.as_str() {
+        let field = match tag.name() {
             "dc:title" => &mut facts.title,
             "dc:subject" => &mut facts.subject,
             "meta:initial-creator" => &mut facts.author,
@@ -203,7 +208,7 @@ impl<R: BufRead> Xml<'_, R> {
         let mut depth = 1usize;
         while depth > 0 {
             match self.inside()? {
-                Piece::Start(tag) => match tag.name.as_str() {
+                Piece::Start(tag) => match tag.name() {
                     "table:table-row" => {
                         let count = tag.count("table:number-rows-repeated", MAX_ROWS).max(1);
                         let cells = self.row()?;
@@ -239,10 +244,7 @@ impl<R: BufRead> Xml<'_, R> {
         loop {
             match self.inside()? {
                 Piece::Start(tag)
-                    if matches!(
-                        tag.name.as_str(),
-                        "table:table-cell" | "table:covered-table-cell"
-                    ) =>
+                    if matches!(tag.name(), "table:table-cell" | "table:covered-table-cell") =>
                 {
                     let count = tag
                         .count("table:number-columns-repeated", MAX_COLUMNS)
@@ -273,22 +275,22 @@ impl<R: BufRead> Xml<'_, R> {
         // type of its own; the name of the error is what is shown.
         let is_error = ["office:value-type", "calcext:value-type"]
             .iter()
-            .any(|key| tag.attribute(key).as_deref() == Some("error"));
+            .any(|key| tag.attribute(key) == Some("error"));
         if is_error {
             return Ok(shown);
         }
-        for (key, value) in &tag.attributes {
-            match key.as_str() {
+        for (key, value) in tag.attributes() {
+            match key {
                 "office:value" => {
                     let number = value.trim().parse::<f64>();
-                    return Ok(number.map_or_else(|_| value.clone(), value::number));
+                    return Ok(number.map_or_else(|_| value.to_owned(), value::number));
                 }
                 "office:date-value" => return Ok(value::iso_date(value)),
                 "office:time-value" => return Ok(value::iso_duration(value)),
                 "office:boolean-value" => {
                     return Ok(value::boolean(value == "true").to_owned());
                 }
-                "office:string-value" if !value.is_empty() => return Ok(value.clone()),
+                "office:string-value" if !value.is_empty() => return Ok(value.to_owned()),
                 _ => {}
             }
         }
@@ -304,7 +306,7 @@ impl<R: BufRead> Xml<'_, R> {
         let mut depth = 0usize;
         loop {
             match self.inside()? {
-                Piece::Start(tag) => match tag.name.as_str() {
+                Piece::Start(tag) => match tag.name() {
                     "text:p" if depth == 0 => {
                         if paragraphs > 0 {
                             append(&mut text, "\n");

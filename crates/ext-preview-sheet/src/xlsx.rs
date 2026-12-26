@@ -1,344 +1,626 @@
-//! XLSX and XLSM: Office Open XML workbooks, through `calamine`.
+//! XLSX and XLSM: Office Open XML workbooks (ECMA-376, part 1, 18).
 //!
-//! Opening one reads the list of its sheets, the table of its texts and the
-//! number formats; the cells of a sheet are read as a stream when the sheet
-//! is shown. `calamine` takes whatever these parts hold, and a file of a few
-//! KiB can be made that fills the memory that way, so [`check`] looks at
-//! them first and refuses what no program writes.
+//! A workbook is a zip of XML parts that name each other: the list of the
+//! sheets, the number formats, the texts all sheets share, and a part for
+//! each sheet. Opening one reads the first three; the cells of a sheet are
+//! read as a stream when it is shown, and no more of them than [`Builder`]
+//! has room for. Of the lists only what the cells need is kept, within
+//! limits, because a file of a few KiB can be made that unpacks to
+//! gigabytes.
 
-use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Cursor, Read as _};
+use std::ops::Range;
 
-use calamine::{DataRef, Reader as _, SheetType, SheetVisible, Xlsx, XlsxError};
-use quick_xml::events::Event;
 use types::CancelToken;
+use zip::read::ZipFile;
 
-use crate::error::{SheetError, Watch};
-use crate::table::{Builder, Table};
+use crate::error::SheetError;
+use crate::table::{Builder, MAX_COLUMNS, Table};
 use crate::value::Kind;
-use crate::xml::{MAX_PIECE, Metered, Piece, Xml};
-use crate::{Facts, MAX_SHEETS, SheetName, value};
+use crate::xml::{Piece, Tag, Xml, append};
+use crate::{Facts, MAX_NAMES, MAX_SHEETS, SheetName, value};
 
-/// How large a part of the workbook may unpack to.
-const MAX_PART: u64 = 256 * 1024 * 1024;
+/// The largest document properties that are read.
+const MAX_FACTS: u64 = 4 * 1024 * 1024;
 
-/// The same for the parts that list things: the sheets and the styles.
-const MAX_LIST: u64 = 64 * 1024 * 1024;
-
-/// A sheet may be larger than [`MAX_PART`], since it is read as a stream
-/// that stops when the table is full. It is packed about ten to thirty
-/// times then; one packed more than this holds nothing.
-const MAX_RATIO: u64 = 100;
-
-/// How many cell formats a workbook has at most: Excel allows 65,490.
-const MAX_FORMATS: usize = 65_536;
-
-/// How long the tag of a format, a font or a link between the parts is at
-/// most. Excel allows formats of 255 characters.
-const MAX_TAG: usize = 2048;
+/// How many cell formats a workbook has at most: Excel allows 65,490, other
+/// programs may write more.
+const MAX_FORMATS: usize = 1_000_000;
 
 /// How much memory the table of texts takes at most.
 const MAX_TEXTS: usize = 512 * 1024 * 1024;
 
+type Archive = zip::ZipArchive<Cursor<Vec<u8>>>;
+type Part<'a> = BufReader<ZipFile<'a, Cursor<Vec<u8>>>>;
+
 /// An opened workbook.
 pub(crate) struct Workbook {
-    reader: Xlsx<Cancellable>,
-    cancel: Shared,
+    archive: Archive,
     /// The sheets with cells, in the file's order.
     pub names: Vec<SheetName>,
+    /// The part of each of them.
+    parts: Vec<String>,
+    /// The table of texts, one after the other.
+    text: String,
+    /// Where each of them is.
+    texts: Vec<Range<usize>>,
+    /// What each cell format makes of a number.
+    kinds: Vec<Kind>,
+    is_1904: bool,
+    pub facts: Facts,
 }
 
 impl Workbook {
     pub fn open(bytes: Vec<u8>, cancel: &CancelToken) -> Result<Self, SheetError> {
-        check(&bytes, cancel)?;
-        let shared: Shared = Arc::new(Mutex::new(cancel.clone()));
-        let file = Cancellable {
-            bytes: Cursor::new(bytes),
-            cancel: Arc::clone(&shared),
+        let archive = Archive::new(Cursor::new(bytes)).map_err(SheetError::damaged)?;
+        let mut book = Self {
+            archive,
+            names: Vec::new(),
+            parts: Vec::new(),
+            text: String::new(),
+            texts: Vec::new(),
+            kinds: Vec::new(),
+            is_1904: false,
+            facts: Facts::default(),
         };
-        let reader = Xlsx::new(file).map_err(|e| error(e, cancel))?;
-        let names: Vec<SheetName> = reader
-            .sheets_metadata()
-            .iter()
-            .filter(|sheet| matches!(sheet.typ, SheetType::WorkSheet | SheetType::MacroSheet))
-            .map(|sheet| SheetName {
-                name: sheet.name.clone(),
-                hidden: sheet.visible != SheetVisible::Visible,
-            })
-            .collect();
-        if names.is_empty() {
+        // The one part with a fixed name says which the others are.
+        let root = links(&mut book.archive, "", |_| false, cancel)?;
+        let main = root
+            .of_kind("officeDocument")
+            .unwrap_or("xl/workbook.xml")
+            .to_owned();
+        let listed = book.list(&main, cancel)?;
+        let links = links(
+            &mut book.archive,
+            &main,
+            |id| listed.iter().any(|(wanted, _)| wanted == id),
+            cancel,
+        )?;
+        for (id, name) in listed {
+            // A chart is one picture, and a dialogue has no cells.
+            if let Some((kind, part)) = links.by_id.get(&id)
+                && matches!(
+                    kind.as_str(),
+                    "worksheet" | "xlMacrosheet" | "xlIntlMacrosheet"
+                )
+            {
+                book.names.push(name);
+                book.parts.push(part.clone());
+            }
+        }
+        if book.names.is_empty() {
             return Err(SheetError::NoSheets);
         }
-        Ok(Self {
-            reader,
-            cancel: shared,
-            names,
-        })
+        // Without a link they may still be where every program has them.
+        let folder = main.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let part = |kind, name| match links.of_kind(kind) {
+            Some(part) => part.to_owned(),
+            None => resolve(folder, name),
+        };
+        book.kinds = formats(&mut book.archive, &part("styles", "styles.xml"), cancel)?;
+        book.shared_texts(&part("sharedStrings", "sharedStrings.xml"), cancel)?;
+        for kind in ["core-properties", "extended-properties"] {
+            if let Some(part) = root.of_kind(kind) {
+                book.read_facts(part, cancel);
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(SheetError::Cancelled);
+        }
+        Ok(book)
+    }
+
+    /// Reads the list of the sheets: the link to each and its name.
+    fn list(
+        &mut self,
+        main: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<(String, SheetName)>, SheetError> {
+        let mut xml = Xml::new(part(&mut self.archive, main)?, cancel);
+        let mut listed: Vec<(String, SheetName)> = Vec::new();
+        let mut size = 0usize;
+        loop {
+            match xml.next()? {
+                Piece::Start(tag) => match tag.local_name() {
+                    "workbookPr" => self.is_1904 = tag.attribute("date1904").is_some_and(is_true),
+                    "sheet" => {
+                        // The link is in a namespace whose prefix is up to
+                        // the program.
+                        let id = tag
+                            .attributes()
+                            .find(|(key, _)| key.ends_with(":id"))
+                            .map_or("", |(_, id)| id)
+                            .to_owned();
+                        let name = tag.attribute("name").unwrap_or_default().to_owned();
+                        size += id.len() + name.len();
+                        if listed.len() >= MAX_SHEETS {
+                            return Err(SheetError::TooLarge("more than 10,000 sheets"));
+                        }
+                        if size > MAX_NAMES {
+                            return Err(SheetError::TooLarge(
+                                "the names of its sheets are endless",
+                            ));
+                        }
+                        let state = tag.attribute("state").unwrap_or("visible");
+                        let hidden = state != "visible";
+                        listed.push((id, SheetName { name, hidden }));
+                    }
+                    _ => {}
+                },
+                Piece::Eof => return Ok(listed),
+                Piece::End | Piece::Text(_) => {}
+            }
+        }
+    }
+
+    /// Reads the table of texts.
+    fn shared_texts(&mut self, name: &str, cancel: &CancelToken) -> Result<(), SheetError> {
+        // Some programs name the part and leave it out where it is empty.
+        let Some(index) = find(&self.archive, name) else {
+            return Ok(());
+        };
+        let mut xml = Xml::new(by_index(&mut self.archive, index)?, cancel);
+        loop {
+            match xml.next()? {
+                Piece::Start(tag) if tag.local_name() == "si" => {
+                    let text = xml.rich()?;
+                    let start = self.text.len();
+                    self.text.push_str(&text);
+                    self.texts.push(start..self.text.len());
+                    let size = self.text.len() + self.texts.len() * size_of::<Range<usize>>();
+                    if size > MAX_TEXTS {
+                        return Err(SheetError::TooLarge("its texts take over 512 MiB"));
+                    }
+                }
+                Piece::Eof => return Ok(()),
+                Piece::Start(_) | Piece::End | Piece::Text(_) => {}
+            }
+        }
+    }
+
+    /// Reads what a part with document properties says; one that cannot be
+    /// read says nothing.
+    fn read_facts(&mut self, name: &str, cancel: &CancelToken) {
+        let Ok(part) = part(&mut self.archive, name) else {
+            return;
+        };
+        let mut xml = Xml::new(part.take(MAX_FACTS), cancel);
+        while let Ok(piece) = xml.next() {
+            let tag = match piece {
+                Piece::Start(tag) => tag,
+                Piece::Eof => break,
+                Piece::End | Piece::Text(_) => continue,
+            };
+            let field = match tag.local_name() {
+                "title" => &mut self.facts.title,
+                "subject" => &mut self.facts.subject,
+                "creator" => &mut self.facts.author,
+                "lastModifiedBy" => &mut self.facts.last_author,
+                "created" => &mut self.facts.created,
+                "modified" => &mut self.facts.modified,
+                "Application" => &mut self.facts.application,
+                _ => continue,
+            };
+            let Ok(text) = xml.text() else { break };
+            *field = Some(text);
+        }
     }
 
     /// Reads the cells of the sheet at `index`.
     pub fn sheet(&mut self, index: usize, cancel: &CancelToken) -> Result<Table, SheetError> {
-        let Some(sheet) = self.names.get(index) else {
-            return Err(SheetError::NoSheets);
-        };
-        cancel.clone_into(&mut self.cancel.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut watch = Watch::new(cancel);
+        let name = self.parts.get(index).ok_or(SheetError::NoSheets)?;
+        let mut xml = Xml::new(part(&mut self.archive, name)?, cancel);
         let mut builder = Builder::default();
-        let mut cells = self
-            .reader
-            .worksheet_cells_reader(&sheet.name)
-            .map_err(|e| error(e, cancel))?;
-        // `calamine` does not tell a time from a date.
-        let kinds: Vec<Kind> = cells
-            .styles()
-            .iter()
-            .map(|style| {
-                let format = style.number_format.as_ref();
-                format.map_or_else(Kind::default, |format| Kind::of(&format.format_code))
-            })
-            .collect();
-        while let Some((cell, style)) = cells
-            .next_cell_with_style_id()
-            .map_err(|e| error(e, cancel))?
-        {
-            watch.step()?;
-            let (row, column) = cell.get_position();
-            let kind = kinds.get(style).copied().unwrap_or_default();
-            if !push(&mut builder, row, column, cell.get_value(), kind) {
-                break;
+        // What stands before the cells is not nested in anything else.
+        loop {
+            match xml.next()? {
+                Piece::Start(tag) if tag.local_name() == "sheetData" => break,
+                Piece::Eof => return Ok(builder.finish()),
+                Piece::Start(_) | Piece::End | Piece::Text(_) => {}
+            }
+        }
+        let context = Context {
+            text: &self.text,
+            texts: &self.texts,
+            kinds: &self.kinds,
+            is_1904: self.is_1904,
+        };
+        let mut row = 0u32;
+        loop {
+            match xml.inside()? {
+                Piece::Start(tag) if tag.local_name() == "row" => {
+                    // Rows and cells may leave out where they are, which is
+                    // after the one before.
+                    let named = tag.attribute("r").and_then(|row| row.trim().parse().ok());
+                    row = named.map_or(row, |row: u32| row.saturating_sub(1));
+                    if !xml.take_row(&mut row, &context, &mut builder)? {
+                        break;
+                    }
+                    row = row.saturating_add(1);
+                }
+                Piece::Start(_) => xml.skip()?,
+                Piece::End => break,
+                Piece::Text(_) | Piece::Eof => {}
             }
         }
         Ok(builder.finish())
     }
-
-    /// What the document properties say.
-    pub fn facts(&mut self) -> Facts {
-        self.reader
-            .workbook_properties()
-            .map(Facts::from)
-            .unwrap_or_default()
-    }
 }
 
-fn push(builder: &mut Builder, row: u32, column: u32, value: &DataRef<'_>, kind: Kind) -> bool {
-    match value {
-        DataRef::Empty => true,
-        DataRef::String(text) => builder.push(row, column, text),
-        DataRef::SharedString(text) => builder.push(row, column, text),
-        DataRef::Float(number) => builder.push(row, column, &value::number(*number)),
-        DataRef::Int(number) => builder.push(row, column, &number.to_string()),
-        DataRef::Bool(value) => builder.push(row, column, value::boolean(*value)),
-        DataRef::DateTime(date) if kind == Kind::Time || date.is_duration() => {
-            builder.push(row, column, &value::excel_time(date))
+/// What the cells of all sheets refer to.
+struct Context<'a> {
+    text: &'a str,
+    texts: &'a [Range<usize>],
+    kinds: &'a [Kind],
+    is_1904: bool,
+}
+
+/// Reading the cells of a sheet.
+impl<R: BufRead> Xml<'_, R> {
+    /// Takes the cells of the row whose tag opened last; `false` once the
+    /// table is full. A cell can name another row than its row does.
+    fn take_row(
+        &mut self,
+        row: &mut u32,
+        context: &Context<'_>,
+        builder: &mut Builder,
+    ) -> Result<bool, SheetError> {
+        let mut column = 0u32;
+        loop {
+            match self.inside()? {
+                Piece::Start(tag) if tag.local_name() == "c" => {
+                    if let Some(place) = tag.attribute("r").and_then(place) {
+                        (*row, column) = place;
+                    }
+                    if !self.take_cell(&tag, (*row, column), context, builder)? {
+                        return Ok(false);
+                    }
+                    column = column.saturating_add(1);
+                }
+                Piece::Start(_) => self.skip()?,
+                Piece::End => return Ok(true),
+                Piece::Text(_) | Piece::Eof => {}
+            }
         }
-        DataRef::DateTime(date) => builder.push(row, column, &value::excel_date(date)),
-        DataRef::DateTimeIso(date) => builder.push(row, column, &value::iso_date(date)),
-        DataRef::DurationIso(time) => builder.push(row, column, &value::iso_duration(time)),
-        DataRef::Error(name) => builder.push(row, column, &name.to_string()),
     }
-}
 
-fn error(error: XlsxError, cancel: &CancelToken) -> SheetError {
-    match error {
-        _ if cancel.is_cancelled() => SheetError::Cancelled,
-        XlsxError::Password => SheetError::Encrypted,
-        other => SheetError::damaged(other),
-    }
-}
-
-/// The token of the read that goes on.
-type Shared = Arc<Mutex<CancelToken>>;
-
-/// The file, which cannot be read any more once the read is cancelled:
-/// `calamine` goes on by itself for as long as it finds no cell.
-struct Cancellable {
-    bytes: Cursor<Vec<u8>>,
-    cancel: Shared,
-}
-
-impl Read for Cancellable {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let cancel = self.cancel.lock().unwrap_or_else(PoisonError::into_inner);
-        if cancel.is_cancelled() {
-            return Err(std::io::Error::other("cancelled"));
+    /// Takes the value of the cell whose tag opened last.
+    fn take_cell(
+        &mut self,
+        tag: &Tag,
+        (row, column): (u32, u32),
+        context: &Context<'_>,
+        builder: &mut Builder,
+    ) -> Result<bool, SheetError> {
+        let mut value = String::new();
+        loop {
+            match self.inside()? {
+                Piece::Start(tag) => match tag.local_name() {
+                    "v" => value = self.text()?,
+                    "is" => value = self.rich()?,
+                    // The formula, and what later versions added.
+                    _ => self.skip()?,
+                },
+                Piece::End => break,
+                Piece::Text(_) | Piece::Eof => {}
+            }
         }
-        drop(cancel);
-        self.bytes.read(buffer)
-    }
-}
-
-impl Seek for Cancellable {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        self.bytes.seek(to)
-    }
-}
-
-type Archive<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
-
-/// Refuses a file that would take more memory than a preview may. The sizes
-/// the zip declares can be relied on: `zip` stops at them.
-fn check(bytes: &[u8], cancel: &CancelToken) -> Result<(), SheetError> {
-    let mut archive = Archive::new(Cursor::new(bytes)).map_err(SheetError::damaged)?;
-    let workbooks = main_parts(&mut archive, cancel)?;
-    let links: Vec<String> = workbooks.iter().map(|name| links_of(name)).collect();
-    for index in 0..archive.len() {
-        let part = archive.by_index(index).map_err(SheetError::damaged)?;
-        let name = normal(&String::from_utf8_lossy(part.name_raw()));
-        // What `calamine` reads whole, it finds by these names.
-        let list = if workbooks.contains(&name) {
-            Some(List::Sheets)
-        } else if links.contains(&name) {
-            Some(List::Links)
-        } else if name.ends_with("styles.xml") {
-            Some(List::Formats)
-        } else if name.ends_with("sharedstrings.xml") {
-            Some(List::Texts)
-        } else {
-            None
+        if value.is_empty() {
+            return Ok(true);
+        }
+        let text = match tag.attribute("t").unwrap_or("n") {
+            "s" => {
+                let index = value.trim().parse::<usize>().ok();
+                let text = index.and_then(|index| context.texts.get(index));
+                let Some(text) = text else {
+                    return Err(SheetError::damaged("a text of it is missing"));
+                };
+                return Ok(builder.push(row, column, &context.text[text.clone()]));
+            }
+            "n" => match value.trim().parse::<f64>() {
+                Ok(number) => {
+                    let style = tag.attribute("s").and_then(|s| s.trim().parse().ok());
+                    let kind = context.kinds.get(style.unwrap_or(0usize));
+                    kind.copied()
+                        .unwrap_or_default()
+                        .text(number, context.is_1904)
+                }
+                Err(_) => value,
+            },
+            "b" => value::boolean(is_true(&value)).to_owned(),
+            "d" => value::iso_date(value.trim()),
+            // The result of a formula.
+            "str" => unescape(&value),
+            // A text in the cell itself, or the name of an error.
+            _ => value,
         };
-        let size = part.size();
-        let limit = match list {
-            Some(List::Texts) => MAX_PART,
-            Some(_) => MAX_LIST,
-            None if size / part.compressed_size().max(1) > MAX_RATIO => MAX_PART,
-            None => u64::MAX,
-        };
-        if size > limit {
-            return Err(SheetError::TooLarge("a part of it unpacks to over 256 MiB"));
-        }
-        let part = BufReader::new(part);
-        match list {
-            Some(list) => weigh(part, list, cancel)?,
-            // The pieces of a smaller one are no trouble.
-            None if size > MAX_LIST => pieces(part, cancel)?,
-            None => {}
-        }
+        Ok(builder.push(row, column, &text))
     }
-    Ok(())
+
+    /// The text up to the end of the tag that opened last, which has it in
+    /// one piece or in several with a font each. How its characters are
+    /// read, in Japanese, is not part of it.
+    fn rich(&mut self) -> Result<String, SheetError> {
+        let mut text = String::new();
+        let mut depth = 1usize;
+        while depth > 0 {
+            match self.inside()? {
+                Piece::Start(tag) => match tag.local_name() {
+                    "t" => {
+                        let more = self.text()?;
+                        // As Excel does: the blanks around a text are part
+                        // of it only where the file says so.
+                        let more = if tag.attribute("xml:space") == Some("preserve") {
+                            more.as_str()
+                        } else {
+                            more.trim_matches([' ', '\t', '\r', '\n'])
+                        };
+                        append(&mut text, &unescape(more));
+                    }
+                    "r" => depth += 1,
+                    _ => self.skip()?,
+                },
+                Piece::End => depth -= 1,
+                Piece::Text(_) | Piece::Eof => {}
+            }
+        }
+        Ok(text)
+    }
 }
 
-/// The name of a part as `calamine` compares it.
-fn normal(name: &str) -> String {
-    name.trim_start_matches(['/', '\\'])
-        .replace('\\', "/")
-        .to_ascii_lowercase()
+/// The row and the column of a cell from its name, `B7`, counted from 0.
+fn place(name: &str) -> Option<(u32, u32)> {
+    let name = name.trim();
+    let digits = name.find(|c: char| c.is_ascii_digit())?;
+    let (letters, row) = name.split_at(digits);
+    let row: u32 = row.parse().ok()?;
+    let mut column = 0u32;
+    for letter in letters.bytes() {
+        let letter = letter.to_ascii_uppercase();
+        if !letter.is_ascii_uppercase() || column > MAX_COLUMNS {
+            return None;
+        }
+        column = column * 26 + u32::from(letter - b'A') + 1;
+    }
+    Some((row.checked_sub(1)?, column.checked_sub(1)?))
 }
 
-/// The part with the list of the sheets, which the first part a reader opens
-/// names: whatever that one names at all.
-fn main_parts(archive: &mut Archive<'_>, cancel: &CancelToken) -> Result<Vec<String>, SheetError> {
-    let mut found = vec!["xl/workbook.xml".to_owned()];
-    let Some(index) = (0..archive.len()).rev().find(|&index| {
-        let part = archive.by_index_raw(index);
-        part.is_ok_and(|part| normal(&String::from_utf8_lossy(part.name_raw())) == "_rels/.rels")
-    }) else {
-        return Ok(found);
+fn is_true(text: &str) -> bool {
+    matches!(text.trim(), "1" | "true")
+}
+
+/// A text with the characters XML does not allow, which stand in it as
+/// `_x000D_`, by their number in UTF-16.
+fn unescape(text: &str) -> String {
+    let unit = |text: &str| {
+        let digits = text.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+        let is_hex = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+        is_hex.then(|| u16::from_str_radix(digits, 16).ok())?
     };
-    let part = archive.by_index(index).map_err(SheetError::damaged)?;
-    if part.size() > MAX_PIECE as u64 {
-        return Err(SheetError::TooLarge("the list of its parts is endless"));
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("_x") {
+        plain.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let mut units = Vec::new();
+        // Two of them for one character may follow each other.
+        while let Some(next) = unit(rest) {
+            units.push(next);
+            rest = &rest[7..];
+        }
+        if units.is_empty() {
+            plain.push_str("_x");
+            rest = &rest[2..];
+        } else {
+            plain.push_str(&String::from_utf16_lossy(&units));
+        }
     }
-    let mut xml = Xml::new(BufReader::new(part), cancel);
+    plain.push_str(rest);
+    plain
+}
+
+/// The links of a part to others.
+#[derive(Default)]
+struct Links {
+    /// The first of each kind that is looked for.
+    kinds: HashMap<&'static str, String>,
+    /// The wanted ones by their name: the kind, and the part.
+    by_id: HashMap<String, (String, String)>,
+}
+
+impl Links {
+    fn of_kind(&self, kind: &str) -> Option<&str> {
+        self.kinds.get(kind).map(String::as_str)
+    }
+}
+
+/// Reads the links of the part `name`, or of the whole file for no name:
+/// those to the parts a workbook has once, and those `wanted` by name.
+fn links(
+    archive: &mut Archive,
+    name: &str,
+    wanted: impl Fn(&str) -> bool,
+    cancel: &CancelToken,
+) -> Result<Links, SheetError> {
+    const ONCE: [&str; 5] = [
+        "officeDocument",
+        "core-properties",
+        "extended-properties",
+        "styles",
+        "sharedStrings",
+    ];
+    let mut links = Links::default();
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let Some(index) = find(archive, &format!("{folder}/_rels/{file}.rels")) else {
+        return Ok(links);
+    };
+    let mut xml = Xml::new(by_index(archive, index)?, cancel);
+    let mut size = 0usize;
+    loop {
+        match xml.next()? {
+            Piece::Start(tag) if tag.local_name() == "Relationship" => {
+                let attribute = |name| tag.attribute(name).unwrap_or_default();
+                // The kind is the end of an address, of which there are two
+                // variants.
+                let kind = attribute("Type").rsplit('/').next().unwrap_or_default();
+                let id = attribute("Id");
+                let once = ONCE.into_iter().find(|once| *once == kind);
+                let is_wanted = wanted(id) && !links.by_id.contains_key(id);
+                if once.is_none() && !is_wanted {
+                    continue;
+                }
+                let target = resolve(folder, attribute("Target"));
+                if is_wanted {
+                    size += id.len() + kind.len() + target.len();
+                    if size > MAX_NAMES {
+                        return Err(SheetError::TooLarge("the names of its parts are endless"));
+                    }
+                    let link = (kind.to_owned(), target.clone());
+                    links.by_id.insert(id.to_owned(), link);
+                }
+                if let Some(once) = once {
+                    links.kinds.entry(once).or_insert(target);
+                }
+            }
+            Piece::Eof => return Ok(links),
+            Piece::Start(_) | Piece::End | Piece::Text(_) => {}
+        }
+    }
+}
+
+/// The name of the part that `target` is in a part of `folder`.
+fn resolve(folder: &str, target: &str) -> String {
+    let target = target.replace('\\', "/");
+    let from = if target.starts_with('/') { "" } else { folder };
+    let mut path: Vec<&str> = Vec::new();
+    for step in from.split('/').chain(target.split('/')) {
+        match step {
+            "" | "." => {}
+            ".." => {
+                path.pop();
+            }
+            step => path.push(step),
+        }
+    }
+    path.join("/")
+}
+
+/// Reads the number formats: what each cell format makes of a number.
+fn formats(
+    archive: &mut Archive,
+    name: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<Kind>, SheetError> {
+    let mut kinds = Vec::new();
+    let Some(index) = find(archive, name) else {
+        return Ok(kinds);
+    };
+    let mut xml = Xml::new(by_index(archive, index)?, cancel);
+    let mut formats: HashMap<u32, Kind> = HashMap::new();
     loop {
         match xml.next()? {
             Piece::Start(tag) => {
-                found.extend(tag.attributes.iter().map(|(_, value)| normal(value)));
+                let id = || -> Option<u32> { tag.attribute("numFmtId")?.trim().parse().ok() };
+                match tag.local_name() {
+                    "numFmt" => {
+                        if let (Some(id), Some(code)) = (id(), tag.attribute("formatCode")) {
+                            formats.insert(id, Kind::of(code));
+                        }
+                    }
+                    "xf" => {
+                        let id = id().unwrap_or(0);
+                        let kind = formats.get(&id).copied();
+                        kinds.push(kind.unwrap_or_else(|| Kind::built_in(id)));
+                    }
+                    // Formats that no cell names.
+                    "cellStyleXfs" | "dxfs" | "extLst" => xml.skip()?,
+                    _ => {}
+                }
+                if kinds.len() > MAX_FORMATS || formats.len() > MAX_FORMATS {
+                    return Err(SheetError::TooLarge("more than 1,000,000 cell formats"));
+                }
             }
-            Piece::Eof => return Ok(found),
+            Piece::Eof => return Ok(kinds),
             Piece::End | Piece::Text(_) => {}
         }
     }
 }
 
-/// The part with the links of the part `name`.
-fn links_of(name: &str) -> String {
-    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
-    normal(&format!("{folder}/_rels/{file}.rels"))
+/// The position of the part `name`, whose spelling may differ: in capitals
+/// or not, with either slash.
+fn find(archive: &Archive, name: &str) -> Option<usize> {
+    let name = name.trim_start_matches('/');
+    archive.index_for_name(name).or_else(|| {
+        archive.file_names_raw().position(|other| {
+            let other = other.strip_prefix(b"/").unwrap_or(other);
+            other.len() == name.len()
+                && other.iter().zip(name.bytes()).all(|(a, b)| {
+                    let a = if *a == b'\\' { b'/' } else { *a };
+                    a.eq_ignore_ascii_case(&b)
+                })
+        })
+    })
 }
 
-/// A part that lists things, each of which `calamine` keeps.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum List {
-    Sheets,
-    Links,
-    Formats,
-    Texts,
+fn part<'a>(archive: &'a mut Archive, name: &str) -> Result<Part<'a>, SheetError> {
+    let index = find(archive, name)
+        .ok_or_else(|| SheetError::damaged(format_args!("it has no part {name}")))?;
+    by_index(archive, index)
 }
 
-/// Refuses a list that is too long or has an endless entry.
-fn weigh(part: impl BufRead, list: List, cancel: &CancelToken) -> Result<(), SheetError> {
-    let mut watch = Watch::new(cancel);
-    let mut xml = quick_xml::Reader::from_reader(Metered::new(part));
-    xml.config_mut().check_end_names = false;
-    let mut buffer = Vec::new();
-    let mut counts = [0usize; 4];
-    let mut texts = 0usize;
-    loop {
-        watch.step()?;
-        buffer.clear();
-        xml.get_mut().next_piece();
-        match xml
-            .read_event_into(&mut buffer)
-            .map_err(SheetError::damaged)?
-        {
-            Event::Start(tag) | Event::Empty(tag) => {
-                let kind = match tag.local_name().as_ref() {
-                    "numFmt" | "name" | "Relationship" if tag.len() > MAX_TAG => {
-                        return Err(SheetError::TooLarge("the text of one tag is endless"));
-                    }
-                    "xf" => 0,
-                    "font" => 1,
-                    "fill" => 2,
-                    "border" => 3,
-                    "sheet" if list == List::Sheets => {
-                        counts[0] += 1;
-                        if counts[0] > MAX_SHEETS {
-                            return Err(SheetError::TooLarge("more than 10,000 sheets"));
-                        }
-                        continue;
-                    }
-                    "si" => {
-                        // What an empty text takes, with room to grow.
-                        texts += 64;
-                        continue;
-                    }
-                    _ => continue,
-                };
-                counts[kind] += 1;
-                if counts[kind] > MAX_FORMATS {
-                    return Err(SheetError::TooLarge("more than 65,536 cell formats"));
-                }
-            }
-            Event::Text(text) => texts += text.len(),
-            Event::CData(text) => texts += text.len(),
-            Event::Eof => return Ok(()),
-            _ => {}
-        }
-        if texts > MAX_TEXTS {
-            return Err(SheetError::TooLarge("its texts take over 512 MiB"));
+fn by_index(archive: &mut Archive, index: usize) -> Result<Part<'_>, SheetError> {
+    let part = archive.by_index(index).map_err(SheetError::damaged)?;
+    Ok(BufReader::new(part))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_is_found_by_its_name() {
+        for (name, at) in [
+            ("A1", Some((0, 0))),
+            ("b7", Some((6, 1))),
+            ("XFD1048576", Some((1_048_575, 16_383))),
+            ("A0", None),
+            ("7", None),
+            ("B", None),
+            ("$B$7", None),
+            ("ZZZZZZZZZZ1", None),
+        ] {
+            assert_eq!(place(name), at, "{name}");
         }
     }
-}
 
-/// Refuses a part with one endless tag or text, which would be read into
-/// memory whole.
-fn pieces(mut part: impl BufRead, cancel: &CancelToken) -> Result<(), SheetError> {
-    let mut watch = Watch::new(cancel);
-    let mut length = 0usize;
-    loop {
-        watch.step()?;
-        let bytes = part.fill_buf().map_err(SheetError::damaged)?;
-        if bytes.is_empty() {
-            return Ok(());
+    #[test]
+    fn a_link_is_followed_from_the_folder_it_stands_in() {
+        for (folder, target, part) in [
+            ("xl", "worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
+            ("xl", "/xl/styles.xml", "xl/styles.xml"),
+            ("xl", "./a.xml", "xl/a.xml"),
+            ("xl/x", "..\\styles.xml", "xl/styles.xml"),
+            ("", "xl\\workbook.xml", "xl/workbook.xml"),
+            ("", "../../a.xml", "a.xml"),
+        ] {
+            assert_eq!(resolve(folder, target), part);
         }
-        length = match bytes.iter().rposition(|byte| *byte == b'<') {
-            Some(at) => bytes.len() - at,
-            None => length + bytes.len(),
-        };
-        if length > MAX_PIECE {
-            return Err(SheetError::TooLarge("the text of one cell is endless"));
+    }
+
+    #[test]
+    fn characters_by_their_number_are_read() {
+        for (text, plain) in [
+            ("a_x000D_b", "a\rb"),
+            ("_x005F_x000D_", "_x000D_"),
+            ("_xD83D__xDE00_!", "😀!"),
+            ("_xD83D_", "\u{FFFD}"),
+            ("_x00", "_x00"),
+            ("a_x+00D_", "a_x+00D_"),
+            ("_x東東_", "_x東東_"),
+            ("plain_", "plain_"),
+        ] {
+            assert_eq!(unescape(text), plain);
         }
-        let count = bytes.len();
-        part.consume(count);
     }
 }

@@ -5,8 +5,8 @@ use types::CancelToken;
 /// Why a workbook could not be read, in the words the pane shows.
 #[derive(Debug, thiserror::Error)]
 pub enum SheetError {
-    /// The workbook has a password.
-    #[error("the workbook is encrypted: it needs a password to be read")]
+    /// The workbook has a password, or one that every Excel tries by itself.
+    #[error("the workbook is encrypted, so it cannot be previewed")]
     Encrypted,
     /// The file is no whole workbook.
     #[error("the workbook is damaged or incomplete ({0})")]

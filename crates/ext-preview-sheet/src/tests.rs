@@ -423,16 +423,25 @@ fn an_encrypted_workbook_says_so() {
     }
 }
 
-/// Every file cut short and every one with a byte changed either opens or
-/// says that it is damaged; none of them panics.
+/// A file cut short says that it is damaged, unless nothing of the workbook
+/// is missing, and one with bytes changed either opens or says so too; none
+/// of them panics.
 #[test]
 fn a_damaged_workbook_says_so_and_nothing_panics() {
     // A panic that the reader's guard caught would read like this.
     let calm = |message: &str| !message.contains("reading it failed");
     for bytes in [XLSX, XLS, ODS] {
         for part in 1..32 {
-            let message = refused(&bytes[..bytes.len() * part / 32]);
-            assert!(calm(&message) && message.contains("damaged"), "{message}");
+            match open(&bytes[..bytes.len() * part / 32]) {
+                Err(message) => {
+                    assert!(calm(&message) && message.contains("damaged"), "{message}");
+                }
+                // Cut behind the workbook, in what an XLS holds besides it.
+                Ok(doc) => {
+                    assert!(bytes == XLS && part > 16, "{part}");
+                    assert_eq!(cells(&doc), cells(&opened(bytes)));
+                }
+            }
         }
         let mut state = 7u32;
         for _ in 0..300 {
@@ -556,8 +565,15 @@ fn an_ods_made_to_fill_the_memory_or_never_to_end_is_read_within_the_limits() {
     assert!(message.contains("too deep"), "{message}");
     let message = refused(&ods(&format!("<table:table {}/>", "a='' ".repeat(2000))));
     assert!(message.contains("too many attributes"), "{message}");
-    // The names of the sheets alone.
-    let long = "n".repeat(600 * 1024);
+    // The names of nested tags, which are kept as long as these are open.
+    let message = refused(&table(&format!("<{}>", "a".repeat(2000)).repeat(3)));
+    assert!(message.contains("too deep"), "{message}");
+    // The names of the sheets alone, and those of the hidden styles.
+    let styles = "<style:style style:name=\"s\"><style:table-properties \
+                  table:display=\"false\"/></style:style>";
+    let message = refused(&ods(&styles.repeat(10_001)));
+    assert!(message.contains("hidden"), "{message}");
+    let long = "n".repeat(3 * 1024 * 1024);
     let message = refused(&ods(
         &format!("<table:table table:name=\"{long}\"/>").repeat(2)
     ));
@@ -580,50 +596,159 @@ fn an_ods_made_to_fill_the_memory_or_never_to_end_is_read_within_the_limits() {
 }
 
 #[test]
-fn an_xlsx_made_to_fill_the_memory_is_refused() {
-    let row = "<row><c><v>1</v></c></row>";
-    let long = "0".repeat(100_000);
-    let format = format!(
-        "<styleSheet><numFmts><numFmt numFmtId=\"200\" formatCode=\"{long}\"/></numFmts>\
-         <cellXfs><xf numFmtId=\"200\"/></cellXfs></styleSheet>"
-    );
-    let formats = format!(
-        "<styleSheet><cellXfs>{}</cellXfs></styleSheet>",
-        "<xf/>".repeat(65_537)
-    );
-    let link = format!(
-        "<Relationships><Relationship Id=\"r1\" Type=\"/worksheet\" Target=\"{long}\"/>\
-         </Relationships>"
-    );
+fn an_xlsx_made_to_fill_the_memory_is_refused_or_read_within_the_limits() {
+    let row = "<row><c s=\"7\"><v>1</v></c></row>";
     let sheets = format!(
         "<workbook><sheets>{}</sheets></workbook>",
         "<sheet name=\"S\" sheetId=\"1\" r:id=\"r1\"/>".repeat(10_001)
     );
+    let names = format!(
+        "<workbook><sheets>{}</sheets></workbook>",
+        format!("<sheet name=\"{}\" r:id=\"r1\"/>", "n".repeat(3 << 20)).repeat(2)
+    );
+    let formats = format!(
+        "<styleSheet><cellXfs>{}</cellXfs></styleSheet>",
+        "<xf/>".repeat(1_000_001)
+    );
+    let deep = "<a>".repeat(2000);
+    let long_names = format!("<{}>", "a".repeat(2000));
+    let endless = format!("<a b=\"{}\"/>", "a&lt;".repeat(5 << 20));
     for (name, data, says) in [
-        ("xl/styles.xml", &format, "endless"),
-        ("xl/styles.xml", &formats, "cell formats"),
-        ("XL\\STYLES.XML", &formats, "cell formats"),
-        ("xl/_rels/workbook.xml.rels", &link, "endless"),
         ("xl/workbook.xml", &sheets, "10,000 sheets"),
+        ("xl/workbook.xml", &names, "names of its sheets"),
+        ("xl/styles.xml", &formats, "cell formats"),
+        ("xl/worksheets/sheet1.xml", &deep, "too deep"),
+        ("xl/worksheets/sheet1.xml", &long_names, "too deep"),
+        ("xl/worksheets/sheet1.xml", &endless, "far too long"),
     ] {
         let message = refused(&xlsx_with(&[row], &[(name, data)]));
-        assert!(
-            message.contains("too large") && message.contains(says),
-            "{name}: {message}"
-        );
+        assert!(message.contains(says), "{name}: {message}");
     }
-    // The list of the sheets under a name that looks like a sheet's.
-    let root = "<Relationships><Relationship Id=\"r\" Type=\"/relationships/officeDocument\" \
-                Target=\"/xl/worksheets/sheet9.xml\"/></Relationships>";
-    let message = refused(&xlsx_with(
+    // A long format is shared by the cells that have it, and links that no
+    // sheet needs are not kept.
+    let styles = format!(
+        "<styleSheet><numFmts><numFmt numFmtId=\"200\" formatCode=\"{}yyyy\"/></numFmts>\
+         <cellXfs>{}</cellXfs></styleSheet>",
+        "0".repeat(1 << 20),
+        "<xf numFmtId=\"200\"/>".repeat(50_000)
+    );
+    let links = format!(
+        "<Relationships>{}<Relationship Id=\"r1\" Type=\"/worksheet\" \
+         Target=\"worksheets/sheet1.xml\"/>\
+         <Relationship Id=\"r2\" Type=\"/styles\" Target=\"styles.xml\"/></Relationships>",
+        "<Relationship Id=\"x\" Type=\"/image\" Target=\"y\"/>".repeat(100_000)
+    );
+    let doc = opened(&xlsx_with(
         &[row],
-        &[("_rels/.rels", root), ("xl/worksheets/sheet9.xml", &sheets)],
+        &[
+            ("xl/styles.xml", &styles),
+            ("xl/_rels/workbook.xml.rels", &links),
+        ],
     ));
-    assert!(message.contains("10,000 sheets"), "{message}");
+    assert_eq!(cells(&doc), vec![vec!["1900-01-01"]]);
 }
 
-/// A text of 70 MiB in a file of 70 KiB, as a sheet would never have it, and
-/// one of 2 MiB, of which the cell shows the beginning.
+/// What programs may write in other ways than Excel: prefixes, capitals and
+/// back slashes, another order, rows and cells without their place, and a
+/// picture larger than any sheet.
+#[test]
+fn an_xlsx_may_be_written_in_many_ways() {
+    let root = "<Relationships><Relationship Id=\"a\" \
+                Type=\"http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument\" \
+                Target=\"xl\\Main.xml\"/></Relationships>";
+    let main = "<x:workbook><x:workbookPr date1904=\"1\"/><x:sheets>\
+                <x:sheet name=\"Chart\" y:id=\"c\"/>\
+                <x:sheet name=\"A &amp; B\" state=\"veryHidden\" y:id=\"a\"/>\
+                <x:sheet name=\"Lost\" y:id=\"none\"/><x:sheet name=\"C\" y:id=\"b\"/>\
+                </x:sheets></x:workbook>";
+    let links = "<Relationships>\
+                 <Relationship Id=\"c\" Type=\"/chartsheet\" Target=\"chart.xml\"/>\
+                 <Relationship Id=\"b\" Type=\"/worksheet\" Target=\"/xl/Data/B.xml\"/>\
+                 <Relationship Id=\"a\" Type=\"/worksheet\" Target=\"../xl/a.xml\"/>\
+                 <Relationship Id=\"s\" Type=\"/sharedStrings\" Target=\"texts.xml\"/>\
+                 <Relationship Id=\"f\" Type=\"/styles\" Target=\"formats.xml\"/>\
+                 </Relationships>";
+    let texts = "<x:sst><x:si><x:t> trimmed </x:t></x:si>\
+                 <x:si><x:r><x:rPr/><x:t xml:space=\"preserve\">one </x:t></x:r>\
+                 <x:r><x:t>two_x000D_</x:t></x:r><x:rPh><x:t>no</x:t></x:rPh></x:si>\
+                 <x:si/><x:si><x:t>last</x:t></x:si></x:sst>";
+    let formats = "<x:styleSheet><x:cellStyleXfs><x:xf numFmtId=\"14\"/></x:cellStyleXfs>\
+                   <x:cellXfs><x:xf/><x:xf numFmtId=\"14\"/><x:xf numFmtId=\"46\"/></x:cellXfs>\
+                   <x:dxfs><x:dxf><x:numFmt numFmtId=\"14\" formatCode=\"0\"/></x:dxf></x:dxfs>\
+                   </x:styleSheet>";
+    let sheet = "<x:worksheet><x:cols><x:col/></x:cols><x:sheetData>\
+                 <x:row><x:c t=\"s\"><x:v>0</x:v></x:c><x:c t=\"s\"><x:v> 1 </x:v></x:c>\
+                 <x:c t=\"s\"><x:v>2</x:v></x:c><x:c t=\"s\"><x:v>3</x:v></x:c></x:row>\
+                 <x:row><x:c s=\"1\"><x:f>1+1</x:f><x:v>1</x:v></x:c><x:c s=\"2\"><x:v>12000</x:v>\
+                 </x:c><x:c/><x:c t=\"b\"><x:v>1</x:v></x:c><x:c t=\"e\"><x:v>#N/A</x:v></x:c>\
+                 <x:c t=\"str\"><x:v> as it is </x:v></x:c>\
+                 <x:c t=\"d\"><x:v>2026-12-25T00:00:00</x:v></x:c></x:row>\
+                 <x:row r=\"5\"><x:c r=\"C5\"><x:v>-0.5</x:v></x:c>\
+                 <x:c><x:is><x:t>beside</x:t></x:is></x:c></x:row>\
+                 <x:row><x:c><x:v>1e3</x:v></x:c></x:row></x:sheetData>\
+                 <x:row><x:c><x:v>9</x:v></x:c></x:row></x:worksheet>";
+    let picture = "\0".repeat(20 << 20);
+    let doc = opened(&zipped(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("xl/media/a.bmp", picture.as_bytes()),
+        ("_rels/.rels", root.as_bytes()),
+        ("XL/main.xml", main.as_bytes()),
+        ("xl\\_rels\\Main.xml.rels", links.as_bytes()),
+        ("xl/texts.xml", texts.as_bytes()),
+        ("xl/formats.xml", formats.as_bytes()),
+        ("xl/a.xml", b"<worksheet/>"),
+        ("/xl/data/b.xml", sheet.as_bytes()),
+    ]));
+    assert_eq!(doc.names(), ["A & B (hidden)", "C"]);
+    assert_eq!(doc.current(), 1);
+    assert_eq!(
+        cells(&doc),
+        vec![
+            vec!["trimmed", "one two\r", "", "last"],
+            vec![
+                "1904-01-02",
+                "288000:00:00",
+                "",
+                "TRUE",
+                "#N/A",
+                " as it is ",
+                "2026-12-25"
+            ],
+            vec![],
+            vec![],
+            vec!["", "", "-0.5", "beside"],
+            vec!["1000"],
+        ]
+    );
+}
+
+/// An ODS that was unpacked and packed again does not begin with its type.
+#[test]
+fn an_ods_packed_again_is_known_by_its_parts() {
+    let content = "<office:document-content><office:body><office:spreadsheet><table:table \
+                   table:name=\"S\"><table:table-row><table:table-cell office:value=\"1\"/>\
+                   </table:table-row></table:table></office:spreadsheet></office:body>\
+                   </office:document-content>";
+    let manifest = format!(
+        "<manifest:manifest><manifest:file-entry manifest:full-path=\"/\" \
+         manifest:media-type=\"{}\"/></manifest:manifest>",
+        ods::MIME
+    );
+    for (name, data) in [
+        ("META-INF/manifest.xml", manifest.as_str()),
+        ("mimetype", ods::MIME),
+    ] {
+        let doc = opened(&zipped(&[
+            ("content.xml", content.as_bytes()),
+            (name, data.as_bytes()),
+        ]));
+        assert_eq!(doc.status()[0], "ODS");
+        assert_eq!(cells(&doc), vec![vec!["1"]]);
+    }
+}
+
+/// A text of 20 MiB in a file of 20 KiB, as a sheet would never have it, and
+/// one of 2 MiB or of many pieces, of which the cell shows the beginning.
 #[test]
 fn an_endless_text_in_a_cell_is_refused_or_cut() {
     let cell = |length: usize| {
@@ -632,15 +757,23 @@ fn an_endless_text_in_a_cell_is_refused_or_cut() {
             "<row><c t=\"inlineStr\"><is><t>{text}</t></is></c></row>"
         )])
     };
-    let message = refused(&cell(70 * 1024 * 1024));
-    assert!(message.contains("endless"), "{message}");
-    let doc = opened(&cell(2 * 1024 * 1024));
-    assert!(doc.table().is_cut());
-    assert_eq!(cells(&doc)[0][0].len(), table::MAX_CELL);
+    let message = refused(&cell(20 * 1024 * 1024));
+    assert!(message.contains("far too long"), "{message}");
+    let piece = format!("{}<!---->", "x".repeat(1024 * 1024));
+    for bytes in [
+        cell(2 * 1024 * 1024),
+        xlsx(&[&format!(
+            "<row><c t=\"inlineStr\"><is><t>{}</t></is></c></row>",
+            piece.repeat(20)
+        )]),
+    ] {
+        let doc = opened(&bytes);
+        assert!(doc.table().is_cut());
+        assert_eq!(cells(&doc)[0][0].len(), table::MAX_CELL);
+    }
 }
 
-/// A sheet that finds no cell for `calamine` to give still sees that it is
-/// cancelled.
+/// A read that finds no cell still sees that it is cancelled.
 #[test]
 fn an_xlsx_without_a_cell_can_be_cancelled() {
     let cancel = CancelToken::new();
@@ -820,6 +953,49 @@ fn an_xls_has_its_values_in_many_ways() {
     );
 }
 
+/// `JExcelApi` does not sort the names of the streams, and other programs leave
+/// something where nothing should be. A workbook inside the workbook has
+/// streams of the same names, which are not the ones to show.
+#[test]
+fn an_xls_in_an_untidy_container_opens() {
+    let good = xls(&[text_table(&["x"])], &[text_cell(0, 0, 0)]);
+    let mut file = cfb::CompoundFile::open(Cursor::new(good)).unwrap_or_else(|e| panic!("{e}"));
+    file.create_storage("Inner")
+        .unwrap_or_else(|e| panic!("{e}"));
+    for name in ["Inner/Workbook", "A", "Another", "Zebra"] {
+        file.create_stream(name)
+            .and_then(|mut stream| stream.write_all(b"?"))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    // One long enough for sectors of its own.
+    file.create_stream("Long")
+        .and_then(|mut stream| stream.write_all(&[0; 9000]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut bytes = file.into_inner().into_inner();
+    for name in ["Workbook", "Inner", "A", "Another", "Zebra", "Long"] {
+        let name: Vec<u8> = name
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let mut from = 0;
+        while let Some(at) = bytes[from..]
+            .windows(name.len())
+            .position(|part| part == name)
+        {
+            let entry = from + at;
+            // Entries stand at every 128 bytes.
+            if entry.is_multiple_of(128) {
+                let (left, right) = bytes[entry + 68..entry + 76].split_at_mut(4);
+                left.swap_with_slice(right);
+            }
+            from = entry + 1;
+        }
+    }
+    assert!(cfb::CompoundFile::open(Cursor::new(&bytes)).is_err());
+    assert_eq!(cells(&opened(&bytes)), vec![vec!["x"]]);
+}
+
 /// Before Excel 97 texts were in the character set of the computer.
 #[test]
 fn an_xls_of_excel_5_has_its_own_characters() {
@@ -881,23 +1057,6 @@ fn a_workbook_with_macros_is_named_so() {
                 .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(doc.status()[0], format);
     }
-}
-
-#[test]
-fn a_part_that_unpacks_beyond_reason_is_refused() {
-    // 257 MiB of blanks as the table of texts, packed to 260 KB. Written in
-    // pieces, so that the test does not hold them.
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    zip.start_file("xl/sharedStrings.xml", options)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let piece = vec![b' '; 1024 * 1024];
-    for _ in 0..257 {
-        zip.write_all(&piece).unwrap_or_else(|e| panic!("{e}"));
-    }
-    let bytes = zip.finish().unwrap_or_else(|e| panic!("{e}")).into_inner();
-    let message = refused(&bytes);
-    assert!(message.contains("too large"), "{message}");
 }
 
 #[test]

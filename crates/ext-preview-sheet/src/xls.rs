@@ -4,20 +4,14 @@
 //! sheets share, the texts and the number formats among it, then the
 //! records of each sheet. Opening one reads the shared part; the cells of a
 //! sheet are read when it is shown.
-//!
-//! `calamine` reads this format too, but all sheets at once, every cell with
-//! its own copy of its text and the empty cells between them included, so
-//! that a file of a few KiB can fill the memory; and it does not say that a
-//! cell shows a time only.
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read as _};
 use std::ops::Range;
 
-use calamine::{CellErrorType, ExcelDateTime, ExcelDateTimeType};
 use encoding_rs::{Encoding, WINDOWS_1252};
 use types::CancelToken;
 
+use crate::compound::{Compound, u16_at, u32_at};
 use crate::error::{SheetError, Watch};
 use crate::table::{Builder, Table};
 use crate::value::Kind;
@@ -50,6 +44,9 @@ mod record {
 /// has texts in the character set of the computer.
 const BIFF8: u16 = 0x0600;
 
+/// The longest title or name in the document properties that is read.
+const MAX_FACT: usize = 4096;
+
 /// An opened workbook.
 pub(crate) struct Workbook {
     records: Records,
@@ -69,26 +66,18 @@ pub(crate) struct Workbook {
 
 impl Workbook {
     pub fn open(bytes: &[u8], cancel: &CancelToken) -> Result<Self, SheetError> {
-        let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).map_err(SheetError::damaged)?;
+        let file = Compound::open(bytes)?;
         // An XLSX with a password.
-        if file.exists("EncryptedPackage") {
+        if file.find("EncryptedPackage").is_some() {
             return Err(SheetError::Encrypted);
         }
         // Excel 5 and 95 call it Book.
-        let name = ["Workbook", "Book"]
+        let stream = ["Workbook", "Book"]
             .into_iter()
-            .find(|name| file.is_stream(name))
+            .find_map(|name| file.find(name))
             .ok_or_else(|| SheetError::damaged("it holds no workbook"))?;
-        let mut read = |name: &str| -> std::io::Result<Vec<u8>> {
-            let mut data = Vec::new();
-            // A stream is part of the file, so it is no longer than the file.
-            file.open_stream(name)?
-                .take(bytes.len() as u64)
-                .read_to_end(&mut data)?;
-            Ok(data)
-        };
         let records = Records {
-            data: read(name).map_err(SheetError::damaged)?,
+            data: file.content(stream)?,
             encoding: WINDOWS_1252,
             is_wide: true,
         };
@@ -96,9 +85,9 @@ impl Workbook {
         if book.names.is_empty() {
             return Err(SheetError::NoSheets);
         }
-        let facts = read("\u{5}SummaryInformation");
-        book.facts = facts
-            .ok()
+        book.facts = file
+            .find("\u{5}SummaryInformation")
+            .and_then(|stream| file.content(stream).ok())
             .and_then(|data| summary(&data))
             .unwrap_or_default();
         Ok(book)
@@ -128,7 +117,10 @@ impl Workbook {
                         Some(0x8001) | None => 1252,
                         Some(page) => page,
                     };
-                    records.encoding = codepage::to_encoding(page).unwrap_or(WINDOWS_1252);
+                    // Whole characters say so themselves.
+                    records.encoding = codepage::to_encoding(page)
+                        .filter(|encoding| encoding.is_ascii_compatible())
+                        .unwrap_or(WINDOWS_1252);
                 }
                 record::DATE_1904 => is_1904 = body.u16() == Some(1),
                 record::FORMAT => {
@@ -170,7 +162,7 @@ impl Workbook {
             .iter()
             .map(|id| match formats.get(id) {
                 Some(kind) => *kind,
-                None => Kind::built_in(*id),
+                None => Kind::built_in((*id).into()),
             })
             .collect();
         Ok(Self {
@@ -311,16 +303,16 @@ fn plain(value: u8, is_error: bool) -> String {
         return value::boolean(value != 0).to_owned();
     }
     let error = match value {
-        0x00 => CellErrorType::Null,
-        0x07 => CellErrorType::Div0,
-        0x0F => CellErrorType::Value,
-        0x17 => CellErrorType::Ref,
-        0x1D => CellErrorType::Name,
-        0x24 => CellErrorType::Num,
-        0x2A => CellErrorType::NA,
-        _ => CellErrorType::GettingData,
+        0x00 => "#NULL!",
+        0x07 => "#DIV/0!",
+        0x0F => "#VALUE!",
+        0x17 => "#REF!",
+        0x1D => "#NAME?",
+        0x24 => "#NUM!",
+        0x2A => "#N/A",
+        _ => "#GETTING_DATA",
     };
-    error.to_string()
+    error.to_owned()
 }
 
 /// A number in four bytes (\[MS-XLS\] 2.5.217): a whole one or the upper half
@@ -377,16 +369,6 @@ impl Records {
             end,
         }
     }
-}
-
-fn u16_at(data: &[u8], at: usize) -> Option<u16> {
-    let bytes = data.get(at..at.checked_add(2)?)?;
-    Some(u16::from_le_bytes([bytes[0], bytes[1]]))
-}
-
-fn u32_at(data: &[u8], at: usize) -> Option<u32> {
-    let bytes = data.get(at..at.checked_add(4)?)?;
-    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 /// Reads the content of a record and of those it goes on in.
@@ -544,6 +526,8 @@ fn summary(data: &[u8]) -> Option<Facts> {
     let text = |id: u32| {
         let value = values.get(&id)?;
         let length = usize::try_from(u32_at(value, 4)?).ok()?;
+        // Several of them may stand for the same endless one.
+        let length = length.min(MAX_FACT);
         let (encoding, length) = match (u16_at(value, 0)?, page) {
             (0x1F, _) => (encoding_rs::UTF_16LE, length.checked_mul(2)?),
             (0x1E, Some(1200)) => (encoding_rs::UTF_16LE, length),
@@ -568,8 +552,7 @@ fn summary(data: &[u8]) -> Option<Facts> {
         // 1601 is 109,205 days before the first one a workbook knows.
         #[allow(clippy::cast_precision_loss)]
         let days = ticks as f64 / 864e9 - 109_205.0;
-        let moment = ExcelDateTime::new(days, ExcelDateTimeType::DateTime, false);
-        let text = value::excel_date(&moment);
+        let text = value::excel_date(days, false);
         Some(text.get(..16).unwrap_or(&text).to_owned())
     };
     Some(Facts {
