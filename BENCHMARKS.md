@@ -57,6 +57,9 @@ Apple M4 (Virtual), 9 vCPU, 17 GB; Windows on an AMD EPYC 9R45, 16 vCPU,
 2026-12-25, commit `e4d8c44`, five runs (issue 391), on the same kinds of
 runner: Linux on an AMD EPYC 9R45, 8 vCPU, 31 GB; macOS on an Apple M4
 (Virtual), 8 vCPU, 20 GB; Windows on an AMD EPYC 9R45, 16 vCPU, 63 GB.
+The section *The C interface* is from bench run
+[51870842589](https://github.com/Open-Breach/rick/actions/runs/51870842589),
+2026-12-26, commit `cea657a`, five runs (issue 392), on the same runners.
 Every other table still holds the run of 2026-11-08.
 
 **What changed on macOS since 0.1.** 0.1 shipped four macOS targets set to
@@ -563,6 +566,26 @@ loaded on another thread, until the first stable frame; and
 of the log have the memory of an idle plugin, the processor time of an idle
 process and the size of the files.
 
+All are within their limits but `boundary-menu` on Windows, 0.05 ms over it
+in the median; one of the five runs was within it.
+
+Without a target, the medians, the old kind first and then the new one:
+
+| | Linux (15 probes) | macOS (13) | Windows (13) |
+| --- | --- | --- | --- |
+| `probes-<kind>` | 13.6, 14.7 ms | 52.7, 58.2 ms | 14.6, 17.4 ms |
+| `probes-<kind>-late-window` | 13.3, 13.4 ms | 61.5, 54.1 ms | 12.8, 12.8 ms |
+| `probes-<kind>-late-all` | 13.6, 13.7 ms | 61.8, 60.5 ms | 13.2, 13.1 ms |
+| Memory of an idle probe | 188, 1362 KB | 140, 796 KB | 75, 490 KB |
+| File of the hex preview | 44, 2127 KB | 81, 1850 KB | 37, 1311 KB |
+| File of the probe | 259, 2852 KB | 247, 2495 KB | 166, 1857 KB |
+
+The starts on macOS spread from 22 to 78 ms between the runs, so they do not
+tell the two kinds apart. An idle process with the probes took no more than
+4 ms of processor time in 5 s on Linux with either kind, against up to 1.4 ms
+without plugins; on macOS and Windows it took one tick of the clock (10 and
+15.6 ms) or none, with plugins and without.
+
 ### `boundary-listing-first` — the first batch of a plugin's folder
 
 A folder of 200 000 entries that the probe makes up, from the call to the
@@ -570,9 +593,9 @@ first batch of 1024. Test: `a_large_folder_of_a_plugin`.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 100 ms | — | — |
-| macOS | 100 ms | — | — |
-| Windows | 100 ms | — | — |
+| Linux | 100 ms | 0.4 ms | 0.4 ms |
+| macOS | 100 ms | 0.3 ms | 0.4 ms |
+| Windows | 100 ms | 0.5 ms | 0.7 ms |
 
 ### `boundary-listing` — what the interface adds to a listing of 200 000 entries
 
@@ -581,9 +604,9 @@ Test: `a_large_folder_of_a_plugin`.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 100 ms | — | — |
-| macOS | 100 ms | — | — |
-| Windows | 100 ms | — | — |
+| Linux | 100 ms | 26.6 ms | 28.6 ms |
+| macOS | 100 ms | 23.3 ms | 24.3 ms |
+| Windows | 100 ms | 24.6 ms | 25.3 ms |
 
 ### `boundary-menu` — a plugin with 100 actions, 10 000 entries selected
 
@@ -594,9 +617,9 @@ of it, so every plugin with an action in the menu costs this much. Test:
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 2 ms | — | — |
-| macOS | 2 ms | — | — |
-| Windows | 2 ms | — | — |
+| Linux | 2 ms | 1.41 ms | 1.45 ms |
+| macOS | 2 ms | 0.97 ms | 1.01 ms |
+| Windows | 2 ms | 2.05 ms | 2.11 ms |
 
 ### `boundary-decorate` — a piece of 1024 entries decorated
 
@@ -604,12 +627,14 @@ What the UI thread waits for: the entries handed over, a badge and a number
 for each handed back. Test: `a_piece_of_entries_decorated_by_a_plugin`,
 which also prints 200 000 entries in one go, as Rick asks today for a
 listing that is sorted before it is shown.
+That took 78 ms on Linux, 72 ms on macOS and 91 ms on Windows, where asking
+directly took 11, 10 and 30 ms.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 2 ms | — | — |
-| macOS | 2 ms | — | — |
-| Windows | 2 ms | — | — |
+| Linux | 2 ms | 0.38 ms | 0.39 ms |
+| macOS | 2 ms | 0.31 ms | 0.32 ms |
+| Windows | 2 ms | 0.36 ms | 0.50 ms |
 
 ### `boundary-console` — a terminal of 200 × 50 cells that changed
 
@@ -619,9 +644,9 @@ A screen that did not change is not handed over again. Test:
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 1 ms | — | — |
-| macOS | 1 ms | — | — |
-| Windows | 1 ms | — | — |
+| Linux | 1 ms | 0.04 ms | 0.04 ms |
+| macOS | 1 ms | 0.05 ms | 0.05 ms |
+| Windows | 1 ms | 0.09 ms | 0.09 ms |
 
 ### `boundary-video` — a frame of 1920 × 1080
 
@@ -631,6 +656,6 @@ card. The pixels are lent and not copied. Test:
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 2 ms | — | — |
-| macOS | 2 ms | — | — |
-| Windows | 2 ms | — | — |
+| Linux | 2 ms | 0.0006 ms | 0.0007 ms |
+| macOS | 2 ms | 0.0008 ms | 0.0008 ms |
+| Windows | 2 ms | 0.0009 ms | 0.0010 ms |
