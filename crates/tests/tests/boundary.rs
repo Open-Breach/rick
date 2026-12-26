@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use app::{App, Command, Config};
 use ext::{
     Action, ActionCtx, ActionId, ActionOutcome, Availability, Capabilities, Console, Content,
-    DecorateCtx, Decorator, Filter, Form, Frame, Invocation, JobRunner, Level, ListOptions, PaneId,
-    PreviewDoc, Previewer, Provider, Query, QueryKind, RenderRequest, SearchHit, SearchIndex,
-    UiHost, Values, View,
+    DecorateCtx, Decorator, Extension, Filter, Form, Frame, Invocation, JobRunner, Level,
+    ListOptions, PaneId, PreviewDoc, Previewer, Provider, Query, QueryKind, RenderRequest,
+    SearchHit, SearchIndex, UiHost, Values, View,
 };
 use futures::StreamExt as _;
 use model::JobState;
@@ -72,12 +72,46 @@ pub(crate) fn install_library(plugins_dir: &Path, library: &Path) -> PathBuf {
     dir
 }
 
+/// Whether the plugin `library` is for this platform. The bundler leaves
+/// out one that is not.
+fn for_here(library: &Path) -> bool {
+    let toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
+    toml.platforms.iter().any(|p| p == std::env::consts::OS)
+}
+
+/// Installs the plugins that have moved and are for this platform into
+/// `plugins_dir`, and says how many they are.
+pub(crate) fn install_moved(plugins_dir: &Path) -> usize {
+    let moved = MOVED.map(|name| library(&name.replace('-', "_")));
+    let mut here = 0;
+    for library in moved.into_iter().filter(|library| for_here(library)) {
+        install_library(plugins_dir, library);
+        here += 1;
+    }
+    here
+}
+
+/// The plugin of the crate `stem` as it ships; `None` when it is for other
+/// platforms. It stays loaded.
+pub(crate) fn shipped(stem: &str) -> Option<Arc<dyn Extension>> {
+    let library = library(stem);
+    if !for_here(library) {
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    install_library(dir.path(), library);
+    let host: &'static Host = Box::leak(Box::new(load(dir.path())));
+    let status = &host.plugins()[0].status;
+    assert_eq!(*status, PluginStatus::Loaded, "{stem}");
+    let _ = dir.keep();
+    host.extensions().pop()
+}
+
 /// A host with all of them, from a folder of their own.
 pub(crate) fn host() -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    for library in libraries() {
-        install_library(dir.path(), library);
-    }
+    install_moved(dir.path());
+    install_library(dir.path(), library(PROBE_STEM));
     let host = load(dir.path());
     for plugin in host.plugins() {
         assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
@@ -85,7 +119,7 @@ pub(crate) fn host() -> (tempfile::TempDir, Host) {
     (dir, host)
 }
 
-fn load(plugins_dir: &Path) -> Host {
+pub(crate) fn load(plugins_dir: &Path) -> Host {
     Host::load(&Options {
         dirs: vec![(Source::BesideBinary, plugins_dir.to_owned())],
         ..Options::default()

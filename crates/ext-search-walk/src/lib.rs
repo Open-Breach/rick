@@ -88,7 +88,13 @@ impl Extension for WalkExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(WalkExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(WalkExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// The walk as a search index: always available, scoped under the local
 /// root, answering a query by walking its root.

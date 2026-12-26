@@ -113,7 +113,13 @@ impl Extension for TrackerExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(TrackerExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(TrackerExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Tells whoever follows the index that its availability changed.
 type Tell = Arc<dyn Fn() + Send + Sync>;

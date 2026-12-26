@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 and 2 (§13) are built, and phase 3 has begun: the hex, icon, markup, archive, 3D, media and Office previews ship behind the C interface. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for all other plugins. Numbers marked *proposed* are open.
+Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 and 2 (§13) are built, and phase 3 has begun: the hex, icon, markup, archive, 3D, media and Office previews, the actions *Compare*, *Compress and extract*, *Bulk rename* and *Console*, and the search plugins ship behind the C interface. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for all other plugins. Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 

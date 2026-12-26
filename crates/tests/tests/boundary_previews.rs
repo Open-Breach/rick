@@ -17,7 +17,9 @@ use tests::local;
 use types::{Error, ExtId};
 use vfs_local::LocalProvider;
 
-use crate::boundary::{REQUEST, install_library, library, preview, registry, says_the_same};
+use crate::boundary::{
+    REQUEST, install_library, install_moved, library, preview, registry, says_the_same,
+};
 use crate::plugins::install_shared;
 
 /// Settings in memory.
@@ -491,17 +493,15 @@ fn plays_what_it_plays_without(both: &[Registry; 2], dir: &Path) {
 fn moved_and_unmoved_previewers_load_from_one_folder() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     install_shared(dir.path(), "ext_vfs_archive");
-    for name in xtask::boundary::MOVED {
-        install_library(dir.path(), library(&name.replace('-', "_")));
-    }
+    let moved = install_moved(dir.path());
     let host = Host::load(&Options {
         dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
         ..Options::default()
     });
-    assert_eq!(host.plugins().len(), 1 + xtask::boundary::MOVED.len());
+    assert_eq!(host.plugins().len(), 1 + moved);
     for plugin in host.plugins() {
         assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
     }
     let behind = host.loaded().iter().filter(|p| p.protocols().is_some());
-    assert_eq!(behind.count(), xtask::boundary::MOVED.len());
+    assert_eq!(behind.count(), moved);
 }

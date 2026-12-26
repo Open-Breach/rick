@@ -2619,6 +2619,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
  "sys",
  "tempfile",
  "tokio",
@@ -2632,6 +2633,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
  "sys",
  "tempfile",
  "tokio",
@@ -2645,6 +2647,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
  "sys",
  "tempfile",
  "tokio",
@@ -2659,6 +2662,7 @@ dependencies = [
  "ext",
  "futures",
  "ignore",
+ "plugin-sdk",
  "sys",
  "tempfile",
  "tracing",
@@ -2671,6 +2675,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
  "sys",
  "tempfile",
  "tokio",

@@ -14,7 +14,7 @@ use crate::Result;
 
 /// The plugins that have moved behind the C interface: the bundle takes
 /// their libraries from here. Built by their feature `boundary`.
-pub const MOVED: [&str; 11] = [
+pub const MOVED: [&str; 16] = [
     "ext-action-compare",
     "ext-action-compress",
     "ext-action-rename",
@@ -26,6 +26,11 @@ pub const MOVED: [&str; 11] = [
     "ext-preview-markup",
     "ext-preview-media",
     "ext-preview-office",
+    "ext-search-baloo",
+    "ext-search-spotlight",
+    "ext-search-tracker",
+    "ext-search-walk",
+    "ext-search-windows",
 ];
 
 /// The probe, which is built the same way and never shipped.

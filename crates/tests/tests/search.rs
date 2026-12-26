@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app::{App, Command, Config, Event};
+use app::{App, Command, Config};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::{
@@ -25,56 +25,13 @@ use futures::StreamExt;
 use futures::stream;
 use model::JobState;
 use platform::{ConfigDir, Fake};
-use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
+use plugins_native::{Host, Options, PluginStatus, Source};
 use tests::local;
 use types::{CancelToken, Entry, Error, ExtId};
 use ui_egui::{EguiHost, RickUi};
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-/// Installs the library of the crate `stem` as a plugin into `plugins_dir`
-/// with the manifest the bundler would write.
-fn install(plugins_dir: &Path, stem: &str) {
-    let library = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(library.is_file(), "not built: {}", library.display());
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
-    toml.library = Library::for_crate(stem);
-    let dir = plugins_dir.join(&toml.id);
-    toml.write(&dir.join(MANIFEST_FILE))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let file = toml
-        .library
-        .for_os(std::env::consts::OS)
-        .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
-}
-
-/// Runs the app's loop until nothing has arrived for a while.
-fn settle(app: &mut App, events: &mut Vec<Event>) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    runtime::block_on(async {
-        loop {
-            let quiet = tokio::time::timeout(Duration::from_millis(200), app.tick(events))
-                .await
-                .is_err();
-            if quiet && !app.is_busy() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "did not settle: {app:?}");
-        }
-    });
-}
+use crate::boundary::{self, install_library, library};
+use crate::plugins::{install_shared, settle, wait_for};
 
 /// Twenty nested levels with one `foo` each, under `root/sub`.
 fn nested(root: &Path) {
@@ -92,9 +49,19 @@ fn nested(root: &Path) {
 /// supersedes the walk.
 #[test]
 fn the_walk_plugin_streams_the_subtree_search_through_the_host() {
+    walk_through_the_host(|plugins| install_library(plugins, library("ext_search_walk")));
+}
+
+/// The same when it shares Rick's libraries, as `cargo build` leaves it.
+#[test]
+fn the_walk_plugin_that_shares_the_libraries_searches_as_well() {
+    walk_through_the_host(|plugins| install_shared(plugins, "ext_search_walk"));
+}
+
+fn walk_through_the_host(install: impl FnOnce(&Path) -> PathBuf) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plugins = dir.path().join("plugins");
-    install(&plugins, "ext_search_walk");
+    install(&plugins);
     let host = Host::load(&Options {
         dirs: vec![(Source::BesideBinary, plugins)],
         ..Options::default()
@@ -1160,11 +1127,29 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
     let _ = fs::remove_file(&file);
 }
 
-// Probing takes the connector's attention report back where the tools
-// are installed, and the report is one for the process: not while
-// `tracker_missing` reads the one it made.
+/// The same for the plugin that ships, of the crate `stem`, once its own
+/// probe has answered.
+fn shipped_service(name: &str, stem: &str) {
+    let Some(plugin) = boundary::shipped(stem) else {
+        println!("{stem} is for other platforms; test skipped");
+        return;
+    };
+    let mut registry = Registry::new();
+    registry.load(&*plugin).unwrap_or_else(|e| panic!("{e}"));
+    let index = &registry.search_indexes()[0];
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let probe = loop {
+        match index.availability() {
+            Availability::Disabled(why) if why.ends_with("has not answered yet") => {}
+            answer => break answer == Availability::Enabled,
+        }
+        assert!(Instant::now() < deadline, "{name}: no answer to the probe");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    real_service(name, &**index, probe);
+}
+
 #[test]
-#[serial_test::serial(tracker_attention)]
 fn tracker_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_tracker::TrackerIndex::new(Arc::new(ext_search_tracker::Process));
     let probe = runtime::block_on(index.probe());
@@ -1190,4 +1175,156 @@ fn windows_search_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_windows::WindowsSearchIndex::new(Arc::new(ext_search_windows::Process));
     let probe = runtime::block_on(index.probe());
     real_service("WINDOWS_SEARCH", &index, probe);
+}
+
+#[test]
+fn the_tracker_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("TRACKER", "ext_search_tracker");
+}
+
+#[test]
+fn the_baloo_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("BALOO", "ext_search_baloo");
+}
+
+#[test]
+fn the_spotlight_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("SPOTLIGHT", "ext_search_spotlight");
+}
+
+#[test]
+fn the_windows_search_plugin_that_ships_answers_through_its_real_service() {
+    shipped_service("WINDOWS_SEARCH", "ext_search_windows");
+}
+
+/// Names the folder of the stand-ins below, in the environment of the
+/// process that finds nothing else on its `PATH`.
+#[cfg(unix)]
+const TOOLS: &str = "RICK_TEST_TOOLS";
+
+/// An app with the plugins of `dir`, in a process without any other tool.
+#[cfg(unix)]
+fn app_of(dir: &Path) -> (Host, App) {
+    let host = boundary::load(&dir.join("plugins"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let app = App::new(Config {
+        platform: fake.clone(),
+        ui: Arc::new(EguiHost::new()),
+        extensions: host.extensions(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(dir)),
+    });
+    (host, app)
+}
+
+/// The Tracker plugin that ships looks for its tools while it registers,
+/// and what it says of finding none is a text by then, not the name of one.
+#[cfg(unix)]
+#[test]
+fn the_plugin_that_ships_says_which_tools_it_lacks() {
+    const NAME: &str = "search::the_plugin_that_ships_says_which_tools_it_lacks";
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let Some(dir) = std::env::var_os(TOOLS).map(PathBuf::from) else {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        install_library(&dir.path().join("plugins"), library("ext_search_tracker"));
+        let variables = [("PATH", dir.path()), (TOOLS, dir.path())];
+        assert!(!tests::alone_with(NAME, &variables));
+        return;
+    };
+    assert!(tests::alone(NAME));
+    let (_host, app) = app_of(&dir);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let why = loop {
+        if let Some(why) = ext::attention::of(ext_search_tracker::ID.0) {
+            break why;
+        }
+        assert!(Instant::now() < deadline, "the plugin says nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(why, "Neither localsearch nor tracker3 was found");
+    assert_eq!(app.model().search_indexes, []);
+}
+
+/// Tracker and Baloo behind the interface, against stand-ins for their
+/// tools: they come up while Rick runs, the search box hears of it, and
+/// what they find is listed.
+#[cfg(unix)]
+#[test]
+fn the_plugins_that_ship_follow_their_service_and_find() {
+    const NAME: &str = "search::the_plugins_that_ship_follow_their_service_and_find";
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let Some(dir) = std::env::var_os(TOOLS).map(PathBuf::from) else {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let at = dir.path().display();
+        for (tool, script) in [
+            (
+                "gdbus",
+                "[ -e ${0%/*}/running ] && echo '(true,)' || echo '(false,)'".to_owned(),
+            ),
+            (
+                "tracker3",
+                format!("[ $1 = --version ] || echo '  file://{at}/by-tracker.txt'"),
+            ),
+            (
+                "balooctl6",
+                "[ -e ${0%/*}/running ] && echo Baloo File Indexer is running || echo no"
+                    .to_owned(),
+            ),
+            ("baloosearch6", format!("echo {at}/by-baloo.txt")),
+        ] {
+            let path = dir.path().join(tool);
+            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap_or_else(|e| panic!("{e}"));
+            let made = std::process::Command::new("chmod")
+                .arg("+x")
+                .arg(&path)
+                .status();
+            assert!(made.is_ok_and(|status| status.success()));
+        }
+        for name in ["by-tracker.txt", "by-baloo.txt"] {
+            fs::write(dir.path().join(name), name).unwrap_or_else(|e| panic!("{e}"));
+        }
+        for stem in ["ext_search_tracker", "ext_search_baloo"] {
+            install_library(&dir.path().join("plugins"), library(stem));
+        }
+        let variables = [("PATH", dir.path()), (TOOLS, dir.path())];
+        assert!(!tests::alone_with(NAME, &variables));
+        return;
+    };
+    assert!(tests::alone(NAME));
+    let (_host, mut app) = app_of(&dir);
+    let mut events = Vec::new();
+    settle(&mut app, &mut events);
+    assert_eq!(app.model().search_indexes, []);
+
+    // The next probe finds them, and says so.
+    fs::write(dir.join("running"), "").unwrap_or_else(|e| panic!("{e}"));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while app.model().search_indexes.len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            app.model().search_indexes
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        app.poll(&mut events);
+    }
+    app.handle(
+        Command::IndexSearch {
+            text: "by".to_owned(),
+            contents: false,
+        },
+        &mut events,
+    );
+    wait_for(&mut app, &mut events, "the search", |app| {
+        app.model().index_search.done
+    });
+    let search = &app.model().index_search;
+    assert_eq!(search.errors, [] as [String; 0]);
+    let mut names: Vec<&str> = search.hits.iter().map(|hit| hit.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["by-baloo.txt", "by-tracker.txt"]);
 }
