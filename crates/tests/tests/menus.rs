@@ -868,8 +868,9 @@ fn the_application_menu_scrolls_in_a_low_window() {
 }
 
 /// The list of the address bar's folded ancestors is the menu card every
-/// menu is (SPEC.md *Context menu* and *Sizes*): 260 px wide, a folder to
-/// an entry, each 30 px high. It was the toolkit's plain menu, as narrow
+/// menu is (SPEC.md *Context menu* and *Sizes*): 260 px wide, or up to
+/// 400 px for a long name, as the system's folder for temporary files has
+/// on macOS; a folder to an entry, each 30 px high. It was the toolkit's plain menu, as narrow
 /// as its longest name. Choosing a folder goes there.
 #[test]
 fn the_folded_ancestors_are_listed_on_the_menu_card() {
@@ -891,9 +892,15 @@ fn the_folded_ancestors_are_listed_on_the_menu_card() {
     let entries: Vec<egui::Rect> = harness
         .query_all_by_role(egui::accesskit::Role::Button)
         .map(|n| n.rect())
-        .filter(|r| (r.height() - 30.0).abs() < 1.0 && (r.width() - 246.0).abs() < 2.0)
+        .filter(|r| (r.height() - 30.0).abs() < 1.0 && (244.0..388.0).contains(&r.width()))
         .collect();
     assert!(entries.len() >= 2, "the folded ancestors: {entries:?}");
+    assert!(
+        entries
+            .iter()
+            .all(|r| (r.width() - entries[0].width()).abs() < 0.5),
+        "of one width: {entries:?}"
+    );
     assert!(
         entries
             .windows(2)
