@@ -391,7 +391,7 @@ pub fn by_extension(name: &str) -> &'static str {
         "cpp" | "cc" | "hpp" => ph::FILE_CPP,
         "sql" => ph::FILE_SQL,
         "doc" | "docx" | "odt" => ph::FILE_DOC,
-        "xls" | "xlsx" | "ods" => ph::FILE_XLS,
+        "xls" | "xlsx" | "xlsm" | "ods" => ph::FILE_XLS,
         "ppt" | "pptx" | "odp" => ph::FILE_PPT,
         "json" | "yaml" | "yml" | "toml" | "xml" | "java" | "go" | "rb" | "sh" | "cs" | "swift"
         | "kt" | "php" | "lua" | "vb" | "fs" => ph::FILE_CODE,
