@@ -295,6 +295,9 @@ pub struct Slot {
     /// document), when the document offers it; the frame is not rendered
     /// then.
     content: Option<Content>,
+    /// Whether the document offers content the pane lays out, also while a
+    /// part of it is read or could not be.
+    laid_out: bool,
     /// The layout state of that content: folds, picture textures.
     content_state: content::State,
     /// The page shown, zero-based; [`turn`](Self::turn) changes it.
@@ -405,6 +408,7 @@ impl Slot {
         self.status = doc.status();
         self.controls = doc.controls();
         self.content = doc.content();
+        self.laid_out = self.content.is_some();
         // The layer grows as pages render; copy it when it changed.
         let size = |layer: &TextLayer| {
             (
@@ -551,10 +555,11 @@ impl Slot {
         self.kind() == Some(KIND_TEXT)
     }
 
-    /// Whether the content is a raster without pages.
+    /// Whether the content is a raster without pages: not a table or a
+    /// document, which the pane lays out and which has no size of its own.
     #[must_use]
     pub fn is_raster(&self) -> bool {
-        self.kind() == Some(KIND_IMAGE)
+        self.kind() == Some(KIND_IMAGE) && !self.laid_out
     }
 
     /// The previewer that opened the document, by its extension's id.

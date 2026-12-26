@@ -446,7 +446,8 @@ pub fn relative_source(source: &str) -> Option<String> {
 }
 
 /// Decodes `%XX` escapes; invalid ones stay as they are.
-fn percent_decode(text: &str) -> String {
+#[must_use]
+pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

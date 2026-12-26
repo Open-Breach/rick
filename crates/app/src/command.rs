@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::{
-    ActionCtx, ActionId, Continuation, Decoration, FsChange, Grid, Level, PreviewDoc, Values,
+    ActionCtx, ActionId, Continuation, Decoration, Document, FsChange, Grid, Level, PreviewDoc,
+    Values,
 };
 use model::{
     Column, Dock, DockTarget, Geometry, PaneId, Place, SelectionChange, SettingsChange, Side,
@@ -29,6 +30,18 @@ impl fmt::Debug for PreviewTable {
             .field("columns", &self.0.header().len())
             .field("rows", &self.0.rows())
             .finish()
+    }
+}
+
+/// The document a preview shows, as a [`Command`] carries it.
+#[derive(Clone)]
+pub struct PreviewDocument(pub Arc<Document>);
+
+impl fmt::Debug for PreviewDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreviewDocument")
+            .field("blocks", &self.0.blocks.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -615,6 +628,9 @@ pub enum Command {
     /// sheet of a workbook: put the rows shown on the clipboard as
     /// tab-separated text.
     PreviewCopyTable(PaneId, PreviewTable),
+    /// The pane's *Copy* for a document whose file has no text of its own,
+    /// a chapter of a book: put the text shown on the clipboard.
+    PreviewCopyDocument(PaneId, PreviewDocument),
     /// Open Properties on the pane's selected entry: its location, sizes
     /// and dates, what a link resolves to and, for a local entry, its
     /// owner, group, mode bits and ACL; answered by `Event::Properties`,

@@ -18,5 +18,5 @@ supersedes `ext-preview-csv` and the rendering that sat in
 `ext-preview-code`. It is a plugin (`cdylib`, loaded from
 `plugins/preview-markup/`) and an `rlib` for the binary's opt-in
 `preview-markup` feature. It depends on `ext`, `types` and
-`ext-preview-code` (for the source view); `rick` (behind the feature) and
-`tests` link it, and the plugin host loads it.
+`ext-preview-code` (for the source view); `rick` (behind the feature),
+`ext-preview-ebook` and `tests` link it, and the plugin host loads it.
