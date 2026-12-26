@@ -79,7 +79,7 @@ the pull request that brought the change.
   zoomed as the other models. The footer counts the faces, and says how
   many could not be read. *Rendered* in the toolbar switches to the
   source, and *File info* names the schema, the parts, the author and the
-  program (#NNN).
+  program (#427).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
