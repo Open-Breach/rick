@@ -936,7 +936,7 @@ preview-encrypted = Verschlüsselt
 preview-play = Wiedergabe
 preview-pause = Pause
 preview-volume = Lautstärke
-preview-library-needed = Benötigt { $name }, das nicht gefunden wurde
+preview-library-needed = Benötigt, aber nicht gefunden: { $name }
 preview-library-choose = Datei für { $name } auswählen
 preview-browse = Durchsuchen…
 preview-retry = Erneut versuchen
@@ -1019,6 +1019,21 @@ dialog-and-more = { $count ->
    *[other] { $reason } (und { $count } weitere Probleme)
 }
 dialog-anyway = { $action } trotz Warnung
+
+# Die Zeilen der Übersicht im Installationsdialog.
+dialog-row-app-files = Programmdateien
+dialog-row-archive = Archiv
+dialog-row-checksum = Prüfsumme
+dialog-row-command = Befehl
+dialog-row-desktop-entry = Desktop-Eintrag
+dialog-row-hint = Hinweis
+dialog-row-icon = Symbol
+dialog-row-main-executable = Hauptprogramm
+dialog-row-mode = Vorgehen
+dialog-row-not-run = Nicht ausgeführt
+dialog-row-scope = Installiert für
+dialog-row-variable = Variable
+dialog-row-warning = Warnung
 
 # Der Verbindungsdialog und sein Test
 connection-add = Hinzufügen

@@ -780,6 +780,21 @@ dialog-held-back = Can't { $action }: { $reason }
 dialog-and-more = { $reason } and { $count } more
 dialog-anyway = { $action } anyway
 
+# The rows of the install dialogue's summary card.
+dialog-row-app-files = App files
+dialog-row-archive = Archive
+dialog-row-checksum = Checksum
+dialog-row-command = Command
+dialog-row-desktop-entry = Desktop entry
+dialog-row-hint = Hint
+dialog-row-icon = Icon
+dialog-row-main-executable = Main executable
+dialog-row-mode = Mode
+dialog-row-not-run = Not run
+dialog-row-scope = Scope
+dialog-row-variable = Variable
+dialog-row-warning = Warning
+
 # The Settings window (issue 60).
 settings-general = General
 settings-view = View
