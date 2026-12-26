@@ -550,6 +550,10 @@ fn the_footer_searches_inside_the_files_of_the_subfolders() {
         dir.path(),
         vec![Arc::new(ext_search_walk::WalkExtension::new())],
     );
+    // Both toggles are in the filter field, which the icon opens.
+    assert!(harness.query_by_label("Include subfolders").is_none());
+    harness.get_by_label("Filter").click();
+    settle_ui(&mut harness);
     assert!(harness.query_by_label("Search inside files").is_none());
     harness.get_by_label("Include subfolders").click();
     harness.step();

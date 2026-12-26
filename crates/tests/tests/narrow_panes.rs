@@ -1,6 +1,7 @@
 //! Acceptance of a pane with little room (specs/gui-main-area.md *File
 //! list*, *Footer*): every column stays and Name gives way to them, a width
-//! the user set stays, and in the footer the filter field shrinks before the counts and the selection.
+//! the user set stays, and in the footer the size and then the counts give
+//! way to the selection and the filter.
 
 use std::fs;
 use std::path::Path;
@@ -236,20 +237,48 @@ fn in_footer(harness: &Harness<'_, RickUi>, label: &str) -> Option<Rect> {
         .find(|r| row.contains(r.center()) && r.right() <= row.right() && r.width() > 1.0)
 }
 
-/// The filter field gives its room to the counts and the selection pill:
-/// it narrows, and in the end it is its icon, which opens it.
+/// What gives way in a narrow footer: with the filter at rest the size of
+/// the files, then the counts; the selection pill stays whole. At which
+/// width each goes depends on the font, so the pane narrows in small steps.
 #[test]
-fn the_filter_field_shrinks_before_the_selection_and_the_counts() {
+fn the_size_and_then_the_counts_give_way_and_the_selection_stays() {
     let dir = files();
     let mut harness = window(dir.path());
     harness.key_press(Key::ArrowDown);
     settle(&mut harness);
-    let mut widths = Vec::new();
-    for width in [700.0, 430.0, 330.0, 260.0] {
+    let mut shown = Vec::new();
+    for width in (0..12u8).map(|step| 340.0 - 14.0 * f32::from(step)) {
         pane_width(&mut harness, width);
         let pill = in_footer(&harness, "1 selected \u{b7} 1 B")
             .unwrap_or_else(|| panic!("no pill in {width}"));
-        in_footer(&harness, "2 files").unwrap_or_else(|| panic!("no count in {width}"));
+        let texts = ["2 files \u{b7} 2 B", "2 files"];
+        shown.push(texts.map(|text| in_footer(&harness, text).is_some()));
+        let filter = harness
+            .state()
+            .filter_rect(tab_id(&harness))
+            .unwrap_or_else(|| panic!("no filter in {width}"));
+        assert!((filter.width() - 26.0).abs() < 0.5, "an icon: {filter:?}");
+        assert!(filter.left() >= pill.right(), "{filter:?} covers {pill:?}");
+    }
+    shown.dedup();
+    assert_eq!(shown, [[true, false], [false, true], [false, false]]);
+}
+
+/// The filter field is 200 px wide where there is room, narrower where
+/// there is not, and keeps room for its text; it never covers the pill.
+#[test]
+fn the_filter_field_narrows_and_keeps_room_for_its_text() {
+    let dir = files();
+    let mut harness = window(dir.path());
+    harness.key_press(Key::ArrowDown);
+    settle(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, Key::F);
+    settle(&mut harness);
+    let mut widths = Vec::new();
+    for width in [700.0, 430.0, 330.0] {
+        pane_width(&mut harness, width);
+        let pill = in_footer(&harness, "1 selected \u{b7} 1 B")
+            .unwrap_or_else(|| panic!("no pill in {width}"));
         let field = harness
             .state()
             .filter_rect(tab_id(&harness))
@@ -262,31 +291,10 @@ fn the_filter_field_shrinks_before_the_selection_and_the_counts() {
         widths.push(field.width());
     }
     assert!((widths[0] - 200.0).abs() < 0.5, "{widths:?}");
-    assert!(widths[1] < 200.0 && widths[1] > 60.0, "{widths:?}");
-    assert!(widths[2] < 40.0, "an icon: {widths:?}");
-    // The icon opens the field, and typing filters.
-    let icon = harness
-        .state()
-        .filter_rect(tab_id(&harness))
-        .unwrap_or_else(|| panic!("no filter"));
-    for pressed in [true, false] {
-        event(&mut harness, egui::Event::PointerMoved(icon.center()));
-        event(
-            &mut harness,
-            egui::Event::PointerButton {
-                pos: icon.center(),
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            },
-        );
-    }
-    harness.step();
-    let open = harness
-        .state()
-        .filter_rect(tab_id(&harness))
-        .unwrap_or_else(|| panic!("no filter"));
-    assert!(open.width() > 90.0, "{open:?}");
+    assert!(
+        widths[1..].iter().all(|w| (110.0..200.0).contains(w)),
+        "{widths:?}"
+    );
     event(&mut harness, egui::Event::Text("rep".to_owned()));
     settle(&mut harness);
     let model = harness.state().app().model();

@@ -52,6 +52,80 @@ pub fn pane_handle(ui: &mut egui::Ui) -> egui::Response {
     response.on_hover_text(t!("pane-drag-pane"))
 }
 
+/// The look of a ghost button for the egui buttons `ui` adds from here on
+/// (SPEC.md *Controls*): no frame at rest, `bg/subtle` under the pointer
+/// and while its menu is open, `bg/active` while pressed, and no padding.
+pub fn ghost(ui: &mut egui::Ui) {
+    let scheme = theme::scheme(ui);
+    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, fill) in [
+        (&mut widgets.inactive, egui::Color32::TRANSPARENT),
+        (&mut widgets.hovered, scheme.bg_subtle),
+        (&mut widgets.open, scheme.bg_subtle),
+        (&mut widgets.active, scheme.bg_active),
+    ] {
+        state.weak_bg_fill = fill;
+        state.bg_stroke = egui::Stroke::NONE;
+    }
+}
+
+/// A tool button (SPEC.md *Controls*): a 16 px icon on a ghost button of
+/// `size` × `size` with `radius/control` corners. It has no frame at rest,
+/// `bg/subtle` under the pointer and `bg/active` while pressed; one that
+/// is not `enabled` fades to half. `on` makes it a toggle, which is
+/// `accent/focus` on `bg/selected-soft` while it is active. `name` is its
+/// accessible name.
+pub fn tool_button(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    size: f32,
+    enabled: bool,
+    on: Option<bool>,
+    name: &str,
+) -> egui::Response {
+    let scheme = theme::scheme(ui);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), sense);
+    let active = on == Some(true);
+    let fill = if enabled && response.is_pointer_button_down_on() {
+        Some(scheme.bg_active)
+    } else if active {
+        Some(scheme.bg_selected_soft)
+    } else {
+        (enabled && response.hovered()).then_some(scheme.bg_subtle)
+    };
+    if let Some(fill) = fill {
+        ui.painter()
+            .rect_filled(rect, theme::metrics(ui.ctx()).corner_radius(), fill);
+    }
+    let colour = if active {
+        scheme.accent_focus
+    } else {
+        scheme.icon_default
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(ICON),
+        if enabled {
+            colour
+        } else {
+            colour.gamma_multiply(0.5)
+        },
+    );
+    response.widget_info(|| match on {
+        Some(on) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name),
+        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name),
+    });
+    response
+}
+
 /// A 1 px hairline, `height` tall, centred in the row.
 pub fn divider(ui: &mut egui::Ui, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());

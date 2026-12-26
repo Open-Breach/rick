@@ -470,9 +470,17 @@ footer-files = { $count ->
    *[other] { $count } Dateien
 }
 footer-of = { $shown } von { $total }
-footer-folders-of = { $shown } von { $total } Ordnern
-footer-files-of = { $shown } von { $total } Dateien
-footer-total-size = { $size } in Dateien
+footer-folders-of = { $total ->
+    [one] { $shown } von { $total } Ordner
+   *[other] { $shown } von { $total } Ordnern
+}
+footer-files-of = { $total ->
+    [one] { $shown } von { $total } Datei
+   *[other] { $shown } von { $total } Dateien
+}
+footer-counts = { $folders }, { $files }
+footer-counts-size = { $counts } · { $size }
+footer-empty = Leer
 footer-listing = wird gelesen…
 footer-selected = { $count } ausgewählt · { $size }
 footer-selected-unsized = { $count } ausgewählt
