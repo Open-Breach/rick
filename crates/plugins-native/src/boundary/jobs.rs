@@ -123,7 +123,7 @@ async fn follow(job: Remote, mut ctx: JobCtx) -> Result<(), Error> {
     };
     let ((), asking) = job.start(&JOB_RUN, |_| {}, |_| Ok(()), hear)?;
     let mut cancelled = false;
-    let asker = ctx.clone();
+    let user = ctx.clone();
     let mut questions = FuturesUnordered::new();
     loop {
         tokio::select! {
@@ -137,7 +137,7 @@ async fn follow(job: Remote, mut ctx: JobCtx) -> Result<(), Error> {
                 questions.clear();
                 asking.cancel();
             }
-            Some(question) = asked.recv(), if !cancelled => questions.push(question.ask(&asker)),
+            Some(question) = asked.recv(), if !cancelled => questions.push(question.ask(&user)),
             Some((question, said)) = questions.next() => answer(&job, question, &said),
             paused = ctx.pause.changed() => {
                 let told = job.call(&JOB_PAUSE, |args| args.bool("paused", paused), |_| Ok(()));

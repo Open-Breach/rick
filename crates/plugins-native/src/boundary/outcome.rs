@@ -125,7 +125,11 @@ fn later(form: &Remote) -> Result<FormLater, Fault> {
         // Dropped without a form, it tells that none comes.
         let arrived = arrived.take();
         match said {
-            Ok(Some(form)) => drop(arrived.map(|arrived| arrived.send(form))),
+            Ok(Some(form)) => {
+                if let Some(arrived) = arrived {
+                    let _ = arrived.send(form);
+                }
+            }
             Ok(None) => {}
             Err(fault) => tracing::warn!(%fault, "a form of a plugin did not arrive"),
         }

@@ -275,7 +275,7 @@ impl Pack<'_> {
         self.record(name, |record| {
             record.text("title", form.title);
             record.text("ok", form.ok);
-            record.records("fields", &form.fields, |one, field| one.field(field));
+            record.records("fields", &form.fields, Pack::field);
             if let Some(header) = form.header {
                 record.record("header", |record| record.header(header));
             }

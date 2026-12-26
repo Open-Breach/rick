@@ -132,13 +132,11 @@ impl Shared {
 
     fn ask(&self, conflicts: &Conflicts, question: Conflict) {
         let mut now = self.now();
-        let told = match &now.follower {
-            Some(follower) => tell_question(follower, &question),
-            None => {
-                now.questions.push(question);
-                return;
-            }
+        let Some(follower) = &now.follower else {
+            now.questions.push(question);
+            return;
         };
+        let told = tell_question(follower, &question);
         drop(now);
         if let Err(fault) = told {
             tracing::warn!(%fault, "a job cannot ask about a name");

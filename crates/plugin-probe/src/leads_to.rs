@@ -104,7 +104,7 @@ pub fn found() -> Diff {
         name: format!("file {n}"),
         status: RowStatus::Changed,
         left: Some(side(&format!("/a/file {n}"))),
-        right: (n % 2 == 0).then(|| side(&format!("/b/file {n}"))),
+        right: n.is_multiple_of(2).then(|| side(&format!("/b/file {n}"))),
     };
     Diff::Folders(FolderDiff {
         left: at("/a"),
