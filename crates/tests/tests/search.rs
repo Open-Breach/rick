@@ -31,7 +31,7 @@ use types::{CancelToken, Entry, Error, ExtId};
 use ui_egui::{EguiHost, RickUi};
 
 use crate::boundary::{self, install_library, library};
-use crate::plugins::{install_shared, settle, wait_for};
+use crate::plugins::{install_shared, settle};
 
 /// Twenty nested levels with one `foo` each, under `root/sub`.
 fn nested(root: &Path) {
@@ -1319,7 +1319,7 @@ fn the_plugins_that_ship_follow_their_service_and_find() {
         },
         &mut events,
     );
-    wait_for(&mut app, &mut events, "the search", |app| {
+    crate::plugins::wait_for(&mut app, &mut events, "the search", |app| {
         app.model().index_search.done
     });
     let search = &app.model().index_search;
