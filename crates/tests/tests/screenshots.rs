@@ -4419,6 +4419,7 @@ fn screenshots_of_the_available_plugins() {
         Arc::new(ext_preview_hex::HexPreview::new()),
         Arc::new(ext_preview_icons::IconsPreview::new()),
         Arc::new(ext_preview_sheet::SheetPreview::new()),
+        Arc::new(ext_preview_font::FontPreview::new()),
         Arc::new(ext_preview_markup::MarkupPreview::new()),
         Arc::new(ext_search_walk::WalkExtension::new()),
         Arc::new(ext_action_rename::RenameExtension::new()),

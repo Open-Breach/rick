@@ -2438,6 +2438,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-preview-font"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "flate2",
+ "skrifa",
+ "thiserror 2.0.21",
+ "tiny-skia 0.12.0",
+ "tracing",
+ "types",
+ "wuff",
+]
+
+[[package]]
 name = "ext-preview-hex"
 version = "0.6.2"
 dependencies = [
@@ -7472,6 +7486,7 @@ dependencies = [
  "ext-preview-3d",
  "ext-preview-archive",
  "ext-preview-code",
+ "ext-preview-font",
  "ext-preview-hex",
  "ext-preview-icons",
  "ext-preview-image",
@@ -8653,6 +8668,7 @@ dependencies = [
  "ext-preview-3d",
  "ext-preview-archive",
  "ext-preview-code",
+ "ext-preview-font",
  "ext-preview-hex",
  "ext-preview-icons",
  "ext-preview-image",
@@ -10442,6 +10458,17 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "wuff"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
+dependencies = [
+ "brotli-decompressor",
+ "bytes",
+ "flate2",
+]
 
 [[package]]
 name = "wyz"

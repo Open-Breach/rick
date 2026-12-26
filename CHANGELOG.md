@@ -86,6 +86,13 @@ the pull request that brought the change.
   on the clipboard, ready to paste into another one. In the Icons view
   they have the icon of their type, no longer a picture of the first page
   (#432).
+- Fonts (`.ttf`, `.otf`, `.ttc`, `.otc`, `.woff`, `.woff2`) show in the
+  preview as what they look like: the name, the alphabet, digits and
+  punctuation, and one sentence from small to large. Icon fonts and fonts
+  without Latin letters show the characters they have, and the pager steps
+  through the fonts of a collection. *File info* has the version, the
+  designer, the licence and whether the font may be embedded. In the Icons
+  view a font shows *Aa*. Nothing is installed (#435).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
