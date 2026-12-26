@@ -7,12 +7,12 @@
 #   RICK_OLD_PLUGIN="$(.github/scripts/old-plugin.sh)" \
 #     cargo test -p tests --test main -- boundary::a_plugin_of_an_older
 #
-# The commit is the first whose library has the entry point. It stays: a
-# plugin built from it has to load for as long as specs/plugin-boundary.md
-# §8 promises.
+# The commit is the first that speaks protocol 1 as it was settled. It
+# stays: a plugin built from it has to load for as long as
+# specs/plugin-boundary.md §8 promises.
 set -euo pipefail
 
-COMMIT="b170f4a04e1c12d9dc26c53874b64ee4632fb3fe"
+COMMIT="fef878d6ef0329a84d3f229ed9b78fd9dec702c6"
 TOOLCHAIN="1.98.0"
 
 root="$(git rev-parse --show-toplevel)"
@@ -27,6 +27,7 @@ tree="${RUNNER_TEMP:-$root/target}/old-plugin"
     git -C "$root" worktree prune
     git -C "$root" worktree add --quiet --detach "$tree" "$COMMIT"
   fi
+  git -C "$tree" checkout --quiet --detach "$COMMIT"
   rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
 } >&2
 
