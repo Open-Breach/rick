@@ -257,6 +257,13 @@ pub trait JobTable: Send + Sync {
         pausable: bool,
         controls: JobControls,
     ) -> Result<(JobId, Box<dyn HostedJob>), Error>;
+
+    /// The queue the jobs of this list ask about name conflicts through;
+    /// asked for once. Unless the list has one, nobody answers there, and a
+    /// job that asks is told to cancel.
+    fn conflicts(&self) -> Arc<Conflicts> {
+        Conflicts::closed()
+    }
 }
 
 /// One job in the list of a [`JobTable`]. Dropped without a call of
@@ -392,14 +399,14 @@ impl JobRunner {
 
     /// A runner whose jobs are listed in `table`, which gives them their
     /// ids: what the adapter of a plugin hands to the plugin's code in
-    /// place of the application's runner. Nobody answers what its jobs ask
-    /// about name conflicts, so they are told to cancel.
+    /// place of the application's runner. What its jobs ask about name
+    /// conflicts goes to the [queue](JobTable::conflicts) of the table.
     #[must_use]
     pub fn hosted(table: Arc<dyn JobTable>) -> Self {
         Self {
             inner: Arc::new(Inner {
+                conflicts: table.conflicts(),
                 table: Some(table),
-                conflicts: Conflicts::closed(),
                 ..Inner::default()
             }),
         }
