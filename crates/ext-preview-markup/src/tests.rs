@@ -513,3 +513,170 @@ fn the_extension_registers_three_previewers_under_one_id() {
     assert_eq!(registry.extensions(), &[ID]);
     assert_eq!(MarkupPreview::default().manifest().name, "Markup preview");
 }
+
+/// The text of a run of inlines, a break as `|`, a picture as `[source]`.
+fn plain(inlines: &[Inline]) -> String {
+    inlines
+        .iter()
+        .map(|inline| match inline {
+            Inline::Text { text, .. } => text.clone(),
+            Inline::Link { text, href } => format!("<{text}>({href})"),
+            Inline::Image(image) => format!("[{}]", image.source),
+            Inline::Break => "|".to_owned(),
+        })
+        .collect()
+}
+
+/// The blocks on one line each, for comparing.
+fn outline(blocks: &[Block]) -> Vec<String> {
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Heading { level, text } => format!("h{level} {}", plain(text)),
+            Block::Paragraph(text) => format!("p {}", plain(text)),
+            Block::List { items, .. } => {
+                let items: Vec<String> = items.iter().map(|i| outline(i).join("; ")).collect();
+                format!("list {}", items.join(" / "))
+            }
+            Block::Code { text, .. } => format!("code {text}"),
+            Block::Quote(blocks) => format!("quote {}", outline(blocks).join("; ")),
+            Block::Table { header, rows } => {
+                let row = |row: &Vec<Vec<Inline>>| {
+                    let cells: Vec<String> = row.iter().map(|cell| plain(cell)).collect();
+                    cells.join(" , ")
+                };
+                let rows: Vec<String> = rows.iter().map(row).collect();
+                format!("table {} : {}", row(header), rows.join(" / "))
+            }
+            Block::Image(image) => format!("image {}", image.source),
+            Block::Rule => "rule".to_owned(),
+        })
+        .collect()
+}
+
+/// What of a page of HTML shows, block by block.
+fn shown(text: &str) -> Vec<String> {
+    outline(&html::render(text).blocks)
+}
+
+#[test]
+fn a_table_with_text_or_blocks_of_its_own_ends_and_loses_nothing() {
+    // Each of these filled the memory or dropped what is in it.
+    assert_eq!(shown("<table>stray"), ["p stray"]);
+    assert_eq!(
+        shown("<table><caption>Sizes</caption><tr><td>a</td></tr></table><p>after</p>"),
+        ["p Sizes", "table  : a", "p after"]
+    );
+    assert_eq!(
+        shown(
+            "<table><tr><td>a<ul><li>x</li><li>y</li></ul></td>\n<td> <p>b</p> <p>c</p> </td></tr></table>after"
+        ),
+        ["table  : a|• x|• y , b|c", "p after"]
+    );
+    assert_eq!(
+        shown(
+            "<table><tr><td><table><tr><td>in</td><td>ner</td></tr></table></td><td>b</td></tr></table>after"
+        ),
+        ["table  : in|ner , b", "p after"]
+    );
+    assert_eq!(
+        shown("<table><tr><td><h2>T</h2><hr><pre>x\ny</pre><blockquote>q</blockquote>"),
+        ["table  : T|x|y|q"]
+    );
+}
+
+#[test]
+fn an_end_without_a_start_loses_nothing() {
+    assert_eq!(shown("a</ul>b"), ["p a", "p b"]);
+    assert_eq!(
+        shown("a</table>b</blockquote>c</li>d"),
+        ["p ab", "p c", "p d"]
+    );
+    assert_eq!(
+        shown("<ul><li>a<li>b<ul><li>c</ul></ul>d"),
+        ["list p a / p b; list p c", "p d"]
+    );
+    assert_eq!(
+        shown("<ul><li>a</li><ul><li>b</li></ul></ul>"),
+        ["list p a; list p b"]
+    );
+}
+
+#[test]
+fn a_tag_that_is_its_own_end_ends() {
+    assert_eq!(
+        shown("<p>one</p><video src=\"a\"/><p>two</p><script src='x'/>three"),
+        ["p one", "p two", "p three"]
+    );
+    let document = html::render("<i/>x<a id=\"p1\"/>y");
+    let Some(Block::Paragraph(text)) = document.blocks.first() else {
+        panic!("{document:?}");
+    };
+    assert!(
+        matches!(&text[..], [Inline::Text { text, style }] if text == "xy" && style.is_empty()),
+        "{text:?}"
+    );
+    assert_eq!(shown("<a href=docs/>d</a>"), ["p <d>(docs/)"]);
+}
+
+#[test]
+fn a_picture_in_a_link_or_a_drawing_shows() {
+    assert_eq!(
+        shown("<a href=\"big.jpg\"><img src=\"small.jpg\" alt=\"s\"/></a>"),
+        ["image small.jpg"]
+    );
+    assert_eq!(
+        shown("<a href=\"b\">see <img src=\"s.jpg\"> here</a>"),
+        ["p <see >(b)[s.jpg]< here>(b)"]
+    );
+    // One on the web is not read, so the link keeps its text.
+    assert_eq!(
+        shown("<a href=\"b\"><img src=\"https://x.example/s.svg\" alt=\"badge\"></a>"),
+        ["p <badge>(b)"]
+    );
+    assert_eq!(
+        shown(
+            "<svg viewBox=\"0 0 1 1\"><text>no</text><image xlink:href=\"c.jpg\"/></svg><p>a</p>"
+        ),
+        ["image c.jpg", "p a"]
+    );
+}
+
+#[test]
+fn no_file_nests_or_breaks_without_end() {
+    /// The deepest nesting of the blocks.
+    fn depth(blocks: &[Block]) -> usize {
+        blocks
+            .iter()
+            .map(|block| match block {
+                Block::Quote(blocks) => 1 + depth(blocks),
+                Block::List { items, .. } => {
+                    1 + items.iter().map(|item| depth(item)).max().unwrap_or(0)
+                }
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    let deep = |tag: &str| {
+        html::render(&format!(
+            "{}x{}<p>after",
+            format!("<{tag}>").repeat(50_000),
+            format!("</{tag}>").repeat(50_000)
+        ))
+    };
+    for tag in ["blockquote", "ul", "table", "td"] {
+        let document = deep(tag);
+        assert!(depth(&document.blocks) <= 40, "{tag}");
+        assert_eq!(
+            outline(&document.blocks).last().map(String::as_str),
+            Some("p after"),
+            "{tag}"
+        );
+    }
+    assert!(depth(&deep("li").blocks) <= 40);
+    let quoted = markdown::render(&format!("{} x", ">".repeat(5000)));
+    assert!(depth(&quoted.blocks) <= 40);
+    // This took minutes.
+    assert_eq!(shown(&format!("{}x", "<br>".repeat(250_000))), ["p x"]);
+}

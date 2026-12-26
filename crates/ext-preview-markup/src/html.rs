@@ -43,11 +43,18 @@ const BLOCK_BOUNDARY: &[&str] = &[
     "dialog",
 ];
 
+/// Tags that never have an end tag.
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
 /// One token of the markup.
 #[derive(Debug, PartialEq, Eq)]
 enum Token<'a> {
     Text(&'a str),
-    /// `<name attrs>`; `closing` for `</name>`, `void` for `<name/>`.
+    /// `<name attrs>`; `closing` for `</name>`. `<name/>` is both, one after
+    /// the other, as XHTML has it.
     Tag {
         name: String,
         attrs: &'a str,
@@ -89,7 +96,17 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
             Some(inner) => (true, inner),
             None => (false, inner),
         };
-        let inner = inner.trim().trim_end_matches('/').trim();
+        let inner = inner.trim();
+        // The slash of `<a href=docs/>` is the address's.
+        let (inner, empty) = match inner.strip_suffix('/') {
+            Some(before)
+                if !before.contains(char::is_whitespace)
+                    || before.ends_with(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')) =>
+            {
+                (before.trim_end(), !closing)
+            }
+            _ => (inner, false),
+        };
         let name_end = inner
             .find(|c: char| c.is_whitespace())
             .unwrap_or(inner.len());
@@ -99,11 +116,17 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
             out.push(Token::Text(&from_tag[..=close]));
             continue;
         }
+        let end = (empty && !VOID.contains(&name.as_str())).then(|| Token::Tag {
+            name: name.clone(),
+            attrs: "",
+            closing: true,
+        });
         out.push(Token::Tag {
             name,
             attrs: &inner[name_end..],
             closing,
         });
+        out.extend(end);
     }
     out
 }
@@ -187,6 +210,23 @@ fn collapse(text: &str) -> String {
     out
 }
 
+/// A picture as the file names it. One in a link that lies beside the file
+/// shows; any other gives the link its text.
+fn image(builder: &mut Builder, alt: &str, source: &str) {
+    if source.is_empty() {
+        builder.text(alt);
+    } else if is_local(source) {
+        builder.picture(alt, source);
+    } else {
+        builder.image(alt, source);
+    }
+}
+
+/// Whether an address names a file beside the document, not one elsewhere.
+fn is_local(source: &str) -> bool {
+    !source.starts_with("//") && !source.split(['/', '?', '#']).any(|part| part.contains(':'))
+}
+
 /// Renders HTML `text`.
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -200,8 +240,25 @@ pub fn render(text: &str) -> Document {
         let token = &tokens[index];
         index += 1;
         if let Some(until) = &skip_until {
-            if matches!(token, Token::Tag { name, closing: true, .. } if name == until) {
-                skip_until = None;
+            match token {
+                Token::Tag {
+                    name,
+                    closing: true,
+                    ..
+                } if name == until => skip_until = None,
+                // Books wrap a picture that fills the page in a drawing.
+                Token::Tag {
+                    name,
+                    attrs,
+                    closing: false,
+                } if name == "image" && until == "svg" => {
+                    let source =
+                        attribute(attrs, "xlink:href").or_else(|| attribute(attrs, "href"));
+                    if let Some(source) = source {
+                        image(&mut builder, "", source.trim());
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -247,7 +304,7 @@ pub fn render(text: &str) -> Document {
             } => {
                 let name = name.as_str();
                 if DROPPED.contains(&name) {
-                    if !closing && !matches!(name, "input") {
+                    if !closing && !VOID.contains(&name) {
                         skip_until = Some(name.to_owned());
                     }
                     continue;
@@ -304,11 +361,7 @@ pub fn render(text: &str) -> Document {
                     ("img", _) => {
                         let alt = attribute(attrs, "alt").unwrap_or_default();
                         let src = attribute(attrs, "src").unwrap_or_default();
-                        if !src.is_empty() {
-                            builder.image(&alt, src.trim());
-                        } else if !alt.is_empty() {
-                            builder.text(&alt);
-                        }
+                        image(&mut builder, &alt, src.trim());
                     }
                     (tag, _) if BLOCK_BOUNDARY.contains(&tag) => builder.end_paragraph(),
                     _ => {}
