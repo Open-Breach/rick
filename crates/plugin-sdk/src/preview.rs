@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ext::{
-    Content, ControlValue, Grid, InfoSection, PreviewControl, PreviewDoc, Previewer, RenderRequest,
+    Content, ControlId, ControlValue, Grid, InfoSection, PreviewControl, PreviewDoc, Previewer,
+    RenderRequest,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
@@ -98,15 +99,11 @@ impl Document {
         let id = args.some_text("id")?;
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (doc, told) = &mut *held;
-        let toggle = doc
-            .controls()
-            .into_iter()
-            .find_map(|control| match control {
-                PreviewControl::Toggle { id: this, .. } if this.0 == id => Some(this),
-                _ => None,
-            });
+        // Also one the document no longer lists: it may have been clicked
+        // while a frame was drawn. The document says whether it takes it.
+        let toggle = told.toggles.iter().find(|toggle| toggle.0 == id);
         let toggle = toggle.ok_or_else(|| bad("no such control"))?;
-        doc.set_control(toggle, ControlValue::Bool(args.bool("on")))?;
+        doc.set_control(*toggle, ControlValue::Bool(args.bool("on")))?;
         answer.record("facts", |facts| told.tell(&**doc, facts));
         Ok(())
     }
@@ -138,7 +135,11 @@ impl Object for Rows {
 
 /// What Rick knows of a document, so that only what changed is sent.
 #[derive(Default)]
-struct Told(Option<Facts>);
+struct Told {
+    facts: Option<Facts>,
+    /// Every toggle it has been told of.
+    toggles: Vec<ControlId>,
+}
 
 struct Facts {
     pages: Option<usize>,
@@ -162,7 +163,7 @@ impl Told {
             controls: doc.controls(),
             content: doc.content(),
         };
-        let was = self.0.as_ref();
+        let was = self.facts.as_ref();
         if was.is_none_or(|was| was.pages != now.pages) {
             match now.pages {
                 Some(pages) => facts.uint("pages", pages as u64),
@@ -190,13 +191,19 @@ impl Told {
             facts.texts("status", now.status.iter().cloned());
         }
         if was.is_none_or(|was| was.controls != now.controls) {
+            let known = &mut self.toggles;
             let toggles = now.controls.iter().filter_map(|control| match control {
                 PreviewControl::Toggle {
                     id,
                     icon,
                     label,
                     on,
-                } => Some((id, icon, label, on)),
+                } => {
+                    if !known.contains(id) {
+                        known.push(*id);
+                    }
+                    Some((id, icon, label, on))
+                }
                 other => {
                     tracing::warn!(control = ?other, "not carried to Rick yet");
                     None
@@ -216,7 +223,7 @@ impl Told {
                 None => facts.nothing("content"),
             }
         }
-        self.0 = Some(now);
+        self.facts = Some(now);
     }
 }
 

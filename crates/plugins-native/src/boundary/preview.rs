@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ext::{
-    Content, ControlId, ControlValue, DialogFilter, Frame, Grid, InfoSection, Listing,
+    Content, ControlId, ControlValue, DialogFilter, Frame, Grid, Icon, InfoSection, Listing,
     MissingLibrary, PreviewControl, PreviewDoc, Previewer, Provider, Reads, RenderRequest, Text,
     TextLayer, Transport, async_trait,
 };
@@ -12,6 +12,7 @@ use plugin_abi::args::{Args, Fault, bad};
 use plugin_abi::contract::{
     DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PREVIEWER_OPEN, PREVIEWER_SCORE,
 };
+use plugin_abi::convert::Named;
 use plugin_abi::link;
 use plugin_abi::provider::Served;
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -148,7 +149,11 @@ impl Facts {
                 .map(|(_, control)| {
                     Ok(PreviewControl::Toggle {
                         id: ControlId(name(&link, control.some_text("id")?)?),
-                        icon: control.named("icon")?,
+                        // One that is missing is read like an unknown one.
+                        icon: control
+                            .text("icon")
+                            .and_then(<Icon as Named>::named)
+                            .unwrap_or(Icon::Info),
                         label: name(&link, control.some_text("label")?)?,
                         on: control.bool("on"),
                     })

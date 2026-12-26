@@ -169,7 +169,7 @@ fn documents_and_tables_show_what_they_show_without_the_interface() {
 
     // Some rows are shorter, some longer, some have the odd cell.
     let row = |row: u32| match row % 4 {
-        0 => format!("n{row}\n"),
+        0 => format!("n{row}\n\n"),
         1 => format!("n{row},{row},\"a, \"\"b\"\"\nc\",more\n"),
         2 => format!("n{row},,ü\n"),
         _ => format!("n{row},{row},x\n"),
@@ -183,7 +183,40 @@ fn documents_and_tables_show_what_they_show_without_the_interface() {
         compare(&both, &write(dir, name, text.as_bytes()));
     }
     let large = compare(&both, &dir.join("a.csv"));
-    assert!(matches!(large, Some(Content::Grid(grid)) if grid.rows() == 5000));
+    assert!(matches!(large, Some(Content::Grid(grid)) if grid.rows() == 6250));
+}
+
+/// What is clicked while a frame is drawn is set when it is there, also a
+/// toggle that the one before it took away.
+#[test]
+fn a_toggle_that_is_hidden_again_can_still_be_set() {
+    let markup = ext_preview_markup::MarkupPreview::new();
+    let (_dir, _host, both) = both("ext_preview_markup", &markup, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = write(files.path(), "page.html", b"<p>one</p><p>two</p>");
+    for registry in &both {
+        let mut previewers = registry.previewers().iter();
+        let html = previewers.find(|p| p.id() == ext_preview_markup::HtmlPreviewer.id());
+        let html = html.unwrap_or_else(|| panic!("no previewer"));
+        let mut doc = runtime::block_on(preview(&**html, &path)).unwrap_or_else(|e| panic!("{e}"));
+        let mut set = |id, on| {
+            doc.set_control(id, ControlValue::Bool(on))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let toggle = |control| match control {
+                PreviewControl::Toggle { id, on, .. } => (id, on),
+                other => panic!("{other:?}"),
+            };
+            doc.controls().into_iter().map(toggle).collect::<Vec<_>>()
+        };
+        let rendered = ext_preview_markup::RENDERED;
+        let source = set(rendered, false);
+        let [_, (pretty, false)] = source[..] else {
+            panic!("{source:?}");
+        };
+        assert_eq!(set(rendered, true), [(rendered, true)]);
+        set(pretty, true);
+        assert_eq!(set(rendered, false), [(rendered, false), (pretty, true)]);
+    }
 }
 
 #[test]
@@ -209,12 +242,19 @@ fn archives_show_what_they_show_without_the_interface() {
     }
     // A disk image is read with the 7-Zip library, which the setting of
     // the other plugin names. This is none, so the search goes on, and what
-    // it finds is stored: by both the same.
+    // it finds is stored.
     let image = ext_vfs_archive::fixtures::vhdx(&ext_vfs_archive::fixtures::fat12_image());
     let image = write(dir, "disk.vhdx", &image);
     let named = dir.join("no-library").display().to_string();
     let setting = (ext_vfs_archive::ID, ext_vfs_archive::LIBRARY_SETTING);
     let set = || settings.set(setting.0, setting.1, Value::Text(named.clone()));
+    // The plugin alone first, so that what is stored comes from it.
+    set().unwrap_or_else(|e| panic!("{e}"));
+    let there = runtime::block_on(preview(&*both[0].previewers()[0], &image));
+    let there = there.unwrap_or_else(|e| panic!("{e}")).content();
+    let stored = settings.get(setting.0, setting.1);
+    let found = !matches!(there, Some(Content::MissingLibrary(_)));
+    assert_eq!(stored != Some(Value::Text(named.clone())), found);
     set().unwrap_or_else(|e| panic!("{e}"));
     match compare(&both, &image) {
         Some(Content::MissingLibrary(missing)) => {
@@ -223,10 +263,6 @@ fn archives_show_what_they_show_without_the_interface() {
         }
         Some(Content::Listing(listing)) => {
             assert_eq!(listing.entries.len(), 3);
-            let Some(Value::Text(found)) = settings.get(setting.0, setting.1) else {
-                panic!("no setting");
-            };
-            assert_ne!(found, named);
         }
         _ => panic!("neither a list nor the message"),
     }
