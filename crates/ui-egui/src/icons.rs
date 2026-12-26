@@ -121,6 +121,13 @@ pub const HASH: &str = ph::HASH;
 pub const INSTALL: &str = ph::DOWNLOAD_SIMPLE;
 pub const DUPLICATE: &str = ph::COPY_SIMPLE;
 pub const SELECT_ALL: &str = ph::SELECTION_ALL;
+pub const SELECT_PATTERN: &str = ph::SELECTION;
+/// *Format…* of a drive.
+pub const FORMAT: &str = ph::ERASER;
+pub const COPY_AS: &str = ph::CLIPBOARD_TEXT;
+pub const COPY_NAME: &str = ph::TEXT_T;
+/// *Open in new tab*.
+pub const TAB: &str = ph::TABS;
 pub const NEW_FILE: &str = ph::FILE_PLUS;
 pub const NEW_FOLDER: &str = ph::FOLDER_PLUS;
 pub const REVEAL: &str = ph::ARROW_SQUARE_OUT;
@@ -390,6 +397,35 @@ pub fn by_extension(name: &str) -> &'static str {
     }
 }
 
+/// Whether `extension`, in small letters, is that of a programming or data
+/// language, going by the icon it is drawn with.
+pub(crate) fn is_code(extension: &str) -> bool {
+    [
+        ph::FILE_RS,
+        ph::FILE_TS,
+        ph::FILE_JS,
+        ph::FILE_PY,
+        ph::FILE_HTML,
+        ph::FILE_CSS,
+        ph::FILE_C,
+        ph::FILE_CPP,
+        ph::FILE_SQL,
+        ph::FILE_CODE,
+    ]
+    .contains(&by_extension(&format!("x.{extension}")))
+}
+
+/// The kinds of file in the *File types* submenu, beside [`FOLDER`],
+/// [`OPEN_WITH`] and [`FILE`].
+pub const KIND_IMAGE: &str = ph::FILE_IMAGE;
+pub const KIND_TEXT: &str = ph::FILE_TEXT;
+pub const KIND_AUDIO: &str = ph::FILE_AUDIO;
+pub const KIND_VIDEO: &str = ph::FILE_VIDEO;
+pub const KIND_ARCHIVE: &str = ph::FILE_ZIP;
+pub const KIND_CODE: &str = ph::FILE_CODE;
+/// The *File types* entry of the view options.
+pub const FILE_TYPES: &str = ph::FUNNEL;
+
 /// The Selection category of the Keyboard shortcuts dialogue.
 pub const LIST_CHECKS: &str = ph::LIST_CHECKS;
 /// The Panes & tabs category of the Keyboard shortcuts dialogue.
@@ -502,6 +538,18 @@ mod tests {
         INSTALL,
         DUPLICATE,
         SELECT_ALL,
+        SELECT_PATTERN,
+        COPY_AS,
+        FORMAT,
+        COPY_NAME,
+        TAB,
+        KIND_IMAGE,
+        KIND_TEXT,
+        KIND_AUDIO,
+        KIND_VIDEO,
+        KIND_ARCHIVE,
+        KIND_CODE,
+        FILE_TYPES,
         NEW_FILE,
         NEW_FOLDER,
         REVEAL,

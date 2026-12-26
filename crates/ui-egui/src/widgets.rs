@@ -873,7 +873,7 @@ pub fn line(
 }
 
 /// A caps heading in 11 px letter-spaced `text/secondary`, as the
-/// dialogues and the settings title their groups.
+/// dialogues title their groups.
 pub fn caps_heading(ui: &mut egui::Ui, text: &str) {
     let scheme = theme::scheme(ui);
     ui.add(

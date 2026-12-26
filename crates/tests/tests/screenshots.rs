@@ -7682,6 +7682,31 @@ fn screenshots_of_groups_columns_and_a_folder_size() {
         harness.get_by_label_contains("Group by").hover();
         settle(&mut harness);
         shoot(&mut harness, &format!("group-by-menu-{name}"));
+        // The columns, then the file types with a kind unfolded and a filter
+        // of a kind and of one type of another.
+        for (entry, shot) in [("Columns", "columns"), ("File types", "file-types")] {
+            harness
+                .get_by_label_contains(&format!("{entry} \u{23f5}"))
+                .hover();
+            settle(&mut harness);
+            shoot(&mut harness, &format!("view-options-{shot}-{name}"));
+        }
+        harness.get_by_label("Show the types of Documents").click();
+        settle(&mut harness);
+        for row in ["PDF", "Images, PNG, 9"] {
+            let at = harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, row)
+                .rect();
+            harness.hover_at(at.center());
+            harness.step();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, row)
+                .click();
+            settle(&mut harness);
+        }
+        settle(&mut harness);
+        shoot(&mut harness, &format!("view-options-filtered-{name}"));
+        handle(&mut harness, app::Command::TypeFilter { pane, types: None });
         harness.key_press(egui::Key::Escape);
         settle(&mut harness);
         harness.key_press(egui::Key::Escape);

@@ -1506,7 +1506,7 @@ fn text_ui(ui: &mut egui::Ui, index: usize, count: usize) -> egui::Ui {
 }
 
 /// The columns the decorators that apply to the tab's location add.
-fn extra_columns(cx: &PaneCx<'_>) -> Vec<ColumnDef> {
+pub(crate) fn extra_columns(cx: &PaneCx<'_>) -> Vec<ColumnDef> {
     cx.app
         .registry()
         .decorators()

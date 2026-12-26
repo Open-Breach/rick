@@ -111,6 +111,16 @@ the pull request that brought the change.
 - The drives in the side panel have no card behind them, the section
   headers are in sentence case, and their caret stands at the right and
   shows while the pointer is over the header (#421).
+- The view options menu has the same nine entries in every folder. The
+  file types moved into a submenu, sorted into images, documents, audio
+  and so on, with the single types a click further; *Group by* says what
+  the list is grouped by, and *Columns* is there too, beside the
+  right-click on the header (#423).
+- A menu is as wide as its longest entry, so no label of Rick's is cut, and
+  *Copy as*, *Select by pattern…* and the other entries that had no icon
+  have one (#423).
+- The description of a setting wraps over as many lines as it needs
+  (#423).
 - A running job says first how long it still takes. In a narrow panel the
   speed and then the size give way, and nothing is cut (#421).
 - Merging two folders goes on when a file in one meets a folder of the
