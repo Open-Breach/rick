@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ext::{ConnectionSection, Decorator, Extension, Level, Registry};
+use ext::{ConnectionSection, Decorator, Extension, Level, Registry, t};
 use model::{PaneId, TabId, TabSession};
 use tracing::{debug, warn};
 use types::{Entry, Error, ExtId, Location, ProviderId};
@@ -142,15 +142,20 @@ pub(crate) fn refused(id: ExtId, error: &Error) -> Event {
     warn!(%error, ext = id.0, "extension refused");
     Event::Notify {
         level: Level::Error,
-        text: format!("Extension {} refused: {error}", id.0),
+        text: t!(
+            "notice-extension-refused",
+            name = id.0,
+            error = error.to_string()
+        ),
     }
 }
 
 /// The note of a tab that opened at Home because nothing serves `location`.
 fn not_available(location: &Location) -> String {
-    format!(
-        "{} is not available; opened Home instead of {}",
-        location.provider, location.path
+    t!(
+        "note-not-available",
+        provider = location.provider.to_string(),
+        path = location.path.to_string()
     )
 }
 

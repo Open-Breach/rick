@@ -11,6 +11,14 @@ string literal with letters in it handed to a widget or a window title:
     ui.checkbox(&mut v, "Hidden")      self.toast(level, "Done")
     .on_hover_text("Open the overview") egui::Window::new("Settings")
 
+A text put together first and shown later is found by its look, wherever
+it stands: a literal with a word and a space in it, placeholders aside.
+
+    format!("{n} items selected")      Some("not on this machine")
+
+What only developers read is left out by the call around it: logs, panics,
+assertions, the fixed reasons of an `Error` and egui's debug names.
+
 A literal inside `t!(...)` on the same line is the key, not a text, and a
 line ending in `// i18n: ok` is exempt (an icon glyph, a format string of
 numbers, a unit). The exit code is 1 when anything was found, so the check
@@ -51,6 +59,26 @@ TEST_START = re.compile(r"^\s*#\[cfg\(test\)\]", re.M)
 T_CALL = re.compile(r"(?<![A-Za-z0-9_])t!\(")
 EXEMPT = "// i18n: ok"
 
+# A string literal, a raw one included, or a comment or a character, which
+# are read only to be skipped: a quote in them starts no literal.
+TOKEN = re.compile(
+    r"""//[^\n]*|b?'(?:[^'\\\n]|\\[^\n])'|(?P<raw>b?r(?P<hash>\#*)"(?P<rawbody>.*?)"(?P=hash))"""
+    r"""|(?P<byte>b?)"(?P<body>(?:[^"\\]|\\.)*)\"""",
+    re.S,
+)
+# What a literal holds besides its words: placeholders and escapes.
+FILLING = re.compile(r"\{[^{}]*\}|\\u\{[^}]*\}|\\.", re.S)
+# A word with a space beside it.
+PROSE = re.compile(r"(?:[A-Za-z]{2,}[^\sA-Za-z]*\s|\s[^\sA-Za-z]*[A-Za-z]{2,})")
+# The calls whose texts only developers read.
+UNSEEN = re.compile(
+    r"(?:(?:tracing::)?(?:trace|debug|info|warn|error)|panic|unreachable|todo|"
+    r"(?:debug_)?assert(?:_eq|_ne)?)!$|"
+    r"(?:\.(?:expect|ok_or|request_discard)|Error::Unsupported|Error::other|"
+    r"\bErr|AppCreation)$|"
+    r"\bfn debug_name\(&self\) -> &'static str $"
+)
+
 
 def code_before_tests(text: str) -> str:
     match = TEST_START.search(text)
@@ -73,6 +101,32 @@ def offending_lines(text: str):
             if LETTERS.search(body) and not body.startswith("{"):
                 yield number, line.strip()
                 break
+
+
+def prose_lines(text: str):
+    """The (line number, line) pairs with a text put together in code."""
+    code = code_before_tests(text)
+    lines = code.splitlines()
+    # The text before each bracket still open.
+    around: list[str] = []
+    last = 0
+    for token in TOKEN.finditer(code):
+        for at in range(last, token.start()):
+            if code[at] in "([{":
+                around.append(code[max(0, at - 60) : at])
+            elif code[at] in ")]}" and around:
+                around.pop()
+        last = token.end()
+        body = token.group("body")
+        if body is None or token.group("byte"):
+            continue
+        words = FILLING.sub("", body.replace("{{", "").replace("}}", ""))
+        if not PROSE.search(words) or any(UNSEEN.search(call) for call in around):
+            continue
+        number = code.count("\n", 0, token.start()) + 1
+        line = lines[number - 1]
+        if EXEMPT not in line and not line.lstrip().startswith("#["):
+            yield number, line.strip()
 
 
 def main() -> int:
@@ -99,7 +153,7 @@ def main() -> int:
     found = 0
     for file in files:
         text = file.read_text(encoding="utf-8")
-        for number, line in offending_lines(text):
+        for number, line in sorted({*offending_lines(text), *prose_lines(text)}):
             found += 1
             print(f"{file.relative_to(root)}:{number}: {line}")
     if found:

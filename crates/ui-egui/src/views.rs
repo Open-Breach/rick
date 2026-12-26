@@ -1283,8 +1283,8 @@ fn new_row_ui(
                     cell(
                         ui,
                         egui::RichText::new(match edit.kind {
-                            EditKind::NewFolder => "Folder",
-                            _ => "New file",
+                            EditKind::NewFolder => t!("type-folder"),
+                            _ => t!("action-new-file"),
                         })
                         .weak(),
                     );

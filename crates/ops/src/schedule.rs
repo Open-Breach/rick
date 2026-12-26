@@ -11,6 +11,7 @@
 //! drops its future; the next queued job whose keys are all free then
 //! starts.
 
+use ext::t;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -143,7 +144,7 @@ impl Scheduler {
             .map(|w| {
                 let for_name = inner
                     .blocker(&w.keys)
-                    .map_or_else(|| "another job".to_owned(), |(_, name)| name);
+                    .map_or_else(|| t!("job-another"), |(_, name)| name);
                 (w.id, for_name)
             })
             .collect()

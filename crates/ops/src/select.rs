@@ -1,6 +1,7 @@
 //! Select by pattern: the entries whose name matches a glob or a regular
 //! expression, added to or replacing the selection (Mod+Shift+S).
 
+use ext::t;
 use std::sync::Arc;
 
 use ext::{
@@ -9,11 +10,6 @@ use ext::{
 };
 use runtime::JobRunner;
 use types::{Entry, Error, ExtId};
-
-/// The form's pattern kinds, in the order the choice lists them.
-const KINDS: [&str; 2] = ["Glob (* and ?)", "Regular expression"];
-/// The form's modes.
-const MODES: [&str; 2] = ["Replace the selection", "Add to the selection"];
 
 /// Selects the entries whose name matches a pattern.
 pub(crate) struct SelectByPattern;
@@ -75,23 +71,23 @@ impl Action for SelectByPattern {
         _jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let form = Form::new("Select by pattern", "Select")
+        let form = Form::new(t!("select-pattern-title"), t!("select-pattern-select"))
             .field(Field::text(
                 "pattern",
-                "Pattern",
+                t!("select-pattern-pattern"),
                 "",
-                "*.txt or ^report.*\\.pdf$",
+                t!("select-pattern-hint"),
             ))
             .field(Field::choice(
                 "kind",
-                "Pattern kind",
-                KINDS.iter().map(|k| (*k).to_owned()).collect(),
+                t!("select-pattern-kind"),
+                vec![t!("select-pattern-glob"), t!("select-pattern-regex")],
                 0,
             ))
             .field(Field::choice(
                 "mode",
-                "Selection",
-                MODES.iter().map(|m| (*m).to_owned()).collect(),
+                t!("select-pattern-mode"),
+                vec![t!("select-pattern-replace"), t!("select-pattern-add")],
                 0,
             ));
         let Some(values) = ui.form(form) else {

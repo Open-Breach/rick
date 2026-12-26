@@ -245,7 +245,11 @@ impl UndoCommand for MoveCommand {
         if self.env.track.idle() && self.env.track.state().done.iter().all(Option::is_none) {
             return Err(nothing());
         }
-        self.spawn(jobs, format!("Undo {}", self.label), Mover::back);
+        self.spawn(
+            jobs,
+            t!("job-undo", step = self.label.as_str()),
+            Mover::back,
+        );
         Ok(())
     }
 

@@ -43,7 +43,7 @@ fn name_of(loc: &Location) -> String {
 fn describe_locations(items: &[Location]) -> String {
     match items {
         [one] => name_of(one),
-        many => format!("{} items", many.len()),
+        many => t!("job-items", count = many.len()),
     }
 }
 
@@ -61,7 +61,7 @@ pub fn pin_command(
         .filter(|item| !already.contains(item))
         .collect();
     Box::new(PinCommand {
-        label: format!("Pin {}", describe_locations(&items)),
+        label: t!("job-pin", what = describe_locations(&items)),
         store,
         items,
         at,
@@ -74,7 +74,7 @@ pub fn pin_command(
 pub fn unpin_command(store: Arc<dyn PinStore>, item: Location) -> Box<dyn UndoCommand> {
     let index = store.pinned().iter().position(|p| *p == item);
     Box::new(UnpinCommand {
-        label: format!("Unpin {}", name_of(&item)),
+        label: t!("job-unpin", what = name_of(&item)),
         store,
         item,
         index,
@@ -216,7 +216,7 @@ impl Action for Unpin {
         let command: Box<dyn UndoCommand> = match items.as_slice() {
             [one] => unpin_command(Arc::clone(&self.0.pins), one.clone()),
             many => Box::new(UnpinManyCommand {
-                label: format!("Unpin {}", describe(&ctx.selection)),
+                label: t!("job-unpin", what = describe(&ctx.selection)),
                 commands: many
                     .iter()
                     .map(|item| unpin_command(Arc::clone(&self.0.pins), item.clone()))

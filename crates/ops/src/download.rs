@@ -59,7 +59,7 @@ pub(crate) fn start(
         Arc::clone(&state.mounts),
         Arc::clone(&state.conflicts),
         Arc::clone(&state.scheduler),
-        format!("Download {} to {folder}", describe(entries)),
+        t!("job-download", what = describe(entries), folder = folder),
         JobKind::Download,
         pairs,
     );

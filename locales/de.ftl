@@ -1,5 +1,5 @@
-# Rick — Deutsch. Die Einstellungen und die Kontextmenüs als Nachweis
-# (issue 24); was hier fehlt, erscheint auf Englisch.
+# Rick — Deutsch. Alle Texte des Kerns; was hier fehlt, erscheint auf
+# Englisch. Anrede: du.
 
 language-name = Deutsch
 
@@ -546,7 +546,7 @@ jobs-cancel = Vorgang abbrechen
 jobs-paused-line = Angehalten
 jobs-running-count = { $count } laufen
 jobs-waiting-count = { $count } warten
-jobs-queued-behind = Wartet auf { $job }
+jobs-queued-behind = Wartet auf: { $job }
 jobs-collapse = Vorgänge einklappen
 jobs-expand = Vorgänge ausklappen
 panel-fold-section = { $section } einklappen
@@ -865,3 +865,498 @@ panel-mount = Einhängen
 panel-mount-hint = Klicken, um es einzuhängen und zu öffnen
 overview-column-device = Gerät
 overview-disconnect = Trennen
+
+# Der Ordnervergleich
+compare-name = Name
+compare-copy-to-the-right-folder = In den rechten Ordner kopieren
+compare-copy-to-the-left-folder = In den linken Ordner kopieren
+compare-failed = Vergleich fehlgeschlagen: { $error }
+
+# Die Vorgänge
+jobs-waiting = Warteschlange
+jobs-done = fertig
+jobs-cancelled = abgebrochen
+jobs-resume = Fortsetzen
+jobs-pause = Anhalten
+jobs-dismiss = Ausblenden
+job-test-connection = Verbindung { $name } testen
+
+# Die Übersichten: dieser Rechner, Netzwerk, Cloud
+overview-connections = Verbindungen
+overview-column-name = Name
+overview-column-provider = Anbieter
+overview-column-path = Pfad
+overview-column-mount-point = Einhängepunkt
+overview-column-file-system = Dateisystem
+overview-column-total = Gesamt
+overview-column-used = Belegt
+overview-column-free = Frei
+overview-column-utilisation = Belegung
+overview-column-removable = Wechselbar
+overview-eject = Auswerfen
+overview-empty-cloud = Noch keine Cloud-Verbindungen
+overview-empty-cloud-hint = Füge ein Konto bei einem Objektspeicher hinzu, um es wie einen Ordner zu öffnen.
+overview-empty-network = Noch nichts im Netzwerk
+overview-empty-network-hint = Füge einen Rechner hinzu, um ihn wie einen Ordner zu öffnen. Eingehängte Netzlaufwerke erscheinen auch hier.
+overview-empty-machine = Kein Laufwerk eingehängt
+overview-empty-no-plugin = Kein installiertes Plugin fügt hier Verbindungen hinzu. Welche es gibt, zeigt der Erweiterungen-Dialog.
+overview-yes = Ja
+overview-no = Nein
+
+# Der Bereich und seine Pfadleiste
+pane-back = Zurück
+pane-forward = Vorwärts
+pane-parent-directory = Übergeordneter Ordner
+pane-hidden-ancestors = Ausgeblendete übergeordnete Ordner
+pane-copy-path = Pfad kopieren
+pane-paste-from-clipboard = Aus der Zwischenablage einfügen
+pane-clipboard-no-text = Die Zwischenablage enthält keinen Text
+pane-edit-path = Pfad bearbeiten
+pane-path-missing = { $path } ist hier nicht vorhanden
+pane-connection-lost = Verbindung zu { $source } verloren
+pane-connection-error = Fehler
+
+# Die Vorschau
+inspector-select-a-file-to-preview = Wähle eine Datei, um sie hier anzuzeigen
+inspector-copy = Kopieren
+preview-load-more = Mehr laden
+preview-file-info = Dateiinfo
+preview-modified = Geändert
+preview-plugin-available = Plugin verfügbar
+preview-column-name = Name
+preview-column-type = Typ
+preview-column-modified = Geändert
+preview-column-size = Größe
+preview-column-compressed = Gepackt
+preview-type-folder = Ordner
+preview-type-link = Verknüpfung
+preview-type-special = Spezialdatei
+preview-type-file = Datei
+preview-encrypted = Verschlüsselt
+preview-play = Wiedergabe
+preview-pause = Pause
+preview-volume = Lautstärke
+preview-library-needed = Benötigt { $name }, das nicht gefunden wurde
+preview-library-choose = Datei für { $name } auswählen
+preview-browse = Durchsuchen…
+preview-retry = Erneut versuchen
+preview-copied = { $count } Zeichen kopiert
+preview-copy-too-large = Der Text ist größer als { $limit }; es wurde nichts kopiert
+preview-more-columns = { $count ->
+    [one] +1 weitere Spalte
+   *[other] +{ $count } weitere Spalten
+}
+preview-always-preview-on = Vorschau auf { $source } immer anzeigen
+preview-always-preview = Vorschau immer anzeigen
+
+# Die Berechtigungen in den Eigenschaften
+properties-other = Andere…
+properties-may = { $who }: { $what }
+properties-special-bits-off = setuid · setgid · sticky: aus
+properties-nfsv4-entries-are-removed-here = NFSv4-Einträge werden hier entfernt und mit den Werkzeugen des Servers hinzugefügt.
+properties-user-or-group-name = Benutzer- oder Gruppenname
+properties-trustee-name = Benutzer- oder Gruppenname
+properties-user = (Benutzer)
+properties-group = (Gruppe)
+properties-inherited = (geerbt)
+properties-block-inheritance-from-the-parent = Keine Berechtigungen vom übergeordneten Ordner erben
+add-entry = Eintrag hinzufügen
+
+# Das Fenster und seine Titelleiste
+rick = Rick
+shell-restore = Wiederherstellen
+shell-minimise = Minimieren
+shell-maximise = Maximieren
+shell-toggle-preview-pane = Vorschaubereich ein-/ausblenden
+shell-toggle-side-panel = Seitenleiste ein-/ausblenden
+shell-browse = Durchsuchen…
+shell-layout-name-2 = Name des Layouts
+shell-this-tab-s-content-is = Der Inhalt dieses Tabs ist nicht mehr da; schließe den Tab.
+question-remember-in-the-keychain = Im Schlüsselbund merken
+
+# Die Seitenleiste
+panel-drop-a-folder-here-to = Ordner hier ablegen, um einen Ort hinzuzufügen.
+panel-edit-place = Ort bearbeiten
+panel-title = Titel
+panel-icon = Symbol
+panel-open-overview = Übersicht „{ $section }“ öffnen
+panel-format = Formatieren…
+panel-no-disk-utility = Es ist kein Programm zur Datenträgerverwaltung installiert
+
+# Die Suche: Hinweise hinter einer Zeile
+search-index-did-not-answer = dieser Index hat nicht geantwortet
+search-hits-appear-as-the-index-answers = Treffer erscheinen, während der Index antwortet
+search-narrow-the-search = Suche eingrenzen
+
+# Herunterladen
+action-download = Herunterladen…
+download-to = Herunterladen nach
+
+# Warum eine Aktion ausgegraut ist
+reason-select-something-first = zuerst etwas auswählen
+reason-select-an-entry-first = zuerst einen Eintrag auswählen
+reason-select-one-entry-to-rename = nur einen Eintrag zum Umbenennen auswählen
+reason-nothing-to-paste = nichts zum Einfügen vorhanden
+reason-selection-in-this-folder = die Auswahl liegt bereits in diesem Ordner
+reason-only-local-files-open-elsewhere = nur lokale Dateien lassen sich in einem anderen Programm öffnen
+reason-not-available-here = An diesem Ort nicht verfügbar
+
+# Meldungen
+notice-was-removed = { $name } wurde entfernt
+notice-hidden-not-selected = { $count ->
+    [one] 1 verstecktes Element nicht ausgewählt
+   *[other] { $count } versteckte Elemente nicht ausgewählt
+}
+
+# Die Dialoge
+dialog-copy = Kopieren
+dialog-copy-row = { $row } kopieren
+dialog-copy-from-to = { $from } → { $to }
+dialog-required = { $field } ist erforderlich
+dialog-held-back = Kann nicht { $action }: { $reason }
+dialog-and-more = { $count ->
+    [one] { $reason } (und 1 weiteres Problem)
+   *[other] { $reason } (und { $count } weitere Probleme)
+}
+dialog-anyway = { $action } trotz Warnung
+
+# Der Verbindungsdialog und sein Test
+connection-add = Hinzufügen
+connection-add-title = { $provider }-Verbindung hinzufügen
+connection-edit-title = { $provider }-Verbindung bearbeiten
+connection-unchanged = Unverändert
+connection-needs-name = Die Verbindung braucht einen Namen.
+connection-name-slash = Der Name darf keinen Schrägstrich enthalten.
+connection-name-taken = Eine Verbindung namens { $name } gibt es schon.
+connection-field-required = { $field } braucht einen Wert.
+connection-field-range = { $field } muss eine Zahl von { $min } bis { $max } sein.
+connection-none = Ohne
+connection-test-heading = Verbindungstest
+connection-save = Speichern
+connection-test = Testen
+connection-test-running = Verbindung wird getestet…
+connection-test-cancel = Test abbrechen
+connection-check-passed = Bestanden
+connection-check-failed = Fehlgeschlagen
+connection-check-info = Hinweis
+connection-check-not-run = Nicht ausgeführt
+connection-test-not-good = Der Test wurde nicht bestanden, deshalb ist die Verbindung noch nicht gespeichert. Geh zurück zu den Feldern oder speichere sie, wie sie ist.
+connection-back-to-fields = Zurück zu den Feldern
+connection-save-anyway = Trotzdem speichern
+
+# Zurzeit von keinem Code verwendet
+jobs-paused = angehalten
+pane-refresh = Aktualisieren
+pane-not-implemented-yet = Noch nicht umgesetzt
+pane-view-mode = Ansichtsmodus
+connection-test-good = Die Verbindung funktioniert.
+
+# Die Build-Zeile auf der Über-Seite. Die kopierten Details bleiben englisch.
+about-build-line = { $commit } · { $os } { $arch } · Plugin-ABI { $abi } · gebaut am { $date }
+
+# Der Vergleichs-Tab.
+compare-comparing = { $left } wird mit { $right } verglichen…
+compare-identical = { $left } und { $right } sind identisch
+compare-binary-differ = { $left } und { $right } sind Binärdateien und unterscheiden sich
+compare-files-identical = Die Dateien sind identisch
+compare-changed-lines = { $count ->
+    [one] 1 geänderte Zeile
+   *[other] { $count } geänderte Zeilen
+}
+compare-same = gleich
+compare-only-right = nur rechts
+compare-only-left = nur links
+compare-differs = verschieden
+compare-folder = Ordner
+compare-folders-same = Namen, Größen und Änderungszeiten sind in beiden Ordnern gleich
+compare-entries-differ = { $total ->
+    [one] { $count } von { $total } Eintrag verschieden
+   *[other] { $count } von { $total } Einträgen verschieden
+}
+
+# Die Konsole.
+console-lines-back = { $count ->
+    [one] 1 Zeile zurück
+   *[other] { $count } Zeilen zurück
+}
+console-shell-exited = die Shell wurde mit Code { $code } beendet
+
+# Der Fortschritt eines Vorgangs.
+jobs-size-of = { $done } von { $total }
+jobs-items = { $count ->
+    [one] 1 Element
+   *[other] { $count } Elemente
+}
+jobs-items-of = { $total ->
+    [one] { $done } von { $total } Element
+   *[other] { $done } von { $total } Elementen
+}
+jobs-items-per-second = { $count ->
+    [one] 1 Element/s
+   *[other] { $count } Elemente/s
+}
+jobs-left-under-a-second = noch weniger als eine Sekunde
+jobs-left-seconds = noch { $count } s
+jobs-left-minutes = noch { $count } min
+jobs-left-hours = noch { $count } h
+
+# Der Vorschaubereich.
+preview-items-selected = { $count ->
+    [one] 1 Element ausgewählt
+   *[other] { $count } Elemente ausgewählt
+}
+preview-line-numbers = Zeilennummern
+preview-word-wrap = Zeilenumbruch
+preview-previous-page = Vorherige Seite
+preview-next-page = Nächste Seite
+preview-fit = Einpassen
+preview-showing-first = Gezeigt werden die ersten { $shown }
+preview-showing-first-of = Gezeigt werden die ersten { $shown } von { $total }
+preview-part-lost = der gewählte Teil konnte nicht gelesen werden
+preview-frame-lost = die Vorschau wurde ohne Bild beendet
+preview-external-textures = externe Texturen werden nicht unterstützt
+
+# Die Namen der Rechte und Einträge einer Zugriffssteuerungsliste.
+properties-acl-full-control = Vollzugriff
+properties-acl-modify = Ändern
+properties-acl-read-and-execute = Lesen und Ausführen
+properties-acl-audit = Überwachen
+properties-acl-alarm = Alarm
+
+# Das Suchfeld in der Titelzeile.
+search-hint = Suchen, oder > für Befehle
+search-no-command = Kein passender Befehl
+search-names-none = Hier gibt es nichts mit diesem Namen
+search-names-none-in-the-index = Weder hier noch im Index gibt es etwas mit diesem Namen
+search-searching-the-index = Index wird durchsucht…
+search-more-matches = Weitere Treffer: einfach weitertippen
+
+# Die Layouts.
+menu-start-layout = { $name } (Start-Layout)
+shell-save-layout-as = Layout speichern unter
+shell-rename-layout = Layout { $name } umbenennen
+
+# Die Tooltips der Seitenleiste.
+panel-connected = verbunden
+panel-not-connected = nicht verbunden
+panel-free-of = { $free } von { $total } frei
+
+# Die Befehle, die Rick selbst ausführt, wie die Befehlssuche und der
+# Dialog „Tastenkürzel“ sie nennen.
+command-go-to-parent = Zum übergeordneten Ordner
+command-go-to-root = Zum Stammverzeichnis
+command-focus-path-bar = In die Pfadleiste wechseln
+command-search-commands = Befehle suchen
+command-search-by-name = Nach Name suchen
+command-invert-selection = Auswahl umkehren
+command-toggle-focused = Auswahl des fokussierten Elements umschalten
+command-context-menu = Kontextmenü öffnen
+command-play-pause = Wiedergabe / Pause
+command-clear-selection = Auswahl aufheben / Filter schließen
+command-inspect = Eigenschaften
+command-undo = Rückgängig
+command-redo = Wiederholen
+command-next-tab = Nächster Tab
+command-previous-tab = Vorheriger Tab
+command-tab = Tab { $number }
+command-move-tab-left = Tab nach links verschieben
+command-move-tab-right = Tab nach rechts verschieben
+command-split-right = Nach rechts teilen
+command-split-down = Nach unten teilen
+command-focus-pane-left = Zum linken Bereich wechseln
+command-focus-pane-right = Zum rechten Bereich wechseln
+command-focus-pane-above = Zum oberen Bereich wechseln
+command-focus-pane-below = Zum unteren Bereich wechseln
+command-toggle-hidden = Versteckte Dateien ein/aus
+command-toggle-system = Systemdateien ein/aus
+command-toggle-extensions = Dateiendungen ein/aus
+command-toggle-flatten = Flache Ansicht ein/aus
+command-search-subdirectories = In Unterordnern suchen
+command-view-list = Listenansicht
+command-view-details = Detailansicht
+command-view-tree = Baumansicht
+command-view-icons = Symbolansicht
+command-larger-icons = Größere Symbole
+command-smaller-icons = Kleinere Symbole
+command-size-columns = Spaltenbreiten anpassen
+command-sort-name = Nach Name sortieren
+command-sort-size = Nach Größe sortieren
+command-sort-modified = Nach Änderungsdatum sortieren
+command-sort-type = Nach Typ sortieren
+command-group-name = Nach Name gruppieren
+command-group-size = Nach Größe gruppieren
+command-group-created = Nach Erstellungsdatum gruppieren
+command-group-modified = Nach Änderungsdatum gruppieren
+command-group-type = Nach Typ gruppieren
+command-clear-grouping = Gruppierung aufheben
+command-full-screen = Vollbild
+command-quit = Beenden
+command-cursor-up = Cursor nach oben
+command-cursor-left = Cursor eine Spalte nach links
+command-cursor-right = Cursor eine Spalte nach rechts
+command-cursor-down = Cursor nach unten
+command-cursor-page-up = Cursor eine Seite nach oben
+command-cursor-page-down = Cursor eine Seite nach unten
+command-cursor-first = Cursor zum ersten Element
+command-cursor-last = Cursor zum letzten Element
+command-extend-up = Auswahl nach oben erweitern
+command-extend-down = Auswahl nach unten erweitern
+command-extend-page-up = Auswahl eine Seite nach oben erweitern
+command-extend-page-down = Auswahl eine Seite nach unten erweitern
+command-extend-first = Auswahl bis zum ersten Element erweitern
+command-extend-last = Auswahl bis zum letzten Element erweitern
+# Ein gespeichertes Layout in der Befehlssuche.
+palette-layout = Layout: { $name }
+# Schlüssel, die es auf Englisch schon gab und die auf Deutsch fehlten.
+
+# Hinweise zu Layouts, Sitzung und Einstellungen
+notice-session-not-read = Die Sitzungsdatei wurde nicht gelesen: { $error }
+notice-start-layout-not-read = Das Start-Layout { $name } wurde nicht gelesen: { $error }
+notice-no-last-session = Keine letzte Sitzung: { $error }
+notice-layout-failed = Layout { $name }: { $error }
+notice-layout-name = „{ $name }“ geht nicht als Name eines Layouts
+notice-layout-saved = Layout { $name } gespeichert
+notice-layout-not-saved = Layout { $name } wurde nicht gespeichert: { $error }
+notice-layout-not-deleted = Layout { $name } wurde nicht gelöscht: { $error }
+notice-layout-not-renamed = Layout { $name } wurde nicht umbenannt: { $error }
+notice-ext-settings-not-saved = Die Einstellungen von { $name } wurden nicht gespeichert: { $error }
+notice-hash-format = Format der Prüfsummen: { $error }
+notice-extension-refused = Die Erweiterung { $name } wurde nicht geladen: { $error }
+
+# Was aus einem Schritt, einer Aktion oder einer Dateioperation wurde
+notice-undo-failed = „{ $step }“ ließ sich nicht rückgängig machen: { $error }
+notice-redo-failed = „{ $step }“ ließ sich nicht wiederholen: { $error }
+notice-no-action = Die Aktion { $action } gibt es nicht
+notice-drop-unanswered = Verschieben oder kopieren? Die Frage blieb ohne Antwort; es wurde nichts getan.
+notice-copying = { $name } wird kopiert; das Kopieren lässt sich nicht rückgängig machen
+notice-copying-items = { $count ->
+    [one] 1 Element wird kopiert
+   *[other] { $count } Elemente werden kopiert
+}; das Kopieren lässt sich nicht rückgängig machen
+notice-transfer-failed = Übertragung: { $error }
+notice-copy-failed = Kopieren fehlgeschlagen: { $error }
+notice-select-to-inspect = Wähle ein Element aus, um seine Eigenschaften zu sehen
+notice-not-changed = { $name } wurde nicht geändert: { $error }
+notice-entries-not-changed = { $count ->
+    [one] 1 Element wurde nicht geändert
+   *[other] { $count } Elemente wurden nicht geändert
+}; { $name }: { $error }
+notice-folder-not-listed = Der Ordner konnte nicht gelesen werden: { $error }
+list-failed = { $location } konnte nicht gelesen werden: { $error }
+
+# Laufwerke und Verbindungen
+notice-not-mounted = { $path } ist nicht eingehängt
+notice-format-failed = { $name } formatieren: { $error }
+notice-no-connections = Für den Anbieter { $provider } gibt es keine Verbindungen
+notice-connection-name = Eine Verbindung braucht einen Namen ohne Schrägstriche
+notice-connection-gone = Es gibt keine { $provider }-Verbindung namens { $name } zum Bearbeiten
+notice-connection-exists = Eine { $provider }-Verbindung namens { $name } gibt es schon
+notice-field-required = { $field } braucht einen Wert
+
+# Die Namen von Vorgängen und was sie währenddessen melden
+job-ejecting-drive = { $name } wird ausgeworfen
+job-add-connection = Verbindung { $name } hinzufügen
+job-remove-connection = Verbindung { $name } entfernen
+job-calculate-size = Größe von { $name } berechnen
+job-calculate-sizes = { $count ->
+    [one] Größe von 1 Ordner berechnen
+   *[other] Größe von { $count } Ordnern berechnen
+}
+job-search = { $text } in { $location } suchen
+
+# Der Hinweis eines Tabs, der sich nicht an seinem Ort öffnen ließ
+note-gone = { $path } gibt es nicht mehr; stattdessen wurde { $folder } geöffnet
+note-gone-home = { $path } gibt es nicht mehr; stattdessen wurde dein persönlicher Ordner geöffnet
+note-not-available = { $provider } ist nicht verfügbar; statt { $path } wurde dein persönlicher Ordner geöffnet
+
+# Warum ein Plugin nicht installiert oder entfernt wurde
+plugins-not-a-package = { $path } ist kein Plugin-Paket: { $error }
+plugins-no-folder-name = { $path } nennt keinen Plugin-Ordner
+plugins-not-in-the-folder = { $path } liegt nicht im Plugin-Ordner
+
+# Wie die Vorgänge und die Schritte zum Rückgängigmachen heißen.
+job-items = { $count ->
+    [one] 1 Element
+   *[other] { $count } Elemente
+}
+job-undo = Rückgängig: { $step }
+job-copy = { $what } kopieren
+job-copy-to = { $what } nach { $folder } kopieren
+job-move = { $what } verschieben
+job-move-to = { $what } nach { $folder } verschieben
+job-duplicate = { $what } duplizieren
+job-download = { $what } nach { $folder } herunterladen
+job-rename = { $name } in { $new } umbenennen
+job-new-file = Datei { $name } erstellen
+job-new-folder = Ordner { $name } erstellen
+job-trash = { $what } in den Papierkorb verschieben
+job-delete = { $what } löschen
+job-link = { $what } in { $folder } verknüpfen
+job-hash = Prüfsummen berechnen: { $what }
+job-pin = { $what } anheften
+job-unpin = { $what } lösen
+job-mounted-at = { $name } ist unter { $path } eingehängt
+job-change = { $what }: { $changed } ändern
+job-change-and = { $first } und { $second }
+job-change-owner = Besitzer
+job-change-permissions = Berechtigungen
+job-change-access-list = Zugriffssteuerungsliste
+job-collecting-entries = Einträge werden gesammelt
+job-need-administrator = { $count ->
+    [one] 1 Eintrag braucht Administratorrechte
+   *[other] { $count } Einträge brauchen Administratorrechte
+}
+job-another = ein anderer Vorgang
+
+# Endgültig löschen: die Rückfrage.
+delete-permanently-question = { $what } löschen? Das lässt sich nicht rückgängig machen.
+
+# Verknüpfung erstellen… und Als Verknüpfung einfügen.
+link-create-title = Verknüpfung erstellen: { $what }
+link-create = Erstellen
+link-create-in = Verknüpfung erstellen in
+link-kind = Art der Verknüpfung
+
+# Öffnen mit…
+open-with-title = { $name } öffnen mit
+open-with-title-items = { $count ->
+    [one] 1 Element öffnen mit
+   *[other] { $count } Elemente öffnen mit
+}
+open-with-application = Anwendung
+open-with-other = Anderes Programm…
+open-with-program = Programm
+open-with-program-hint = ein Programm im PATH oder sein voller Pfad, für „Anderes Programm“
+open-with-remember-folders = Für Ordner merken
+open-with-remember-no-extension = Für Dateien ohne Endung merken
+open-with-remember-extension = Für .{ $extension }-Dateien merken
+
+# Nach Muster auswählen…
+select-pattern-title = Nach Muster auswählen
+select-pattern-select = Auswählen
+select-pattern-pattern = Muster
+select-pattern-hint = *.txt oder ^bericht.*\.pdf$
+select-pattern-kind = Art des Musters
+select-pattern-glob = Platzhalter (* und ?)
+select-pattern-regex = Regulärer Ausdruck
+select-pattern-mode = Auswahl
+select-pattern-replace = Auswahl ersetzen
+select-pattern-add = Zur Auswahl hinzufügen
+
+# Die Abschnitte der Seitenleiste.
+panel-section-machine = Dieser Rechner
+panel-section-network = Netzwerk
+panel-section-cloud = Cloud
+
+# Die Orte, mit denen Rick beginnt, und seine eigenen Ansichten
+place-home = Persönlicher Ordner
+place-documents = Dokumente
+place-pictures = Bilder
+place-music = Musik
+place-video = Video
+place-downloads = Downloads
+place-desktop = Desktop
+place-favorites = Favoriten
+place-recent = Zuletzt verwendet
+place-trash = Papierkorb
+place-machine = Dieser Rechner

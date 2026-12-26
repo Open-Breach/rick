@@ -178,6 +178,10 @@ the pull request that brought the change.
 
 ### Fixed
 
+- Rick in German is in German: the names of all commands and shortcuts, the
+  side panel's places and sections, jobs and undo steps, notices, the search
+  box, the compare view and the connection dialogue no longer have English
+  texts between the German ones. Plugins still bring their own (#433).
 - An Azure Blob connection works with the address Azure shows for the
   account, such as `https://account.blob.core.windows.net`, as its
   endpoint. Rick took it for an emulator's and every request failed with

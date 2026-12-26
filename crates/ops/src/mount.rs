@@ -6,6 +6,7 @@
 //! the live volume watch, and that row's *Eject* unmounts it, so there is
 //! no Unmount action.
 
+use ext::t;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -71,7 +72,7 @@ impl Action for MountImage {
             .collect::<Result<_, _>>()?;
         let state = Arc::clone(&self.0);
         let handle = jobs.spawn_named(
-            format!("Mount {}", describe(&ctx.selection)),
+            t!("job-mount-drive", name = describe(&ctx.selection)),
             move |job| async move {
                 let total = paths.len() as u64;
                 for (done, path) in paths.into_iter().enumerate() {
@@ -87,10 +88,10 @@ impl Action for MountImage {
                         .spawn_blocking(move || platform.mount_image(&path))
                         .await
                         .map_err(|join| Error::Io(std::io::Error::other(join)))??;
-                    job.progress.report(Progress::Message(format!(
-                        "Mounted {} at {}",
-                        volume.name,
-                        volume.mount_point.display()
+                    job.progress.report(Progress::Message(t!(
+                        "job-mounted-at",
+                        name = volume.name,
+                        path = volume.mount_point.display().to_string(),
                     )));
                 }
                 Ok(())

@@ -20,8 +20,6 @@ use crate::{State, location_of, needs_entries};
 pub const FILE: &str = crate::core_toml::FILE;
 /// The table in it.
 const TABLE: &str = "open_with";
-/// The last option of the application choice.
-const OTHER: &str = "Another program…";
 
 /// Opens the selection with a chosen application.
 pub(crate) struct OpenWith(pub(crate) Arc<State>);
@@ -110,30 +108,33 @@ impl Action for OpenWith {
             }
         }
         let mut options: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
-        options.push(OTHER.to_owned());
+        // The last option: a program typed below.
+        options.push(t!("open-with-other"));
         let other_index = options.len() - 1;
         let label = match ctx.selection.len() {
-            1 => format!("Open {} with", first.name),
-            n => format!("Open {n} items with"),
+            1 => t!("open-with-title", name = first.name.as_str()),
+            n => t!("open-with-title-items", count = n),
         };
-        let form = Form::new(label, "Open")
-            .field(Field::choice("app", "Application", options, 0))
+        let form = Form::new(label, t!("open"))
+            .field(Field::choice(
+                "app",
+                t!("open-with-application"),
+                options,
+                0,
+            ))
             .field(Field::text(
                 "command",
-                "Program",
+                t!("open-with-program"),
                 "",
-                "a program on the PATH or its full path, for \"Another program\"",
+                t!("open-with-program-hint"),
             ))
             .field(Field::check(
                 "remember",
-                format!(
-                    "Remember for {}",
-                    match key.as_str() {
-                        "folder" => "folders".to_owned(),
-                        "none" => "files without an extension".to_owned(),
-                        ext => format!(".{ext} files"),
-                    }
-                ),
+                match key.as_str() {
+                    "folder" => t!("open-with-remember-folders"),
+                    "none" => t!("open-with-remember-no-extension"),
+                    ext => t!("open-with-remember-extension", extension = ext),
+                },
                 false,
             ));
         let Some(values) = ui.form(form) else {

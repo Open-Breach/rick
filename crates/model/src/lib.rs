@@ -41,8 +41,8 @@ pub use integration::{
     day_of, decline, fold_check, reset_choices, set_up,
 };
 pub use listing::{
-    Column, Counts, FILE_TYPE, FOLDER_TYPE, IconSize, Listing, Sort, SortDir, ViewMode, ViewSpec,
-    is_media, is_video, type_of,
+    Column, Counts, FILE_TYPE, FOLDER_TYPE, IconSize, LINK_TYPE, Listing, SPECIAL_TYPE, Sort,
+    SortDir, ViewMode, ViewSpec, is_media, is_video, type_of,
 };
 pub use memo::{Collapsed, Selection};
 use memo::{Memo, Revision};
