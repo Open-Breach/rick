@@ -416,6 +416,14 @@ fn two_files_diff_and_two_panes_folders_diff(kind: Plugins) {
     let other_root = dir.path().join("other");
     fs::create_dir_all(&other_root).unwrap_or_else(|e| panic!("{e}"));
     fs::write(other_root.join("a.txt"), "one\ntwo\nthree\n").unwrap_or_else(|e| panic!("{e}"));
+    // Of one time with the other one: a file of another time counts as
+    // changed, and building the plugins can take a while in between.
+    let written = fs::metadata(root.join("a.txt")).and_then(|meta| meta.modified());
+    fs::File::options()
+        .write(true)
+        .open(other_root.join("a.txt"))
+        .and_then(|file| file.set_modified(written?))
+        .unwrap_or_else(|e| panic!("{e}"));
     fs::write(other_root.join("c.txt"), "c").unwrap_or_else(|e| panic!("{e}"));
     d.step(Command::CloseTab(tab));
     let first = d.pane;
