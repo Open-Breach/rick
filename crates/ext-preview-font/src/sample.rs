@@ -285,7 +285,8 @@ struct Canvas {
 
 impl Canvas {
     fn new(width: u32, height: u32, left: f32) -> Result<Self, FontError> {
-        let mask = Mask::new(width, height).ok_or(FontError::TooLarge("the picture"))?;
+        let mask =
+            Mask::new(width, height).ok_or(FontError::TooLarge("preview-font-reason-picture"))?;
         Ok(Self { mask, left })
     }
 

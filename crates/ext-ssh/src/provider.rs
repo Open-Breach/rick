@@ -277,7 +277,9 @@ impl AsyncWrite for ChannelWriter {
         }
         if self.finishing.is_none() {
             let Some(mut channel) = self.channel.take() else {
-                return Poll::Ready(Err(std::io::Error::other("the upload channel is gone")));
+                return Poll::Ready(Err(std::io::Error::other(ext::t!(
+                    "ssh-upload-channel-gone"
+                ))));
             };
             let pool = Arc::clone(&self.pool);
             let alias = self.alias.clone();

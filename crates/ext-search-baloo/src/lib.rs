@@ -94,7 +94,10 @@ impl Extension for BalooExtension {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.search_index(Arc::new(BalooIndex::new(Arc::new(Process))));
         Ok(())
     }

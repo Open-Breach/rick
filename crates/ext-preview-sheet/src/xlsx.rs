@@ -8,6 +8,7 @@
 //! limits, because a file of a few KiB can be made that unpacks to
 //! gigabytes.
 
+use ext::t;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Cursor, Read as _};
 use std::ops::Range;
@@ -136,12 +137,14 @@ impl Workbook {
                         let name = tag.attribute("name").unwrap_or_default().to_owned();
                         size += id.len() + name.len();
                         if listed.len() >= MAX_SHEETS {
-                            return Err(SheetError::TooLarge("more than 10,000 sheets"));
+                            return Err(SheetError::TooLarge(t!(
+                                "preview-sheet-reason-too-many-sheets"
+                            )));
                         }
                         if size > MAX_NAMES {
-                            return Err(SheetError::TooLarge(
-                                "the names of its sheets are endless",
-                            ));
+                            return Err(SheetError::TooLarge(t!(
+                                "preview-sheet-reason-endless-names"
+                            )));
                         }
                         let state = tag.attribute("state").unwrap_or("visible");
                         let hidden = state != "visible";
@@ -171,7 +174,9 @@ impl Workbook {
                     self.texts.push(start..self.text.len());
                     let size = self.text.len() + self.texts.len() * size_of::<Range<usize>>();
                     if size > MAX_TEXTS {
-                        return Err(SheetError::TooLarge("its texts take over 512 MiB"));
+                        return Err(SheetError::TooLarge(t!(
+                            "preview-sheet-reason-too-much-text"
+                        )));
                     }
                 }
                 Piece::Eof => return Ok(()),
@@ -315,7 +320,7 @@ impl<R: BufRead> Xml<'_, R> {
                 let index = value.trim().parse::<usize>().ok();
                 let text = index.and_then(|index| context.texts.get(index));
                 let Some(text) = text else {
-                    return Err(SheetError::damaged("a text of it is missing"));
+                    return Err(SheetError::damaged(t!("preview-sheet-reason-text-missing")));
                 };
                 return Ok(builder.push(row, column, &context.text[text.clone()]));
             }
@@ -475,7 +480,9 @@ fn links(
                 if is_wanted {
                     size += id.len() + kind.len() + target.len();
                     if size > MAX_NAMES {
-                        return Err(SheetError::TooLarge("the names of its parts are endless"));
+                        return Err(SheetError::TooLarge(t!(
+                            "preview-sheet-reason-endless-parts"
+                        )));
                     }
                     let link = (kind.to_owned(), target.clone());
                     links.by_id.insert(id.to_owned(), link);
@@ -539,7 +546,9 @@ fn formats(
                     _ => {}
                 }
                 if kinds.len() > MAX_FORMATS || formats.len() > MAX_FORMATS {
-                    return Err(SheetError::TooLarge("more than 1,000,000 cell formats"));
+                    return Err(SheetError::TooLarge(t!(
+                        "preview-sheet-reason-too-many-formats"
+                    )));
                 }
             }
             Piece::Eof => return Ok(kinds),
@@ -566,7 +575,7 @@ fn find(archive: &Archive, name: &str) -> Option<usize> {
 
 fn part<'a>(archive: &'a mut Archive, name: &str) -> Result<Part<'a>, SheetError> {
     let index = find(archive, name)
-        .ok_or_else(|| SheetError::damaged(format_args!("it has no part {name}")))?;
+        .ok_or_else(|| SheetError::damaged(t!("preview-sheet-reason-no-part", name = name)))?;
     by_index(archive, index)
 }
 

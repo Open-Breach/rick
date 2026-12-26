@@ -32,7 +32,7 @@ use std::sync::{Arc, OnceLock};
 
 use ext::{
     ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc, RenderRequest,
-    Text, TextLayer, Transport,
+    Text, TextLayer, Transport, t,
 };
 use ext_preview_code::CodeDoc;
 use resvg::tiny_skia;
@@ -245,12 +245,14 @@ fn describe(error: &usvg::Error) -> String {
             let message = message
                 .strip_suffix(&format!(" at {pos}"))
                 .unwrap_or(&message);
-            format!(
-                "not rendered: {message} at line {}, column {}",
-                pos.row, pos.col
+            t!(
+                "preview-image-not-rendered-at",
+                reason = message,
+                line = pos.row,
+                column = pos.col
             )
         }
-        other => format!("not rendered: {other}"),
+        other => t!("preview-image-not-rendered", reason = other.to_string()),
     }
 }
 
@@ -472,11 +474,14 @@ impl PreviewDoc for SvgDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut file_rows = vec![("Format".to_owned(), self.format_name().to_owned())];
+        let mut file_rows = vec![(t!("preview-image-format"), self.format_name().to_owned())];
         if self.tree.is_ok() {
-            file_rows.push(("Dimensions".to_owned(), self.intrinsic.describe()));
+            file_rows.push((t!("preview-image-dimensions"), self.intrinsic.describe()));
         }
-        file_rows.push(("Size".to_owned(), super::format_size(self.file_size as u64)));
+        file_rows.push((
+            t!("preview-image-size"),
+            super::format_size(self.file_size as u64),
+        ));
         let file = InfoSection {
             id: "file",
             title: Text("preview-image-file-info"),
@@ -486,36 +491,39 @@ impl PreviewDoc for SvgDoc {
         let mut rows = Vec::new();
         match &self.intrinsic {
             Intrinsic::Size(w, h) => {
-                rows.push(("Width".to_owned(), format!("{} px", px(*w))));
-                rows.push(("Height".to_owned(), format!("{} px", px(*h))));
+                rows.push((t!("preview-image-width"), format!("{} px", px(*w))));
+                rows.push((t!("preview-image-height"), format!("{} px", px(*h))));
             }
             Intrinsic::ViewBox(text, w, h) => {
                 rows.push(("viewBox".to_owned(), text.clone()));
-                rows.push(("Size".to_owned(), format!("{} × {} px", px(*w), px(*h))));
+                rows.push((
+                    t!("preview-image-size"),
+                    format!("{} × {} px", px(*w), px(*h)),
+                ));
             }
             Intrinsic::Default if self.tree.is_ok() => {
                 rows.push((
-                    "Size".to_owned(),
-                    format!("{} (assumed)", self.intrinsic.describe()),
+                    t!("preview-image-size"),
+                    t!("preview-image-assumed", size = self.intrinsic.describe()),
                 ));
             }
             Intrinsic::Default => {}
         }
         if let Some(elements) = self.elements {
-            rows.push(("Elements".to_owned(), elements.to_string()));
+            rows.push((t!("preview-image-elements"), elements.to_string()));
         }
         if let Some(decompressed) = self.decompressed {
             rows.push((
-                "Compressed".to_owned(),
+                t!("preview-image-compressed"),
                 super::format_size(self.file_size as u64),
             ));
             rows.push((
-                "Uncompressed".to_owned(),
+                t!("preview-image-uncompressed"),
                 super::format_size(decompressed as u64),
             ));
         }
         if let Err(error) = &self.tree {
-            rows.push(("Rendering".to_owned(), error.clone()));
+            rows.push((t!("preview-image-rendering"), error.clone()));
         }
         vec![
             file,
@@ -539,7 +547,7 @@ impl PreviewDoc for SvgDoc {
         }
         status.push(super::format_size(self.file_size as u64));
         if self.capped {
-            status.push(format!("rendered at {MAX_RASTER} px cap"));
+            status.push(t!("preview-image-capped", size = MAX_RASTER));
         }
         if let Err(error) = &self.tree {
             status.push(error.clone());
@@ -553,7 +561,7 @@ impl PreviewDoc for SvgDoc {
         let mut controls = vec![PreviewControl::Toggle {
             id: RENDERED,
             icon: Icon::Rendered,
-            label: "Rendered",
+            label: ext::i18n::label(t!("preview-image-rendered")),
             on: self.rendered,
         }];
         if !self.rendered || self.tree.is_err() {

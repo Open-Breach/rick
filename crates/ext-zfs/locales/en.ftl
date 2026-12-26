@@ -76,3 +76,10 @@ zfs-edit-written-from-now-on = New compression, copies and record size apply to 
 zfs-edit-reading = Read the properties of { $dataset }
 zfs-edit-applying = Change the properties of { $dataset }
 zfs-property-failed = { $properties }: { $reason }
+zfs-restored-copy-at = { $error }; the restored copy is at { $path }
+zfs-exited = zfs exited with code { $code }
+zfs-stopped = zfs exited with a signal
+
+# The plugin itself, in the Extensions dialogue and the settings.
+plugin-zfs-name = ZFS
+plugin-zfs-description = Shows the snapshots of OpenZFS datasets as read-only folders, lists the versions of a file, restores from a snapshot, manages snapshots and edits a dataset's safe properties.

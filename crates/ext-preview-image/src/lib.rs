@@ -26,11 +26,10 @@ pub mod svg;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, TextLayer, Transport, Version, async_trait,
+    RenderRequest, Text, TextLayer, Transport, Version, async_trait, t,
 };
 use image::{AnimationDecoder as _, DynamicImage, ImageFormat, RgbaImage};
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -94,7 +93,14 @@ impl Extension for ImagePreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
+        // The source view is the code previewer's document.
+        for (language, source) in ext_preview_code::TRANSLATIONS {
+            ext::i18n::add_bundled(language, source);
+        }
         reg.previewer(Arc::new(ImagePreviewer));
         Ok(())
     }
@@ -234,18 +240,19 @@ fn read_exif(bytes: &[u8]) -> (Orientation, Vec<(String, String)>, Vec<(String, 
         .filter(|o| (1..=8).contains(o))
         .map_or(Orientation(1), Orientation);
     let rows = [
-        ("Camera", exif::Tag::Make),
-        ("Model", exif::Tag::Model),
-        ("Taken", exif::Tag::DateTimeOriginal),
-        ("Exposure", exif::Tag::ExposureTime),
-        ("Aperture", exif::Tag::FNumber),
-        ("ISO", exif::Tag::PhotographicSensitivity),
-        ("Focal length", exif::Tag::FocalLength),
+        ("preview-image-camera", exif::Tag::Make),
+        ("preview-image-model", exif::Tag::Model),
+        ("preview-image-taken", exif::Tag::DateTimeOriginal),
+        ("preview-image-exposure", exif::Tag::ExposureTime),
+        ("preview-image-aperture", exif::Tag::FNumber),
+        ("preview-image-iso", exif::Tag::PhotographicSensitivity),
+        ("preview-image-focal-length", exif::Tag::FocalLength),
     ]
     .into_iter()
     .filter_map(|(label, tag)| {
         let field = exif.get_field(tag, exif::In::PRIMARY)?;
-        Some((label.to_owned(), shown_field(field, &exif)?))
+        let value = shown_field(field, &exif)?;
+        Some((t!(label), value))
     })
     .collect();
     // A position is a latitude and a longitude that are numbers.
@@ -260,10 +267,12 @@ fn read_exif(bytes: &[u8]) -> (Orientation, Vec<(String, String)>, Vec<(String, 
         .filter(|field| located || field.tag.context() != exif::Context::Gps)
         .filter_map(|field| {
             let mut value = shown_field(field, &exif)?;
-            let name = if field.ifd_num == exif::In::PRIMARY {
-                field.tag.to_string()
-            } else {
-                format!("{} ({})", field.tag, field.ifd_num)
+            let name = match field.ifd_num {
+                exif::In::PRIMARY => field.tag.to_string(),
+                exif::In::THUMBNAIL => {
+                    format!("{} ({})", field.tag, t!("preview-image-thumbnail"))
+                }
+                other => format!("{} ({other})", field.tag),
             };
             if value.chars().count() > MAX_VALUE {
                 value = value.chars().take(MAX_VALUE).collect::<String>() + "…";
@@ -663,18 +672,21 @@ impl PreviewDoc for ImageDoc {
     fn sections(&self) -> Vec<InfoSection> {
         let (w, h) = self.header.shown();
         let mut rows = vec![
-            ("Format".to_owned(), self.format_name()),
-            ("Dimensions".to_owned(), format!("{w} × {h}")),
-            ("Size".to_owned(), format_size(self.bytes.len() as u64)),
+            (t!("preview-image-format"), self.format_name()),
+            (t!("preview-image-dimensions"), format!("{w} × {h}")),
+            (
+                t!("preview-image-size"),
+                format_size(self.bytes.len() as u64),
+            ),
         ];
         if self.header.orientation.0 != 1 {
             rows.push((
-                "Orientation".to_owned(),
+                t!("preview-image-orientation"),
                 self.header.orientation.0.to_string(),
             ));
         }
         if self.count > 1 {
-            rows.push(("Frames".to_owned(), self.count.to_string()));
+            rows.push((t!("preview-image-frames"), self.count.to_string()));
         }
         rows.extend(self.header.exif.iter().cloned());
         let mut sections = vec![InfoSection {
@@ -798,6 +810,11 @@ mod tests {
     use super::*;
     use image::{ImageEncoder as _, Rgba};
     use types::{Attrs, EntryId, EntryKind, ProviderId};
+
+    /// Without its messages a lookup answers with the key.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
 
     fn entry(name: &str) -> Entry {
         Entry {
@@ -941,6 +958,7 @@ mod tests {
 
     #[test]
     fn jpeg_applies_exif_orientation_and_scales_the_decode() {
+        english();
         let bytes = jpeg_with_orientation(&sample(), 6);
         let mut doc = ImageDoc::new(bytes).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(doc.header().orientation, Orientation(6));
@@ -1098,6 +1116,7 @@ mod tests {
 
     #[test]
     fn open_goes_through_the_provider() {
+        english();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let path = dir.path().join("pic.png");
         std::fs::write(&path, encode(&sample(), ImageFormat::Png))
@@ -1236,6 +1255,7 @@ mod tests {
 
     #[test]
     fn a_photo_without_a_position_has_no_gps_rows_and_no_value_that_is_no_number() {
+        english();
         let doc =
             ImageDoc::new(jpeg_with(&exif_without_a_position())).unwrap_or_else(|e| panic!("{e}"));
         let sections = doc.sections();
@@ -1266,6 +1286,7 @@ mod tests {
 
     #[test]
     fn a_photo_has_file_info_with_the_camera_and_an_exif_section_with_its_tags() {
+        english();
         let doc = ImageDoc::new(photo_jpeg()).unwrap_or_else(|e| panic!("{e}"));
         let sections = doc.sections();
         assert_eq!(sections.len(), 2, "{sections:?}");
@@ -1472,6 +1493,7 @@ mod tests {
     /// same file does not turn it again.
     #[test]
     fn avif_stands_upright_once() {
+        english();
         // A quarter to the left; its EXIF says a quarter to the right.
         let turned = avif_file!("turned");
         assert_eq!(quarters(turned), ((32, 48), "gwrb".to_owned()));
@@ -1628,6 +1650,7 @@ mod tests {
     /// called damaged.
     #[test]
     fn an_avif_without_a_still_picture_says_so() {
+        english();
         let mut bytes = avif_file!("anim").to_vec();
         let at = bytes.windows(4).position(|w| w == b"meta");
         let at = at.unwrap_or_else(|| panic!("no meta box"));
@@ -1642,6 +1665,7 @@ mod tests {
     /// decoded.
     #[test]
     fn a_huge_avif_is_refused() {
+        english();
         let file = avif_file!("plain");
         let at = file.windows(4).position(|w| w == b"ispe");
         let at = at.unwrap_or_else(|| panic!("no size")) + 8;

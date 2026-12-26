@@ -1,5 +1,6 @@
 //! What a font says about itself: its names, its maker, its licence.
 
+use ext::t;
 use skrifa::raw::TableProvider as _;
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider as _, Tag};
@@ -40,7 +41,7 @@ pub struct Facts {
     /// The licence, or where it can be read.
     pub licence: Option<String>,
     /// Whether a document may carry the font inside.
-    pub embedding: Option<&'static str>,
+    pub embedding: Option<String>,
 }
 
 impl Facts {
@@ -83,7 +84,7 @@ impl Facts {
         match (&self.family, &self.style) {
             (Some(family), Some(style)) => format!("{family} {style}"),
             (Some(name), None) | (None, Some(name)) => name.clone(),
-            (None, None) => "Unnamed font".to_owned(),
+            (None, None) => t!("preview-font-unnamed"),
         }
     }
 }
@@ -147,14 +148,15 @@ fn axes(font: &FontRef<'_>) -> Vec<String> {
             continue;
         }
         let name = text(font, axis.name_id()).unwrap_or_else(|| axis.tag().to_string());
-        shown.push(format!(
-            "{name} {} to {}",
-            rounded(axis.min_value()),
-            rounded(axis.max_value())
+        shown.push(t!(
+            "preview-font-axis",
+            name = name,
+            from = rounded(axis.min_value()).to_string(),
+            to = rounded(axis.max_value()).to_string()
         ));
     }
     if more > 0 {
-        shown.push(format!("{more} more"));
+        shown.push(t!("preview-font-more", count = more));
     }
     shown
 }
@@ -167,14 +169,14 @@ fn rounded(value: f32) -> f32 {
 
 /// What the bits of `fsType` allow. A font that sets several means the
 /// one that allows most; one bit takes the outlines out of it.
-fn embedding(bits: u16) -> &'static str {
+fn embedding(bits: u16) -> String {
     match bits & 0xf {
-        2 => "Not allowed without permission",
-        _ if bits & 0x200 != 0 => "Allowed for its bitmaps only",
-        0 => "Allowed",
-        bits if bits & 8 != 0 => "Allowed, the document may be edited",
-        bits if bits & 4 != 0 => "Allowed for viewing and printing",
-        _ => "Not allowed without permission",
+        2 => t!("preview-font-embedding-ask"),
+        _ if bits & 0x200 != 0 => t!("preview-font-embedding-bitmaps"),
+        0 => t!("preview-font-embedding-all"),
+        bits if bits & 8 != 0 => t!("preview-font-embedding-edit"),
+        bits if bits & 4 != 0 => t!("preview-font-embedding-view"),
+        _ => t!("preview-font-embedding-ask"),
     }
 }
 
@@ -196,6 +198,7 @@ mod tests {
 
     #[test]
     fn the_embedding_bit_that_allows_most_counts() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         assert_eq!(embedding(0), "Allowed");
         assert_eq!(embedding(2), "Not allowed without permission");
         assert_eq!(embedding(4), "Allowed for viewing and printing");

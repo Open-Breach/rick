@@ -42,7 +42,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Grid, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -124,7 +124,10 @@ impl Extension for SheetPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.previewer(Arc::new(SheetPreviewer));
         Ok(())
     }
@@ -243,18 +246,18 @@ impl Facts {
         let created = self.created.as_deref().map(short_date);
         let modified = self.modified.as_deref().map(short_date);
         [
-            ("Title", self.title.clone()),
-            ("Subject", self.subject.clone()),
-            ("Author", self.author.clone()),
-            ("Last modified by", self.last_author.clone()),
-            ("Created", created),
-            ("Modified", modified),
-            ("Application", self.application.clone()),
+            ("preview-sheet-title", self.title.clone()),
+            ("preview-sheet-subject", self.subject.clone()),
+            ("preview-sheet-author", self.author.clone()),
+            ("preview-sheet-last-modified-by", self.last_author.clone()),
+            ("preview-sheet-created", created),
+            ("preview-sheet-modified", modified),
+            ("preview-sheet-application", self.application.clone()),
         ]
         .into_iter()
         .filter_map(|(key, value)| {
             let value: String = value?.trim().chars().take(FACT_CHARS).collect();
-            (!value.is_empty()).then(|| (key.to_owned(), value))
+            (!value.is_empty()).then(|| (t!(key), value))
         })
         .collect()
     }
@@ -357,13 +360,17 @@ impl SheetDoc {
                     facts,
                 )
             }
-            None => return Err(SheetError::damaged("it is no spreadsheet file")),
+            None => {
+                return Err(SheetError::damaged(t!(
+                    "preview-sheet-reason-no-spreadsheet"
+                )));
+            }
         };
         let names = sheets
             .iter()
             .map(|sheet| {
                 if sheet.hidden {
-                    format!("{} (hidden)", sheet.name)
+                    t!("preview-sheet-hidden", name = sheet.name.as_str())
                 } else {
                     sheet.name.clone()
                 }
@@ -421,7 +428,7 @@ fn first_shown(sheets: &[SheetName]) -> usize {
 /// is as unreadable as a damaged one, and the plugin stays.
 fn guarded<T>(work: impl FnOnce() -> Result<T, SheetError>) -> Result<T, Error> {
     std::panic::catch_unwind(AssertUnwindSafe(work))
-        .unwrap_or_else(|_| Err(SheetError::damaged("reading it failed")))
+        .unwrap_or_else(|_| Err(SheetError::damaged(t!("preview-sheet-reason-unread"))))
         .map_err(|error| match error {
             SheetError::Cancelled => Error::Cancelled,
             other => Error::Extension {
@@ -461,11 +468,7 @@ fn format_size(bytes: usize) -> String {
 
 /// `1 sheet`, `4 sheets`.
 fn sheet_count(count: usize) -> String {
-    format!(
-        "{} sheet{}",
-        grouped(count),
-        if count == 1 { "" } else { "s" }
-    )
+    t!("preview-sheet-count", count = count, shown = grouped(count))
 }
 
 impl PreviewDoc for SheetDoc {
@@ -499,14 +502,17 @@ impl PreviewDoc for SheetDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut rows = vec![("Kind".to_owned(), format!("{} workbook", self.format))];
+        let mut rows = vec![(
+            t!("preview-sheet-kind"),
+            t!("preview-sheet-workbook", format = self.format),
+        )];
         rows.extend(self.facts.rows());
         let mut names = self.names[..self.names.len().min(LISTED_SHEETS)].join(", ");
         if self.names.len() > LISTED_SHEETS {
             names.push_str(", …");
         }
-        rows.push(("Sheets".to_owned(), names));
-        rows.push(("Size".to_owned(), format_size(self.file_size)));
+        rows.push((t!("preview-sheet-sheets"), names));
+        rows.push((t!("preview-sheet-size"), format_size(self.file_size)));
         vec![InfoSection {
             id: "file",
             title: Text("preview-sheet-file-info"),
@@ -521,13 +527,13 @@ impl PreviewDoc for SheetDoc {
             self.format.to_owned(),
             sheet_count(self.sheets.len()),
             if rows == 0 {
-                "empty sheet".to_owned()
+                t!("preview-sheet-empty")
             } else {
                 format!("{} × {}", grouped(rows), grouped(columns))
             },
         ];
         if self.table.is_cut() {
-            status.push("the sheet is larger, this is its beginning".to_owned());
+            status.push(t!("preview-sheet-cut"));
         }
         status.push(format_size(self.file_size));
         status

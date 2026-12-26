@@ -53,7 +53,7 @@ fn original_name(item: &TrashedItem) -> String {
 fn describe(items: &[TrashedItem]) -> String {
     match items {
         [one] => original_name(one),
-        many => format!("{} items", many.len()),
+        many => t!("trash-items", count = many.len()),
     }
 }
 
@@ -91,20 +91,23 @@ impl UndoCommand for RestoreCommand {
         let trash = Arc::clone(&self.trash);
         let items = self.current();
         let slot = Arc::clone(&self.items);
-        jobs.spawn_named(format!("Undo {}", self.label), move |job| async move {
-            let total = items.len() as u64;
-            let mut again = Vec::with_capacity(items.len());
-            for (done, item) in items.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                let original = item.original.clone();
-                again.push(on_platform(&trash, move |t| t.trash(&original)).await?);
-            }
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = again;
-            Ok(())
-        });
+        jobs.spawn_named(
+            t!("trash-undo", step = self.label.as_str()),
+            move |job| async move {
+                let total = items.len() as u64;
+                let mut again = Vec::with_capacity(items.len());
+                for (done, item) in items.iter().enumerate() {
+                    job.progress.report(Progress::Items {
+                        done: done as u64,
+                        total: Some(total),
+                    });
+                    let original = item.original.clone();
+                    again.push(on_platform(&trash, move |t| t.trash(&original)).await?);
+                }
+                *slot.lock().unwrap_or_else(PoisonError::into_inner) = again;
+                Ok(())
+            },
+        );
         Ok(())
     }
 
@@ -150,7 +153,7 @@ fn restore(
     }
     let command = RestoreCommand {
         trash: Arc::clone(provider.trash()),
-        label: format!("Restore {}", describe(&items)),
+        label: t!("trash-restore-named", what = describe(&items)),
         items: Arc::new(Mutex::new(items)),
     };
     command.redo(jobs)?;
@@ -260,16 +263,12 @@ impl Action for Empty {
         jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        if !ui.confirm(
-            "Empty trash",
-            "Delete everything in the trash? This cannot be undone.",
-        ) {
+        if !ui.confirm(&t!("trash-empty-trash"), &t!("trash-empty-question")) {
             return Ok(ActionOutcome::Done);
         }
         let trash = Arc::clone(self.0.trash());
-        let handle = jobs.spawn_named("Empty trash", move |job| async move {
-            job.progress
-                .report(Progress::Message("Emptying the trash".into()));
+        let handle = jobs.spawn_named(t!("trash-empty-trash"), move |job| async move {
+            job.progress.report(Progress::Message(t!("trash-emptying")));
             on_platform(&trash, |t| t.empty()).await
         });
         Ok(ActionOutcome::Started(handle.id))

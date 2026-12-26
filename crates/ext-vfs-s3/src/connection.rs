@@ -242,11 +242,7 @@ impl S3Connections {
             .spawn_blocking(move || platform.get_secret(&key))
             .await
             .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?
-            .ok_or_else(|| {
-                message(format!(
-                    "connection {name} has no secret key in the keychain"
-                ))
-            })
+            .ok_or_else(|| message(t!("s3-no-secret-in-keychain", name = name)))
     }
 
     /// The client of `name`, built on first use with the secret from the
@@ -260,7 +256,7 @@ impl S3Connections {
         let settings = &conn.settings;
         let access_key = settings
             .get(field::ACCESS_KEY)
-            .ok_or_else(|| message(format!("connection {name} has no access key")))?;
+            .ok_or_else(|| message(t!("s3-no-access-key", name = name)))?;
         let secret = self.secret_of(name).await?;
         let client = Arc::new(S3Client::new(
             &conn.endpoint,

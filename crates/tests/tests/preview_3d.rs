@@ -856,6 +856,7 @@ fn a_3_million_triangle_stl_decimates_for_the_preview_and_says_so() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = dir.path().join("big.stl");
     fs::write(&path, fixtures::torus_stl(3_000_000)).unwrap_or_else(|e| panic!("{e}"));
+    ext::i18n::add_bundled("en", include_str!("../../ext-preview-3d/locales/en.ftl"));
     let previewer: Arc<dyn Previewer> = Arc::new(ext_preview_3d::Previewer3d::new(None));
     let provider = provider();
     let started = Instant::now();

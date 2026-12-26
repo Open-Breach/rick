@@ -1,0 +1,5 @@
+# ext-search-walk — Deutsch. Anrede: du.
+
+# Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
+plugin-search-walk-name = Suche in Unterordnern
+plugin-search-walk-description = Durchsucht den Ordner und seine Unterordner Eintrag für Eintrag: die Suche in Unterordnern der Filterleiste.

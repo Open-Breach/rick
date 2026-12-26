@@ -5,6 +5,17 @@ use types::{Attrs, EntryId, EntryKind, ProviderId};
 
 use super::*;
 
+/// The English messages of the plugin and of the source view: without them
+/// a lookup answers with the key.
+pub(crate) fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    for (language, source) in ext_preview_code::TRANSLATIONS {
+        if *language == "en" {
+            ext::i18n::add_bundled(language, source);
+        }
+    }
+}
+
 fn entry(name: &str) -> Entry {
     Entry {
         id: EntryId::new(ProviderId("t"), 1),
@@ -334,6 +345,7 @@ fn relative_sources_stay_inside_the_folder() {
 
 #[test]
 fn markdown_renders_by_default_and_the_toggle_shows_the_highlighted_source() {
+    english();
     let mut doc = MarkupDoc::new("README.md", b"# Hi\n\nText\n", false, Some(12))
         .unwrap_or_else(|| panic!("a Markdown document"));
     assert_eq!(doc.markup(), Markup::Markdown);

@@ -83,6 +83,10 @@ impl Extension for WalkExtension {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.search_index(Arc::new(WalkIndex));
         Ok(())
     }

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ext::Color;
 use ext::platform::process::no_window;
+use ext::t;
 use types::Error;
 
 /// What Subversion says about one path.
@@ -51,16 +52,16 @@ impl FileStatus {
 
     /// The column text.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Modified => "Modified",
-            Self::Added => "Added",
-            Self::Deleted => "Deleted",
-            Self::Replaced => "Replaced",
-            Self::Conflict => "Conflict",
-            Self::Missing => "Missing",
-            Self::Unversioned => "Unversioned",
-            Self::Contains => "Changes inside",
+            Self::Modified => t!("svn-status-modified"),
+            Self::Added => t!("svn-status-added"),
+            Self::Deleted => t!("svn-status-deleted"),
+            Self::Replaced => t!("svn-status-replaced"),
+            Self::Conflict => t!("svn-status-conflict"),
+            Self::Missing => t!("svn-status-missing"),
+            Self::Unversioned => t!("svn-status-unversioned"),
+            Self::Contains => t!("svn-status-contains"),
         }
     }
 
@@ -130,7 +131,7 @@ pub struct Snapshot {
 #[derive(Debug, thiserror::Error)]
 pub enum SvnError {
     /// The location is not inside a working copy.
-    #[error("not inside a Subversion working copy")]
+    #[error("{}", t!("svn-not-a-working-copy"))]
     NotAWorkingCopy,
     /// The `svn` command exited non-zero.
     #[error("{program}: {stderr}")]
@@ -141,10 +142,10 @@ pub enum SvnError {
         stderr: String,
     },
     /// The `svn` command could not be run.
-    #[error("svn could not be run: {0}")]
+    #[error("{}", t!("svn-not-run", error = .0.to_string()))]
     Io(#[from] std::io::Error),
     /// `svn` printed XML that could not be read.
-    #[error("svn output not understood: {0}")]
+    #[error("{}", t!("svn-output-not-understood", error = .0.as_str()))]
     Parse(String),
 }
 
@@ -299,7 +300,7 @@ impl Snapshot {
     #[must_use]
     pub fn revision_text(&self) -> String {
         self.revision
-            .map_or_else(|| "unknown".to_owned(), |r| format!("r{r}"))
+            .map_or_else(|| t!("svn-revision-unknown"), |r| format!("r{r}"))
     }
 }
 

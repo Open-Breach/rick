@@ -52,10 +52,10 @@ pub const FUSE_DOCUMENTATION: &str =
 /// job's closing one, when the AppImage needs FUSE 2 and the machine does
 /// not have it: what is missing, the install line of each distribution
 /// and where to read more. *Run* shows the same in a dialogue of its own.
-pub const FUSE2_WARNING: &str = "FUSE 2 is required to run this AppImage: it needs libfuse.so.2, \
-     which is not installed. Debian and Ubuntu: sudo apt install libfuse2 (libfuse2t64 on \
-     Ubuntu 24.04 and later); Fedora: sudo dnf install fuse-libs; Arch: sudo pacman -S fuse2. \
-     See https://docs.appimage.org/user-guide/troubleshooting/fuse.html";
+#[must_use]
+pub fn fuse2_warning() -> String {
+    ext::t!("installer-fuse2-warning", link = FUSE_DOCUMENTATION)
+}
 
 /// How much of a file's head is searched for the library's name where the
 /// header does not say where the runtime ends, and at most.

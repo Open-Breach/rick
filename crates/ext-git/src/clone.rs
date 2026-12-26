@@ -395,8 +395,8 @@ pub(crate) fn spawn(
     options: Options,
 ) -> ActionOutcome {
     let name = match repo_name(&url) {
-        Some(repo) => format!("Git clone {repo}"),
-        None => "Git clone".to_owned(),
+        Some(repo) => t!("git-job-clone-of", repository = repo),
+        None => t!("git-job-clone"),
     };
     let repos = Arc::clone(&shared.repos);
     let handle = jobs.spawn_named(name.clone(), move |job| async move {

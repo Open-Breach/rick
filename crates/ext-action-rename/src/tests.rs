@@ -97,6 +97,7 @@ fn names(dir: &Path) -> Vec<String> {
 
 #[test]
 fn a_thousand_files_rename_by_number_as_one_undo() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let paths: Vec<PathBuf> = (0..1000)
         .map(|i| {
@@ -157,6 +158,7 @@ fn a_thousand_files_rename_by_number_as_one_undo() {
 
 #[test]
 fn swaps_work_and_clashes_refuse_the_rename() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let a = dir.path().join("a.txt");
     let b = dir.path().join("b.txt");

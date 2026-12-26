@@ -4,6 +4,7 @@
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
+use ext::t;
 use serde::Deserialize;
 use types::Error;
 
@@ -47,11 +48,8 @@ impl ServiceAccount {
     ///
     /// The plugin's error when the text is not a service account's JSON.
     pub fn parse(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| {
-            message(format!(
-                "the service account key is not the JSON of one: {e}"
-            ))
-        })
+        serde_json::from_str(json)
+            .map_err(|e| message(t!("gcs-key-not-json", error = e.to_string())))
     }
 
     /// The DER of the private key, out of its PEM.
@@ -64,7 +62,7 @@ impl ServiceAccount {
             .collect();
         base64::engine::general_purpose::STANDARD
             .decode(body)
-            .map_err(|e| message(format!("the private key is not PEM: {e}")))
+            .map_err(|e| message(t!("gcs-key-not-pem", error = e.to_string())))
     }
 
     /// A signed JWT asking for a token valid from `now` for an hour.
@@ -75,10 +73,10 @@ impl ServiceAccount {
     pub fn jwt(&self, now: SystemTime) -> Result<String, Error> {
         let der = self.key_der()?;
         let key = ring::signature::RsaKeyPair::from_pkcs8(&der)
-            .map_err(|e| message(format!("the private key is not an RSA PKCS#8 key: {e}")))?;
+            .map_err(|e| message(t!("gcs-key-not-rsa", error = e.to_string())))?;
         let iat = now
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(|_| message("the clock is before 1970"))?
+            .map_err(|_| message(t!("gcs-clock-before-1970")))?
             .as_secs();
         let exp = iat + LIFETIME.as_secs();
         let header = base64url(br#"{"alg":"RS256","typ":"JWT"}"#);
@@ -157,13 +155,14 @@ pub(crate) async fn fetch_token(
         .body(body)
         .send()
         .await
-        .map_err(|e| message(format!("the token endpoint did not answer: {e}")))?;
+        .map_err(|e| message(t!("gcs-token-no-answer", error = e.to_string())))?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(message(format!(
-            "the token endpoint refused the service account ({status}): {}",
-            text.chars().take(200).collect::<String>()
+        return Err(message(t!(
+            "gcs-token-refused",
+            status = status.to_string(),
+            answer = text.chars().take(200).collect::<String>()
         )));
     }
     parse_token(&text, now)

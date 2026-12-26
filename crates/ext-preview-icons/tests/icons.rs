@@ -24,7 +24,10 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The file's bytes, with the English messages a document of them is worded
+/// with: without them a lookup answers with the key.
 fn bytes(name: &str) -> Vec<u8> {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     fs::read(fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
@@ -79,6 +82,7 @@ fn entry(name: &str) -> Entry {
 
 /// Opens `path` through the local provider, as the pane does.
 fn open_through_provider(path: &Path) -> Result<Box<dyn PreviewDoc>, types::Error> {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
     let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path));

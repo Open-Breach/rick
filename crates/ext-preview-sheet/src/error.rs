@@ -1,21 +1,22 @@
 //! Why a workbook could not be read.
 
+use ext::t;
 use types::CancelToken;
 
 /// Why a workbook could not be read, in the words the pane shows.
 #[derive(Debug, thiserror::Error)]
 pub enum SheetError {
     /// The workbook has a password, or one that every Excel tries by itself.
-    #[error("the workbook is encrypted, so it cannot be previewed")]
+    #[error("{}", t!("preview-sheet-encrypted"))]
     Encrypted,
     /// The file is no whole workbook.
-    #[error("the workbook is damaged or incomplete ({0})")]
+    #[error("{}", t!("preview-sheet-damaged", reason = .0.as_str()))]
     Damaged(String),
     /// Reading it would take more memory than a preview may.
-    #[error("the workbook is too large to preview ({0})")]
-    TooLarge(&'static str),
+    #[error("{}", t!("preview-sheet-too-large", reason = .0.as_str()))]
+    TooLarge(String),
     /// The workbook has no sheet with cells.
-    #[error("the workbook has no sheet with cells")]
+    #[error("{}", t!("preview-sheet-no-sheets"))]
     NoSheets,
     /// Not wanted any more.
     #[error("cancelled")]

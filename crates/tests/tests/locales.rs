@@ -1,11 +1,11 @@
-//! Acceptance (issue 24, localisation): every key of every German file
-//! exists in the English one beside it, for the kernel's `locales/` and
-//! every plugin's; the string-literal check passes over the egui UI; and
+//! Acceptance (issue 24, localisation): the German file beside every
+//! English one, the kernel's `locales/` and every plugin's, has the same
+//! keys; the string-literal check passes over the egui UI; and
 //! switching the language setting re-labels the Settings screen and the
 //! context menu's actions without a restart, English coming back the same
 //! way.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -57,34 +57,91 @@ fn locale_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The arguments a Fluent file's messages take, by the message's key.
+fn arguments(path: &Path) -> BTreeMap<String, BTreeSet<String>> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut key = String::new();
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let lines = text.lines().filter(|line| !line.is_empty());
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        if let Some((name, _)) = line.split_once(" =")
+            && !line.starts_with([' ', '}'])
+        {
+            name.clone_into(&mut key);
+        }
+        let names = line.split('$').skip(1).map(|rest| {
+            let name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            rest.split(|c| !name(c)).next().unwrap_or("").to_owned()
+        });
+        found.entry(key.clone()).or_default().extend(names);
+    }
+    found
+}
+
+/// The kernel and every plugin have a German file, with a message for each
+/// English one and no other, taking the same arguments.
 #[test]
-fn every_key_of_every_german_file_exists_in_its_english_one() {
-    let mut checked = 0;
+fn every_text_has_german() {
     for dir in locale_dirs() {
-        let en = dir.join("en.ftl");
+        let (en, de) = (dir.join("en.ftl"), dir.join("de.ftl"));
         assert!(en.is_file(), "{} has no en.ftl", dir.display());
-        let english = keys(&en);
+        assert!(de.is_file(), "{} has no de.ftl", dir.display());
+        let (english, german) = (keys(&en), keys(&de));
         assert!(!english.is_empty(), "{} is empty", en.display());
-        for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("{e}")) {
-            let path = entry.unwrap_or_else(|e| panic!("{e}")).path();
-            if path.extension().is_none_or(|e| e != "ftl") || path == en {
-                continue;
+        let missing: Vec<&String> = english.difference(&german).collect();
+        assert!(missing.is_empty(), "{} lacks {missing:?}", de.display());
+        let more: Vec<&String> = german.difference(&english).collect();
+        assert!(more.is_empty(), "{} lacks {more:?}", en.display());
+        assert_eq!(arguments(&en), arguments(&de), "{}", dir.display());
+    }
+}
+
+/// All files of a language end up in one lookup, where a key given twice
+/// takes the later message: no two files share a key.
+#[test]
+fn no_two_files_share_a_key() {
+    let mut owners: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for dir in locale_dirs() {
+        for key in keys(&dir.join("en.ftl")) {
+            if let Some(other) = owners.insert(key.clone(), dir.clone()) {
+                panic!("{key} is in {} and {}", other.display(), dir.display());
             }
-            let other = keys(&path);
-            let missing: Vec<&String> = other.difference(&english).collect();
-            assert!(
-                missing.is_empty(),
-                "{} has keys {missing:?} that {} lacks",
-                path.display(),
-                en.display()
-            );
-            checked += 1;
         }
     }
-    assert!(
-        checked >= 2,
-        "the kernel and at least one plugin have a German file"
-    );
+}
+
+/// Every plugin registers both languages, and names and describes itself
+/// in them; the English is what its manifest says.
+#[test]
+fn every_plugin_names_itself_in_german() {
+    let fake: Arc<dyn ext::platform::Platform> =
+        Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    for (krate, extension) in tests::readme::extensions() {
+        let mut registry = ext::Registry::with_platform(Arc::clone(&fake));
+        extension
+            .register(&mut registry)
+            .unwrap_or_else(|e| panic!("{krate}: {e}"));
+        let files = registry.translation_files();
+        let languages: BTreeSet<&str> = files.iter().map(|(language, _)| *language).collect();
+        assert_eq!(languages, BTreeSet::from(["de", "en"]), "{krate}");
+        let manifest = extension.manifest();
+        for (what, said) in [
+            ("name", manifest.name),
+            ("description", manifest.description),
+        ] {
+            if said.is_empty() {
+                continue;
+            }
+            let key = format!("plugin-{}-{what} = ", manifest.id.0);
+            for (language, source) in files {
+                let text = source.lines().find_map(|line| line.strip_prefix(&key));
+                match *language {
+                    "en" => assert_eq!(text, Some(said), "{krate}"),
+                    _ => assert!(text.is_some(), "{krate}: no {key}in {language}"),
+                }
+            }
+        }
+    }
 }
 
 #[test]

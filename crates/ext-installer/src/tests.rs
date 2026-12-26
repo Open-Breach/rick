@@ -449,6 +449,11 @@ fn files_under(dir: &Path) -> Vec<String> {
     out
 }
 
+/// The English messages, for a test that loads no extension.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
+
 fn text_of(error: &Error) -> String {
     error.to_string()
 }
@@ -551,6 +556,30 @@ fn the_extension_registers_the_view_the_columns_and_the_actions() {
     );
     let outcome = h.ok(APPS, h.ctx_archive(Fixture::GuiWithDesktop));
     assert!(matches!(outcome, ActionOutcome::Navigate(to) if to == location()));
+}
+
+/// Every category of the form has a name, and a job is called in English
+/// what the acceptance tests look for.
+#[test]
+fn the_categories_and_the_reading_jobs_have_their_names() {
+    let h = harness();
+    assert_eq!(
+        ext::t!("installer-reading-archive"),
+        actions::READING_ARCHIVE
+    );
+    assert_eq!(
+        ext::t!("installer-reading-appimage"),
+        actions::READING_APPIMAGE
+    );
+    if !supported() {
+        return;
+    }
+    h.install(Fixture::GuiWithDesktop, Vec::new());
+    let form = h.ui.last_form();
+    let ext::FieldKind::Choice { options, .. } = field(&form, "category") else {
+        panic!("the category is a choice");
+    };
+    assert_eq!(options, &detect::CATEGORIES);
 }
 
 /// `rick install <archive>` (specs/system-integration.md §4): the
@@ -2631,6 +2660,7 @@ fn a_shared_folder_gives_only_ricks_files_and_ignores_what_grows_there() {
 /// copied, the refusal is about a folder, not about an archive.
 #[test]
 fn a_folder_that_grows_while_it_is_copied_is_refused_in_words_about_a_folder() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let folder = dir.path().join("rick-0.6.2-linux-arm64");
     unpacked_rick(&folder);
@@ -4060,12 +4090,12 @@ fn an_install_without_fuse2_works_and_carries_the_warning_in_its_summary() {
     let h = harness_with_libraries(&[]);
     h.install_file(&h.appimage(AppImageFixture::Fuse2), Vec::new());
     let (text, problem) = warning(&h.ui.last_rows()).unwrap_or_else(|| panic!("a warning row"));
-    assert_eq!(text, appimage::FUSE2_WARNING);
+    assert_eq!(text, appimage::fuse2_warning());
     assert_eq!(problem, None, "the warning holds nothing back");
     assert_eq!(h.current("fixfuse"), "1.0.0", "the install works");
     let said = summary(&h);
     assert!(said.starts_with("Fixfuse 1.0.0 installed."), "{said}");
-    assert!(said.ends_with(appimage::FUSE2_WARNING), "{said}");
+    assert!(said.ends_with(&appimage::fuse2_warning()), "{said}");
     for line in [
         "FUSE 2 is required to run this AppImage",
         "sudo apt install libfuse2 (libfuse2t64 on Ubuntu 24.04 and later)",

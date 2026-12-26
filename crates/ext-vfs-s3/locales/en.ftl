@@ -43,3 +43,18 @@ s3-test-bucket = The bucket { $name } can be opened
 s3-test-timeout = No answer within { $seconds } seconds.
 s3-test-list-denied-info = This key may not list buckets. The connection shows the buckets named in the Buckets field. ({ $code })
 s3-test-no-secret = The secret key is missing.
+
+# What is wrong with a connection's own settings.
+s3-no-secret-in-keychain = connection { $name } has no secret key in the keychain
+s3-no-access-key = connection { $name } has no access key
+s3-endpoint-invalid = endpoint { $endpoint }: { $error }
+s3-endpoint-no-host = endpoint { $endpoint } has no host
+s3-bucket-as-host = bucket { $bucket } as a host name: { $error }
+
+# An upload that did not arrive whole.
+s3-upload-short = { $key }: the service kept { $kept } of { $sent } bytes from { $parts } parts ({ $list })
+s3-upload-ended = the upload ended without a word
+
+# The plugin itself, in the Extensions dialogue and the settings.
+plugin-vfs-s3-name = S3
+plugin-vfs-s3-description = Browse Amazon S3 and S3-compatible stores as folders. Buckets appear at the root; copy and move inside one account run server-side.

@@ -128,15 +128,18 @@ fn preview(entries: &[Entry], folder: Option<&Path>, values: &Values) -> Vec<Pre
                 overridable: false,
             })
             .collect(),
-        Err(error) => entries
-            .iter()
-            .map(|e| PreviewRow {
-                from: e.name.clone(),
-                to: e.name.clone(),
-                problem: Some(format!("the pattern does not parse: {error}")),
-                overridable: false,
-            })
-            .collect(),
+        Err(error) => {
+            let problem = t!("rename-bad-pattern", error = error);
+            entries
+                .iter()
+                .map(|e| PreviewRow {
+                    from: e.name.clone(),
+                    to: e.name.clone(),
+                    problem: Some(problem.clone()),
+                    overridable: false,
+                })
+                .collect()
+        }
     }
 }
 
@@ -196,7 +199,7 @@ impl Action for BulkRename {
         let preview_entries = entries.clone();
         let preview_folder = folder.clone();
         let form = Form::new(
-            format!("Rename {} entries", entries.len()),
+            t!("rename-entries", count = entries.len()),
             t!("rename-rename"),
         )
         .field(Field::text(
@@ -209,13 +212,13 @@ impl Action for BulkRename {
             "find",
             t!("rename-find"),
             "",
-            "text to replace",
+            t!("rename-find-hint"),
         ))
         .field(Field::text(
             "replace",
             t!("rename-replace-with"),
             "",
-            "$1 for a group",
+            t!("rename-replace-hint"),
         ))
         .field(Field::check(
             "regex",
@@ -225,7 +228,7 @@ impl Action for BulkRename {
         .field(Field::choice(
             "case",
             t!("rename-case"),
-            Case::OPTIONS.iter().map(|o| (*o).to_owned()).collect(),
+            Case::ALL.iter().map(|case| case.label()).collect(),
             0,
         ))
         .field(Field::text(
@@ -260,7 +263,7 @@ impl Action for BulkRename {
             return Ok(ActionOutcome::Done);
         }
         let command = RenameCommand {
-            label: format!("Rename {} entries", pairs.len()),
+            label: t!("rename-entries", count = pairs.len()),
             folder,
             pairs,
             renamed: Arc::default(),
@@ -482,7 +485,7 @@ impl Steps<'_> {
 
 impl UndoCommand for RenameCommand {
     fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
-        self.spawn(jobs, format!("Undo {}", self.label), true);
+        self.spawn(jobs, t!("rename-undo", step = self.label.as_str()), true);
         Ok(())
     }
 

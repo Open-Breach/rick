@@ -48,6 +48,8 @@ fn run() -> Result<String, String> {
 }
 
 fn main() -> ExitCode {
+    // No host registers the plugin here; its messages name what is missing.
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     // A test binary reports on stdout and stderr, like the tests do.
     match run() {
         Ok(report) => {

@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+use ext::t;
 use oxideav_step::schema::Entity;
 use oxideav_step::{
     ApSchema, GeometryLimits, Occurrence, OccurrenceColour, ReadOptions, Rgba, Shape, StepFile,
@@ -85,19 +86,19 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StepError {
     /// The selection moved on before the reader was free.
-    #[error("cancelled")]
+    #[error("{}", t!("preview-3d-step-cancelled"))]
     Cancelled,
     /// The file breaks the syntax of an exchange file.
-    #[error("the file is damaged or cut short")]
+    #[error("{}", t!("preview-3d-step-damaged"))]
     Damaged,
     /// The header, which says what the file is, breaks its own rules.
-    #[error("the file's header could not be read")]
+    #[error("{}", t!("preview-3d-step-header"))]
     Header,
     /// Nothing in it has a surface.
-    #[error("the file has no surfaces to draw")]
+    #[error("{}", t!("preview-3d-step-empty"))]
     Empty,
     /// Too many of the faces could not be read.
-    #[error("{missing} of {total} faces could not be read")]
+    #[error("{}", t!("preview-3d-step-broken", missing = *.missing, total = *.total))]
     Broken {
         /// The faces that could not be read.
         missing: usize,
@@ -105,16 +106,16 @@ pub enum StepError {
         total: usize,
     },
     /// The file, or the model it describes, is over a limit.
-    #[error("the model is too large for a preview")]
+    #[error("{}", t!("preview-3d-step-too-large"))]
     TooLarge,
     /// The reader is not done within [`LIMIT`].
-    #[error("the model takes too long to read")]
+    #[error("{}", t!("preview-3d-step-too-slow"))]
     TooSlow,
     /// Readers of files before this one never came to an end.
-    #[error("other STEP files are still being read")]
+    #[error("{}", t!("preview-3d-step-busy"))]
     Busy,
     /// The reader failed on the file.
-    #[error("the file could not be read")]
+    #[error("{}", t!("preview-3d-step-failed"))]
     Failed,
 }
 
@@ -681,14 +682,14 @@ fn opaque(colour: Rgba) -> [u8; 4] {
 /// The File info rows a STEP file adds.
 fn metadata(model: &StepModel, parts: usize, different: usize) -> Vec<(String, String)> {
     let mut rows = Vec::new();
-    let mut row = |key: &str, value: String| {
+    let mut row = |label: String, value: String| {
         let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
         if !value.is_empty() {
-            rows.push((key.to_owned(), value));
+            rows.push((label, value));
         }
     };
     row(
-        "Schema",
+        t!("preview-3d-step-schema"),
         match &model.schema {
             // The second edition of AP203 is still AP203, and the first
             // conformance class of AP214 has a name of its own.
@@ -698,14 +699,14 @@ fn metadata(model: &StepModel, parts: usize, different: usize) -> Vec<(String, S
         },
     );
     row(
-        "Parts",
+        t!("preview-3d-step-parts"),
         if parts == different {
             crate::count(parts)
         } else {
-            format!(
-                "{}, {} different",
-                crate::count(parts),
-                crate::count(different)
+            t!(
+                "preview-3d-step-different-parts",
+                parts = crate::count(parts),
+                different = crate::count(different)
             )
         },
     );
@@ -716,9 +717,9 @@ fn metadata(model: &StepModel, parts: usize, different: usize) -> Vec<(String, S
         .map(|author| author.trim())
         .filter(|author| !author.is_empty())
         .collect();
-    row("Author", authors.join(", "));
+    row(t!("preview-3d-step-author"), authors.join(", "));
     row(
-        "Program",
+        t!("preview-3d-step-program"),
         if name.originating_system.trim().is_empty() {
             name.preprocessor_version.clone()
         } else {
