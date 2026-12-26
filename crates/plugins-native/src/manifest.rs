@@ -12,7 +12,7 @@
 //! description = "Shows Git status badges and adds the Git actions."
 //! icon = "GIT_BRANCH"
 //! version = "0.5.0"
-//! api_version = 28
+//! api_version = 29
 //! points = ["decorator", "action"]
 //! platforms = ["linux", "macos", "windows"]
 //! previews = []

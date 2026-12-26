@@ -240,8 +240,11 @@ use crate::search::SearchIndex;
 /// with an `AlreadyExists` I/O error; 28 a preview can have several parts
 /// (#401): `PreviewControl` gained `Choice`, one of a list by name, and may
 /// gain more (`#[non_exhaustive]`), and `ControlValue` gained `Choice` with
-/// the part picked and a cancel token, so it is no longer `Copy`.
-pub const API_VERSION: u32 = 28;
+/// the part picked and a cancel token, so it is no longer `Copy`; 29 a
+/// document may have a picture of its own for the Icons view (#403):
+/// `PreviewDoc` gained `thumbnail`, which is its first page unless it says
+/// otherwise.
+pub const API_VERSION: u32 = 29;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares
