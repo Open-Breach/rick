@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::oneshot;
-use tracing::debug;
+use tracing::{debug, warn};
 use types::{
     Conflict, ConflictAnswer, ConflictDetails, ConflictId, ConflictSide, FailedAnswer, Failure,
     Location, Progress, Resolution,
@@ -41,6 +41,8 @@ struct Inner {
 pub struct Conflicts {
     inner: Mutex<Inner>,
     waker: Mutex<Option<ConflictWaker>>,
+    /// Nobody will ever answer.
+    closed: bool,
 }
 
 impl std::fmt::Debug for Conflicts {
@@ -58,6 +60,16 @@ impl Conflicts {
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// One where nobody answers: whoever asks is told at once that the job
+    /// is to be cancelled, as when the application goes away.
+    #[must_use]
+    pub fn closed() -> Arc<Self> {
+        Arc::new(Self {
+            closed: true,
+            ..Self::default()
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -159,6 +171,10 @@ impl Conflicts {
         message: String,
         question: impl FnOnce(ConflictId) -> Conflict,
     ) -> Option<ConflictAnswer> {
+        if self.closed {
+            warn!(job = %job.id, message, "a job asks, and nobody here can answer; it ends");
+            return None;
+        }
         let (tx, rx) = oneshot::channel();
         let asked = {
             let mut inner = self.lock();

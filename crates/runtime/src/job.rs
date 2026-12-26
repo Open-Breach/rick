@@ -392,12 +392,14 @@ impl JobRunner {
 
     /// A runner whose jobs are listed in `table`, which gives them their
     /// ids: what the adapter of a plugin hands to the plugin's code in
-    /// place of the application's runner.
+    /// place of the application's runner. Nobody answers what its jobs ask
+    /// about name conflicts, so they are told to cancel.
     #[must_use]
     pub fn hosted(table: Arc<dyn JobTable>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 table: Some(table),
+                conflicts: Conflicts::closed(),
                 ..Inner::default()
             }),
         }
@@ -1052,6 +1054,35 @@ mod tests {
             lines(&list),
             ["copy true", "Message(\"one\")", "Err(Cancelled)"]
         );
+    }
+
+    #[test]
+    fn a_hosted_job_that_asks_about_a_conflict_is_told_to_cancel() {
+        use types::{
+            ConflictDetails, FailedAnswer, FailedStep, Failure, Location, ProviderId, Resolution,
+        };
+
+        let runner = JobRunner::hosted(Arc::new(List::default()));
+        let handle = runner.spawn_named("extract", |job| async move {
+            let at = Location::new(ProviderId("local"), "/a/b.txt");
+            let conflicts = Arc::clone(&job.conflicts);
+            let answer = conflicts
+                .ask(&job, &at, &at, ConflictDetails::default())
+                .await;
+            let failure = Failure {
+                step: FailedStep::Copy,
+                reason: "no".into(),
+            };
+            let failed = conflicts.ask_failed(&job, &at, failure).await;
+            Ok::<_, Error>((answer.resolution, failed))
+        });
+        let answered = crate::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), handle.result).await
+        });
+        assert!(matches!(
+            answered,
+            Ok(Ok(Ok((Resolution::Cancel, FailedAnswer::Cancel))))
+        ));
     }
 
     #[test]
