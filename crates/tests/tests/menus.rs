@@ -592,7 +592,8 @@ const ENTRIES: [&str; 9] = [
 #[test]
 fn a_context_menu_taller_than_the_window_scrolls_8_px_clear_of_its_edges() {
     let dir = repository();
-    let mut harness = git_harness(dir.path(), egui::vec2(900.0, 400.0));
+    // Wide enough for the submenus at the right in any font.
+    let mut harness = git_harness(dir.path(), egui::vec2(1400.0, 400.0));
     let room = room(&harness);
     let row = harness.get_by_label("notes.md").rect().center();
     click_at(&mut harness, row, egui::PointerButton::Secondary);
@@ -689,7 +690,7 @@ fn a_submenu_scrolls_too_and_a_menu_that_fits_is_placed_as_before() {
     }
 
     // A low window: the Git submenu has more entries than room.
-    let mut low = git_harness(dir.path(), egui::vec2(900.0, 260.0));
+    let mut low = git_harness(dir.path(), egui::vec2(1400.0, 260.0));
     let room = room(&low);
     let row = low.get_by_label("notes.md").rect().center();
     click_at(&mut low, row, egui::PointerButton::Secondary);
