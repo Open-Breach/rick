@@ -1,0 +1,52 @@
+# For now: which test brings the test process down on macOS, and where.
+name: mac probe
+on:
+  push:
+    branches: [claude/amazing-brown-w0i9md]
+    paths: [.github/workflows/mac-probe.yml]
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env: { CARGO_INCREMENTAL: "0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with: { system: test }
+      - run: cargo test -p tests --test main --no-run
+      - run: cargo xtask boundary
+      - name: each alone
+        run: |
+          set +e
+          ls -la /opt/homebrew/lib/p7zip/ /opt/homebrew/opt | grep -i 7z
+          for t in archives_show_what models_show_what documents_and_tables_show a_start_with_many_probes; do
+            for i in 1 2 3; do
+              cargo test -q -p tests --test main -- "$t" --nocapture > "$t.log" 2>&1
+              echo "== $t run $i: exit $?"
+              grep "signal\|panicked" "$t.log"
+            done
+          done
+      - name: all together
+        run: |
+          set +e
+          for i in 1 2 3 4; do
+            cargo test -q -p tests --test main -- boundary boundary_costs > all.log 2>&1
+            echo "== all run $i: exit $?"; grep "signal\|panicked" all.log
+          done
+      - name: crash reports
+        if: always()
+        run: |
+          sleep 20
+          python3 - <<'P'
+          import glob, json, os
+          for path in sorted(glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/*.ips')))[:8]:
+              text = open(path).read(); head, body = text.split('\n', 1)
+              try: body = json.loads(body)
+              except ValueError: print(path, text[:3000]); continue
+              print('=====', path, body.get('exception'), body.get('termination'), body.get('asi'))
+              images = body['usedImages']; thread = body['threads'][body['faultingThread']]
+              print(thread.get('name'), thread.get('queue'))
+              for frame in thread['frames'][:40]:
+                  image = images[frame['imageIndex']]
+                  print('  ', image.get('name'), frame.get('symbol'), frame.get('sourceFile', ''), frame.get('sourceLine', ''))
+          P
