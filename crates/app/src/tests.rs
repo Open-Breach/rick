@@ -5081,6 +5081,41 @@ fn a_folder_of_media_opens_in_icons_in_the_size_chosen_last() {
     );
 }
 
+/// An extension with one setting.
+struct Limited(Manifest);
+
+impl Extension for Limited {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.settings(ext::SettingsSchema {
+            ext: self.0.id,
+            fields: vec![ext::Field::integer("limit", ext::Text("limit"), 5, 1, 10)],
+        });
+        Ok(())
+    }
+}
+
+/// specs/engineering.md, *Configuration*: a settings file the user edits
+/// takes effect while Rick runs, an extension's as `rick.toml`.
+#[test]
+fn an_edited_settings_file_of_an_extension_takes_effect() {
+    let index = Arc::new(FakeWalk);
+    let manifest = IndexExtension::around("demo", index).manifest().clone();
+    let mut h = harness_with(vec![Arc::new(Limited(manifest))]);
+    let limit = |h: &Harness| h.app.ext_settings().get("demo", "limit");
+    assert_eq!(limit(&h), Some(ext::Value::Integer(5)));
+    fs::write(h.fake.config_dir().join("demo.toml"), "limit = 7\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        wait_until(&mut h, Duration::from_secs(10), |h| {
+            limit(h) == Some(ext::Value::Integer(7))
+        }),
+        "the edited value was not read"
+    );
+}
+
 /// Acceptance (issue 149, item 6): Open in editor opens the selected
 /// files in the system's default text editor, or with the command the
 /// setting names, split at spaces outside double quotes, the files

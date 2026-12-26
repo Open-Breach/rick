@@ -6830,7 +6830,7 @@ impl App {
     }
 
     /// Watches the settings file's directory and reloads the file when it
-    /// changes, and the Places file with it.
+    /// changes, and the Places file and the extensions' files with it.
     fn watch_settings(&mut self) {
         let Some(dir) = self.settings_path.parent().map(Path::to_path_buf) else {
             return;
@@ -6853,6 +6853,7 @@ impl App {
         let path = self.settings_path.clone();
         let places_path = self.places_path.clone();
         let tx = self.mailbox.clone();
+        let ext_settings = Arc::clone(&self.ext_settings);
         let cancel = self.settings_watch.clone();
         runtime::handle().spawn(async move {
             loop {
@@ -6863,12 +6864,17 @@ impl App {
                         None => break,
                     },
                 };
-                let concerns = |file: &str| match &change {
-                    FsChange::Created(e) | FsChange::Modified(e) => e.name == file,
-                    FsChange::Renamed { to, .. } => to.name == file,
-                    FsChange::Removed(_) | FsChange::Rescan => true,
+                // Without a name it may be any of them.
+                let name = match change {
+                    FsChange::Created(e) | FsChange::Modified(e) => Some(e.name),
+                    FsChange::Renamed { to, .. } => Some(to.name),
+                    FsChange::Removed(_) | FsChange::Rescan => None,
                 };
-                if concerns(PLACES_FILE) {
+                let concerns = |name: &Option<String>, file: &str| {
+                    name.as_deref().is_none_or(|name| name == file)
+                };
+                let is_settings = concerns(&name, SETTINGS_FILE);
+                if concerns(&name, PLACES_FILE) {
                     let path = places_path.clone();
                     let result = runtime::handle()
                         .spawn_blocking(move || places::load(&path))
@@ -6878,7 +6884,14 @@ impl App {
                         break;
                     }
                 }
-                if !concerns(SETTINGS_FILE) {
+                // The values are asked for when they are needed: nobody is
+                // told.
+                let store = Arc::clone(&ext_settings);
+                let reread = move || store.reload(|file| concerns(&name, file));
+                if let Err(error) = runtime::handle().spawn_blocking(reread).await {
+                    warn!(%error, "extension settings not read again");
+                }
+                if !is_settings {
                     continue;
                 }
                 let path = path.clone();
