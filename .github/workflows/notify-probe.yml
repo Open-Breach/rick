@@ -1,0 +1,45 @@
+name: notify probe
+# Temporary: does the folder watcher of notify 8.2.1 block a folder that is
+# being read on Windows, and does 8.2.2 not? Removed with the answer.
+on:
+  push:
+    branches: [claude/amazing-brown-w0i9md]
+    paths: [.github/workflows/notify-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ${{ vars.RUNNER_WINDOWS || 'windows-latest' }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        notify: ["8.2.1", "8.2.2"]
+    name: notify ${{ matrix.notify }}
+    env:
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: cargo update -p notify --precise ${{ matrix.notify }}
+      - name: the small test, ten times
+        run: |
+          failed=0
+          for i in $(seq 10); do
+            cargo test -p vfs-local --lib -- a_watch_that_stops > small.log 2>&1 || { failed=$((failed+1)); grep -E "panicked|was not read|left:|right:|error" small.log; }
+          done
+          tail -5 small.log
+          echo "SMALL notify ${{ matrix.notify }}: $failed of 10 failed"
+      - name: the whole of the integration tests, eight times
+        if: always()
+        run: |
+          cargo test --workspace --test main --no-run
+          failed=0
+          for i in $(seq 8); do
+            cargo test --workspace --test main > main.log 2>&1 || failed=$((failed+1))
+            echo "round $i"; grep -E "FAILED|did not settle|test result" main.log || true
+          done
+          echo "MAIN notify ${{ matrix.notify }}: $failed of 8 failed"
