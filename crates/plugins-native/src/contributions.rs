@@ -22,7 +22,7 @@
 //! [`Contribution::Unknown`], so the file of a newer plugin still says what
 //! else it brings.
 
-use ext::{Action, ActionGroup, ColumnDef, Field, FieldKind, Registry, Value};
+use ext::{Action, ActionGroup, ColumnDef, Field, FieldKind, Manifest, Registry, Value};
 use serde::{Deserialize, Serialize};
 
 /// One `[[contributions]]` table.
@@ -224,14 +224,15 @@ impl SettingToml {
     }
 }
 
-/// What the one plugin that `registry` holds has registered, in the order of
-/// [`ext::CONTRIBUTION_KINDS`].
+/// What the plugin of `manifest` has registered, which `registry` holds, in
+/// the order of [`ext::CONTRIBUTION_KINDS`].
 #[must_use]
-pub fn of(registry: &Registry) -> Vec<Contribution> {
+pub fn of(manifest: &Manifest, registry: &Registry) -> Vec<Contribution> {
     let mut list = Vec::new();
     for provider in registry.providers() {
         let id = provider.id();
-        let section = registry.section_of(id);
+        let mut kinds = manifest.connections.iter();
+        let section = kinds.find(|kind| kind.provider == id).map(|k| k.section);
         list.push(Contribution::Provider {
             id: id.0.to_owned(),
             section: section.map_or("", ext::ConnectionSection::name).to_owned(),
@@ -259,12 +260,7 @@ pub fn of(registry: &Registry) -> Vec<Contribution> {
     );
     if !registry.previewers().is_empty() {
         list.push(Contribution::Previewer {
-            extensions: registry
-                .manifests()
-                .iter()
-                .flat_map(|manifest| manifest.previews)
-                .map(|extension| (*extension).to_owned())
-                .collect(),
+            extensions: manifest.previews.iter().map(|&e| e.to_owned()).collect(),
         });
     }
     list.extend(

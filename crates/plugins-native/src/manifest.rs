@@ -316,7 +316,7 @@ impl PluginToml {
                 .map(ConnectionToml::from)
                 .collect(),
             commands: manifest.commands.iter().map(CommandToml::from).collect(),
-            contributions: contributions::of(registry),
+            contributions: contributions::of(manifest, registry),
         }
     }
 
