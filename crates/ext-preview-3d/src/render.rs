@@ -12,7 +12,7 @@
 
 use std::sync::OnceLock;
 
-use ext::Frame;
+use ext::{Frame, t};
 use wgpu::util::DeviceExt as _;
 
 use crate::camera::Camera;
@@ -29,19 +29,19 @@ pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum GpuError {
     /// No adapter at all, not even a software one.
-    #[error("no graphics adapter: {0}")]
+    #[error("{}", t!("preview-3d-no-adapter", error = .0.as_str()))]
     NoAdapter(String),
     /// The adapter gave no device.
-    #[error("no graphics device: {0}")]
+    #[error("{}", t!("preview-3d-no-device", error = .0.as_str()))]
     NoDevice(String),
     /// The shader did not compile or a call was invalid.
-    #[error("graphics error: {0}")]
+    #[error("{}", t!("preview-3d-graphics-error", error = .0.as_str()))]
     Validation(String),
     /// The device ran out of memory.
-    #[error("graphics memory exhausted: {0}")]
+    #[error("{}", t!("preview-3d-out-of-memory", error = .0.as_str()))]
     OutOfMemory(String),
     /// The frame did not come back from the device.
-    #[error("the frame could not be read back: {0}")]
+    #[error("{}", t!("preview-3d-not-read-back", error = .0.as_str()))]
     Readback(String),
 }
 
@@ -81,9 +81,13 @@ pub fn gpu() -> Result<&'static Gpu, GpuError> {
 /// (LLVM 20.1.2, 256 bits) through Vulkan"`.
 #[must_use]
 pub fn describe() -> Option<String> {
-    GPU.get()
-        .and_then(|gpu| gpu.as_ref().ok())
-        .map(|gpu| format!("{} through {}", gpu.info.name, gpu.info.backend.to_str()))
+    GPU.get().and_then(|gpu| gpu.as_ref().ok()).map(|gpu| {
+        t!(
+            "preview-3d-adapter-through",
+            adapter = gpu.info.name.as_str(),
+            backend = gpu.info.backend.to_str()
+        )
+    })
 }
 
 /// The uniforms as the shader lays them out.

@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use ext::Text;
+
 use super::{Kind, Probe};
 
 /// The signature: the id of the EBML header.
@@ -202,7 +204,7 @@ pub fn probe(bytes: &[u8]) -> Probe {
                     TITLE => {
                         let title = text(body);
                         if !title.is_empty() {
-                            probe.tags.push(("Title".to_owned(), title));
+                            probe.tags.push((Text("preview-media-tag-title"), title));
                         }
                     }
                     _ => {}

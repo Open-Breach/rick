@@ -17,11 +17,10 @@
 
 use std::sync::{Arc, LazyLock};
 
-use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
-    RenderRequest, TextBlock, TextLayer, TextSpan, Transport, Version, async_trait,
+    RenderRequest, Text, TextBlock, TextLayer, TextSpan, Transport, Version, async_trait, t,
 };
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Theme, ThemeSet};
@@ -128,6 +127,14 @@ const PREVIEWS: &[&str] = &[
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
+/// The plugin's translation files. A plugin that builds on [`CodeDoc`] adds
+/// them to the lookup too: its document has these texts even where this
+/// plugin is disabled.
+pub const TRANSLATIONS: &[(&str, &str)] = &[
+    ("en", include_str!("../locales/en.ftl")),
+    ("de", include_str!("../locales/de.ftl")),
+];
+
 /// The Pretty print toggle's id.
 pub const PRETTY: ControlId = ControlId("code.pretty");
 
@@ -176,7 +183,7 @@ impl Extension for CodePreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(TRANSLATIONS);
         reg.previewer(Arc::new(CodePreviewer));
         Ok(())
     }
@@ -545,6 +552,15 @@ fn line_ending(text: &str) -> &'static str {
     }
 }
 
+/// A line ending convention as the user reads it.
+fn line_ending_name(ending: &str) -> String {
+    match ending {
+        "None" => t!("preview-code-line-ending-none"),
+        "Mixed" => t!("preview-code-line-ending-mixed"),
+        name => name.to_owned(),
+    }
+}
+
 /// A byte count as `n B`, `n.n KiB` or `n.n MiB`.
 fn format_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -614,24 +630,37 @@ impl PreviewDoc for CodeDoc {
         let size = self.size.unwrap_or(self.bytes_read as u64);
         let mut rows = vec![
             (
-                "Language".to_owned(),
+                t!("preview-code-language"),
                 self.language
                     .clone()
-                    .unwrap_or_else(|| "Plain text".to_owned()),
+                    .unwrap_or_else(|| t!("preview-code-plain-text")),
             ),
-            ("Size".to_owned(), format_size(size)),
-            ("Encoding".to_owned(), self.encoding.to_owned()),
-            ("Line ending".to_owned(), line_ending(&self.text).to_owned()),
+            (t!("preview-code-size"), format_size(size)),
+            (t!("preview-code-encoding"), self.encoding.to_owned()),
+            (
+                t!("preview-code-line-ending"),
+                line_ending_name(line_ending(&self.text)),
+            ),
             (
                 "BOM".to_owned(),
-                if self.bom { "Yes" } else { "No" }.to_owned(),
+                if self.bom {
+                    t!("preview-code-yes")
+                } else {
+                    t!("preview-code-no")
+                },
             ),
-            ("Lines".to_owned(), self.text.lines().count().to_string()),
+            (
+                t!("preview-code-lines"),
+                self.text.lines().count().to_string(),
+            ),
         ];
         if self.truncated {
             rows.push((
-                "Shown".to_owned(),
-                format!("first {} KiB", self.bytes_read / 1024),
+                t!("preview-code-shown"),
+                t!(
+                    "preview-code-first",
+                    size = format!("{} KiB", self.bytes_read / 1024)
+                ),
             ));
         }
         if let Some(Pretty {
@@ -640,7 +669,7 @@ impl PreviewDoc for CodeDoc {
         }) = &self.formatted
             && self.pretty
         {
-            rows.push(("Pretty print".to_owned(), message.clone()));
+            rows.push((t!("preview-code-pretty-print"), message.clone()));
         }
         vec![InfoSection {
             id: "file",
@@ -654,12 +683,12 @@ impl PreviewDoc for CodeDoc {
         vec![
             self.language
                 .clone()
-                .unwrap_or_else(|| "Plain text".to_owned()),
+                .unwrap_or_else(|| t!("preview-code-plain-text")),
             self.encoding.to_owned(),
-            format!(
-                "{}{} lines",
-                self.text.lines().count(),
-                if self.truncated { "+" } else { "" }
+            t!(
+                "preview-code-line-count",
+                count = self.text.lines().count(),
+                more = if self.truncated { "+" } else { "" }
             ),
         ]
     }
@@ -670,7 +699,7 @@ impl PreviewDoc for CodeDoc {
             controls.push(PreviewControl::Toggle {
                 id: PRETTY,
                 icon: Icon::PrettyPrint,
-                label: "Pretty print",
+                label: ext::i18n::label(t!("preview-code-pretty-print")),
                 on: self.pretty,
             });
         }
@@ -745,6 +774,11 @@ impl Previewer for CodePreviewer {
 mod tests {
     use super::*;
     use types::{Attrs, EntryId, EntryKind, ProviderId};
+
+    /// Without its messages a lookup answers with the key.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
 
     fn entry(name: &str) -> Entry {
         Entry {
@@ -994,6 +1028,7 @@ mod tests {
 
     #[test]
     fn unknown_extensions_render_plain() {
+        english();
         let mut doc = CodeDoc::new("data.unknownext", b"just words\n", false, None);
         let Frame::Text(block) = doc.render(0, req(false)).unwrap_or_else(|e| panic!("{e}")) else {
             panic!("not text")
@@ -1012,6 +1047,7 @@ mod tests {
 
     #[test]
     fn sections_and_status_describe_the_file() {
+        english();
         let doc = CodeDoc::new("a.rs", b"fn a() {}\r\nfn b() {}\r\n", false, Some(2048));
         let sections = doc.sections();
         assert_eq!(sections.len(), 1);
@@ -1037,6 +1073,7 @@ mod tests {
 
     #[test]
     fn json_gets_a_pretty_print_toggle_that_starts_off_and_reformats() {
+        english();
         let mut doc = CodeDoc::new("d.json", br#"{"a":[1,2],"b":{"c":true}}"#, false, None);
         assert_eq!(
             doc.controls(),
@@ -1089,6 +1126,7 @@ mod tests {
 
     #[test]
     fn invalid_json_stays_raw_with_the_error_line_in_red() {
+        english();
         let mut doc = CodeDoc::new("bad.json", b"{\n  \"a\": 1,\n  oops\n}\n", false, None);
         doc.set_control(PRETTY, ControlValue::Bool(true))
             .unwrap_or_else(|e| panic!("{e}"));

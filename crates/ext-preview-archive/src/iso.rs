@@ -9,6 +9,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::SystemTime;
 
+use ext::t;
 use types::{EntryKind, Error};
 
 use crate::{Facts, Limit, Listed, RawEntry, civil_to_system_time, invalid};
@@ -235,23 +236,24 @@ fn facts_of(primary: &[u8], joliet: bool) -> Facts {
     let mut facts = Facts::default();
     let label = str_a(&primary[40..72]);
     if !label.is_empty() {
-        facts.rows.push(("Volume label".to_owned(), label));
+        facts.rows.push((t!("preview-archive-volume-label"), label));
     }
     let publisher = str_a(&primary[318..446]);
     if !publisher.is_empty() {
-        facts.rows.push(("Publisher".to_owned(), publisher));
+        facts
+            .rows
+            .push((t!("preview-archive-publisher"), publisher));
     }
     if let Some(created) = descriptor_date(&primary[813..830]) {
-        facts.rows.push(("Created".to_owned(), created));
+        facts.rows.push((t!("preview-archive-created"), created));
     }
     facts.rows.push((
-        "Names".to_owned(),
+        t!("preview-archive-names"),
         if joliet {
-            "Joliet"
+            "Joliet".to_owned()
         } else {
-            "ISO 9660, Rock Ridge where present"
-        }
-        .to_owned(),
+            t!("preview-archive-names-primary")
+        },
     ));
     facts
 }

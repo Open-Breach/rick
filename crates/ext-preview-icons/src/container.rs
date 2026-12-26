@@ -6,6 +6,7 @@
 
 use std::io::Cursor;
 
+use ext::t;
 use types::Error;
 
 /// The gzip-free magic of a JPEG 2000 file, as an ICNS element carries it.
@@ -76,14 +77,14 @@ impl Variant {
             facts.push(format!("{} × {}", self.width, self.height));
         }
         if let Some(depth) = self.depth {
-            facts.push(format!("{depth}-bit"));
+            facts.push(t!("preview-icons-bit", depth = depth));
         }
         if let Some(ostype) = &self.ostype {
             facts.push(ostype.clone());
         }
         match &self.pixels {
             Ok(_) => facts.push(self.encoding.clone()),
-            Err(reason) => facts.push(format!("not decodable ({reason})")),
+            Err(reason) => facts.push(t!("preview-icons-not-decodable", reason = reason.as_str())),
         }
         facts
     }
@@ -94,7 +95,7 @@ impl Variant {
     pub fn describe(&self) -> String {
         let mut facts = self.facts();
         if let Some((x, y)) = self.hotspot {
-            facts.push(format!("hotspot {x}, {y}"));
+            facts.push(t!("preview-icons-hotspot-at", x = x, y = y));
         }
         facts.join(" · ")
     }
@@ -234,7 +235,7 @@ impl Container {
                     ostype: Some(ostype),
                     encoding: String::new(),
                     hotspot: None,
-                    pixels: Err("unknown type".to_owned()),
+                    pixels: Err(t!("preview-icons-unknown-type")),
                 });
                 continue;
             };
@@ -252,9 +253,11 @@ impl Container {
             } else {
                 match icon_type.encoding() {
                     icns::Encoding::RLE24 | icns::Encoding::JP2PNG | icns::Encoding::ARGB => "RLE",
-                    icns::Encoding::Palette4 => "4-bit",
-                    icns::Encoding::Palette8 => "8-bit",
-                    icns::Encoding::Mono | icns::Encoding::MonoA => "1-bit",
+                    icns::Encoding::Palette4 => &t!("preview-icons-bit", depth = 4),
+                    icns::Encoding::Palette8 => &t!("preview-icons-bit", depth = 8),
+                    icns::Encoding::Mono | icns::Encoding::MonoA => {
+                        &t!("preview-icons-bit", depth = 1)
+                    }
                     icns::Encoding::Mask8 => "mask",
                 }
             };
@@ -358,6 +361,7 @@ mod tests {
 
     #[test]
     fn a_variant_describes_itself() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         let v = Variant {
             width: 16,
             height: 16,

@@ -16,6 +16,11 @@ use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Location, ProviderId}
 use super::*;
 use crate::fixtures;
 
+/// The English messages, for the tests that read a text.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
+
 fn entry(name: &str, size: u64) -> Entry {
     Entry {
         id: EntryId::new(ProviderId("local"), 1),
@@ -49,6 +54,7 @@ fn model(format: Format, bytes: Vec<u8>) -> Model {
 /// and fails when one is required (`RICK_REQUIRE_WGPU`, CI on Linux and
 /// Windows).
 fn gpu_or_skip() -> bool {
+    english();
     match render::gpu() {
         Ok(_) => true,
         Err(error) => {
@@ -99,6 +105,7 @@ fn scores_models_by_name_and_content() {
 
 #[test]
 fn an_ascii_cube_parses_to_twelve_triangles_of_ten_millimetres() {
+    english();
     let model = model(Format::StlAscii, fixtures::cube_stl_ascii(10.0));
     assert_eq!(model.format, Format::StlAscii);
     assert_eq!(model.mesh.triangles(), 12);
@@ -152,6 +159,7 @@ fn a_binary_stl_with_a_solid_header_parses_as_binary() {
 
 #[test]
 fn an_obj_with_three_objects_counts_them_and_takes_the_material_colours() {
+    english();
     let (obj, mtl) = fixtures::three_cubes_obj();
     assert_eq!(obj::material_libraries(&obj), [fixtures::OBJ_MATERIALS]);
     assert_eq!(obj::count_objects(&obj), 3);
@@ -198,6 +206,7 @@ fn an_obj_with_three_objects_counts_them_and_takes_the_material_colours() {
 
 #[test]
 fn a_3mf_reads_its_unit_its_metadata_and_its_components() {
+    english();
     let model = model(Format::ThreeMf, fixtures::cube_3mf(10.0, "millimeter"));
     assert_eq!(model.unit, Some(Unit::Millimeter));
     assert_eq!(model.mesh.triangles(), 12);
@@ -252,6 +261,7 @@ fn a_3mf_reads_its_unit_its_metadata_and_its_components() {
 
 #[test]
 fn a_model_over_the_budget_is_decimated_and_says_so() {
+    english();
     let model = model(Format::StlBinary, fixtures::torus_stl(20_000));
     assert_eq!(model.mesh.triangles(), 20_000);
     let bounds = model.mesh.bounds;
@@ -642,6 +652,7 @@ fn open_local(previewer: &Previewer3d, dir: &std::path::Path, name: &str) -> Box
 
 #[test]
 fn files_open_through_the_provider_with_their_material_libraries() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let (obj, mtl) = fixtures::three_cubes_obj();
     std::fs::write(dir.path().join("cubes.obj"), obj).unwrap_or_else(|e| panic!("{e}"));
@@ -723,6 +734,7 @@ fn step_is_claimed_by_its_name_and_its_opening_words() {
 
 #[test]
 fn a_step_file_opens_through_its_provider() {
+    english();
     let bytes = fixtures::step::assembly();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     for (name, bytes) in [
@@ -744,6 +756,7 @@ fn a_step_file_opens_through_its_provider() {
 
 #[test]
 fn a_step_file_over_the_limit_shows_how_it_begins() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = dir.path().join("large.stp");
     std::fs::write(&path, "ISO-10303-21;\n".repeat(100_000)).unwrap_or_else(|e| panic!("{e}"));

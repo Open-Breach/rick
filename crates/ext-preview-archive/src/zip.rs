@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
+use ext::t;
 use types::{EntryKind, Error, VPath};
 
 use crate::{Facts, Limit, Listed, RawEntry, civil_to_system_time, invalid};
@@ -58,9 +59,10 @@ pub(crate) fn list(path: &Path, limit: &Limit) -> Result<Listed, Error> {
     let mut facts = Facts::default();
     let comment = String::from_utf8_lossy(archive.comment()).trim().to_owned();
     if !comment.is_empty() {
-        facts
-            .rows
-            .push(("Comment".to_owned(), comment.chars().take(200).collect()));
+        facts.rows.push((
+            t!("preview-archive-comment"),
+            comment.chars().take(200).collect(),
+        ));
     }
     Ok(Listed {
         entries,

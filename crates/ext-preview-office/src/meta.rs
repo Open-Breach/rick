@@ -8,6 +8,8 @@
 
 use std::io::{Cursor, Read};
 
+use ext::t;
+
 use crate::Kind;
 
 /// A metadata part larger than this is not parsed; it is not metadata.
@@ -53,9 +55,10 @@ fn short_date(text: &str) -> String {
     }
 }
 
-fn push(rows: &mut Vec<(String, String)>, key: &str, value: Option<String>) {
+/// Adds the row whose name is the message `label`, if there is a value.
+fn push(rows: &mut Vec<(String, String)>, label: &str, value: Option<String>) {
     if let Some(value) = value {
-        rows.push((key.to_owned(), value));
+        rows.push((t!(label), value));
     }
 }
 
@@ -77,25 +80,41 @@ fn read_ooxml<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>, kind: K
     if let Some(core) = part(archive, "docProps/core.xml")
         && let Ok(doc) = roxmltree::Document::parse(&core)
     {
-        push(&mut meta.rows, "Title", element_text(&doc, "title"));
-        push(&mut meta.rows, "Subject", element_text(&doc, "subject"));
-        push(&mut meta.rows, "Author", element_text(&doc, "creator"));
         push(
             &mut meta.rows,
-            "Last modified by",
+            "preview-office-title",
+            element_text(&doc, "title"),
+        );
+        push(
+            &mut meta.rows,
+            "preview-office-subject",
+            element_text(&doc, "subject"),
+        );
+        push(
+            &mut meta.rows,
+            "preview-office-author",
+            element_text(&doc, "creator"),
+        );
+        push(
+            &mut meta.rows,
+            "preview-office-last-modified-by",
             element_text(&doc, "lastModifiedBy"),
         );
         push(
             &mut meta.rows,
-            "Created",
+            "preview-office-created",
             element_text(&doc, "created").map(|d| short_date(&d)),
         );
         push(
             &mut meta.rows,
-            "Modified",
+            "preview-office-modified",
             element_text(&doc, "modified").map(|d| short_date(&d)),
         );
-        push(&mut meta.rows, "Keywords", element_text(&doc, "keywords"));
+        push(
+            &mut meta.rows,
+            "preview-office-keywords",
+            element_text(&doc, "keywords"),
+        );
     }
     if let Some(app) = part(archive, "docProps/app.xml")
         && let Ok(doc) = roxmltree::Document::parse(&app)
@@ -109,13 +128,13 @@ fn read_ooxml<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>, kind: K
         if kind == Kind::Docx {
             push(
                 &mut meta.rows,
-                "Words",
+                "preview-office-words",
                 count_of("Words").map(|n| n.to_string()),
             );
         }
         push(
             &mut meta.rows,
-            "Application",
+            "preview-office-application",
             element_text(&doc, "Application"),
         );
     }
@@ -136,7 +155,7 @@ fn read_ooxml<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>, kind: K
             if sheets.len() > shown.len() {
                 list.push_str(", …");
             }
-            meta.rows.push(("Sheets".to_owned(), list));
+            meta.rows.push((t!("preview-office-sheet-count"), list));
         }
     }
     if kind == Kind::Pptx && meta.count.is_none() {
@@ -165,26 +184,34 @@ fn read_odf<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>, kind: Kin
     let Ok(doc) = roxmltree::Document::parse(&text) else {
         return meta;
     };
-    push(&mut meta.rows, "Title", element_text(&doc, "title"));
-    push(&mut meta.rows, "Subject", element_text(&doc, "subject"));
     push(
         &mut meta.rows,
-        "Author",
+        "preview-office-title",
+        element_text(&doc, "title"),
+    );
+    push(
+        &mut meta.rows,
+        "preview-office-subject",
+        element_text(&doc, "subject"),
+    );
+    push(
+        &mut meta.rows,
+        "preview-office-author",
         element_text(&doc, "initial-creator"),
     );
     push(
         &mut meta.rows,
-        "Last modified by",
+        "preview-office-last-modified-by",
         element_text(&doc, "creator"),
     );
     push(
         &mut meta.rows,
-        "Created",
+        "preview-office-created",
         element_text(&doc, "creation-date").map(|d| short_date(&d)),
     );
     push(
         &mut meta.rows,
-        "Modified",
+        "preview-office-modified",
         element_text(&doc, "date").map(|d| short_date(&d)),
     );
     if let Some(stats) = doc
@@ -205,14 +232,14 @@ fn read_odf<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>, kind: Kin
         if kind == Kind::Odt {
             push(
                 &mut meta.rows,
-                "Words",
+                "preview-office-words",
                 attr("word-count").map(|n| n.to_string()),
             );
         }
     }
     push(
         &mut meta.rows,
-        "Application",
+        "preview-office-application",
         element_text(&doc, "generator"),
     );
     meta

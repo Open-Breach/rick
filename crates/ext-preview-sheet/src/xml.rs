@@ -2,6 +2,7 @@
 //! one piece, on how deep the tags are nested, and with a look at the
 //! cancel token on the way.
 
+use ext::t;
 use std::borrow::Cow;
 use std::io::{BufRead, Read};
 
@@ -118,14 +119,18 @@ impl<'a, R: BufRead> Xml<'a, R> {
                 .read_event_into(&mut self.buffer)
                 .map_err(SheetError::damaged)?;
             if self.reader.buffer_position() > MAX_PART {
-                return Err(SheetError::TooLarge("a part of it unpacks to over 1 GiB"));
+                return Err(SheetError::TooLarge(t!(
+                    "preview-sheet-reason-unpacks-too-large"
+                )));
             }
             return Ok(match event {
                 Event::Start(tag) => {
                     self.depth += 1;
                     // The names of all open tags are kept.
                     if self.depth > MAX_DEPTH || tag.name().as_ref().len() > MAX_NAME {
-                        return Err(SheetError::TooLarge("its tags are nested too deep"));
+                        return Err(SheetError::TooLarge(t!(
+                            "preview-sheet-reason-nested-too-deep"
+                        )));
                     }
                     Piece::Start(read_tag(&tag)?)
                 }
@@ -159,7 +164,7 @@ impl<'a, R: BufRead> Xml<'a, R> {
     /// As [`next`](Self::next), inside a tag: the document may not end.
     pub fn inside(&mut self) -> Result<Piece, SheetError> {
         match self.next()? {
-            Piece::Eof => Err(SheetError::damaged("it ends too early")),
+            Piece::Eof => Err(SheetError::damaged(t!("preview-sheet-reason-ends-early"))),
             piece => Ok(piece),
         }
     }
@@ -212,7 +217,9 @@ fn read_tag(tag: &BytesStart<'_>) -> Result<Tag, SheetError> {
     let mut attributes = Vec::new();
     for attribute in tag.attributes().with_checks(false) {
         if attributes.len() >= MAX_ATTRIBUTES {
-            return Err(SheetError::TooLarge("a tag has too many attributes"));
+            return Err(SheetError::TooLarge(t!(
+                "preview-sheet-reason-too-many-attributes"
+            )));
         }
         let attribute = attribute.map_err(SheetError::damaged)?;
         let key = decoder.decode(attribute.key.as_ref());
