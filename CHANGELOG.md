@@ -166,6 +166,8 @@ the pull request that brought the change.
 
 ### Fixed
 
+- The number of running jobs in the title row no longer touches the spinner
+  beside it (#NEW).
 - Pasting into the folder the items are already in no longer destroys
   them. A copy lands beside the original as `name (copy)` without a
   question; a cut does nothing and stays on the clipboard. The same holds
