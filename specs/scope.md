@@ -88,10 +88,10 @@ The 7-Zip library (`7z.so` / `7z.dll`, LGPL) is bundled in the plugins directory
 | Text | Any text file, encoding detected | Native text view |
 | CSV | CSV, TSV | Virtualised grid, delimiter sniffed, first row as header; the source one toggle away (`ext-preview-markup`) |
 | Markup | Markdown, HTML | Rendered by default, the source one toggle away (`ext-preview-markup`). HTML is a basic reader — headings, paragraphs, lists, links, images, tables — with no browser engine, no JavaScript and no CSS fidelity |
-| Code | JavaScript, TypeScript, Java, Rust, C#, F#, VB, C, C++, Perl, PHP, JSON, XML, YAML, HTML, Markdown | Syntax highlighting (syntect); for Markdown and HTML this is the source view the markup previewer toggles to, and what shows when that plugin is disabled |
+| Code | JavaScript, TypeScript, Java, Rust, C#, F#, VB, C, C++, Perl, PHP, JSON, XML, YAML, HTML, Markdown, TOML, INI, Shell, Batch, Python, Ruby, Go, Lua, Kotlin, Swift, Scala, Groovy, Dart, Zig, Haskell, Elixir, Julia, R, CSS, SCSS, Less, Vue, Svelte, SQL, GraphQL, Protocol Buffers, Terraform, Nix, CMake, LaTeX, diffs; Dockerfile, Containerfile, Makefile and CMakeLists.txt by their name | Syntax highlighting (syntect, with the grammars of `two-face`); VB is plain text; for Markdown and HTML this is the source view the markup previewer toggles to, and what shows when that plugin is disabled |
 | PDF | PDF | pdfium-render, page by page, text layer for search and selection |
 | Office | DOCX, XLSX, PPTX, ODT, ODS, ODP | Converted to PDF by LibreOffice headless when it is installed (never bundled), then the PDF path; without it, the missing-library message of *Third-party libraries* |
-| Images | JPEG, PNG, WebP, BMP, GIF (animated) | `image` crate, downscaled to the pane, EXIF shown |
+| Images | JPEG, PNG, WebP, BMP, GIF (animated), AVIF (the first picture of an animated one) | `image` crate, `avif-decode` for AVIF, downscaled to the pane, EXIF shown |
 | Vector images | SVG, SVGZ | `resvg`, rasterised at the size the pane asks for and again at every size change, so it is sharp at any zoom; the source one toggle away (see *Vector images*) |
 | Icon containers | ICO, CUR, ICNS, XPM | `ext-preview-icons`: every embedded variant, stepped through as pages, magnified pixel-sharp (see *Icon containers*) |
 | Audio | MP3, WAV, FLAC, Ogg (Vorbis, FLAC), Opus, AAC | Waveform and playback |

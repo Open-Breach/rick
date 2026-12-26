@@ -521,7 +521,6 @@ fn failure(errors: &str, status: ExitStatus) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Mutex;
 
     use super::*;
@@ -681,15 +680,23 @@ mod tests {
 
     /// A stand-in for `gio`: a script that writes its arguments and what it
     /// reads into `dir` and then behaves as `script` says.
+    ///
+    /// A shell writes the file, not this process: a program that another
+    /// test starts meanwhile would inherit the file open for writing, and
+    /// Linux does not run a file that is ("Text file busy").
     fn gio(dir: &Path, script: &str) -> PathBuf {
         let path = dir.join("gio");
         let text = format!(
             "#!/bin/sh\ncd '{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> args\n{script}\n",
             dir.display()
         );
-        std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        let written = Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+            .arg(&path)
+            .arg(text)
+            .status()
             .unwrap_or_else(|e| panic!("{e}"));
+        assert!(written.success(), "{written}");
         path
     }
 

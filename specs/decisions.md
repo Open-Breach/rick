@@ -26,7 +26,7 @@ Q28. Tab order is display state of the `egui_dock` tree, reported to the model (
 
 Q30. Image budget: header facts at once, pixels as fast as the format allows; the fixture is a 48 MB BMP.
 
-Q35. No grammar for TypeScript, F#, Visual Basic or TOML: TypeScript uses JavaScript's, the rest are plain text.
+Q35. No grammar for Visual Basic or PowerShell that works with the pure-Rust regex engine: both are plain text. The rest comes from `two-face`, the grammars of `bat` (issue 400).
 
 Q37. `ext-git` reads through gix; its actions run the `git` command line as jobs with `GIT_TERMINAL_PROMPT=0`.
 

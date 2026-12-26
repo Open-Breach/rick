@@ -15,7 +15,8 @@ inputs:
     description: >-
       The system packages (issue 18). "build" installs the GStreamer
       development files the media previewer's gstreamer feature compiles
-      against. "test" adds the GStreamer codec plug-ins, LibreOffice and
+      against and, on Linux and Windows, nasm for the AVIF decoder's
+      assembly (issue 399). "test" adds the GStreamer codec plug-ins, LibreOffice and
       lavapipe, Mesa's software Vulkan driver, and sets
       RICK_REQUIRE_GSTREAMER, RICK_REQUIRE_LIBREOFFICE and RICK_REQUIRE_WGPU,
       so their tests fail rather than skip when any is missing; and, for
@@ -67,13 +68,22 @@ runs:
     # job, the lock file and the toolchain; the workspace crates themselves
     # are rebuilt every run.
     - uses: Swatinem/rust-cache@v2
-    - name: gstreamer development files
+    # `rav1d`, which decodes AVIF pictures, builds its x86-64 assembly with
+    # nasm (issue 399); macOS runners are arm64 and need none.
+    - name: nasm (windows)
+      if: runner.os == 'Windows' && inputs.system != 'none'
+      shell: pwsh
+      run: |
+        choco install -y --no-progress nasm
+        # Not on the PATH of the steps after this one by itself.
+        echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+    - name: gstreamer development files and nasm
       if: runner.os == 'Linux' && inputs.system != 'none'
       shell: bash
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev nasm
     - name: gstreamer plug-ins, libreoffice and lavapipe
       if: runner.os == 'Linux' && inputs.system == 'test'
       shell: bash

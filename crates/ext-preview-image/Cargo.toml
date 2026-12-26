@@ -14,6 +14,8 @@ ext = { workspace = true }
 # HTML (issue 83).
 ext-preview-code = { workspace = true }
 image = { workspace = true }
+# AVIF: the pixels, on rav1d in Rust.
+avif-decode = { workspace = true }
 jpeg-decoder = { workspace = true }
 kamadak-exif = { workspace = true }
 # SVG and SVGZ: resvg rasterises, flate2 decompresses the SVGZ for the

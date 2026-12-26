@@ -127,13 +127,9 @@ fn a_host_offers_folders_files_and_downloads_and_no_search_beneath() {
 fn a_host_that_refuses_the_connection_is_a_lost_connection() {
     use futures::StreamExt as _;
 
-    // A port that was free a moment ago and has no listener.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let port = listener
-        .local_addr()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .port();
-    drop(listener);
+    // The system never hands out port 1, so no server of another test can
+    // come to listen on it, as it can on a port that was bound and let go.
+    let port = 1;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let hosts = Arc::new(Hosts::new(fake));
     let pool = Pool::new(Arc::clone(&hosts), None);
