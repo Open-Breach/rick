@@ -1002,8 +1002,10 @@ pub fn rows(registry: &Registry, plugin_of: &dyn Fn(ActionId) -> Option<Category
         );
     }
     // By name, and as registered within a plugin.
-    plugins.sort_by_key(|row| match row.category {
-        Category::Plugin { id, name, .. } => (name.to_lowercase(), id),
+    plugins.sort_by_cached_key(|row| match row.category {
+        Category::Plugin { id, name, .. } => {
+            (crate::plugin_text::name(id.0, name).to_lowercase(), id)
+        }
         _ => (String::new(), ExtId("")),
     });
     rows.append(&mut plugins);

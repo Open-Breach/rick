@@ -6,6 +6,7 @@
 //! their reports, does not sort the directory, for example.
 
 use crate::error::SheetError;
+use ext::t;
 
 /// What every compound file starts with.
 pub(crate) const MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
@@ -44,7 +45,8 @@ pub(crate) struct Stream {
 
 impl<'a> Compound<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self, SheetError> {
-        Self::read(bytes).ok_or_else(|| SheetError::damaged("its beginning cannot be read"))
+        Self::read(bytes)
+            .ok_or_else(|| SheetError::damaged(t!("preview-sheet-reason-beginning-unread")))
     }
 
     fn read(bytes: &'a [u8]) -> Option<Self> {
@@ -160,7 +162,7 @@ impl<'a> Compound<'a> {
             self.chain(stream.start, stream.length)
         };
         if data.len() < stream.length {
-            return Err(SheetError::damaged("it ends too early"));
+            return Err(SheetError::damaged(t!("preview-sheet-reason-ends-early")));
         }
         Ok(data)
     }

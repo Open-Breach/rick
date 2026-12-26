@@ -13,7 +13,10 @@ const XLSX: &[u8] = include_bytes!("../tests/fixtures/budget.xlsx");
 const XLS: &[u8] = include_bytes!("../tests/fixtures/budget.xls");
 const ODS: &[u8] = include_bytes!("../tests/fixtures/budget.ods");
 
+/// Opens the workbook with the English messages: without them a lookup
+/// answers with the key.
 fn open(bytes: &[u8]) -> Result<SheetDoc, String> {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     SheetDoc::open(bytes.to_vec(), &CancelToken::new()).map_err(|e| e.to_string())
 }
 

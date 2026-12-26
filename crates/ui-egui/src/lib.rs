@@ -63,6 +63,7 @@ pub mod overview;
 pub mod palette;
 pub mod pane;
 pub mod paths;
+pub mod plugin_text;
 pub mod portal;
 pub mod preview;
 pub mod properties;

@@ -5,6 +5,7 @@
 //! records of each sheet. Opening one reads the shared part; the cells of a
 //! sheet are read when it is shown.
 
+use ext::t;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -78,7 +79,7 @@ impl Workbook {
         let stream = ["Workbook", "Book"]
             .into_iter()
             .find_map(|name| file.find(name))
-            .ok_or_else(|| SheetError::damaged("it holds no workbook"))?;
+            .ok_or_else(|| SheetError::damaged(t!("preview-sheet-reason-no-workbook")))?;
         let records = Records {
             data: file.content(stream)?,
             encoding: WINDOWS_1252,
@@ -137,10 +138,14 @@ impl Workbook {
                 }
                 record::BOUND_SHEET => {
                     let Some((start, has_cells, name)) = body.sheet() else {
-                        return Err(SheetError::damaged("its list of sheets breaks off"));
+                        return Err(SheetError::damaged(t!(
+                            "preview-sheet-reason-list-breaks-off"
+                        )));
                     };
                     if names.len() >= MAX_SHEETS {
-                        return Err(SheetError::TooLarge("more than 10,000 sheets"));
+                        return Err(SheetError::TooLarge(t!(
+                            "preview-sheet-reason-too-many-sheets"
+                        )));
                     }
                     if has_cells {
                         starts.push(start);
@@ -200,7 +205,9 @@ impl Workbook {
                 _ if depth == 1 => {
                     let body = self.records.text(at, end);
                     let room = self.cells(number, body, &mut formula, &mut builder);
-                    if !room.ok_or_else(|| SheetError::damaged("a cell of it cannot be read"))? {
+                    if !room.ok_or_else(|| {
+                        SheetError::damaged(t!("preview-sheet-reason-cell-unread"))
+                    })? {
                         return Ok(builder.finish());
                     }
                 }
@@ -352,7 +359,7 @@ impl Records {
         header
             .map(|(number, length)| (number, at + 4 + usize::from(length)))
             .filter(|(_, end)| *end <= self.data.len())
-            .ok_or_else(|| SheetError::damaged("it ends too early"))
+            .ok_or_else(|| SheetError::damaged(t!("preview-sheet-reason-ends-early")))
     }
 
     /// The end of the record at `at`, which begins a part of the workbook,
@@ -363,7 +370,7 @@ impl Records {
         version
             .filter(|_| number == record::BOF)
             .map(|version| (end, version))
-            .ok_or_else(|| SheetError::damaged("a part of it does not begin where it should"))
+            .ok_or_else(|| SheetError::damaged(t!("preview-sheet-reason-part-misplaced")))
     }
 
     /// The content of the record from `at` to `end`.

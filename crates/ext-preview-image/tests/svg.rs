@@ -24,7 +24,19 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The English messages of the plugin and of the source view: without them
+/// a lookup answers with the key.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    for (language, source) in ext_preview_code::TRANSLATIONS {
+        if *language == "en" {
+            ext::i18n::add_bundled(language, source);
+        }
+    }
+}
+
 fn open_fixture(name: &str) -> SvgDoc {
+    english();
     let bytes = fs::read(fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
     SvgDoc::new(name, &bytes).unwrap_or_else(|e| panic!("{name}: {e}"))
 }

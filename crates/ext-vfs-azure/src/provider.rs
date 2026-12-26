@@ -494,9 +494,10 @@ impl AzureProvider {
                 "success" => return Ok(()),
                 "pending" => {}
                 other => {
-                    return Err(crate::client::message(format!(
-                        "the copy of {} ended {other}",
-                        from.1
+                    return Err(crate::client::message(t!(
+                        "azure-copy-ended",
+                        name = from.1,
+                        status = other
                     )));
                 }
             }
@@ -1039,9 +1040,9 @@ impl AsyncWrite for Upload {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(Ok(()))) => Poll::Ready(Ok(())),
             Poll::Ready(Ok(Err(error))) => Poll::Ready(Err(std::io::Error::other(error))),
-            Poll::Ready(Err(_)) => Poll::Ready(Err(std::io::Error::other(
-                "the upload ended without a word",
-            ))),
+            Poll::Ready(Err(_)) => {
+                Poll::Ready(Err(std::io::Error::other(t!("azure-upload-ended"))))
+            }
         }
     }
 }

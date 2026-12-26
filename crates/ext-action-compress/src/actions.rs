@@ -96,7 +96,7 @@ pub fn archive_stem(name: &str) -> String {
 fn describe(entries: &[Entry]) -> String {
     match entries {
         [one] => one.name.clone(),
-        many => format!("{} items", many.len()),
+        many => t!("compress-items", count = many.len()),
     }
 }
 
@@ -145,7 +145,7 @@ fn spawn_compress(
     out: PathBuf,
     items: Vec<PathBuf>,
 ) -> ActionOutcome {
-    let name = JobTitle::new(format!("Compress {what}"), JobKind::Archive);
+    let name = JobTitle::new(t!("compress-what", what = what), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
         let progress = job.progress.clone();
         let cancel = job.cancel.clone();
@@ -279,38 +279,41 @@ impl Action for CompressAs {
         let what = describe(&ctx.selection);
         let preview_formats: Vec<&'static str> = formats.iter().map(|(ext, _)| *ext).collect();
         let preview_what = what.clone();
-        let form = Form::new(format!("Compress {what}"), t!("compress-compress"))
-            .field(Field::text(
-                "name",
-                t!("compress-archive-name"),
-                default_stem(&ctx),
-                "without the extension",
-            ))
-            .field(Field::choice(
-                "format",
-                t!("compress-format"),
-                formats.iter().map(|(ext, _)| (*ext).to_owned()).collect(),
-                0,
-            ))
-            .field(Field::folder(
-                "into",
-                t!("compress-into"),
-                dir.display().to_string(),
-            ))
-            .preview(Arc::new(move |values: &Values| {
-                let stem = values.text("name").trim();
-                let ext = preview_formats
-                    .get(values.choice("format"))
-                    .copied()
-                    .unwrap_or("zip");
-                vec![PreviewRow {
-                    from: preview_what.clone(),
-                    to: format!("{stem}.{ext}"),
-                    problem: (stem.is_empty() || stem.contains(['/', '\\']))
-                        .then(|| "name the archive".to_owned()),
-                    overridable: false,
-                }]
-            }));
+        let form = Form::new(
+            t!("compress-what", what = what.as_str()),
+            t!("compress-compress"),
+        )
+        .field(Field::text(
+            "name",
+            t!("compress-archive-name"),
+            default_stem(&ctx),
+            t!("compress-archive-name-hint"),
+        ))
+        .field(Field::choice(
+            "format",
+            t!("compress-format"),
+            formats.iter().map(|(ext, _)| (*ext).to_owned()).collect(),
+            0,
+        ))
+        .field(Field::folder(
+            "into",
+            t!("compress-into"),
+            dir.display().to_string(),
+        ))
+        .preview(Arc::new(move |values: &Values| {
+            let stem = values.text("name").trim();
+            let ext = preview_formats
+                .get(values.choice("format"))
+                .copied()
+                .unwrap_or("zip");
+            vec![PreviewRow {
+                from: preview_what.clone(),
+                to: format!("{stem}.{ext}"),
+                problem: (stem.is_empty() || stem.contains(['/', '\\']))
+                    .then(|| t!("compress-archive-name-missing")),
+                overridable: false,
+            }]
+        }));
         let Some(values) = ui.form(form) else {
             return Ok(ActionOutcome::Done);
         };
@@ -478,7 +481,7 @@ impl LeftOut {
 
 /// Spawns the job that unpacks every (archive, folder) pair.
 fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -> ActionOutcome {
-    let name = JobTitle::new(format!("Extract {what}"), JobKind::Archive);
+    let name = JobTitle::new(t!("compress-extract-what", what = what), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
         let job = Arc::new(job);
         let worker = Arc::clone(&job);
@@ -609,9 +612,15 @@ impl Action for Extract {
                 })
                 .collect(),
             Self::To => {
-                let form = Form::new(format!("Extract {what}"), t!("compress-extract")).field(
-                    Field::folder("into", t!("compress-into"), dir.display().to_string()),
-                );
+                let form = Form::new(
+                    t!("compress-extract-what", what = what.as_str()),
+                    t!("compress-extract"),
+                )
+                .field(Field::folder(
+                    "into",
+                    t!("compress-into"),
+                    dir.display().to_string(),
+                ));
                 let Some(values) = ui.form(form) else {
                     return Ok(ActionOutcome::Done);
                 };
@@ -635,6 +644,7 @@ mod unit {
     /// word of its title to know.
     #[test]
     fn packing_and_unpacking_are_declared_as_archive_jobs() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         let (jobs, mut events) = JobRunner::with_events();
         for title in ["Compress", "Extract"] {
             let outcome = match title {

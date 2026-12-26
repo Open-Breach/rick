@@ -270,16 +270,13 @@ pub fn classify(output: Output) -> Result<String, ZfsError> {
     if output.success() {
         return Ok(output.stdout);
     }
-    let message = match output.stderr.trim() {
-        "" => format!(
-            "zfs exited with {}",
-            output
-                .code
-                .map_or_else(|| "a signal".to_owned(), |c| format!("code {c}"))
-        ),
-        text => text.to_owned(),
+    let said = output.stderr.trim();
+    let message = match (said, output.code) {
+        ("", Some(code)) => ext::t!("zfs-exited", code = code),
+        ("", None) => ext::t!("zfs-stopped"),
+        _ => said.to_owned(),
     };
-    let lower = message.to_ascii_lowercase();
+    let lower = said.to_ascii_lowercase();
     Err(
         if lower.contains("permission denied") || lower.contains("insufficient privileges") {
             ZfsError::PermissionDenied(message)
@@ -380,6 +377,7 @@ mod tests {
             assert_eq!(got, class, "{stderr}");
         }
         assert_eq!(classify(Output::ok("out")), Ok("out".to_owned()));
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         let silent = classify(Output::failed(2, "")).err();
         assert_eq!(
             silent.as_ref().map(ZfsError::message),

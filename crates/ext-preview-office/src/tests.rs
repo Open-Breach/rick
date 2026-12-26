@@ -2,6 +2,11 @@ use super::*;
 use crate::fixtures::{sample, sample_docx, sample_ods, sample_xlsx};
 use types::{Attrs, EntryId, ProviderId};
 
+/// The English messages, for the tests that read a text.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
+
 fn entry(name: &str) -> Entry {
     Entry {
         id: EntryId::new(ProviderId("t"), 1),
@@ -64,6 +69,7 @@ fn detects_the_six_kinds_by_name_and_opendocument_by_content() {
 
 #[test]
 fn metadata_comes_from_the_zip() {
+    english();
     let docx = meta::read(&sample_docx("Quarterly report", "Ada", 3), Kind::Docx);
     let row = |m: &Meta, key: &str| {
         m.rows
@@ -108,6 +114,7 @@ fn metadata_comes_from_the_zip() {
 
 #[test]
 fn without_libreoffice_the_document_shows_metadata_and_the_hint() {
+    english();
     let meta = meta::read(&sample_docx("Plan", "Ada", 2), Kind::Docx);
     let lookup = Lookup::default().with_search(Search::SettingOnly);
     let Err(missing) = lookup.find() else {
@@ -204,6 +211,7 @@ fn cache_keys_follow_path_time_and_size() {
 /// and stops at once when cancelled.
 #[test]
 fn converts_through_libreoffice_when_present() {
+    english();
     let require = std::env::var_os("RICK_REQUIRE_LIBREOFFICE").is_some();
     if !available() {
         eprintln!("LibreOffice not available; skipping");
@@ -290,6 +298,7 @@ fn converts_through_libreoffice_when_present() {
 /// fixtures are documents LibreOffice accepts.
 #[test]
 fn every_fixture_converts_to_a_pdf_when_libreoffice_is_present() {
+    english();
     let Some(soffice) = find_soffice() else {
         eprintln!("LibreOffice not available; skipping");
         assert!(

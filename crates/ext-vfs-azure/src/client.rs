@@ -354,9 +354,16 @@ impl AzureClient {
     pub fn new(account: &str, key: &str, endpoint: &str) -> Result<Self, Error> {
         let key = base64::engine::general_purpose::STANDARD
             .decode(key.trim())
-            .map_err(|e| message(format!("the account key is not base64: {e}")))?;
-        let parse =
-            |text: String| Url::parse(&text).map_err(|e| message(format!("endpoint {text}: {e}")));
+            .map_err(|e| message(ext::t!("azure-key-not-base64", error = e.to_string())))?;
+        let parse = |text: String| {
+            Url::parse(&text).map_err(|e| {
+                message(ext::t!(
+                    "azure-endpoint-invalid",
+                    endpoint = text.as_str(),
+                    error = e.to_string()
+                ))
+            })
+        };
         let base = if endpoint.is_empty() {
             parse(format!("https://{account}.blob.core.windows.net/"))?
         } else {

@@ -989,9 +989,7 @@ impl AsyncWrite for Upload {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(Ok(()))) => Poll::Ready(Ok(())),
             Poll::Ready(Ok(Err(error))) => Poll::Ready(Err(std::io::Error::other(error))),
-            Poll::Ready(Err(_)) => Poll::Ready(Err(std::io::Error::other(
-                "the upload ended without a word",
-            ))),
+            Poll::Ready(Err(_)) => Poll::Ready(Err(std::io::Error::other(t!("gcs-upload-ended")))),
         }
     }
 }

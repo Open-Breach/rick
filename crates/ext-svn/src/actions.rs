@@ -176,7 +176,7 @@ impl_action!(Update,
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_svn(shared, jobs, "SVN update".to_owned(), root, args))
+        Ok(spawn_svn(shared, jobs, t!("svn-job-update"), root, args))
     }
 );
 
@@ -203,7 +203,7 @@ impl_action!(Commit,
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_svn(shared, jobs, "SVN commit".to_owned(), root, args))
+        Ok(spawn_svn(shared, jobs, t!("svn-commit"), root, args))
     }
 );
 
@@ -211,13 +211,16 @@ impl_action!(Revert,
     availability: needs_selection,
     run: |shared, jobs, ui, root, ctx| {
         let paths = rela_paths(&root, &ctx.selection);
-        let what = if paths.len() == 1 { paths[0].clone() } else { format!("{} items", paths.len()) };
-        if !ui.confirm(&t!("svn-revert"), &format!("Revert the changes to {what}? This cannot be undone.")) {
+        let question = match paths.as_slice() {
+            [one] => t!("svn-revert-one", path = one.as_str()),
+            many => t!("svn-revert-many", count = many.len()),
+        };
+        if !ui.confirm(&t!("svn-revert"), &question) {
             return Ok(ActionOutcome::Done);
         }
         let mut args = strings(&["revert", "-R", "--"]);
         args.extend(paths);
-        Ok(spawn_svn(shared, jobs, "SVN revert".to_owned(), root, args))
+        Ok(spawn_svn(shared, jobs, t!("svn-job-revert"), root, args))
     }
 );
 
@@ -232,7 +235,12 @@ impl_action!(Log,
         }
         let log = svn(&root, &args).map_err(to_error)?;
         let log = log.trim();
-        ui.show(&t!("svn-svn-log"), if log.is_empty() || log.chars().all(|c| c == '-') { "No commits yet." } else { log });
+        let log = if log.is_empty() || log.chars().all(|c| c == '-') {
+            t!("svn-no-commits")
+        } else {
+            log.to_owned()
+        };
+        ui.show(&t!("svn-svn-log"), &log);
         Ok(ActionOutcome::Done)
     }
 );
@@ -244,7 +252,7 @@ impl_action!(Add,
         // new inside it instead of refusing.
         let mut args = strings(&["add", "--parents", "--force", "--"]);
         args.extend(rela_paths(&root, &ctx.selection));
-        Ok(spawn_svn(shared, jobs, "SVN add".to_owned(), root, args))
+        Ok(spawn_svn(shared, jobs, t!("svn-job-add"), root, args))
     }
 );
 

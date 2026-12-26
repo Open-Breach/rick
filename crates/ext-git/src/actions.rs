@@ -258,7 +258,7 @@ impl_action!(Commit,
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_git(shared, jobs, "Git commit".to_owned(), root, args))
+        Ok(spawn_git(shared, jobs, t!("git-commit"), root, args))
     }
 );
 
@@ -271,28 +271,28 @@ impl_action!(Stash,
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_git(shared, jobs, "Git stash".to_owned(), root, args))
+        Ok(spawn_git(shared, jobs, t!("git-job-stash"), root, args))
     }
 );
 
 impl_action!(StashPop,
     availability: inside,
     run: |shared, jobs, _ui, root, _ctx| {
-        Ok(spawn_git(shared, jobs, "Git stash pop".to_owned(), root, strings(&["stash", "pop"])))
+        Ok(spawn_git(shared, jobs, t!("git-job-stash-pop"), root, strings(&["stash", "pop"])))
     }
 );
 
 impl_action!(Pull,
     availability: inside,
     run: |shared, jobs, _ui, root, _ctx| {
-        Ok(spawn_git(shared, jobs, "Git pull".to_owned(), root, strings(&["pull", "--no-rebase"])))
+        Ok(spawn_git(shared, jobs, t!("git-job-pull"), root, strings(&["pull", "--no-rebase"])))
     }
 );
 
 impl_action!(Push,
     availability: inside,
     run: |shared, jobs, _ui, root, _ctx| {
-        Ok(spawn_git(shared, jobs, "Git push".to_owned(), root, strings(&["push"])))
+        Ok(spawn_git(shared, jobs, t!("git-job-push"), root, strings(&["push"])))
     }
 );
 
@@ -311,7 +311,8 @@ impl_action!(CheckoutBranch,
         if branch.is_empty() || branch == current {
             return Ok(ActionOutcome::Done);
         }
-        Ok(spawn_git(shared, jobs, format!("Git checkout {branch}"), root, strings(&["checkout", &branch])))
+        let name = t!("git-job-checkout", branch = branch.as_str());
+        Ok(spawn_git(shared, jobs, name, root, strings(&["checkout", &branch])))
     }
 );
 
@@ -319,12 +320,15 @@ impl_action!(DiscardChanges,
     availability: needs_selection,
     run: |shared, jobs, ui, root, ctx| {
         let paths = rela_paths(&root, &ctx.selection);
-        let what = if paths.len() == 1 { paths[0].clone() } else { format!("{} items", paths.len()) };
-        if !ui.confirm(&t!("git-discard-changes"), &format!("Discard the changes to {what}? This cannot be undone.")) {
+        let question = match paths.as_slice() {
+            [one] => t!("git-discard-one", path = one.as_str()),
+            many => t!("git-discard-many", count = many.len()),
+        };
+        if !ui.confirm(&t!("git-discard-changes"), &question) {
             return Ok(ActionOutcome::Done);
         }
         let repos = Arc::clone(&shared.repos);
-        let handle = jobs.spawn_named("Git discard changes".to_owned(), move |_job| async move {
+        let handle = jobs.spawn_named(t!("git-job-discard"), move |_job| async move {
             let result = {
                 let root = root.clone();
                 ext::blocking(move || discard(&root, &paths).map_err(to_error)).await
@@ -346,7 +350,8 @@ impl_action!(ShowLog,
             args.extend(paths);
         }
         let log = git(&root, &args).map_err(to_error)?;
-        ui.show(&t!("git-git-log"), if log.is_empty() { "No commits yet." } else { &log });
+        let log = if log.is_empty() { t!("git-no-commits") } else { log };
+        ui.show(&t!("git-git-log"), &log);
         Ok(ActionOutcome::Done)
     }
 );
@@ -361,7 +366,7 @@ impl_action!(Blame,
         let mut args = strings(&["blame", "--date=short", "--"]);
         args.push(path.clone());
         let blame = git(&root, &args).map_err(to_error)?;
-        ui.show(&format!("Blame {path}"), &blame);
+        ui.show(&t!("git-blame-of", path = path.as_str()), &blame);
         Ok(ActionOutcome::Done)
     }
 );
