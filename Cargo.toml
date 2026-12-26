@@ -29,6 +29,7 @@ ext-preview-pdf = { path = "crates/ext-preview-pdf" }
 ext-preview-hex = { path = "crates/ext-preview-hex" }
 ext-preview-icons = { path = "crates/ext-preview-icons" }
 ext-preview-sheet = { path = "crates/ext-preview-sheet" }
+ext-preview-font = { path = "crates/ext-preview-font" }
 ext-git = { path = "crates/ext-git" }
 ext-vfs-trash = { path = "crates/ext-vfs-trash" }
 ext-vfs-archive = { path = "crates/ext-vfs-archive" }
@@ -134,6 +135,12 @@ html-escape = "0.3"
 quick-xml = "0.41"
 cfb = "0.17"
 codepage = "0.1"
+# The font previewer (issue 403): `skrifa` reads a font and the outlines of
+# its glyphs, the way egui does; `tiny-skia`, which `resvg` draws with,
+# fills them; `wuff` unpacks WOFF and WOFF2.
+skrifa = "0.44"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+wuff = "0.2.10"
 # The subdirectory search plugin's parallel walker (issue 22).
 ignore = "0.4"
 # The 3D previewer (issue 19): STL through `stl_io`, OBJ through `tobj`, 3MF

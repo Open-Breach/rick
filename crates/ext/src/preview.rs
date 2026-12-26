@@ -756,6 +756,18 @@ pub trait PreviewDoc: Send {
     /// Fails when the page does not exist or cannot be decoded.
     fn render(&mut self, page: usize, req: RenderRequest) -> Result<Frame, Error>;
 
+    /// The picture for the Icons view, in a square of the requested size:
+    /// the first page unless the previewer has a better one for so small a
+    /// space.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`render`](Self::render); the entry keeps the icon of its
+    /// type.
+    fn thumbnail(&mut self, req: RenderRequest) -> Result<Frame, Error> {
+        self.render(0, req)
+    }
+
     /// Text for find, when the document has any.
     fn text_layer(&self) -> Option<&TextLayer>;
 

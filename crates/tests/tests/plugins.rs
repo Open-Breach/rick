@@ -210,10 +210,15 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
         t.id = "probe-api-27".into();
         t.api_version = 27;
     });
-    // Built while `ext` still carried all of `platform` (issue 391): API 28.
+    // Built before a document drew its own thumbnail (issue 403): API 28.
     install(&plugins, "plugin_probe", |t| {
         t.id = "probe-api-28".into();
         t.api_version = 28;
+    });
+    // Built while `ext` still carried all of `platform` (issue 391): API 29.
+    install(&plugins, "plugin_probe", |t| {
+        t.id = "probe-api-29".into();
+        t.api_version = 29;
     });
     install(&plugins, "plugin_probe", |t| {
         t.id = "probe-toolchain".into();
@@ -238,9 +243,10 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     let host = Host::load(&options(vec![(Source::BesideBinary, plugins)]));
     refused_with(&host, "probe-api", "API version");
     assert_eq!(
-        API_VERSION, 29,
+        API_VERSION, 30,
         "the contract of the host's services in place of `platform`"
     );
+    refused_with(&host, "probe-api-29", "API version");
     refused_with(&host, "probe-api-28", "API version");
     refused_with(&host, "probe-api-27", "API version");
     refused_with(&host, "probe-api-26", "API version");
@@ -253,7 +259,7 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     refused_with(&host, "panic", "panicked during registration");
     refused_with(&host, "empty", "no plugin.toml");
     assert_eq!(status_of(&host, "probe"), &PluginStatus::Loaded);
-    assert_eq!(host.plugins().len(), 13, "{:?}", host.plugins());
+    assert_eq!(host.plugins().len(), 14, "{:?}", host.plugins());
 
     // The host keeps running: the one good plugin is an extension that
     // registers into an application registry.

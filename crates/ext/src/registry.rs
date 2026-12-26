@@ -240,9 +240,11 @@ use crate::search::SearchIndex;
 /// with an `AlreadyExists` I/O error; 28 a preview can have several parts
 /// (#401): `PreviewControl` gained `Choice`, one of a list by name, and may
 /// gain more (`#[non_exhaustive]`), and `ControlValue` gained `Choice` with
-/// the part picked and a cancel token, so it is no longer `Copy`; 29 the
-/// host's services (#391): [`Host`], the short list of what an extension
-/// may ask of the desktop, took the place of the whole of `platform`, which
+/// the part picked and a cancel token, so it is no longer `Copy`; 29 a
+/// document may have a picture of its own for the Icons view (#403):
+/// `PreviewDoc` gained `thumbnail`, which is its first page unless it says
+/// otherwise; 30 the host's services (#391): [`Host`], the short list of
+/// what an extension may ask of the desktop, took the place of the whole of `platform`, which
 /// `ext` no longer re-exports, so what 27 names of `platform` is out of the
 /// contract again. [`Registry::with_host`] and [`Registry::host`] lend it,
 /// and the plain system calls (paths, `fs`, `process`, the 7-Zip binding,
@@ -255,8 +257,9 @@ use crate::search::SearchIndex;
 /// [`PreviewDoc::transport`](crate::PreviewDoc::transport) gives an
 /// `Arc<dyn Transport>` that can be used while a frame is drawn, or nothing
 /// without being written, and
-/// [`Transport`](crate::Transport) takes `&self` throughout.
-pub const API_VERSION: u32 = 29;
+/// [`Transport`](crate::Transport) takes `&self` throughout; and a search
+/// index says with [`SearchIndex::on_change`] when it came or went.
+pub const API_VERSION: u32 = 30;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares

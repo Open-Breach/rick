@@ -708,9 +708,7 @@ fn apply_acts(
                 requests.push(Request::Command(Command::Settings(change)));
             }
             (Act::Page(delta), Some(pane)) => {
-                let slot = previews.get_mut(pane);
-                let last = slot.pages().unwrap_or(1).saturating_sub(1);
-                slot.page = slot.page.saturating_add_signed(delta).min(last);
+                previews.get_mut(pane).turn(delta);
             }
             (Act::ActualSize(on), Some(pane)) => previews.get_mut(pane).actual_size = on,
             (Act::Control(id, value), Some(pane)) => {
@@ -818,7 +816,7 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
         is_raster: shown.is_some_and(Slot::is_raster),
         actual_size: shown.is_some_and(|s| s.actual_size),
         pages: shown.and_then(Slot::pages),
-        shown_page: shown.map_or(0, |s| s.page),
+        shown_page: shown.map_or(0, super::preview::Slot::page),
         text_settings: settings.preview.text,
         controls: shown.map_or_default(|s| s.controls().to_vec()),
         line: entry.map_or_else(String::new, |e| crate::preview::type_and_size(e, false)),

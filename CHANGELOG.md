@@ -86,6 +86,13 @@ the pull request that brought the change.
   on the clipboard, ready to paste into another one. In the Icons view
   they have the icon of their type, no longer a picture of the first page
   (#432).
+- Fonts (`.ttf`, `.otf`, `.ttc`, `.otc`, `.woff`, `.woff2`) show in the
+  preview as what they look like: the name, the alphabet, digits and
+  punctuation, and one sentence from small to large. Icon fonts and fonts
+  without Latin letters show the characters they have, and the pager steps
+  through the fonts of a collection. *File info* has the version, the
+  designer, the licence and whether the font may be embedded. In the Icons
+  view a font shows *Aa*. Nothing is installed (#435).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
@@ -174,7 +181,7 @@ the pull request that brought the change.
 - The extension API is 28: a preview can have several parts, such as the
   sheets of a workbook, and a menu button in the preview's toolbar to pick
   one (`PreviewControl::Choice`). No previewer of Rick uses it yet (#415).
-- The extension API is 29: a plugin asks the desktop through the short list
+- The extension API is 30: a plugin asks the desktop through the short list
   `ext::Host` (`Registry::host`), which takes the place of the whole of
   `platform`; paths, file system calls, helper processes, the 7-Zip binding
   and the SSH agent's socket are the crate `sys`, which a plugin links. An

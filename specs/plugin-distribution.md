@@ -14,7 +14,7 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 
 ## 2. Decisions
 
-1. **A default set ships inside.** Seventeen plugins are part of every install, in the archives and in the `rick` package; ten are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
+1. **A default set ships inside.** Eighteen plugins are part of every install, in the archives and in the `rick` package; ten are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
 2. **One package per separate plugin.** The package is the `.rkp` that *Install from file…* already reads. A release attaches one per separate plugin and platform.
 3. **A signed registry.** Rick reads one index, `https://get.openbreach.dev/registry/index.json`, signed with a key whose public half is compiled into Rick. Open-Breach's own plugins only.
 4. **A build fits one Rick.** The plugin boundary stays as it is, so a plugin loads only in the Rick release it was built with (§3). The registry names that release per build, and Rick offers a build only when it is its own.
@@ -33,12 +33,12 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 
 ## 4. The default set, the separate plugins and their packages
 
-**The default set** is in every install. Besides what is compiled into the binary — the local file system and the text, code, image and PDF previewers — it is these seventeen plugins, each where it is built at all:
+**The default set** is in every install. Besides what is compiled into the binary — the local file system and the text, code, image and PDF previewers — it is these eighteen plugins, each where it is built at all:
 
 | | Plugins |
 | --- | --- |
 | Providers | `vfs-trash`, `vfs-archive` |
-| Previewers | `preview-archive`, `preview-hex`, `preview-icons`, `preview-markup`, `preview-sheet` |
+| Previewers | `preview-archive`, `preview-font`, `preview-hex`, `preview-icons`, `preview-markup`, `preview-sheet` |
 | Search | `search-walk`, and the indexers of the platform: `search-baloo` and `search-tracker` on Linux, `search-spotlight` on macOS, `search-windows` on Windows |
 | Actions | `action-rename`, `action-compress`, `action-compare`, `action-terminal`, `installer` |
 

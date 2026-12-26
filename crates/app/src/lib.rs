@@ -6207,7 +6207,7 @@ impl App {
                                 scale: 1.0,
                                 dark,
                             };
-                            ext::blocking(move || doc.render(0, req)).await
+                            ext::blocking(move || doc.thumbnail(req)).await
                         }
                         .await;
                         place.frame = match frame {

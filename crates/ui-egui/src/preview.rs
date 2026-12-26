@@ -122,6 +122,9 @@ struct Cached {
     /// Rendered before a control changed the document: shown until the
     /// next frame for its key lands, which `request` starts.
     stale: bool,
+    /// What the document said of the page when it was rendered.
+    sections: Vec<InfoSection>,
+    status: Vec<String>,
 }
 
 /// Wrapped row counts per line at one column width, with prefix sums so a
@@ -300,8 +303,8 @@ pub struct Slot {
     content: Option<Content>,
     /// The layout state of that content: folds, picture textures.
     content_state: content::State,
-    /// The page shown, zero-based.
-    pub page: usize,
+    /// The page shown, zero-based; [`turn`](Self::turn) changes it.
+    page: usize,
     pages: Option<usize>,
     text_layer: Option<TextLayer>,
     sections: Vec<InfoSection>,
@@ -341,6 +344,9 @@ pub struct Slot {
     part: Option<u64>,
     /// Rasters at actual pixels instead of fitted to the pane.
     pub actual_size: bool,
+    /// The language the frames were rendered in: one may have a text of the
+    /// interface in it, such as the sample of a font.
+    language: String,
     /// How far the picture is panned at actual size.
     pan: egui::Vec2,
     drawn: Vec<DrawnLine>,
@@ -368,6 +374,35 @@ impl Slot {
             entry,
             ..Self::default()
         };
+    }
+
+    /// Shows the page `delta` further on, within the document. What was
+    /// said of the page before goes: its error, which its own render brings
+    /// back, and the facts of the footer and of File info, for those of the
+    /// page shown now when it was rendered already.
+    pub fn turn(&mut self, delta: isize) {
+        let last = self.pages.unwrap_or(1).saturating_sub(1);
+        let page = self.page.saturating_add_signed(delta).min(last);
+        if page == self.page || (self.doc.is_none() && self.pending.is_none()) {
+            return;
+        }
+        self.page = page;
+        self.error = None;
+        if let Some(cached) = self
+            .textures
+            .iter()
+            .filter(|cached| cached.key.page == page)
+            .max_by_key(|cached| cached.used)
+        {
+            self.sections.clone_from(&cached.sections);
+            self.status.clone_from(&cached.status);
+        }
+    }
+
+    /// The page shown, zero-based.
+    #[must_use]
+    pub fn page(&self) -> usize {
+        self.page
     }
 
     fn take_facts(&mut self, doc: &dyn PreviewDoc) {
@@ -866,6 +901,9 @@ impl Slot {
                     self.doc = Some(doc);
                     return;
                 }
+                // Another page may be shown by now, and keeps its own facts.
+                let before =
+                    (key.page != self.page).then(|| (self.sections.clone(), self.status.clone()));
                 self.take_facts(&*doc);
                 self.doc = Some(doc);
                 match result {
@@ -896,7 +934,11 @@ impl Slot {
                     Ok(Frame::External(_)) => {
                         self.error = Some(t!("preview-external-textures"));
                     }
-                    Err(error) => self.error = Some(error.to_string()),
+                    Err(error) if before.is_none() => self.error = Some(error.to_string()),
+                    Err(_) => {}
+                }
+                if let Some((sections, status)) = before {
+                    (self.sections, self.status) = (sections, status);
                 }
                 if std::mem::take(&mut self.outrun) || changed {
                     // The frame is of the document before the change: shown
@@ -942,6 +984,8 @@ impl Slot {
             transparent,
             used: self.tick,
             stale: false,
+            sections: self.sections.clone(),
+            status: self.status.clone(),
         });
     }
 
@@ -950,7 +994,17 @@ impl Slot {
     /// content is text already laid out for the theme. `scale` is the
     /// display's.
     pub fn request(&mut self, ctx: &egui::Context, key: RenderKey, scale: f32) {
-        if self.pending.is_some() || self.textures.iter().any(|c| c.key == key && !c.stale) {
+        if self.pending.is_some() {
+            return;
+        }
+        // Looked at with no render under way: one that was when the language
+        // changed is of the language before.
+        let language = ext::i18n::language();
+        if self.language != language {
+            self.outdate();
+            self.language = language;
+        }
+        if self.textures.iter().any(|c| c.key == key && !c.stale) {
             return;
         }
         // Text lays itself out; one render per document and theme is enough.

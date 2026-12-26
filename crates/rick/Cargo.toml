@@ -50,6 +50,7 @@ preview-markup = ["dep:ext-preview-markup"]
 preview-3d = ["dep:ext-preview-3d"]
 preview-icons = ["dep:ext-preview-icons"]
 preview-sheet = ["dep:ext-preview-sheet"]
+preview-font = ["dep:ext-preview-font"]
 gstreamer = ["preview-media", "ext-preview-media/gstreamer"]
 git = ["dep:ext-git"]
 svn = ["dep:ext-svn"]
@@ -113,6 +114,7 @@ ext-search-baloo = { workspace = true, optional = true }
 ext-preview-3d = { workspace = true, optional = true }
 ext-preview-icons = { workspace = true, optional = true }
 ext-preview-sheet = { workspace = true, optional = true }
+ext-preview-font = { workspace = true, optional = true }
 runtime = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
