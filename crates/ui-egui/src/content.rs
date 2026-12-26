@@ -20,6 +20,10 @@ use types::EntryKind;
 use crate::table::Column;
 use crate::{format, icons};
 
+/// How many characters of a grid's cell are laid out: more than a line of a
+/// screen has, and a cell can hold a megabyte.
+const CELL_CHARS: usize = 1000;
+
 /// How far a nested row or block is indented, in points.
 const INDENT: f32 = 18.0;
 /// The chevron's width in the listing.
@@ -391,9 +395,9 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
     let shown = header.len().clamp(1, MAX_COLUMNS);
     let mut columns: Vec<Column> = (0..shown)
         .map(|i| match header.get(i).filter(|title| !title.is_empty()) {
-            Some(title) => Column::new(title.clone()),
+            Some(title) => Column::new(title.clone()).plain(),
             // A column without a title is named by its number.
-            None => Column::new((i + 1).to_string()),
+            None => Column::new((i + 1).to_string()).plain(),
         })
         .collect();
     if header.len() > shown {
@@ -415,7 +419,9 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
             let cells = grid.cells(row..row + 1).into_iter().next();
             *last = Some((row, cells.unwrap_or_default()));
         }
-        last.as_ref().and_then(|(_, cells)| cells.get(col).cloned())
+        last.as_ref()
+            .and_then(|(_, cells)| cells.get(col))
+            .map(|text| text.chars().take(CELL_CHARS).collect::<String>())
     };
     let drawn = crate::table::show(
         ui,
