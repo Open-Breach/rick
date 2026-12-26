@@ -1,0 +1,30 @@
+[package]
+name = "ext-preview-font"
+version.workspace = true
+description = "Rick preview plugin for fonts: TrueType, OpenType, collections, WOFF and WOFF2 as a sample of their characters, without installing them."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A plugin: the `cdylib` the host loads from `plugins/preview-font/`, and
+# an `rlib` for the binary's opt-in `preview-font` feature and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+types = { workspace = true }
+ext = { workspace = true }
+# The font: its names, its characters and their outlines.
+skrifa = { workspace = true }
+# Draws the outlines, as it does for the SVG preview.
+tiny-skia = { workspace = true }
+# Unpacks WOFF and WOFF2.
+wuff = { workspace = true }
+# `wuff` decodes WOFF through flate2, whose backend a direct dependent has
+# to pick, so the crate builds on its own as it does in the workspace.
+flate2 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

@@ -84,6 +84,8 @@ ext-preview-3d = { workspace = true }
 ext-preview-icons = { workspace = true }
 # The spreadsheet previewer plugin of issue 402, the same way.
 ext-preview-sheet = { workspace = true }
+# The font previewer plugin of issue 403, the same way.
+ext-preview-font = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
 plugins-native = { workspace = true }
