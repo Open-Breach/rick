@@ -244,7 +244,7 @@ impl Driver {
     }
 
     fn layout(&self) -> Layout {
-        Layout::user(&*self.fake)
+        Layout::user(&*platform::lend(self.fake.clone())).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn current(&self, id: &str) -> String {
@@ -1003,8 +1003,9 @@ fn the_installer_plugin_loads_through_the_host_on_every_platform() {
         plugin.points,
         ext::Points::PROVIDER | ext::Points::DECORATOR | ext::Points::ACTION
     );
-    let mut registry =
-        ext::Registry::with_platform(Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}"))));
+    let mut registry = ext::Registry::with_host(platform::lend(Arc::new(
+        Fake::new().unwrap_or_else(|e| panic!("{e}")),
+    )));
     for extension in host.extensions() {
         registry.load(&*extension).unwrap_or_else(|e| panic!("{e}"));
     }

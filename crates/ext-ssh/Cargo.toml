@@ -19,6 +19,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 types = { workspace = true }
 ext = { workspace = true }
+sys = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "net", "time", "macros"] }
 tracing = { workspace = true }

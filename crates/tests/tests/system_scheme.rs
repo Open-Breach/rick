@@ -15,7 +15,7 @@ use egui_kittest::Harness;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, InfoSection, Manifest,
     Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry, RenderRequest,
-    TextLayer, Transport, Version, async_trait,
+    TextLayer, Version, async_trait,
 };
 use model::{SettingsChange, Theme};
 use platform::{ColorScheme, ConfigDir, Fake};
@@ -125,9 +125,6 @@ impl PreviewDoc for ProbeDoc {
     }
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Ok(())
-    }
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

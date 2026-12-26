@@ -10,5 +10,8 @@ script read from its standard input runs through an ADODB connection to
 the `Search.CollatorDSO` OLE DB provider, and the paths it prints are
 looked up on disk and narrowed by the query's filters; the COM interfaces
 themselves are `unsafe` calls a plugin may not make (QUESTIONS.md 120).
-Windows only. It depends on `ext` and `types` only; `rick` (behind
-`search-windows`) and `tests` link it, and the plugin host loads it.
+Windows only. It ships
+behind the C interface (specs/plugin-boundary.md): `cargo xtask boundary`
+builds it with the feature `boundary`. It may depend on `ext`, `types` and
+`sys`, and with `boundary` on `plugin-sdk`; `rick` (behind `search-windows`)
+and `tests` link it, and the plugin host loads it.

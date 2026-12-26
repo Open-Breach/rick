@@ -12,8 +12,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use ext::platform::ImageFormat;
-use ext::platform::sevenzip::{Archive, SevenZip, SevenZipError, Stream, prop};
+use sys::ImageFormat;
+use sys::sevenzip::{Archive, SevenZip, SevenZipError, Stream, prop};
 use types::{EntryKind, Error, VPath};
 
 use crate::index::{Item, normalize};

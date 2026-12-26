@@ -16,11 +16,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use ext::platform::process::no_window;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, Header,
     HeaderIcon, JobRunner, Level, PreviewRow, ProgressSink, Shortcut, Text, UiHost, Values, t,
 };
+use sys::process::no_window;
 use types::{CancelToken, EntryKind, Error, Location, Progress};
 
 use crate::actions::{GROUP, Shared};
@@ -564,7 +564,7 @@ impl CloneRepository {
     /// repository: the one case the field's clipboard rule cannot tell,
     /// since it needs a look at the disk. A Git URL is the rule's.
     fn clipboard_repository(&self) -> Option<String> {
-        let text = self.0.platform.as_ref()?.text().ok().flatten()?;
+        let text = self.0.host.as_ref()?.clipboard_text().ok().flatten()?;
         let text = text.trim();
         (absolute(text).is_some() && is_git_url(text)).then(|| text.to_owned())
     }

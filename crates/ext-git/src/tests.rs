@@ -151,7 +151,7 @@ impl UiHost for Scripted {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path))
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[&Path]) -> Vec<Entry> {
@@ -193,9 +193,9 @@ fn harness() -> Harness {
     harness_on(Registry::new())
 }
 
-/// A harness whose extension is lent `platform`, for its clipboard.
+/// A harness whose extension is lent `platform`'s services, for its clipboard.
 fn harness_with(platform: Arc<platform::Fake>) -> Harness {
-    harness_on(Registry::with_platform(platform))
+    harness_on(Registry::with_host(platform::lend(platform)))
 }
 
 fn harness_on(mut registry: Registry) -> Harness {
@@ -275,7 +275,7 @@ impl Harness {
     fn shared(&self) -> actions::Shared {
         actions::Shared {
             repos: Arc::clone(self.ext.repos()),
-            platform: None,
+            host: None,
         }
     }
 }
@@ -842,7 +842,7 @@ fn the_url_field_carries_the_rule_and_opens_with_a_local_repositorys_path() {
         assert_eq!(form.defaults().text("url"), written, "{clipboard:?}");
         assert!(url_field(&form).clipboard.is_some(), "{clipboard:?}");
     }
-    // Without platform services there is no clipboard to read; the rule
+    // Without the host's services there is no clipboard to read; the rule
     // is the field's all the same.
     let bare = harness();
     let form = clone_form(&bare, ctx(dir.path(), &[]));

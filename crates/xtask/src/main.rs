@@ -50,6 +50,11 @@
 //! `docs/screenshots/`, and the same test then checks the page. The
 //! pictures need a wgpu adapter; a software one will do.
 //!
+//! `boundary [--release] [--features <spec>]` builds the plugins behind the
+//! C interface (specs/plugin-boundary.md) and the probe into
+//! `target/boundary/` and prints their libraries; see [`xtask::boundary`].
+//! The bundle takes those plugins from there.
+//!
 //! The bundle task builds with `--workspace --exclude xtask --lib --bins
 //! --examples` (every library, binary and example of every member but this
 //! one: the one build flavour the tests use too, QUESTIONS.md 81) and runs the workspace's own
@@ -61,7 +66,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use xtask::{Result, package};
+use xtask::{Result, boundary, package};
 
 /// The list of what is Rick's in the folder it runs from, the installer's
 /// own file: the bundle is held against it.
@@ -98,10 +103,12 @@ fn main() -> ExitCode {
     let outcome = match args.first().map(String::as_str) {
         Some("bundle") => bundle(&args[1..]),
         Some("package") => packages(&args[1..]),
+        Some("boundary") => behind_the_boundary(&args[1..]),
         Some("readme") if args.len() == 1 => readme(),
         _ => Err(
             "usage: cargo xtask bundle [--release] [--features <spec>]\n       \
-             cargo xtask package [--release]\n       cargo xtask readme"
+             cargo xtask package [--release]\n       \
+             cargo xtask boundary [--release] [--features <spec>]\n       cargo xtask readme"
                 .into(),
         ),
     };
@@ -115,9 +122,23 @@ fn main() -> ExitCode {
     }
 }
 
-fn bundle(args: &[String]) -> Result<()> {
+/// Builds the plugins behind the C interface and prints their libraries.
+fn behind_the_boundary(args: &[String]) -> Result<()> {
+    let (release, features) = build_options(args)?;
+    let crates: Vec<&str> = boundary::MOVED
+        .into_iter()
+        .chain([boundary::PROBE])
+        .collect();
+    for library in boundary::build(Path::new("."), &crates, features.as_deref(), release)? {
+        println!("{}", library.display());
+    }
+    Ok(())
+}
+
+/// Whether `args` ask for a release build, and the features they turn on.
+fn build_options(args: &[String]) -> Result<(bool, Option<String>)> {
     let mut release = false;
-    let mut features: Option<String> = None;
+    let mut features = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -132,6 +153,11 @@ fn bundle(args: &[String]) -> Result<()> {
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
+    Ok((release, features))
+}
+
+fn bundle(args: &[String]) -> Result<()> {
+    let (release, features) = build_options(args)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
 
     // One build of every library, binary and example in the workspace,
@@ -196,8 +222,9 @@ fn bundle(args: &[String]) -> Result<()> {
     // cargo's deps directory beside it and the toolchain's library
     // directory, ahead of what the variable held.
     let helper = profile_dir.join(exe("rick-plugin-manifest"));
-    for crate_name in &meta.plugin_crates {
-        let library = profile_dir.join(dylib(&crate_name.replace('-', "_")));
+    for (crate_name, library) in
+        plugin_libraries(&meta, &profile_dir, features.as_deref(), release)?
+    {
         let mut command = Command::new(&helper);
         with_library_path(&mut command, &profile_dir, &std_libs)?;
         let output = command.arg(&library).arg(&plugins_dir).output()?;
@@ -239,6 +266,27 @@ fn bundle(args: &[String]) -> Result<()> {
     own_files_only(&out)?;
     println!("bundle: {}", out.display());
     Ok(())
+}
+
+/// The library of each plugin crate. One that has moved behind the C
+/// interface comes from a build of its own; the one of the workspace's build
+/// shares the kernel libraries.
+fn plugin_libraries(
+    meta: &Metadata,
+    profile_dir: &Path,
+    features: Option<&str>,
+    release: bool,
+) -> Result<Vec<(String, PathBuf)>> {
+    let moved = boundary::build(&meta.workspace_root, &boundary::MOVED, features, release)?;
+    let moved: Vec<_> = boundary::MOVED.iter().zip(moved).collect();
+    let libraries = meta.plugin_crates.iter().map(|name| {
+        let library = match moved.iter().find(|(moved, _)| *moved == name) {
+            Some((_, library)) => library.clone(),
+            None => profile_dir.join(dylib(&name.replace('-', "_"))),
+        };
+        (name.clone(), library)
+    });
+    Ok(libraries.collect())
 }
 
 /// On Linux, every entry at the top of the bundle is one the installer's
@@ -787,6 +835,13 @@ fn libstd(cargo: &std::ffi::OsStr) -> Result<Vec<PathBuf>> {
 /// only the `rick` binary's run path resolves), ahead of what the variable
 /// holds. Every platform's variable is set; the loader reads the one it
 /// knows.
+///
+/// On macOS that is the fallback path, as cargo sets it. The loader looks in
+/// `DYLD_LIBRARY_PATH` first, for the file name alone and even for a library
+/// opened by its full path: the manifest helper, given a plugin behind the C
+/// interface in `target/boundary/`, got the one of the same name in the
+/// profile directory, and the bundle held the library of one kind with the
+/// `plugin.toml` of the other (full.yml run 52017732659).
 fn with_library_path(command: &mut Command, profile_dir: &Path, libstd: &[PathBuf]) -> Result<()> {
     let mut dirs: Vec<PathBuf> = vec![profile_dir.to_path_buf(), profile_dir.join("deps")];
     for lib in libstd {
@@ -804,7 +859,7 @@ fn with_library_path(command: &mut Command, profile_dir: &Path, libstd: &[PathBu
             }
         }
     }
-    for var in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PATH"] {
+    for var in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "PATH"] {
         let mut paths = dirs.clone();
         if let Some(existing) = std::env::var_os(var) {
             paths.extend(std::env::split_paths(&existing));
@@ -871,6 +926,25 @@ mod tests {
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// On macOS a folder in `DYLD_LIBRARY_PATH` wins over the full path a
+    /// library is opened by, so the manifest helper read another library
+    /// than the one it was given.
+    #[test]
+    fn the_search_path_does_not_win_over_a_library_s_full_path() {
+        let mut command = Command::new("helper");
+        with_library_path(&mut command, Path::new("profile"), &[])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let value = |name: &str| {
+            let mut set = command.get_envs().filter(|(key, _)| *key == name);
+            set.next().and_then(|(_, value)| value)
+        };
+        assert_eq!(value("DYLD_LIBRARY_PATH"), None);
+        for name in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "PATH"] {
+            let first = value(name).and_then(|dirs| std::env::split_paths(dirs).next());
+            assert_eq!(first.as_deref(), Some(Path::new("profile")), "{name}");
         }
     }
 

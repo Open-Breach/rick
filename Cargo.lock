@@ -2255,7 +2255,6 @@ dependencies = [
  "bitflags 2.13.2",
  "fluent-bundle",
  "futures",
- "platform",
  "runtime",
  "semver",
  "smallvec",
@@ -2275,8 +2274,10 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "platform",
+ "plugin-sdk",
  "runtime",
  "similar",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2290,7 +2291,9 @@ dependencies = [
  "ext",
  "ext-vfs-archive",
  "platform",
+ "plugin-sdk",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2305,8 +2308,10 @@ dependencies = [
  "ext",
  "jiff",
  "platform",
+ "plugin-sdk",
  "regex",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2319,10 +2324,11 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "platform",
+ "plugin-sdk",
  "portable-pty",
  "runtime",
+ "sys",
  "tempfile",
- "toml 0.9.12+spec-1.1.0",
  "tracing",
  "types",
 ]
@@ -2335,6 +2341,7 @@ dependencies = [
  "gix",
  "platform",
  "runtime",
+ "sys",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2359,6 +2366,7 @@ dependencies = [
  "runtime",
  "serde",
  "sha2 0.10.9",
+ "sys",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -2381,14 +2389,15 @@ dependencies = [
  "oxideav-ifc",
  "oxideav-step",
  "platform",
+ "plugin-sdk",
  "pollster 0.4.0",
  "roxmltree 0.21.2",
  "runtime",
  "stl_io",
+ "sys",
  "tempfile",
  "thiserror 2.0.21",
  "tobj",
- "toml 0.9.12+spec-1.1.0",
  "tracing",
  "types",
  "vfs-local",
@@ -2408,8 +2417,10 @@ dependencies = [
  "lz4_flex",
  "lzma-rust2",
  "platform",
+ "plugin-sdk",
  "runtime",
  "sevenz-rust2",
+ "sys",
  "tar",
  "tempfile",
  "tracing",
@@ -2457,7 +2468,9 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "platform",
+ "plugin-sdk",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2472,7 +2485,9 @@ dependencies = [
  "icns",
  "ico",
  "platform",
+ "plugin-sdk",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2494,6 +2509,7 @@ dependencies = [
  "resvg",
  "roxmltree 0.21.2",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2511,8 +2527,10 @@ dependencies = [
  "html-escape",
  "memchr",
  "platform",
+ "plugin-sdk",
  "pulldown-cmark",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2532,7 +2550,9 @@ dependencies = [
  "id3",
  "image",
  "platform",
+ "plugin-sdk",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2544,10 +2564,13 @@ name = "ext-preview-office"
 version = "0.6.2"
 dependencies = [
  "ext",
+ "flate2",
  "pdfium-render",
  "platform",
+ "plugin-sdk",
  "roxmltree 0.21.2",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2597,6 +2620,7 @@ dependencies = [
  "ext",
  "platform",
  "runtime",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2609,6 +2633,8 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
+ "sys",
  "tempfile",
  "tokio",
  "tracing",
@@ -2621,6 +2647,8 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
+ "sys",
  "tempfile",
  "tokio",
  "tracing",
@@ -2633,6 +2661,8 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
+ "sys",
  "tempfile",
  "tokio",
  "tracing",
@@ -2646,6 +2676,8 @@ dependencies = [
  "ext",
  "futures",
  "ignore",
+ "plugin-sdk",
+ "sys",
  "tempfile",
  "tracing",
  "types",
@@ -2657,6 +2689,8 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "plugin-sdk",
+ "sys",
  "tempfile",
  "tokio",
  "tracing",
@@ -2676,6 +2710,7 @@ dependencies = [
  "runtime",
  "russh",
  "sha1 0.10.7",
+ "sys",
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
@@ -2691,6 +2726,7 @@ dependencies = [
  "platform",
  "roxmltree 0.21.2",
  "runtime",
+ "sys",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2718,6 +2754,7 @@ dependencies = [
  "runtime",
  "sevenz-rust2",
  "snap",
+ "sys",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -2824,6 +2861,7 @@ dependencies = [
  "jiff",
  "platform",
  "runtime",
+ "sys",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5878,9 +5916,9 @@ checksum = "9737e026353e5cd0736f98eddae28665118eb6f6600902a7f50db585621fecb6"
 
 [[package]]
 name = "notify"
-version = "8.2.1"
+version = "8.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f812702fbc75d35416d3f884e04925be7e9498f4eceea2e24ba34559284674"
+checksum = "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab"
 dependencies = [
  "bitflags 2.13.2",
  "inotify",
@@ -6812,23 +6850,21 @@ version = "0.6.2"
 dependencies = [
  "arboard",
  "async-trait",
+ "ext",
  "futures",
- "junction",
  "keyring",
  "libc",
- "libloading",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
- "rayon",
  "rfd",
  "runtime",
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sys",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
@@ -6844,6 +6880,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-abi"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "futures",
+ "sys",
+ "tokio",
+ "tracing",
+ "types",
+]
+
+[[package]]
 name = "plugin-panic"
 version = "0.6.2"
 dependencies = [
@@ -6855,6 +6903,20 @@ name = "plugin-probe"
 version = "0.6.2"
 dependencies = [
  "ext",
+ "futures",
+ "plugin-sdk",
+ "tokio",
+ "tracing",
+ "types",
+]
+
+[[package]]
+name = "plugin-sdk"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "plugin-abi",
+ "tokio",
  "tracing",
  "types",
 ]
@@ -6864,14 +6926,17 @@ name = "plugins-native"
 version = "0.6.2"
 dependencies = [
  "ext",
+ "futures",
  "libloading",
  "platform",
+ "plugin-abi",
  "plugin-panic",
  "plugin-probe",
  "runtime",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
@@ -8584,6 +8649,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys"
+version = "0.6.2"
+dependencies = [
+ "junction",
+ "libc",
+ "libloading",
+ "rayon",
+ "runtime",
+ "rustix 1.1.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "types",
+ "windows",
+]
+
+[[package]]
 name = "sys-locale"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8701,6 +8784,7 @@ dependencies = [
  "model",
  "ops",
  "platform",
+ "plugin-abi",
  "plugin-panic",
  "plugin-probe",
  "plugins-native",
@@ -9487,6 +9571,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "futures",
+ "platform",
  "runtime",
  "tokio",
  "tracing",
@@ -10565,6 +10650,7 @@ dependencies = [
  "flate2",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "zip",
 ]

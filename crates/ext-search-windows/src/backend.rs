@@ -65,7 +65,7 @@ pub fn sql(q: &Query) -> Result<String, Error> {
     };
     let scope = match &q.root {
         Some(root) => {
-            let path = ext::platform::paths::to_path(&root.path)?;
+            let path = sys::paths::to_path(&root.path)?;
             format!(
                 "SCOPE='file:{}' AND ",
                 path.to_string_lossy()

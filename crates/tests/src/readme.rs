@@ -380,7 +380,7 @@ impl Facts {
             ..Self::default()
         };
         for (name, extension) in extensions {
-            let mut registry = Registry::with_platform(Arc::clone(platform));
+            let mut registry = Registry::with_host(platform::lend(Arc::clone(platform)));
             registry
                 .load(&**extension)
                 .map_err(|e| ReadmeError::Extension {

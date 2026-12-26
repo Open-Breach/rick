@@ -9,22 +9,55 @@
 //! cancelled, the job the acceptance tests cancel from the job table. Both
 //! log through `tracing`, so a test can see the plugin's events arrive at
 //! the host's subscriber.
+//!
+//! Behind the C interface it registers more: see [`stand_in`].
 
 #![deny(unsafe_code)]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ext::Text;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
     Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection, JobRunner,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, Shortcut, TextBlock, TextLayer, Transport, UiHost, Version, async_trait,
+    RenderRequest, Shortcut, TextBlock, TextLayer, UiHost, Version, async_trait,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location, Progress};
 
+pub mod leads_to;
+pub mod stand_in;
+
 /// The extension id.
 pub const ID: ExtId = ExtId("probe");
+
+/// The id as the library carries it: this mark, the id and spaces.
+///
+/// A start with many probes needs many ids, and one build is enough for
+/// them all: a test writes another id over this one in a copy of the
+/// library. The two kinds of library are then the same code.
+#[used]
+static OWN: [u8; 32] = *b"rick-probe-id:probe             ";
+
+/// Where the id begins in `OWN`, and the mark before it.
+pub const OWN_ID_MARK: &str = "rick-probe-id:";
+
+/// The id of this copy of the library.
+fn own() -> ExtId {
+    static ID: OnceLock<&'static str> = OnceLock::new();
+    ExtId(ID.get_or_init(|| {
+        // What the file says, not what the compiler saw.
+        let own: &'static [u8; 32] = std::hint::black_box(&OWN);
+        let own = std::str::from_utf8(own).unwrap_or_default();
+        own.strip_prefix(OWN_ID_MARK).unwrap_or_default().trim_end()
+    }))
+}
+
+/// Whether the probe stands in for others too: behind the C interface, and
+/// not as one of many.
+fn stands_in() -> bool {
+    cfg!(feature = "boundary") && own() == ID
+}
 
 /// The waiting action's id.
 pub const WAIT: ActionId = ActionId("probe.wait");
@@ -47,7 +80,7 @@ impl ProbeExtension {
     pub fn new() -> Self {
         Self {
             manifest: Manifest {
-                id: ID,
+                id: own(),
                 name: "Probe",
                 description: "The test plugin of the plugin host.",
                 icon: "",
@@ -55,7 +88,15 @@ impl ProbeExtension {
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
-                points: Points::PREVIEWER | Points::ACTION,
+                points: if stands_in() {
+                    Points::PREVIEWER
+                        | Points::ACTION
+                        | Points::PROVIDER
+                        | Points::DECORATOR
+                        | Points::SEARCH_INDEX
+                } else {
+                    Points::PREVIEWER | Points::ACTION
+                },
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
@@ -77,11 +118,17 @@ impl Extension for ProbeExtension {
             jobs: JobRunner::new(),
         }));
         reg.action(Arc::new(Wait));
+        if stands_in() {
+            stand_in::register(reg);
+        }
         Ok(())
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(ProbeExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(ProbeExtension::new()) as Arc<dyn Extension>);
 
 /// Previews `*.probe` files through a job.
 #[derive(Debug)]
@@ -92,7 +139,7 @@ pub struct ProbePreviewer {
 #[async_trait]
 impl Previewer for ProbePreviewer {
     fn id(&self) -> ExtId {
-        ID
+        own()
     }
 
     fn score(&self, entry: &Entry, _sniff: &[u8]) -> u8 {
@@ -179,10 +226,6 @@ impl PreviewDoc for ProbeDoc {
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("the probe has no controls"))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 /// Starts a job that runs until it is cancelled.
@@ -191,7 +234,14 @@ pub struct Wait;
 
 impl Action for Wait {
     fn id(&self) -> ActionId {
-        WAIT
+        static ID: OnceLock<ActionId> = OnceLock::new();
+        *ID.get_or_init(|| {
+            if own() == crate::ID {
+                WAIT
+            } else {
+                ActionId(Box::leak(format!("{}.wait", own().0).into_boxed_str()))
+            }
+        })
     }
 
     fn label(&self) -> Text {

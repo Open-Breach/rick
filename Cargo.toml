@@ -12,6 +12,7 @@ repository = "https://github.com/Open-Breach/rick"
 # Kernel crates.
 types = { path = "crates/types" }
 runtime = { path = "crates/runtime" }
+sys = { path = "crates/sys" }
 platform = { path = "crates/platform" }
 ext = { path = "crates/ext" }
 vfs = { path = "crates/vfs" }
@@ -53,6 +54,8 @@ ext-action-terminal = { path = "crates/ext-action-terminal" }
 ext-action-rename = { path = "crates/ext-action-rename" }
 ext-preview-3d = { path = "crates/ext-preview-3d" }
 ext-installer = { path = "crates/ext-installer" }
+plugin-abi = { path = "crates/plugin-abi" }
+plugin-sdk = { path = "crates/plugin-sdk" }
 plugins-native = { path = "crates/plugins-native" }
 plugins-registry = { path = "crates/plugins-registry" }
 xtask = { path = "crates/xtask" }

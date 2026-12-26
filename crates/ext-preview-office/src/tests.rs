@@ -223,7 +223,7 @@ fn converts_through_libreoffice_when_present() {
     std::fs::write(&path, sample_docx("Report", "Ada", 3)).unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+    let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
 
     let started = Instant::now();
     let mut doc = runtime::block_on(OfficePreviewer::default().open(

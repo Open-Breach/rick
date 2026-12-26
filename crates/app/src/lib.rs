@@ -121,10 +121,10 @@ use std::time::Duration;
 
 use config_file::Save;
 use ext::{
-    ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, ConnectionSection,
-    DecorateCtx, Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState,
-    FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query,
-    QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
+    ActionCtx, ActionId, ActionOutcome, ActionRole, Availability, Capabilities, CliCtx, CliOutcome,
+    ConnectionSection, DecorateCtx, Decoration, Decorator, Depth, Extension, Filter, FormLater,
+    FormLaterState, FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer,
+    Prompts, Query, QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
 };
 use futures::StreamExt;
 use model::{
@@ -248,6 +248,9 @@ impl Mailbox {
 
 /// A message from a background task to the loop.
 enum Msg {
+    /// The form an action asked for later and the rest of the action; none
+    /// when its job failed or was cancelled, which the job said itself.
+    FormArrived(PaneId, Option<Box<(ext::Form, ext::Continuation)>>),
     /// The desktop's light-or-dark answer, now or after a change.
     SystemScheme(Option<platform::ColorScheme>),
     /// The desktop's accent colour, now or after a change.
@@ -264,6 +267,8 @@ enum Msg {
         generation: u64,
         result: Result<(), Error>,
     },
+    /// A search index says that its availability changed.
+    SearchIndexes,
     /// The wait before a lost connection is tried again is over.
     RetryLost {
         pane: PaneId,
@@ -573,8 +578,8 @@ enum Msg {
 enum Launched {
     /// It is no program: open it by its type.
     ByType,
-    /// The AppImage may run.
-    AppImage,
+    /// The user agreed: this action, which is for running it, may.
+    By(ActionId),
     /// It could not be started.
     Failed(Error),
 }
@@ -611,15 +616,6 @@ const REOPEN_LOOK: Duration = Duration::from_secs(1);
 /// what is there.
 const REVEAL_FOR: Duration = Duration::from_secs(5);
 
-/// The line typed into a console to take its shell to `path`: quoted for
-/// the shell, with a leading space so a shell that ignores such lines
-/// keeps it out of its history, and Enter.
-/// The embedded console's action, `ext-action-terminal`'s *Open console*.
-const EMBEDDED_CONSOLE: ext::ActionId = ext::ActionId("terminal.console");
-/// *Run* on an AppImage, `ext-installer`'s action: what Enter and a
-/// double-click on an AppImage do where the plugin is loaded
-/// (specs/ext-installer.md "AppImages").
-const APPIMAGE_RUN: ext::ActionId = ext::ActionId("installer.run");
 /// Asks before a program starts that goes by the name of a document, a
 /// picture, audio, video or an archive: whether to run it. Cancel is what
 /// Enter picks.
@@ -645,6 +641,9 @@ fn run_line(name: &str) -> Vec<u8> {
     format!("'./{quoted}'\r").into_bytes()
 }
 
+/// The line typed into a console to take its shell to `path`: quoted for
+/// the shell, with a leading space so a shell that ignores such lines
+/// keeps it out of its history, and Enter.
 fn cd_command(path: &Path) -> Vec<u8> {
     if ext::Platforms::current() == ext::Platforms::WINDOWS {
         format!(" cd /d \"{}\"\r", path.display()).into_bytes()
@@ -947,10 +946,9 @@ pub struct App {
     timelines: timeline::Timelines,
     /// Events from start-up, delivered on the first poll.
     pending: Vec<Event>,
-    /// The forms actions will show once a job of theirs finishes
-    /// ([`ActionOutcome::Later`]), with the pane each ran in; looked at on
-    /// every poll.
-    later: Vec<(PaneId, FormLater)>,
+    /// How many forms are still to come from a job of an action
+    /// ([`ActionOutcome::Later`]).
+    forms_awaited: usize,
     /// The file names `Command::Reveal` selects in a pane once its folder
     /// is listed, with when it asked; a name that never shows is dropped
     /// after [`REVEAL_FOR`].
@@ -1102,9 +1100,10 @@ impl App {
         } = config;
         let mut pending = Vec::new();
 
-        let mut registry = Registry::with_platform(Arc::clone(&platform) as Arc<dyn Platform>)
-            .with_prompts(Arc::clone(&prompts))
-            .with_settings_store(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>);
+        let mut registry =
+            Registry::with_host(platform::lend(Arc::clone(&platform) as Arc<dyn Platform>))
+                .with_prompts(Arc::clone(&prompts))
+                .with_settings_store(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>);
         let mounts = Arc::new(Mounts::new());
         let trash: Arc<dyn platform::Trash> = Arc::clone(&platform) as Arc<dyn platform::Trash>;
         mounts.mount(Arc::new(LocalProvider::new(trash)));
@@ -1260,19 +1259,20 @@ impl App {
         model.cloud_providers = late::providers_in(ConnectionSection::Cloud, &registry, &mounts);
         model.network_providers =
             late::providers_in(ConnectionSection::Network, &registry, &mounts);
-        // The search indexes: the platform's feed the title-row search
-        // box; a walk searches beneath a location, which the filter bar's
-        // toggle asks about per location (`subtree_search`).
-        model.search_indexes = available_indexes(&registry)
-            .iter()
-            .map(|index| index.id())
-            .collect();
         let (tx, rx) = mpsc::unbounded_channel();
         let layouts = session::layouts(&layouts_dir);
         let mailbox = Mailbox {
             tx,
             waker: Arc::new(std::sync::Mutex::new(None)),
         };
+        // The search indexes: the platform's feed the title-row search
+        // box; a walk searches beneath a location, which the filter bar's
+        // toggle asks about per location (`subtree_search`).
+        follow_indexes(registry.search_indexes(), &mailbox);
+        model.search_indexes = available_indexes(&registry)
+            .iter()
+            .map(|index| index.id())
+            .collect();
         let saved = |path: &Path| {
             let (tx, path) = (mailbox.clone(), path.to_path_buf());
             move |result| {
@@ -1367,7 +1367,7 @@ impl App {
             preview_folder: BTreeMap::new(),
             thumbnails: thumbnails::Queue::default(),
             pending,
-            later: Vec::new(),
+            forms_awaited: 0,
             reveal_pending: BTreeMap::new(),
             reveal_properties: None,
             console_links: BTreeMap::new(),
@@ -1944,13 +1944,14 @@ impl App {
     /// Whether a listing is still streaming or a job still running, the
     /// decorators' jobs included (a Git status being read, for instance),
     /// or an entry's properties are still being read for the Properties
-    /// dialogue: whether an event is still to come without a new command.
+    /// dialogue, or an action's form is still to come: whether an event is still to come without a new command.
     #[must_use]
     pub fn is_busy(&self) -> bool {
         self.live.values().any(|l| !l.complete)
             || !self.jobs.running().is_empty()
             || !self.decor_jobs.running().is_empty()
             || self.properties_reading > 0
+            || self.forms_awaited > 0
     }
 
     /// The context an action gets for `pane`: its location and selection,
@@ -2237,7 +2238,6 @@ impl App {
                 let location = self.pane_location(pane);
                 let result = then.run(values);
                 self.outcome(pane, location, &label, result, events);
-                self.check_later(events);
             }
             Command::NewTab(location) => {
                 let recent = Virtual::of(&location) == Some(Virtual::Recent);
@@ -2495,8 +2495,6 @@ impl App {
     pub fn poll(&mut self, events: &mut Vec<Event>) -> usize {
         let started = std::time::Instant::now();
         events.append(&mut self.pending);
-        self.check_later(events);
-        self.sync_search_indexes();
         let mut handled = 0;
         loop {
             let before = handled;
@@ -3516,11 +3514,11 @@ impl App {
         self.internal.insert(handle.id);
     }
 
-    /// Opens an entry that is no folder and leads to none: a local
-    /// AppImage is run by the installer's *Run*, where that plugin is
-    /// loaded; a local archive enters as a read-only location through the
-    /// archive provider, which says in an internal job whether it browses
-    /// the file, unless `archives.on_open` is `system`; every other file
+    /// Opens an entry that is no folder and leads to none: a local file
+    /// that an action is for running ([`ActionRole::Run`]) is run by it, as
+    /// an AppImage is by the installer's; a local archive enters as a
+    /// read-only location through the archive provider, which says in an
+    /// internal job whether it browses the file, unless `archives.on_open` is `system`; every other file
     /// goes to the system default application. Nothing opens a viewer:
     /// the preview pane is the only one. Inside the mount of a running
     /// AppImage nothing is started: a program there opens as a file
@@ -3535,9 +3533,9 @@ impl App {
         // asked (SPEC.md *Executables and scripts*).
         let runs = tab.location.provider == ProviderId::LOCAL && !self.in_app_image_mount(&entry);
         // An AppImage is run as its *Run* does, with the execute bit or
-        // without it: the installer says whether the file is one, sets
-        // the bit and makes its checks. Without the plugin an AppImage is
-        // the binary it is, below.
+        // without it: the action with that role says whether the file is
+        // one, sets the bit and makes its checks. Without such an action
+        // an AppImage is the binary it is, below.
         if runs {
             let ctx = ActionCtx {
                 pane,
@@ -3546,15 +3544,17 @@ impl App {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            let runs = self.registry.actions().iter().any(|action| {
-                action.id() == APPIMAGE_RUN && action.availability(&ctx) == Availability::Enabled
-            });
-            if runs && program::looks_harmless(&entry.name) {
-                self.ask_app_image(pane, tab_id, entry);
-                return;
-            }
-            if runs {
-                self.run(APPIMAGE_RUN, ctx, events);
+            let by = self
+                .registry
+                .actions_for(ActionRole::Run)
+                .find(|action| action.availability(&ctx) == Availability::Enabled)
+                .map(|action| action.id());
+            if let Some(by) = by {
+                if program::looks_harmless(&entry.name) {
+                    self.ask_to_run(pane, tab_id, entry, by);
+                } else {
+                    self.run(by, ctx, events);
+                }
                 return;
             }
         }
@@ -3703,8 +3703,9 @@ impl App {
         self.internal.insert(handle.id);
     }
 
-    /// Asks before an AppImage runs that is named like a document.
-    fn ask_app_image(&mut self, pane: PaneId, tab: TabId, entry: Entry) {
+    /// Asks before the action `by` runs a program that is named like a
+    /// document.
+    fn ask_to_run(&mut self, pane: PaneId, tab: TabId, entry: Entry, by: ActionId) {
         let prompts = Arc::clone(&self.prompts);
         let tx = self.mailbox.clone();
         let handle =
@@ -3715,7 +3716,7 @@ impl App {
                             pane,
                             tab,
                             entry,
-                            what: Launched::AppImage,
+                            what: Launched::By(by),
                         });
                     }
                     Ok(())
@@ -3752,7 +3753,7 @@ impl App {
         else {
             return;
         };
-        if matches!(what, Launched::AppImage) {
+        if let Launched::By(action) = what {
             let ctx = ActionCtx {
                 pane,
                 location: shown.location.clone(),
@@ -3760,7 +3761,7 @@ impl App {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            self.run(APPIMAGE_RUN, ctx, events);
+            self.run(*action, ctx, events);
         } else {
             self.open_by_type(pane, entry, events);
         }
@@ -3768,8 +3769,8 @@ impl App {
 
     /// What the user chose for an executable script: **Run** starts it in
     /// a console in its folder, so that its output is visible — the
-    /// embedded console where `ext-action-terminal` is loaded, the
-    /// system's terminal otherwise — and **Edit** opens it in the editor.
+    /// console of the action that is for one ([`ActionRole::Console`]), the
+    /// system's terminal without one — and **Edit** opens it in the editor.
     fn script(&mut self, pane: PaneId, entry: Entry, run: bool, events: &mut Vec<Event>) {
         let Ok(path) = platform::paths::to_path(&entry.path) else {
             return;
@@ -3787,27 +3788,28 @@ impl App {
             self.run(ext::ActionId("core.open_in_editor"), ctx, events);
             return;
         }
-        let embedded = self
+        let console = self
             .registry
-            .actions()
-            .iter()
-            .any(|action| action.id() == EMBEDDED_CONSOLE);
-        if embedded {
-            // The console the action opens is handed the line to type.
+            .actions_for(ActionRole::Console)
+            .next()
+            .map(|action| action.id());
+        if let Some(console) = console {
+            // The console the action opens is handed the line to type; one
+            // it opens outside Rick starts the script from the selection.
             self.console_line = Some(run_line(&entry.name));
             let ctx = ActionCtx {
                 pane,
                 location: folder,
-                selection: Vec::new(),
-                invoked_from: Invocation::Shortcut,
+                selection: vec![entry],
+                invoked_from: Invocation::Script,
                 other: None,
             };
-            self.run(EMBEDDED_CONSOLE, ctx, events);
+            self.run(console, ctx, events);
             self.console_line = None;
-        } else if let Err(error) = self
-            .platform
-            .open_terminal(&dir, Some(&[path.to_string_lossy().into_owned()]))
-        {
+        } else if let Err(error) = self.platform.open_terminal(
+            &dir,
+            Some(&platform::process::in_terminal(&path.to_string_lossy())),
+        ) {
             events.push(Event::Notify {
                 level: Level::Error,
                 text: format!("{}: {error}", entry.name),
@@ -4403,8 +4405,6 @@ impl App {
             Ok(CliOutcome::Text(text)) => Ok(Some(text)),
             Ok(CliOutcome::Outcome(outcome)) => {
                 self.outcome(pane, location, &label, Ok(outcome), events);
-                // A form filled from an earlier look opens at once.
-                self.check_later(events);
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -4500,8 +4500,6 @@ impl App {
         let label = action.label().get();
         let result = action.run(ctx, &self.jobs, &*self.ui);
         self.outcome(pane, location, &label, result, events);
-        // A detection kept from an earlier look fills the form at once.
-        self.check_later(events);
     }
 
     /// The location of the pane's active tab, the home when it has none.
@@ -4511,28 +4509,37 @@ impl App {
             .map_or_else(|| self.home.clone(), |(_, tab)| tab.location.clone())
     }
 
-    /// Looks at the forms actions asked for later: a form that arrived is
-    /// shown through the host, which runs the rest of the action at once
-    /// when it can block and otherwise sends `Command::Continue` later; a
-    /// form that will never arrive (its job failed or was cancelled, which
-    /// the job reported itself) is forgotten.
-    fn check_later(&mut self, events: &mut Vec<Event>) {
-        let mut ready = Vec::new();
-        self.later
-            .retain_mut(|(pane, later)| match later.try_take() {
-                FormLaterState::Pending => true,
-                FormLaterState::Gone => false,
-                FormLaterState::Ready(form, then) => {
-                    ready.push((*pane, form, then));
-                    false
-                }
-            });
-        for (pane, form, then) in ready {
-            let label = then.label().to_owned();
-            if let Some(result) = self.ui.form_later(pane, form, then) {
-                let location = self.pane_location(pane);
-                self.outcome(pane, location, &label, result, events);
+    /// Waits for the form an action asked for later. One that is there, such
+    /// as one filled from an earlier look, opens at once.
+    fn await_form(&mut self, pane: PaneId, mut later: FormLater, events: &mut Vec<Event>) {
+        match later.try_take() {
+            FormLaterState::Ready(form, then) => self.show_form(pane, form, then, events),
+            FormLaterState::Gone => {}
+            FormLaterState::Pending => {
+                self.forms_awaited += 1;
+                let mailbox = self.mailbox.clone();
+                runtime::handle().spawn(async move {
+                    let form = later.wait().await;
+                    mailbox.send(Msg::FormArrived(pane, form.map(Box::new)));
+                });
             }
+        }
+    }
+
+    /// Shows a form that arrived through the host, which runs the rest of the
+    /// action at once when it can block and otherwise sends
+    /// `Command::Continue` later.
+    fn show_form(
+        &mut self,
+        pane: PaneId,
+        form: ext::Form,
+        then: ext::Continuation,
+        events: &mut Vec<Event>,
+    ) {
+        let label = then.label().to_owned();
+        if let Some(result) = self.ui.form_later(pane, form, then) {
+            let location = self.pane_location(pane);
+            self.outcome(pane, location, &label, result, events);
         }
     }
 
@@ -4551,7 +4558,7 @@ impl App {
                 self.pane_jobs.insert(id, pane);
             }
             Ok(ActionOutcome::Later(later)) => {
-                self.later.push((pane, later));
+                self.await_form(pane, later, events);
             }
             Ok(ActionOutcome::Undoable(command)) => {
                 self.undo.push(command);
@@ -5118,9 +5125,9 @@ impl App {
         );
     }
 
-    /// Keeps the model's list of available search indexes current: a
+    /// Brings the model's list of available search indexes up to date: a
     /// connector detects its service at start and when it appears or
-    /// disappears, and the title-row search box follows.
+    /// disappears, says so, and the title-row search box follows.
     fn sync_search_indexes(&mut self) {
         let available: Vec<ExtId> = available_indexes(&self.registry)
             .iter()
@@ -5404,6 +5411,12 @@ impl App {
     #[allow(clippy::too_many_lines)]
     fn on_msg(&mut self, msg: Msg, events: &mut Vec<Event>) {
         match msg {
+            Msg::FormArrived(pane, form) => {
+                self.forms_awaited -= 1;
+                if let Some((form, then)) = form.map(|form| *form) {
+                    self.show_form(pane, form, then, events);
+                }
+            }
             Msg::Batch {
                 pane,
                 generation,
@@ -5733,6 +5746,7 @@ impl App {
                 command,
                 announced,
             } => self.registry_done(fetched, command, announced, events),
+            Msg::SearchIndexes => self.sync_search_indexes(),
             Msg::RegistryDue => self.registry_command(RegistryCommand::Daily),
             Msg::PluginInstalled(Err(text))
             | Msg::PluginRemoved {
@@ -6920,7 +6934,7 @@ impl App {
     }
 
     /// Watches the settings file's directory and reloads the file when it
-    /// changes, and the Places file with it.
+    /// changes, and the Places file and the extensions' files with it.
     fn watch_settings(&mut self) {
         let Some(dir) = self.settings_path.parent().map(Path::to_path_buf) else {
             return;
@@ -6943,6 +6957,7 @@ impl App {
         let path = self.settings_path.clone();
         let places_path = self.places_path.clone();
         let tx = self.mailbox.clone();
+        let ext_settings = Arc::clone(&self.ext_settings);
         let cancel = self.settings_watch.clone();
         runtime::handle().spawn(async move {
             loop {
@@ -6953,12 +6968,17 @@ impl App {
                         None => break,
                     },
                 };
-                let concerns = |file: &str| match &change {
-                    FsChange::Created(e) | FsChange::Modified(e) => e.name == file,
-                    FsChange::Renamed { to, .. } => to.name == file,
-                    FsChange::Removed(_) | FsChange::Rescan => true,
+                // Without a name it may be any of them.
+                let name = match change {
+                    FsChange::Created(e) | FsChange::Modified(e) => Some(e.name),
+                    FsChange::Renamed { to, .. } => Some(to.name),
+                    FsChange::Removed(_) | FsChange::Rescan => None,
                 };
-                if concerns(PLACES_FILE) {
+                let concerns = |name: &Option<String>, file: &str| {
+                    name.as_deref().is_none_or(|name| name == file)
+                };
+                let is_settings = concerns(&name, SETTINGS_FILE);
+                if concerns(&name, PLACES_FILE) {
                     let path = places_path.clone();
                     let result = runtime::handle()
                         .spawn_blocking(move || places::load(&path))
@@ -6968,7 +6988,14 @@ impl App {
                         break;
                     }
                 }
-                if !concerns(SETTINGS_FILE) {
+                // The values are asked for when they are needed: nobody is
+                // told.
+                let store = Arc::clone(&ext_settings);
+                let reread = move || store.reload(|file| concerns(&name, file));
+                if let Err(error) = runtime::handle().spawn_blocking(reread).await {
+                    warn!(%error, "extension settings not read again");
+                }
+                if !is_settings {
                     continue;
                 }
                 let path = path.clone();
@@ -7044,6 +7071,16 @@ fn available_indexes(registry: &Registry) -> Vec<Arc<dyn SearchIndex>> {
         })
         .cloned()
         .collect()
+}
+
+/// Has each of `indexes` leave a message when its availability changed.
+fn follow_indexes(indexes: &[Arc<dyn SearchIndex>], mailbox: &Mailbox) {
+    for index in indexes {
+        let mailbox = mailbox.clone();
+        index.on_change(Arc::new(move || {
+            mailbox.send(Msg::SearchIndexes);
+        }));
+    }
 }
 
 /// Polls a location its provider cannot watch: its `stat` every

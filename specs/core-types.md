@@ -214,7 +214,7 @@ pub struct ActionCtx {
     pub pane: PaneId,
     pub location: Location,
     pub selection: Vec<Entry>,
-    pub invoked_from: Invocation,          // ContextMenu | Palette | Shortcut | Menu
+    pub invoked_from: Invocation,          // ContextMenu | Palette | Shortcut | Menu | Script
 }
 
 pub enum ActionOutcome { Done, Started(JobId), Undoable(Box<dyn UndoCommand>) }

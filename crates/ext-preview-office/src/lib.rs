@@ -33,16 +33,16 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
+use ext::DialogFilter;
 use ext::Text;
-use ext::platform::DialogFilter;
-use ext::platform::process::no_window;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
     Previewer, Provider, Registry, RenderRequest, SettingsSchema, SettingsStore, TextBlock,
-    TextLayer, Transport, Value, Version, async_trait,
+    TextLayer, Value, Version, async_trait,
 };
 use pdfium_render::prelude::Pdfium;
+use sys::process::no_window;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
 pub use meta::Meta;
@@ -119,7 +119,7 @@ impl Extension for OfficePreview {
         reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
         reg.settings(settings_schema());
         let settings = reg.settings_store().cloned();
-        let config_dir = reg.platform().map(|platform| platform.config_dir());
+        let config_dir = reg.host().and_then(|host| host.config_dir().ok());
         reg.previewer(Arc::new(OfficePreviewer::new(
             Arc::new(Lookup::new(settings.clone(), config_dir.clone())),
             Arc::new(Binding::new(settings, config_dir)),
@@ -143,7 +143,10 @@ pub fn settings_schema() -> SettingsSchema {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(OfficePreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(OfficePreview::new()) as Arc<dyn Extension>);
 
 /// Previews office documents.
 #[derive(Debug)]
@@ -992,10 +995,6 @@ impl PreviewDoc for OfficeDoc {
         Err(Error::Unsupported(
             "office documents have no controls of their own",
         ))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

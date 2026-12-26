@@ -16,7 +16,7 @@ use std::sync::Arc;
 use ext::Text;
 use ext::{
     Content, ControlId, ControlValue, Frame, Grid, Icon, InfoSection, PreviewControl, PreviewDoc,
-    Previewer, Provider, Reads, RenderRequest, TextBlock, TextLayer, Transport, async_trait,
+    Previewer, Provider, Reads, RenderRequest, TextBlock, TextLayer, async_trait,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -265,18 +265,17 @@ impl Grid for Table {
     }
 
     fn cells(&self, range: Range<usize>) -> Vec<Vec<String>> {
-        let Some(span) = self.span(range.clone()) else {
-            return Vec::new();
-        };
-        let mut rows = parse_rows(&self.text.as_bytes()[span], self.delimiter);
-        // A record the parser skipped (an empty line) leaves the window
-        // short; the caller asked for `range`, so pad rather than shift.
-        let wanted = range.end.min(self.data_rows()).saturating_sub(range.start);
-        rows.truncate(wanted);
-        while rows.len() < wanted {
-            rows.push(Vec::new());
-        }
-        rows
+        // Each from its own start: the parser skips an empty line, and may
+        // see two rows where the index has one, and the rows after either
+        // would stand in the wrong place.
+        (range.start..range.end.min(self.data_rows()))
+            .map(|row| {
+                let span = self.span(row..row + 1)?;
+                let rows = parse_rows(&self.text.as_bytes()[span], self.delimiter);
+                rows.into_iter().next()
+            })
+            .map(Option::unwrap_or_default)
+            .collect()
     }
 }
 
@@ -477,10 +476,6 @@ impl PreviewDoc for CsvDoc {
             _ => Err(Error::Unsupported("CSV files have no other control")),
         }
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 #[async_trait]
@@ -661,6 +656,24 @@ mod tests {
         assert!(rows.iter().any(|(k, v)| k == "Header row" && v == "No"));
     }
 
+    /// The pane asks for the rows in view together, and each is to stand
+    /// where it stands on its own: the parser skips an empty line, and
+    /// makes two rows of what the index takes for one.
+    #[test]
+    fn a_row_is_the_same_alone_and_among_others() {
+        for (text, rows) in [
+            ("a,b\n1,2\n\n3,4\n5,6\n", 4),
+            ("a,b\r\n1,2\r\n\r\n3,4\r\n", 3),
+            ("a,b\n5\" pipe,x\n6\" pipe,y\n7,z\n8,z\n", 3),
+        ] {
+            let grid = CsvDoc::new("a.csv", text.as_bytes(), false, None).grid();
+            assert_eq!(grid.rows(), rows, "{text:?}");
+            let alone: Vec<_> = (0..rows).flat_map(|n| grid.cells(n..n + 1)).collect();
+            assert_eq!(grid.cells(0..rows), alone, "{text:?}");
+            assert_eq!(alone.last().map(Vec::len), Some(2), "{text:?}");
+        }
+    }
+
     #[test]
     fn multi_line_fields_and_encodings_survive() {
         let mut doc = CsvDoc::new(
@@ -730,7 +743,7 @@ mod tests {
         std::fs::write(&path, "name\tage\nAda\t36\nAlan\t41\n").unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let doc = runtime::block_on(CsvPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(doc.status(), ["2 rows × 2 columns", "tab", "UTF-8"]);

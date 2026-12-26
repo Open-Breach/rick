@@ -88,6 +88,7 @@ ext-preview-sheet = { workspace = true }
 ext-preview-font = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
+plugin-abi = { workspace = true }
 plugins-native = { workspace = true }
 plugins-registry = { workspace = true, features = ["fixtures"] }
 # The fixture plugins, built as library files beside the test binaries and

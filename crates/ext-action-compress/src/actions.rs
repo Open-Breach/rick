@@ -48,7 +48,7 @@ fn local_path(loc: &Location) -> Result<PathBuf, Error> {
             "archives are made and unpacked on the local disk",
         ));
     }
-    ext::platform::paths::to_path(&loc.path)
+    sys::paths::to_path(&loc.path)
 }
 
 fn location_of(entry: &Entry) -> Location {
@@ -136,27 +136,29 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> String {
     base
 }
 
-/// Spawns the job that writes `sources` into `out` as `format`.
+/// Spawns the job that looks up everything `items` hold and writes it into
+/// `out` as `format`.
 fn spawn_compress(
     jobs: &JobRunner,
     what: &str,
     format: Format,
     out: PathBuf,
-    sources: Vec<Source>,
+    items: Vec<PathBuf>,
 ) -> ActionOutcome {
     let name = JobTitle::new(format!("Compress {what}"), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
-        let total: u64 = sources.iter().map(Source::size).sum();
         let progress = job.progress.clone();
-        progress.report(Progress::Bytes {
-            done: 0,
-            total: Some(total),
-        });
         let cancel = job.cancel.clone();
         let pause = job.pause.clone();
         ext::blocking(move || {
             let span = tracing::info_span!("compress", path = %out.display());
             let _enter = span.enter();
+            let sources = create::collect(&items)?;
+            let total: u64 = sources.iter().map(Source::size).sum();
+            progress.report(Progress::Bytes {
+                done: 0,
+                total: Some(total),
+            });
             create::create(format, &out, &sources, &mut |_source, done| {
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
@@ -223,13 +225,12 @@ impl Action for Compress {
             .map(|e| local_path(&location_of(e)))
             .collect::<Result<_, _>>()?;
         let out = dir.join(free_name(&dir, &default_stem(&ctx), "zip"));
-        let sources = create::collect(&items)?;
         Ok(spawn_compress(
             jobs,
             &describe(&ctx.selection),
             Format::Zip,
             out,
-            sources,
+            items,
         ))
     }
 }
@@ -334,8 +335,7 @@ impl Action for CompressAs {
             .map(|e| local_path(&location_of(e)))
             .collect::<Result<_, _>>()?;
         let out = into.join(free_name(&into, &stem, ext));
-        let sources = create::collect(&items)?;
-        Ok(spawn_compress(jobs, &what, format, out, sources))
+        Ok(spawn_compress(jobs, &what, format, out, items))
     }
 }
 
@@ -380,10 +380,7 @@ impl Policy {
             archive_root.provider,
             archive_root.path.join(entry.path.clone()),
         );
-        let target_loc = Location::new(
-            ProviderId("local"),
-            ext::platform::paths::from_path(&target),
-        );
+        let target_loc = Location::new(ProviderId("local"), sys::paths::from_path(&target));
         let resolution = if let Some(standing) = &self.all {
             standing.clone()
         } else {
@@ -510,10 +507,7 @@ fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -
                         .map(|i| i.items().len() as u64)
                 };
                 std::fs::create_dir_all(into).map_err(Error::from_io)?;
-                let root = Location::new(
-                    ProviderId::ARCHIVE,
-                    ext::platform::paths::from_path(archive),
-                );
+                let root = Location::new(ProviderId::ARCHIVE, sys::paths::from_path(archive));
                 let mut done_bytes = 0u64;
                 let mut done_items = 0u64;
                 job.progress.report(Progress::Bytes { done: 0, total });

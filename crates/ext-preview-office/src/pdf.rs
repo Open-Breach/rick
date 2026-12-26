@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ext::platform::DialogFilter;
+use ext::DialogFilter;
 use ext::{Frame, MissingLibrary, RenderRequest, SettingsStore, TextLayer, Value};
 use pdfium_render::prelude::*;
 use types::{Error, ExtId};

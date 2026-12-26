@@ -39,7 +39,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
@@ -189,10 +189,31 @@ fn write() -> RwLockWriteGuard<'static, State> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Looks a key up elsewhere; see [`forward`].
+pub type Lookup = Box<dyn Fn(&str, &[(&str, FluentValue<'_>)]) -> String + Send + Sync>;
+
+/// Takes a language and the text of its Fluent file; see [`forward`].
+pub type Add = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+static ELSEWHERE: OnceLock<(Lookup, Add)> = OnceLock::new();
+
+/// Has every [`lookup`] of this copy of the crate, [`t!`](crate::t!)
+/// included, answered by `lookup`, and what [`add_bundled`] adds handed to
+/// `add`, for good: a plugin with a copy of its own asks Rick, which knows
+/// the language in use and the user's own texts. `false` when it was done
+/// before.
+#[must_use]
+pub fn forward(lookup: Lookup, add: Add) -> bool {
+    ELSEWHERE.set((lookup, add)).is_ok()
+}
+
 /// Adds the messages of `source`, a Fluent file's text, to `language`
 /// (`en`, `de`, `pt-BR`): what the kernel and every plugin do at start. A
 /// key given twice takes the later message.
 pub fn add_bundled(language: &str, source: &str) {
+    if let Some((_, add)) = ELSEWHERE.get() {
+        return add(language, source);
+    }
     let Ok(tag) = language.parse::<LanguageIdentifier>() else {
         tracing::warn!(
             language,
@@ -341,6 +362,9 @@ fn message_of(language: &Language, key: &str, args: &FluentArgs<'_>) -> Option<S
 /// English's, else the key itself.
 #[must_use]
 pub fn lookup(key: &str, args: &[(&str, FluentValue<'_>)]) -> String {
+    if let Some((elsewhere, _)) = ELSEWHERE.get() {
+        return elsewhere(key, args);
+    }
     let mut fluent_args = FluentArgs::new();
     for (name, value) in args {
         fluent_args.set(*name, value.clone());

@@ -2,7 +2,7 @@
 
 `ext-vfs-trash` makes the platform trash a browsable location: it registers
 the view `trash` of the `rick` provider, so `rick://trash` lists what
-`platform::Trash::list` gives (Rick's own record where the OS keeps the
+`Host::list_trash` gives (Rick's own record where the OS keeps the
 original paths to itself) as entries named after the trashed items, with
 their size and deletion date, a trashed folder browsable below it and
 `open_read` for the preview; `remove(Permanent)` deletes a trashed item for

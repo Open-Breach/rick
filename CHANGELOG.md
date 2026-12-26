@@ -176,12 +176,18 @@ the pull request that brought the change.
   what the plugin contributes, with its translation files in `locales/`
   beside it, and one with a key or a kind of contribution this Rick does
   not know can be read.
-- The extension API 27 also covers files on the system's clipboard, network
-  shares and items that fail (#410). Plugins built for 0.6.2 are refused
-  with the reason and have to be rebuilt.
+- The extension API 27 also covers items that fail (#410). Plugins built for
+  0.6.2 are refused with the reason and have to be rebuilt.
 - The extension API is 28: a preview can have several parts, such as the
   sheets of a workbook, and a menu button in the preview's toolbar to pick
   one (`PreviewControl::Choice`). No previewer of Rick uses it yet (#415).
+- The extension API is 30: a plugin asks the desktop through the short list
+  `ext::Host` (`Registry::host`), which takes the place of the whole of
+  `platform`; paths, file system calls, helper processes, the 7-Zip binding
+  and the SSH agent's socket are the crate `sys`, which a plugin links. An
+  action says with `Action::role` that Rick hands it a rename of several
+  entries, the console of a script, the start of a program or a restore from
+  the Trash (#416).
 
 ### Fixed
 
@@ -202,6 +208,11 @@ the pull request that brought the change.
   no longer always in English (#429).
 - The number of running jobs in the title row no longer touches the spinner
   beside it (#428).
+- An old 7-Zip library (p7zip, or 7-Zip before 23) that Rick found on Linux
+  or a Mac no longer crashes it when you select a disk image. Rick leaves
+  it alone and says which library it needs.
+- The settings file of a plugin that you edit by hand takes effect while
+  Rick runs, as `rick.toml` does.
 - Pasting into the folder the items are already in no longer destroys
   them. A copy lands beside the original as `name (copy)` without a
   question; a cut does nothing and stays on the clipboard. The same holds
@@ -332,6 +343,19 @@ the pull request that brought the change.
 - A folder and something in it, both selected, are downloaded once (#410).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
   Until Rick can show them they appear in the hex view (#412).
+- *Run* on an executable script starts it when the console is set to the
+  system terminal: the terminal opened without the script. On Linux the
+  window also stays open after the script, with your shell in it, so its
+  output can be read; a terminal Rick knows gets the command the way it takes
+  one also when `$TERMINAL` names it, and Rick knows Terminator and MATE
+  Terminal as well (#416).
+- On Windows a folder no longer stays on *listing…* for ever when it is
+  opened just as Rick stops watching another one (`notify` 8.2.2, #416).
+- Media preview: a click on play or pause, in the seek bar or on the volume
+  is no longer lost while the next frame is drawn, and the controls no
+  longer flicker meanwhile (#416).
+- Media preview: a song that has come to its end shows the play button
+  again, and a film that breaks off says why (#416).
 
 ### Security
 

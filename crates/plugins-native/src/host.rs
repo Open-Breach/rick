@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::{Platform, loader};
 use ext::{API_VERSION, Extension, Platforms, Points};
+use platform::{Platform, loader};
 use tracing::{debug, info, info_span, warn};
 
 use crate::load::{LoadError, Loaded, load_library};
 use crate::manifest::{self, ConnectionToml, Head, MANIFEST_FILE, ManifestError, PluginToml};
-use crate::{HOST_RICK, HOST_TOOLCHAIN};
+use crate::{HOST_TOOLCHAIN, boundary};
 
 /// The directory, beside the binary and in the config directory, whose
 /// subdirectories are plugins.
@@ -97,9 +97,8 @@ pub struct Options {
     /// Ids of the extensions compiled into the binary, which a plugin of the
     /// same id cannot replace.
     pub compiled_in: Vec<String>,
-    /// The platform services lent to every plugin while it registers
-    /// (`ext::Registry::platform`); the platform the binary runs on when
-    /// `None`.
+    /// The platform whose services every plugin is lent while it registers
+    /// (`ext::Registry::host`); the one the binary runs on when `None`.
     pub platform: Option<Arc<dyn Platform>>,
     /// The question queue lent to every plugin while it registers
     /// (`ext::Registry::prompts`); none when `None`, so a plugin that must
@@ -131,7 +130,7 @@ impl Options {
     pub fn platform(&self) -> Arc<dyn Platform> {
         self.platform
             .clone()
-            .unwrap_or_else(|| Arc::new(ext::platform::Native::new()))
+            .unwrap_or_else(|| Arc::new(platform::Native::new()))
     }
 
     /// The two plugins directories: beside the binary `exe` and in the
@@ -248,17 +247,6 @@ fn scan(source: Source, dir: &Path) -> Vec<Candidate> {
         .collect()
 }
 
-/// The reason a plugin of another Rick release is refused with, as the
-/// plugins table and the Extensions dialogue show it; `rick` is what its
-/// manifest names, empty when it names none.
-fn built_for(rick: &str) -> String {
-    if rick.is_empty() {
-        "Built for an unknown Rick".to_owned()
-    } else {
-        format!("Built for Rick {rick}")
-    }
-}
-
 /// The row of a plugin whose manifest this host could not read as a whole:
 /// what `head` says of it, the directory's name for its id when the file
 /// names none, and the reason.
@@ -302,13 +290,13 @@ fn process(
         Ok(toml) => toml,
         Err(error) => {
             // The file of another release may spell a key this host needs
-            // in another way. It is refused for its release, which the user
-            // can act on, not for its spelling.
+            // in another way. It is refused for its release or its
+            // protocol, which the user can act on, not for its spelling.
             let head = Head::parse(text);
-            let reason = match &head {
-                Some(head) if head.rick != HOST_RICK => built_for(&head.rick),
-                _ => error.to_string(),
-            };
+            let misfit = head
+                .as_ref()
+                .and_then(|head| manifest::misfit(&head.rick, head.protocols()));
+            let reason = misfit.unwrap_or_else(|| error.to_string());
             return (unread(candidate, head.unwrap_or_default(), reason), None);
         }
     };
@@ -331,7 +319,7 @@ fn process(
     };
     (
         Plugin {
-            points: toml.points().unwrap_or_default(),
+            points: toml.known_points(),
             unknown_kinds: toml.unknown_kinds(),
             id: toml.id,
             name: toml.name,
@@ -420,15 +408,24 @@ fn check_and_load(
     options: &Options,
     taken: &mut BTreeMap<String, PathBuf>,
 ) -> Result<Option<Arc<Loaded>>, String> {
-    // The release first, and from the manifest alone: a plugin shares the
-    // kernel libraries with the Rick it was built with, so the library of
-    // another release is never mapped (specs/plugin-distribution.md §3).
-    // Its id stays free for a plugin of this release.
-    if toml.rick != HOST_RICK {
-        return Err(built_for(&toml.rick));
+    // The release first, and from the manifest alone: a plugin that shares
+    // the kernel libraries with the Rick it was built with is never mapped
+    // by another release (specs/plugin-distribution.md §3). For one behind
+    // the C interface the protocols take its place
+    // (specs/plugin-boundary.md §8). Its id stays free for a plugin that
+    // fits.
+    let protocols = toml.protocols();
+    if let Some(misfit) = manifest::misfit(&toml.rick, protocols) {
+        return Err(misfit);
     }
-    let points = toml.points().map_err(|e| e.to_string())?;
-    let platforms = toml.platforms().map_err(|e| e.to_string())?;
+    let (points, platforms) = match protocols {
+        // Those of a newer Rick are none of this one's.
+        Some(_) => (toml.known_points(), toml.known_platforms()),
+        None => (
+            toml.points().map_err(|e| e.to_string())?,
+            toml.platforms().map_err(|e| e.to_string())?,
+        ),
+    };
     if let Some(winner) = taken.get(&toml.id) {
         return Err(format!(
             "shadowed by the plugin with the same id at {}",
@@ -442,13 +439,13 @@ fn check_and_load(
     if !platforms.contains(current) {
         return Err(format!("built for {platforms}, not {current}"));
     }
-    if toml.api_version != API_VERSION {
+    if protocols.is_none() && toml.api_version != API_VERSION {
         return Err(format!(
             "extension API version {}; this host speaks {API_VERSION}",
             toml.api_version
         ));
     }
-    if toml.toolchain != HOST_TOOLCHAIN {
+    if protocols.is_none() && toml.toolchain != HOST_TOOLCHAIN {
         return Err(format!(
             "built with `{}`; this host with `{HOST_TOOLCHAIN}`",
             toml.toolchain
@@ -469,13 +466,20 @@ fn check_and_load(
     if options.disabled.contains(&toml.id) {
         return Ok(None);
     }
-    let load = || {
-        load_library(
+    let load = || match protocols {
+        Some(_) => boundary::load(
+            &path,
+            boundary::Services {
+                host: Some(platform::lend(options.platform())),
+                settings: options.settings.clone(),
+            },
+        ),
+        None => load_library(
             &path,
             options.platform(),
             options.prompts.clone(),
             options.settings.clone(),
-        )
+        ),
     };
     let loaded = match load() {
         Err(LoadError::Open(error)) if os == "windows" && brings_libraries(dir, file) => {

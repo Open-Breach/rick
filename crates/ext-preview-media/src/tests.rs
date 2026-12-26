@@ -438,7 +438,7 @@ mod with_gstreamer {
     fn open(path: &Path) -> Box<dyn PreviewDoc> {
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path));
         runtime::block_on(MediaPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
@@ -521,6 +521,27 @@ mod with_gstreamer {
         );
         assert_eq!(doc.status()[0], "WAV audio");
         assert_eq!(doc.status()[1], "0:03");
+    }
+
+    /// The pane draws a song over and over as long as it says that it plays.
+    #[test]
+    fn a_song_that_is_drawn_to_its_end_has_stopped() {
+        if !gstreamer_or_skip() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("short.wav");
+        std::fs::write(&path, sample_wav(0.4, 22_050, 440.0)).unwrap_or_else(|e| panic!("{e}"));
+        let mut doc = open(&path);
+        let transport = doc.transport().unwrap_or_else(|| panic!("transport"));
+        for _ in 0..2 {
+            transport.play();
+            wait_until("playing", || transport.playing());
+            wait_until("the end", || {
+                doc.render(0, req(50, 50)).unwrap_or_else(|e| panic!("{e}"));
+                !transport.playing()
+            });
+        }
     }
 
     #[test]
@@ -609,7 +630,7 @@ mod with_gstreamer {
 
     /// The first frame of the clip at `path`, from the player.
     fn first_frame(path: &Path) -> crate::gst::VideoFrame {
-        let mut player = Player::open(path, true, &CancelToken::new())
+        let player = Player::open(path, true, &CancelToken::new())
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         player
             .frame()
@@ -739,7 +760,7 @@ mod with_gstreamer {
                             }
                             let at = Instant::now();
                             let frame = Player::open(&clip, true, &CancelToken::new())
-                                .map(|mut player| player.frame().is_some());
+                                .map(|player| player.frame().is_some());
                             let problem = match frame {
                                 Ok(true) => continue,
                                 Ok(false) => "no first frame".to_owned(),
@@ -1073,6 +1094,35 @@ mod with_gstreamer {
             panic!("not text");
         };
         assert!(block.text.contains("GStreamer"), "{}", block.text);
+    }
+
+    /// The pipeline can have failed before its error is on the bus, which
+    /// many at once bring about.
+    #[test]
+    fn a_file_that_cannot_be_played_always_says_why() {
+        if !gstreamer_or_skip() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("noise.mp4");
+        let noise: Vec<u8> = (0..=250).cycle().step_by(37).take(4000).collect();
+        std::fs::write(&path, noise).unwrap_or_else(|e| panic!("{e}"));
+        let reasons = || -> Vec<String> {
+            (0..40)
+                .map(|_| match Player::open(&path, true, &CancelToken::new()) {
+                    Ok(_) => panic!("noise plays"),
+                    Err(error) => error.to_string(),
+                })
+                .collect()
+        };
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..24).map(|_| scope.spawn(reasons)).collect();
+            for thread in threads {
+                for reason in thread.join().unwrap_or_else(|_| panic!("a thread failed")) {
+                    assert!(!reason.contains("failed to preroll"), "{reason}");
+                }
+            }
+        });
     }
 }
 

@@ -24,15 +24,21 @@ exclude-dev = true
 [bans]
 multiple-versions = "warn"
 # Layer order (SPEC.md "Package layout", refined in QUESTIONS.md 7): types →
-# runtime → platform → ext → vfs → vfs-local → vfs-rick → model → ops → app →
+# runtime → sys → ext → platform → vfs → vfs-local → vfs-rick → model → ops → app →
 # ui-egui → rick, with `tests` on top. Each workspace crate below lists in `wrappers`
 # the crates that may depend on it; a crate missing from the list is an upward
 # edge and fails the check. `types` may be used by everyone and needs no
 # entry. Add an entry per crate as crates appear.
 deny = [
-    { crate = "runtime", wrappers = ["platform", "ext", "vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests", "plugins-registry"] },
-    { crate = "platform", wrappers = ["ext", "vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests"] },
-    { crate = "ext", wrappers = ["vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests", "ext-preview-text", "ext-preview-code", "ext-preview-image", "ext-preview-pdf", "ext-preview-office", "ext-preview-media", "ext-preview-archive", "ext-preview-markup", "ext-preview-hex", "ext-preview-icons", "ext-preview-sheet", "ext-preview-font", "ext-preview-3d", "ext-git", "ext-svn", "ext-zfs", "ext-vfs-trash", "ext-vfs-archive", "ext-search-walk", "ext-search-windows", "ext-search-spotlight", "ext-search-tracker", "ext-search-baloo", "ext-ssh", "ext-vfs-s3", "ext-vfs-azure", "ext-vfs-gcs", "ext-action-compress", "ext-action-compare", "ext-action-terminal", "ext-action-rename", "ext-installer", "plugins-native", "plugin-probe", "plugin-panic"] },
+    { crate = "runtime", wrappers = ["sys", "platform", "ext", "vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests", "plugins-registry"] },
+    # What an extension links for itself: the plain system calls and pure
+    # helpers. `platform` re-exports them for the kernel.
+    { crate = "sys", wrappers = ["platform", "plugin-abi", "ext-preview-office", "ext-preview-archive", "ext-git", "ext-svn", "ext-zfs", "ext-vfs-archive", "ext-search-walk", "ext-search-windows", "ext-search-spotlight", "ext-search-tracker", "ext-search-baloo", "ext-ssh", "ext-action-compress", "ext-action-compare", "ext-action-terminal", "ext-action-rename", "ext-installer"] },
+    # No `ext-*` crate and not `ext`: an extension asks the host
+    # (`ext::Host`), so the desktop's libraries stay out of the plugins
+    # (specs/plugin-boundary.md §9).
+    { crate = "platform", wrappers = ["vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "plugins-native", "ui-egui", "rick", "tests"] },
+    { crate = "ext", wrappers = ["platform", "vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests", "ext-preview-text", "ext-preview-code", "ext-preview-image", "ext-preview-pdf", "ext-preview-office", "ext-preview-media", "ext-preview-archive", "ext-preview-markup", "ext-preview-hex", "ext-preview-icons", "ext-preview-sheet", "ext-preview-font", "ext-preview-3d", "ext-git", "ext-svn", "ext-zfs", "ext-vfs-trash", "ext-vfs-archive", "ext-search-walk", "ext-search-windows", "ext-search-spotlight", "ext-search-tracker", "ext-search-baloo", "ext-ssh", "ext-vfs-s3", "ext-vfs-azure", "ext-vfs-gcs", "ext-action-compress", "ext-action-compare", "ext-action-terminal", "ext-action-rename", "ext-installer", "plugins-native", "plugin-abi", "plugin-sdk", "plugin-probe", "plugin-panic"] },
     { crate = "vfs", wrappers = ["vfs-local", "vfs-rick", "ops", "app", "ui-egui", "rick", "tests"] },
     { crate = "vfs-local", wrappers = ["vfs-rick", "ops", "app", "ui-egui", "rick", "tests"] },
     { crate = "vfs-rick", wrappers = ["ops", "app", "ui-egui", "rick", "tests"] },
@@ -44,6 +50,10 @@ deny = [
     # The plugin host sits beside `app`: the binary loads plugins through it
     # and hands them to the app as extensions.
     { crate = "plugins-native", wrappers = ["rick", "tests"] },
+    # The C interface (specs/plugin-boundary.md), which both sides of a
+    # plugin are written against.
+    { crate = "plugin-abi", wrappers = ["plugin-sdk", "plugins-native", "tests"] },
+    { crate = "plugin-sdk", wrappers = ["ext-action-compare", "ext-action-compress", "ext-action-rename", "ext-action-terminal", "ext-preview-3d", "ext-preview-archive", "ext-preview-hex", "ext-preview-icons", "ext-preview-markup", "ext-preview-media", "ext-preview-office", "ext-search-baloo", "ext-search-spotlight", "ext-search-tracker", "ext-search-walk", "ext-search-windows", "plugin-probe"] },
     # The client of the plugin registry (issue 251) sits below `app`, which
     # asks it and keeps what it answers; it is the one place the kernel's
     # side reaches the network from. It uses `runtime` only for the

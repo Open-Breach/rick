@@ -32,7 +32,7 @@ use std::sync::{Arc, OnceLock};
 
 use ext::{
     ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc, RenderRequest,
-    Text, TextLayer, Transport,
+    Text, TextLayer,
 };
 use ext_preview_code::CodeDoc;
 use resvg::tiny_skia;
@@ -571,10 +571,6 @@ impl PreviewDoc for SvgDoc {
             (RENDERED, _) => Err(Error::Unsupported("the Rendered toggle takes on or off")),
             (id, value) => self.source.set_control(id, value),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

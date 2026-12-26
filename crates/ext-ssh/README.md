@@ -8,7 +8,7 @@ Rick's own, kept as `[[connections]]` tables of `rick.toml` with
 host a row of that section that opens its default directory; the "SSH"
 action group, *Open console here* (a PTY `shell` channel on the existing
 connection in the console pane, through the kernel's terminal emulator) and
-*Open in external terminal* (`ssh <alias>` through `platform::Terminal`);
+*Open in external terminal* (`ssh <alias>` through `Host::open_terminal`);
 and three settings in `ssh.toml`. Every operation is a command on an `exec`
 channel through `russh`, never SFTP: the host is probed once and a command
 profile chosen (`gnu`, `bsd`, `busybox`), listings stream NUL-separated
@@ -22,9 +22,9 @@ operation; jump hosts connect like any host and the next hop runs over a
 `direct-tcpip` channel, chains hop by hop, a bastion shared by every target
 behind it. Authentication tries the agent, the identity files (a passphrase
 is asked for) and then keyboard-interactive and password; secrets live in
-the platform keychain through `platform::Secrets` and every question, the
+the platform keychain through `ext::Host` and every question, the
 two host-key dialogues over `known_hosts` included, goes through the
 `Prompts` queue the host lends, so nothing is trusted silently. The host is
 `REMOTE`: no thumbnails, no watch, previews prefix-limited or size-capped.
-It is a plugin (`plugins/ssh/`) that depends on `ext` and `types` only;
+It is a plugin (`plugins/ssh/`) that depends on `ext`, `types` and `sys` only;
 `rick` (behind `ssh`) and `tests` link it, and the plugin host loads it.

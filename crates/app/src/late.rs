@@ -26,7 +26,7 @@ use types::{Entry, Error, ExtId, Location, ProviderId};
 use vfs::Mounts;
 use vfs_rick::{RickProvider, Virtual, view_name};
 
-use crate::{App, Event, connections_of, thumbnails};
+use crate::{App, Event, connections_of, follow_indexes, thumbnails};
 
 /// An enabled plugin that is not loaded yet, and the places it will serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,7 @@ pub(crate) struct Mark {
     decorators: usize,
     actions: usize,
     previewers: usize,
+    search_indexes: usize,
     settings: usize,
 }
 
@@ -73,6 +74,7 @@ impl Mark {
             decorators: registry.decorators().len(),
             actions: registry.actions().len(),
             previewers: registry.previewers().len(),
+            search_indexes: registry.search_indexes().len(),
             settings: registry.settings_schemas().len(),
         }
     }
@@ -210,6 +212,9 @@ impl App {
         for connector in &self.registry.connectors()[since.connectors..] {
             connector.update(connections_of(&self.model.settings, connector.provider()));
         }
+        let indexes = &self.registry.search_indexes()[since.search_indexes..];
+        follow_indexes(indexes, &self.mailbox);
+        self.sync_search_indexes();
         self.list_new_sections(since);
         // Before the views: listing one again asks every decorator.
         self.ask_new_decorators(since, events);

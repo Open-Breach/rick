@@ -11,8 +11,8 @@
 //! characters alike. Nothing here writes to the file.
 //!
 //! This crate is a plugin: it builds as a `cdylib` that the plugin host
-//! loads from `plugins/preview-hex/` through the entry point
-//! [`ext::plugin!`] declares, and as an `rlib` for the binary's opt-in
+//! loads from `plugins/preview-hex/` through the entry point its
+//! last lines declare, and as an `rlib` for the binary's opt-in
 //! `preview-hex` feature and the tests.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
@@ -26,7 +26,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
-    RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    RenderRequest, TextBlock, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -92,7 +92,10 @@ impl Extension for HexPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(HexPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(HexPreview::new()) as Arc<dyn Extension>);
 
 /// Previews any file as a hex dump.
 #[derive(Debug, Default)]
@@ -264,10 +267,6 @@ impl PreviewDoc for HexDoc {
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("the hex view has no controls"))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -335,7 +334,7 @@ mod tests {
         std::fs::write(&path, [0u8, 1, 2, 3, 0x41, 0x42]).unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let mut doc = runtime::block_on(HexPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         let req = RenderRequest {

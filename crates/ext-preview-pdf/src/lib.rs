@@ -23,14 +23,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ext::DialogFilter;
 use ext::Text;
-use ext::platform::DialogFilter;
 
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
     Previewer, Provider, Registry, RenderRequest, SettingsSchema, SettingsStore, TextBlock,
-    TextLayer, Transport, Value, Version, async_trait,
+    TextLayer, Value, Version, async_trait,
 };
 use pdfium_render::prelude::*;
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -103,7 +103,7 @@ impl Extension for PdfPreview {
         reg.settings(settings_schema());
         let library = Library::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|platform| platform.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         )
         .with_search(self.search);
         reg.previewer(Arc::new(PdfPreviewer::new(Arc::new(library))));
@@ -507,10 +507,6 @@ impl PreviewDoc for MissingDoc {
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("nothing to control without the library"))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 /// An opened PDF.
@@ -675,10 +671,6 @@ impl PreviewDoc for PdfDoc {
         Err(Error::Unsupported(
             "PDF documents have no controls of their own",
         ))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

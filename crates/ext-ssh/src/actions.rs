@@ -148,8 +148,10 @@ impl Action for OpenTerminal {
             cd.extend_from_slice(b" && exec \"${SHELL:-sh}\" -l");
             command.push(String::from_utf8_lossy(&cd).into_owned());
         }
-        let platform = self.pool.platform();
-        platform.open_terminal(&platform.home_dir(), Some(&command))?;
+        let hosts = self.pool.hosts();
+        hosts
+            .services()
+            .open_terminal(hosts.home(), Some(&command))?;
         Ok(ActionOutcome::Done)
     }
 }

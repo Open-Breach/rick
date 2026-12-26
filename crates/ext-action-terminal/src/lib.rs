@@ -3,11 +3,11 @@
 //!
 //! [`Session`] runs the user's shell in a pseudo-terminal and keeps its
 //! output as a [`Screen`] of cells through the kernel's terminal emulator
-//! ([`ext::terminal`]); the UI draws the screen and writes what is typed. The action returns the
-//! session as an [`ext::View::Console`], and the application opens the tab.
+//! ([`ext::terminal`]); the UI draws the screen and writes what is typed. The
+//! action returns the session as an [`ext::View::Console`], and the application opens the tab.
 //! The setting `console` of `action-terminal.toml` (`embedded` or
 //! `system`) picks the system terminal instead, through
-//! [`platform::Terminal`](ext::platform::Terminal).
+//! [`Host::open_terminal`].
 //!
 //! The crate builds as a `cdylib` the plugin host loads from
 //! `plugins/action-terminal/` and as an `rlib` for the binary's opt-in
@@ -22,11 +22,12 @@ pub mod session;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ext::platform::Platform;
+use ext::Host;
 use ext::{
-    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Extension, Field, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms,
-    Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
+    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
+    Capabilities, Extension, Field, Invocation, JobRunner, Key, Manifest, MenuPlace, Modifiers,
+    Platforms, Points, Registry, SettingsSchema, SettingsStore, Shortcut, Text, UiHost, Value,
+    Version, View,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -92,7 +93,8 @@ impl Extension for TerminalExtension {
             ("de", include_str!("../locales/de.ftl")),
         ]);
         reg.action(Arc::new(OpenConsole {
-            platform: reg.platform().cloned(),
+            host: reg.host().cloned(),
+            settings: reg.settings_store().cloned(),
         }));
         reg.settings(SettingsSchema {
             ext: ID,
@@ -107,32 +109,27 @@ impl Extension for TerminalExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(TerminalExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(TerminalExtension::new()) as Arc<dyn Extension>);
 
 /// Opens a terminal at the pane's location.
 pub struct OpenConsole {
-    platform: Option<Arc<dyn Platform>>,
+    host: Option<Arc<dyn Host>>,
+    settings: Option<Arc<dyn SettingsStore>>,
 }
 
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId("local"))
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 
-/// Whether the setting sends the console to the system terminal: the
-/// `console` key of `action-terminal.toml` in the config directory.
-fn wants_system_terminal(platform: Option<&Arc<dyn Platform>>) -> bool {
-    let Some(platform) = platform else {
-        return false;
-    };
-    let file = platform.config_dir().join(format!("{}.toml", ID.0));
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get(CONSOLE_SETTING)?.as_str().map(str::to_owned))
-        .is_some_and(|value| value == CONSOLE_OPTIONS[1])
+/// Whether the setting sends the console to the system terminal.
+fn wants_system_terminal(settings: Option<&Arc<dyn SettingsStore>>) -> bool {
+    settings.and_then(|settings| settings.get(ID, CONSOLE_SETTING)) == Some(Value::Choice(1))
 }
 
 impl Action for OpenConsole {
@@ -150,6 +147,10 @@ impl Action for OpenConsole {
     }
     fn menu_place(&self) -> Option<MenuPlace> {
         Some(MenuPlace::Folder)
+    }
+
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::Console)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         Some(Shortcut {
@@ -186,12 +187,21 @@ impl Action for OpenConsole {
         let dir = local_path(&folder).ok_or(Error::Unsupported(
             "the console opens in a folder on the local disk",
         ))?;
-        if wants_system_terminal(self.platform.as_ref()) {
-            let platform = self
-                .platform
+        if wants_system_terminal(self.settings.as_ref()) {
+            let host = self
+                .host
                 .as_ref()
-                .ok_or(Error::Unsupported("no platform to open a terminal with"))?;
-            platform.open_terminal(&dir, None)?;
+                .ok_or(Error::Unsupported("no host to open a terminal with"))?;
+            // Rick types the script into an embedded console; here the
+            // terminal is opened with it.
+            let command = match ctx.selection.as_slice() {
+                [script] if ctx.invoked_from == Invocation::Script => {
+                    let path = sys::paths::to_path(&script.path)?;
+                    Some(sys::process::in_terminal(&path.to_string_lossy()))
+                }
+                _ => None,
+            };
+            host.open_terminal(&dir, command.as_deref())?;
             return Ok(ActionOutcome::Done);
         }
         let session = Session::spawn(&dir, 80, 24)?;

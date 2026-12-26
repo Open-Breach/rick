@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ext::Host;
 use ext::Text;
-use ext::platform::Platform;
 use ext::{
     Connection, ConnectionForm, ConnectionReaction, ConnectionSchema, ConnectionTest,
     ConnectionTestForm, Connector, Field, async_trait, secret_key,
@@ -59,7 +59,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The connector: the connections the application handed over and their
 /// clients.
 pub struct GcsConnections {
-    platform: Arc<dyn Platform>,
+    host: Arc<dyn Host>,
     schema: ConnectionSchema,
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
 }
@@ -76,9 +76,9 @@ impl GcsConnections {
     /// No connections yet; the application hands them over through
     /// [`Connector::update`].
     #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
+    pub fn new(host: Arc<dyn Host>) -> Self {
         Self {
-            platform,
+            host,
             schema: schema(),
             conns: Mutex::new(BTreeMap::new()),
         }
@@ -106,11 +106,11 @@ impl GcsConnections {
         let project = settings
             .get(field::PROJECT)
             .ok_or_else(|| message(format!("connection {name} has no project")))?;
-        let platform = Arc::clone(&self.platform);
+        let host = Arc::clone(&self.host);
         let key = secret_key(PROVIDER_ID, name, field::KEY);
         let secret = ext::runtime::handle()
             .spawn_blocking(move || -> Result<Option<String>, Error> {
-                let Some(secret) = platform.get_secret(&key)? else {
+                let Some(secret) = host.get_secret(&key)? else {
                     return Ok(None);
                 };
                 let trimmed = secret.trim();
@@ -212,10 +212,10 @@ impl Connector for GcsConnections {
         let key = match (typed.is_empty(), form.name) {
             (false, _) => Ok(Some(typed.to_owned())),
             (true, Some(name)) => {
-                let platform = Arc::clone(&self.platform);
+                let host = Arc::clone(&self.host);
                 let key = secret_key(PROVIDER_ID, name, field::KEY);
                 ext::runtime::handle()
-                    .spawn_blocking(move || platform.get_secret(&key))
+                    .spawn_blocking(move || host.get_secret(&key))
                     .await
                     .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
             }

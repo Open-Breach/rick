@@ -14,6 +14,8 @@ render through pdfium like the PDF previewer's, found through the PDF
 previewer's `library` setting and the same places. Without LibreOffice or
 pdfium the preview pane shows the metadata, the install command for this
 platform, *Browse…* and *Retry*; LibreOffice is never bundled. It is a plugin (`cdylib`, loaded from `plugins/preview-office/`)
-and an `rlib` for the binary's opt-in `preview-office` feature. It depends
-on `ext` and `types` only; `rick` (behind the feature) and `tests` link it,
-and the plugin host loads it.
+and an `rlib` for the binary's opt-in `preview-office` feature. The plugin
+ships behind the C interface (specs/plugin-boundary.md): `cargo xtask
+boundary` builds it with the feature `boundary`. It may depend on `ext`,
+`types` and `sys`, and with that feature on `plugin-sdk`; `rick` (behind
+the feature) and `tests` link it, and the plugin host loads it.

@@ -36,14 +36,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use ext::Text;
-use ext::platform::ImageFormat;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
     InfoSection, Listing, ListingEntry, Manifest, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, TextBlock, TextLayer, Transport, Version,
-    async_trait,
+    Previewer, Provider, Registry, RenderRequest, TextBlock, TextLayer, Version, async_trait,
 };
 pub use ext_vfs_archive::Resolver;
+use sys::ImageFormat;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
 /// The extension id.
@@ -120,13 +119,16 @@ impl Extension for ArchivePreview {
         reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
         reg.previewer(Arc::new(ArchivePreviewer::new(Arc::new(Resolver::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|p| p.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         )))));
         Ok(())
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(ArchivePreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(ArchivePreview::new()) as Arc<dyn Extension>);
 
 /// Previews archives and disk images.
 #[derive(Debug)]
@@ -920,10 +922,6 @@ impl PreviewDoc for ArchiveDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("archives have no controls of their own"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

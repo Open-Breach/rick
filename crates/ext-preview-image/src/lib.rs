@@ -30,7 +30,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, TextLayer, Transport, Version, async_trait,
+    RenderRequest, TextLayer, Version, async_trait,
 };
 use image::{AnimationDecoder as _, DynamicImage, ImageFormat, RgbaImage};
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -710,10 +710,6 @@ impl PreviewDoc for ImageDoc {
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("images have no controls of their own"))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 impl ImageDoc {
@@ -1104,7 +1100,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let doc = runtime::block_on(ImagePreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(

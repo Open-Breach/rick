@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ext::platform::{Elevate, ElevatedOutput, Fake};
-use ext::{Action, ActionOutcome, Availability, FormLaterState, JobRunner, Value};
+use ext::{
+    Action, ActionOutcome, Availability, ElevatedOutput, FormLaterState, Host, JobRunner, Value,
+};
+use platform::{Fake, lend};
 use runtime::JobEvent;
 use tokio::sync::mpsc::UnboundedReceiver;
 use types::{Error, JobId};
@@ -28,7 +30,7 @@ enum Prompt {
     Missing,
 }
 
-impl Elevate for Prompt {
+impl Host for Prompt {
     fn run_elevated(&self, _program: &Path, _args: &[OsString]) -> Result<ElevatedOutput, Error> {
         match self {
             Self::Dismissed => Err(Error::PermissionDenied),
@@ -37,10 +39,10 @@ impl Elevate for Prompt {
     }
 }
 
-pub(super) fn shared(fx: &Fixture, elevate: Option<Arc<dyn Elevate>>) -> Arc<Shared> {
+pub(super) fn shared(fx: &Fixture, elevate: Option<Arc<dyn Host>>) -> Arc<Shared> {
     Arc::new(Shared {
         datasets: Arc::clone(&fx.datasets),
-        platform: None,
+        host: None,
         elevate,
         helper: Some(PathBuf::from(HELPER)),
     })
@@ -368,7 +370,7 @@ fn a_refused_command_runs_elevated_once_accepted() {
     denied(&fx);
     let platform = fake();
     let mut ran = run(
-        &Create(shared(&fx, Some(platform.clone()))),
+        &Create(shared(&fx, Some(lend(platform.clone())))),
         local(&fx.home()),
         Vec::new(),
         &with_name("x"),
@@ -392,7 +394,7 @@ fn declining_elevation_reports_permission_denied() {
     denied(&fx);
     let platform = fake();
     let mut ran = run(
-        &Create(shared(&fx, Some(platform.clone()))),
+        &Create(shared(&fx, Some(lend(platform.clone())))),
         local(&fx.home()),
         Vec::new(),
         &with_name("x"),
@@ -455,8 +457,8 @@ fn without_the_helper_no_elevation_is_offered() {
     let platform = fake();
     let shared = Arc::new(Shared {
         datasets: Arc::clone(&fx.datasets),
-        platform: None,
-        elevate: Some(platform.clone()),
+        host: None,
+        elevate: Some(lend(platform.clone())),
         helper: None,
     });
     let mut ran = run(

@@ -34,14 +34,13 @@ pub mod threemf;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::BuildHasher;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Gesture, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, SettingsStore, TextBlock, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -113,14 +112,17 @@ impl Extension for Preview3d {
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
         reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
-        let config_dir = reg.platform().map(|platform| platform.config_dir());
-        reg.previewer(Arc::new(Previewer3d::new(config_dir)));
+        let settings = reg.settings_store().cloned();
+        reg.previewer(Arc::new(Previewer3d::new(settings)));
         reg.settings(settings::schema());
         Ok(())
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(Preview3d::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(Preview3d::new()) as Arc<dyn Extension>);
 
 /// The formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,21 +321,28 @@ impl Model {
 }
 
 /// Previews 3D models.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Previewer3d {
-    /// Where `preview-3d.toml` is read from, when the host lent the
-    /// platform.
-    config_dir: Option<PathBuf>,
-    /// A budget fixed for the tests, over the settings file.
+    /// Where the budget is asked for, when the host lent the settings.
+    settings: Option<Arc<dyn SettingsStore>>,
+    /// A budget fixed for the tests, over the setting.
     budget: Option<usize>,
 }
 
+impl std::fmt::Debug for Previewer3d {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Previewer3d")
+            .field("budget", &self.budget)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Previewer3d {
-    /// A previewer reading its triangle budget from `config_dir`.
+    /// A previewer that asks `settings` for its triangle budget.
     #[must_use]
-    pub fn new(config_dir: Option<PathBuf>) -> Self {
+    pub fn new(settings: Option<Arc<dyn SettingsStore>>) -> Self {
         Self {
-            config_dir,
+            settings,
             budget: None,
         }
     }
@@ -342,7 +351,7 @@ impl Previewer3d {
     #[must_use]
     pub fn with_budget(budget: usize) -> Self {
         Self {
-            config_dir: None,
+            settings: None,
             budget: Some(budget),
         }
     }
@@ -351,7 +360,7 @@ impl Previewer3d {
     #[must_use]
     pub fn triangle_budget(&self) -> usize {
         self.budget
-            .unwrap_or_else(|| settings::triangle_budget(self.config_dir.as_deref()))
+            .unwrap_or_else(|| settings::triangle_budget(self.settings.as_deref()))
     }
 }
 
@@ -859,9 +868,5 @@ impl PreviewDoc for Doc3d {
             }
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }

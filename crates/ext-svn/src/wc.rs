@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ext::Color;
-use ext::platform::process::no_window;
+use sys::process::no_window;
 use types::Error;
 
 /// What Subversion says about one path.

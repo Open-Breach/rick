@@ -55,7 +55,7 @@ fn svn_cmd(dir: &Path, args: &[&str]) -> String {
 
 /// The `file://` URL of a repository directory, as `svn` takes it.
 fn repo_url(path: &Path) -> String {
-    platform::paths::file_uri(path)
+    sys::paths::file_uri(path)
 }
 
 /// A repository with one revision holding `tracked.txt` and
@@ -111,7 +111,7 @@ impl UiHost for Scripted {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path))
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[&Path]) -> Vec<Entry> {

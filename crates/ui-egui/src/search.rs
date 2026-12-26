@@ -14,6 +14,7 @@ use model::PaneId;
 use types::{Entry, EntryId};
 
 use crate::keys::{Intent, KeyMap};
+use crate::menus::MenuContext;
 use crate::palette::{self, Item};
 use crate::theme::{self, ICON, TEXT_BODY, TEXT_SECONDARY};
 use crate::widgets;
@@ -59,6 +60,8 @@ pub struct SearchBox {
     lead: Lead,
     /// Where the pointer was in the last frame, to tell when it moves.
     pointer_at: Option<egui::Pos2>,
+    /// What the commands listed are about, while they are.
+    about: Option<MenuContext>,
 }
 
 /// Who moved the dropdown's highlight last.
@@ -272,6 +275,7 @@ impl SearchBox {
         }
         self.active = has_focus || on_dropdown;
         if !self.active && !finishing {
+            self.about = None;
             return None;
         }
         let (up, down) = ui.input_mut(|i| {
@@ -329,6 +333,7 @@ impl SearchBox {
     /// keyboard back.
     fn end(&mut self, ui: &egui::Ui, id: egui::Id) {
         self.text.clear();
+        self.about = None;
         self.contents = false;
         self.active = false;
         self.note_query();
@@ -464,10 +469,10 @@ impl SearchBox {
     }
 
     /// The dropdown's rows for the current text.
-    fn rows(&self, app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<Row> {
+    fn rows(&mut self, app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<Row> {
         if self.command_mode() {
             let query = self.text[1..].trim();
-            let items = palette::items(app, keys, pane, recents);
+            let items = palette::items_about(app, keys, pane, recents, &mut self.about);
             return palette::ranked(query, items)
                 .into_iter()
                 .map(|item: Item| Row {
@@ -479,6 +484,7 @@ impl SearchBox {
                 })
                 .collect();
         }
+        self.about = None;
         let needle = self.text.trim().to_lowercase();
         if needle.is_empty() {
             return Vec::new();

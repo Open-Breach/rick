@@ -212,13 +212,13 @@ impl Extension for SshExtension {
             ("en", include_str!("../locales/en.ftl")),
             ("de", include_str!("../locales/de.ftl")),
         ]);
-        let platform = reg
-            .platform()
+        let services = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the SSH plugin needs the platform services the host lends",
+                "the SSH plugin needs the services the host lends",
             ))?
             .clone();
-        let hosts = Arc::new(Hosts::new(platform));
+        let hosts = Arc::new(Hosts::new(services)?);
         let pool = Arc::new(Pool::new(Arc::clone(&hosts), reg.prompts().cloned()));
         reg.provider(Arc::new(SshProvider::new(Arc::clone(&pool))) as Arc<dyn Provider>);
         reg.connector(Arc::new(SshConnector::new(Arc::clone(&pool))) as Arc<dyn Connector>);

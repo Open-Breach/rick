@@ -16,7 +16,15 @@ separate = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+[features]
+default = []
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
 stl_io = { workspace = true }
@@ -30,14 +38,15 @@ roxmltree = { workspace = true }
 encoding_rs = { workspace = true }
 oxideav-step = { workspace = true }
 oxideav-ifc = { workspace = true }
-wgpu = { workspace = true }
+# With `gles` it draws on a machine that has OpenGL and no Vulkan.
+wgpu = { workspace = true, features = ["gles"] }
 bytemuck = { workspace = true }
 pollster = { workspace = true }
-toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+sys = { workspace = true }
 runtime = { workspace = true }
 vfs-local = { workspace = true }
 platform = { workspace = true }

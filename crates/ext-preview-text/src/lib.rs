@@ -15,7 +15,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
-    RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    RenderRequest, TextBlock, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -378,10 +378,6 @@ impl PreviewDoc for TextDoc {
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("plain text has no controls of its own"))
     }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
-    }
 }
 
 #[async_trait]
@@ -538,7 +534,7 @@ mod tests {
         std::fs::write(&big, &body).unwrap_or_else(|e| panic!("{e}"));
         let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&big));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&big));
         let doc = runtime::block_on(TextPreviewer.open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
         let rows = doc.sections().remove(0).rows;

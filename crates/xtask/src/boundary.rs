@@ -1,0 +1,174 @@
+//! The plugins behind the C interface (specs/plugin-boundary.md).
+//!
+//! Such a plugin carries its own copy of the standard library and of the
+//! kernel crates, so it is built apart from the workspace: without the flag
+//! that has every library of a workspace build share them
+//! (`.cargo/config.toml`), and into a folder of its own, where the kernel
+//! crates of this build do not replace those of the other.
+
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::Result;
+
+/// The plugins that have moved behind the C interface: the bundle takes
+/// their libraries from here. Built by their feature `boundary`.
+pub const MOVED: [&str; 16] = [
+    "ext-action-compare",
+    "ext-action-compress",
+    "ext-action-rename",
+    "ext-action-terminal",
+    "ext-preview-3d",
+    "ext-preview-archive",
+    "ext-preview-hex",
+    "ext-preview-icons",
+    "ext-preview-markup",
+    "ext-preview-media",
+    "ext-preview-office",
+    "ext-search-baloo",
+    "ext-search-spotlight",
+    "ext-search-tracker",
+    "ext-search-walk",
+    "ext-search-windows",
+];
+
+/// The probe, which is built the same way and never shipped.
+pub const PROBE: &str = "plugin-probe";
+
+/// The kernel libraries such a plugin must not share.
+const SHARED: [&str; 3] = ["types", "runtime", "ext"];
+
+/// Builds `crates`, some of [`MOVED`] and [`PROBE`], of the workspace in the
+/// folder `workspace` and gives their libraries, in the same order; with
+/// `release` optimised, like the plugins of a release. Of `features`, a list
+/// as cargo takes one for the whole workspace, they get their own, each
+/// written `<crate>/<feature>`.
+///
+/// # Errors
+///
+/// When the build fails, or a library links what it should have a copy of.
+pub fn build(
+    workspace: &Path,
+    crates: &[&str],
+    features: Option<&str>,
+    release: bool,
+) -> Result<Vec<PathBuf>> {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let target = std::path::absolute(workspace.join("target").join("boundary"))?;
+    command
+        .current_dir(workspace)
+        .args(["build", "--lib", "--target-dir"])
+        .arg(&target);
+    if release {
+        command.arg("--release");
+    }
+    // The feature of each of them. With a crate's name before it, it would
+    // go to the dependency of that name where a crate has itself as one, for
+    // its tests.
+    command.args(["--features", "boundary"]);
+    for feature in own_features(crates, features.unwrap_or_default()) {
+        command.args(["--features", feature]);
+    }
+    for name in crates {
+        command.args(["-p", name]);
+    }
+    // Any flags at all take the place of the configured ones; this one
+    // says what holds anyway. An encoded list would win over it.
+    command
+        .env("RUSTFLAGS", "-C rpath=no")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    let status = command.status()?;
+    if !status.success() {
+        return Err(format!("the plugins behind the C interface were not built: {status}").into());
+    }
+    let dir = target.join(if release { "release" } else { "debug" });
+    crates
+        .iter()
+        .map(|name| {
+            let file = format!("{DLL_PREFIX}{}{DLL_SUFFIX}", name.replace('-', "_"));
+            let library = dir.join(file);
+            stands_alone(&library)?;
+            Ok(library)
+        })
+        .collect()
+}
+
+/// Those of `features` that are a feature of one of `crates`; cargo refuses
+/// one of a crate it does not build.
+fn own_features<'a>(crates: &[&str], features: &'a str) -> Vec<&'a str> {
+    let features = features.split([',', ' ']);
+    let own = |of: &&str| {
+        of.split_once('/')
+            .is_some_and(|(name, _)| crates.contains(&name))
+    };
+    features.filter(own).collect()
+}
+
+/// Checks that `library` links none of the libraries the binary shares with
+/// the plugins of the other kind. Loading it would not show that: Rick has
+/// them loaded.
+fn stands_alone(library: &Path) -> Result<()> {
+    let bytes = std::fs::read(library)?;
+    match shared_in(&bytes) {
+        None => Ok(()),
+        Some(name) => Err(format!("{} links {name}", library.display()).into()),
+    }
+}
+
+/// The first shared library `bytes` name, as the loader reads a name: from
+/// its start or the end of a path to a zero. The whole of it, since the
+/// symbols of macOS have the paths of the static libraries that were linked
+/// in, `…/libstd-<hash>.rlib(…)`.
+fn shared_in(bytes: &[u8]) -> Option<String> {
+    let kernel = SHARED.map(|name| format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"));
+    let std = format!("{DLL_PREFIX}std-");
+    let shared = |name: &str| {
+        let hash = name.strip_prefix(&std);
+        let hash = hash.and_then(|rest| rest.strip_suffix(DLL_SUFFIX));
+        kernel.iter().any(|kernel| kernel == name)
+            || hash.is_some_and(|hash| hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let names = bytes.split(|b| matches!(b, 0 | b'/'));
+    names
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .find(|name| shared(name))
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_gets_its_own_features_only() {
+        let workspace = "ext-preview-media/gstreamer,tests/gstreamer screenshots";
+        let own = |crates: &[&str]| own_features(crates, workspace);
+        assert_eq!(own(&MOVED), ["ext-preview-media/gstreamer"]);
+        assert_eq!(own(&["ext-preview-hex"]), [""; 0]);
+        assert_eq!(own_features(&MOVED, ""), [""; 0]);
+    }
+
+    #[test]
+    fn a_library_that_links_a_shared_one_is_found() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let file = dir.path().join("plugin");
+        let links = |bytes: String| {
+            std::fs::write(&file, bytes).unwrap_or_else(|e| panic!("{e}"));
+            stands_alone(&file).is_err()
+        };
+        let name = |name: &str| format!("{DLL_PREFIX}{name}{DLL_SUFFIX}");
+        assert!(links(format!("\0{}\0", name("ext"))));
+        assert!(links(format!("\0@rpath/{}\0", name("types"))));
+        assert!(links(format!("\0{}\0", name("std-0123456789abcdef"))));
+        assert!(links(format!(
+            "\0@rpath/{}\0",
+            name("std-0123456789abcdef")
+        )));
+        assert!(!links(
+            "\0/lib/libstd-0123456789abcdef.rlib(std.o)\0".into()
+        ));
+        assert!(!links(format!("\0my{}\0", name("ext"))));
+        assert!(!links(format!("\0{}\0", name("ext_preview_hex"))));
+    }
+}

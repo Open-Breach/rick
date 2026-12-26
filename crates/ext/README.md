@@ -30,9 +30,11 @@ thread like an action, with text for the caller's terminal or an action's
 outcome for the focused pane), the `Extension` trait
 that registers contributions, and the `Registry` that collects them and
 refuses manifests of another API version. The registry is also the
-extension context: the host builds it with `Registry::with_platform`, so
-an extension takes the platform services (trash, config directory,
-dialogues) from `Registry::platform` while it registers, reads and writes
+extension context: the host builds it with `Registry::with_host`, so
+an extension takes the services of `Host` (the trash, the secrets, the
+folders, the volumes, starting a program, the terminal, the clipboard's
+text) from `Registry::host` while it registers, a service the host lacks
+answering *not supported*, reads and writes
 the settings it declared through the `SettingsStore` of
 `Registry::settings_store` (a previewer keeps the path of the third-party
 library it found there), a provider serving a virtual location,
@@ -61,10 +63,10 @@ configuration directory overriding any of it; a label the registry keeps
 live, so a language change relabels it too. It contains traits and plain
 data only, no implementation beyond the registry, the lookup, the emulator
 and the `plugin!` macro that declares a plugin library's entry point, and
-it re-exports `platform` and `runtime` so an extension depends on `ext`
-and `types` alone. It is built as a Rust
+it re-exports `runtime`, so an extension depends on `ext`, `types` and, for
+plain system calls, `sys` alone. It is built as a Rust
 dylib that the binary and every plugin library share, so the traits cross
 the library boundary as themselves (QUESTIONS.md 81). It depends on
-`types`, `runtime` and `platform`; `vfs`, `vfs-local`, `plugins-native` and
-every `ext-*` crate depend on it, and the kernel never depends on an
-extension.
+`types` and `runtime`; `platform`, which answers the services, `vfs`,
+`vfs-local`, `plugins-native` and every `ext-*` crate depend on it, and the
+kernel never depends on an extension.

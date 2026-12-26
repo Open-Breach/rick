@@ -1,12 +1,12 @@
 //! The renaming rules and the preview they produce.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::SystemTime;
 
-use ext::platform::fs::{NameProblem, NameRules};
 use ext::t;
+use sys::fs::{NameProblem, NameRules};
 use types::Entry;
 
 /// How the names change.
@@ -186,6 +186,31 @@ fn refused(problem: NameProblem) -> String {
     }
 }
 
+/// What a folder says to new names: read once, so a preview that is
+/// computed on every key does not read it again.
+#[derive(Debug, Clone, Default)]
+pub struct Folder {
+    names: HashSet<String>,
+    allowed: Option<NameRules>,
+}
+
+impl Folder {
+    /// The folder at `path` as it is now. One that cannot be read refuses
+    /// no name; the rename itself replaces nothing.
+    #[must_use]
+    pub fn read(path: &Path) -> Self {
+        let names = std::fs::read_dir(path).map_or_default(|dir| {
+            dir.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        });
+        Self {
+            names,
+            allowed: Some(NameRules::of(path)),
+        }
+    }
+}
+
 /// The planned renames of `entries` under `rules`, in the entries' order,
 /// with the problems marked: an empty name, a separator, a new name the
 /// file system of `folder` refuses, two entries landing on one name, or a
@@ -195,11 +220,7 @@ fn refused(problem: NameProblem) -> String {
 ///
 /// The regular expression's parse error when `rules.regex` and `find`
 /// does not parse.
-pub fn plan(
-    entries: &[Entry],
-    rules: &Rules,
-    folder: Option<&Path>,
-) -> Result<Vec<Planned>, String> {
+pub fn plan(entries: &[Entry], rules: &Rules, folder: &Folder) -> Result<Vec<Planned>, String> {
     let regex = if rules.regex && !rules.find.is_empty() {
         Some(regex::Regex::new(&rules.find).map_err(|e| e.to_string())?)
     } else {
@@ -211,7 +232,6 @@ pub fn plan(
         .saturating_sub(1)
         .to_string()
         .len();
-    let allowed = folder.map(NameRules::of);
     let mut planned: Vec<Planned> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let replaced = if rules.find.is_empty() {
@@ -244,7 +264,8 @@ pub fn plan(
         } else if to == entry.name {
             None
         } else {
-            allowed
+            folder
+                .allowed
                 .and_then(|allowed| allowed.problem(&to))
                 .map(refused)
         };
@@ -259,22 +280,15 @@ pub fn plan(
     for p in &planned {
         *counts.entry(p.to.clone()).or_default() += 1;
     }
-    let renamed: BTreeSet<&str> = planned.iter().map(|p| p.entry.name.as_str()).collect();
-    let taken: BTreeSet<String> = folder
-        .and_then(|dir| std::fs::read_dir(dir).ok())
-        .map_or_default(|dir| {
-            dir.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|name| !renamed.contains(name.as_str()))
-                .collect()
-        });
+    let renamed: BTreeSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    let taken = |name: &str| folder.names.contains(name) && !renamed.contains(name);
     for p in &mut planned {
         if p.problem.is_some() {
             continue;
         }
         if counts.get(&p.to).copied().unwrap_or(0) > 1 {
             p.problem = Some("two entries would get this name".to_owned());
-        } else if !p.unchanged() && taken.contains(&p.to) {
+        } else if p.entry.name != p.to && taken(&p.to) {
             p.problem = Some("another entry has this name".to_owned());
         }
     }
@@ -319,14 +333,15 @@ mod tests {
             pattern: "photo_{n}{ext}".to_owned(),
             ..Rules::default()
         };
-        let planned = plan(&entries, &rules, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned = plan(&entries, &rules, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(names(&planned), ["photo_1.JPG", "photo_2", "photo_3"]);
         let rules = Rules {
             pattern: "{date} {name}{ext}".to_owned(),
             case: Case::Lower,
             ..Rules::default()
         };
-        let planned = plan(&entries[..1], &rules, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned =
+            plan(&entries[..1], &rules, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert!(planned[0].to.ends_with(" img_001.jpg"), "{}", planned[0].to);
         assert_eq!(planned[0].to.len(), "1971-01-01 img_001.jpg".len());
         // Explicit width, the counter's start, and unknown placeholders.
@@ -335,7 +350,8 @@ mod tests {
             start: 7,
             ..Rules::default()
         };
-        let planned = plan(&entries[..2], &rules, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned =
+            plan(&entries[..2], &rules, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(names(&planned), ["0007-{what}.JPG", "0008-{what}"]);
         // Padding follows the count: 1 000 entries from 1 need four digits.
         let many: Vec<Entry> = (0..1000)
@@ -345,7 +361,7 @@ mod tests {
             pattern: "{n}".to_owned(),
             ..Rules::default()
         };
-        let planned = plan(&many, &rules, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned = plan(&many, &rules, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(planned[0].to, "0001");
         assert_eq!(planned[999].to, "1000");
     }
@@ -361,7 +377,7 @@ mod tests {
             replace: "final".to_owned(),
             ..Rules::default()
         };
-        let planned = plan(&entries, &rules, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned = plan(&entries, &rules, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(names(&planned), ["Draft Report v2.DOCX", "final notes.txt"]);
         assert!(planned[0].unchanged());
         let rules = Rules {
@@ -371,14 +387,14 @@ mod tests {
             case: Case::Title,
             ..Rules::default()
         };
-        let planned = plan(&entries, &rules, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned = plan(&entries, &rules, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(names(&planned), ["Report-Final V2.Docx", "Notes-Final.Txt"]);
         let bad = Rules {
             find: "(".to_owned(),
             regex: true,
             ..Rules::default()
         };
-        assert!(plan(&entries, &bad, None).is_err());
+        assert!(plan(&entries, &bad, &Folder::default()).is_err());
         assert_eq!(Case::from_index(2), Case::Upper);
         assert_eq!(Case::Upper.apply("ab.c"), "AB.C");
     }
@@ -394,14 +410,16 @@ mod tests {
             pattern: "same{ext}".to_owned(),
             ..Rules::default()
         };
-        let planned = plan(&entries, &same, Some(dir.path())).unwrap_or_else(|e| panic!("{e}"));
+        let planned =
+            plan(&entries, &same, &Folder::read(dir.path())).unwrap_or_else(|e| panic!("{e}"));
         assert!(planned.iter().all(|p| p.problem.is_some()));
         let taken = Rules {
             find: "a".to_owned(),
             replace: "taken".to_owned(),
             ..Rules::default()
         };
-        let planned = plan(&entries, &taken, Some(dir.path())).unwrap_or_else(|e| panic!("{e}"));
+        let planned =
+            plan(&entries, &taken, &Folder::read(dir.path())).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(planned[0].to, "taken.txt");
         assert!(planned[0].problem.is_some());
         assert!(planned[1].problem.is_none());
@@ -412,20 +430,22 @@ mod tests {
             ..Rules::default()
         };
         let entries = [entry("1.txt", false), entry("0.txt", false)];
-        let planned = plan(&entries, &swap, Some(dir.path())).unwrap_or_else(|e| panic!("{e}"));
+        let planned =
+            plan(&entries, &swap, &Folder::read(dir.path())).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(names(&planned), ["0.txt", "1.txt"]);
         assert!(planned.iter().all(|p| p.problem.is_none()));
         let empty = Rules {
             pattern: String::new(),
             ..Rules::default()
         };
-        let planned = plan(&entries, &empty, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned = plan(&entries, &empty, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert!(planned.iter().all(|p| p.problem.is_some()));
         let slash = Rules {
             pattern: "a/b".to_owned(),
             ..Rules::default()
         };
-        let planned = plan(&entries[..1], &slash, None).unwrap_or_else(|e| panic!("{e}"));
+        let planned =
+            plan(&entries[..1], &slash, &Folder::default()).unwrap_or_else(|e| panic!("{e}"));
         assert!(planned[0].problem.is_some());
     }
 
@@ -443,11 +463,11 @@ mod tests {
         let planned = plan(
             &entries,
             &rules(&format!("{{name}}{}", "y".repeat(300))),
-            Some(dir.path()),
+            &Folder::read(dir.path()),
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert!(planned.iter().all(|p| p.problem.is_some()));
-        let planned = plan(&entries, &rules("{name}{ext}"), Some(dir.path()))
+        let planned = plan(&entries, &rules("{name}{ext}"), &Folder::read(dir.path()))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(planned.iter().all(|p| p.problem.is_none()));
         // Each kind has its own words.

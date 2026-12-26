@@ -16,13 +16,25 @@ separate = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
+sys = { workspace = true }
 pdfium-render = { workspace = true }
 roxmltree = { workspace = true }
 tempfile = { workspace = true }
 zip = { workspace = true }
+# `zip` reads DEFLATE through flate2, whose backend a direct dependent has
+# to pick, so the crate builds on its own as it does in the workspace.
+flate2 = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

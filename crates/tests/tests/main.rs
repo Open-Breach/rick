@@ -11,10 +11,10 @@
 //!
 //! The tests share a process, and with it what the application has once
 //! per process. Two cases so far. A test that changes such a thing for
-//! everybody, the interface language, runs in a process of its own
-//! (`tests::alone`). Tests that write the same such thing and read it
-//! back, the Tracker connector's attention report, take turns
-//! (`#[serial_test::serial(key)]`, one key per thing); a turn keeps them
+//! everybody, the interface language, or reads one that others change, the
+//! Tracker connector's attention report, runs in a process of its own
+//! (`tests::alone`). Tests that need the same such thing for themselves,
+//! LibreOffice, take turns (`#[serial_test::serial(key)]`, one key per thing); a turn keeps them
 //! apart from each other only, not from the tests without the attribute.
 
 mod about;
@@ -23,6 +23,10 @@ mod address_bar;
 mod app;
 mod app_menu;
 mod available;
+mod boundary;
+mod boundary_costs;
+mod boundary_previews;
+mod check_plugins;
 mod chrome;
 mod clipboard_chords;
 mod closeout;

@@ -13,5 +13,5 @@ loads from `plugins/svn/` through the entry point `ext::plugin!` declares,
 and as an `rlib` for the binary's opt-in `svn` feature and the tests, which
 drive a working copy generated with `svnadmin` and `svn` and skip with a
 note where the command line is missing (`RICK_REQUIRE_SVN=1` makes them
-fail instead). It depends on `ext` and `types` only; `rick` (behind `svn`)
+fail instead). It depends on `ext`, `types` and `sys` only; `rick` (behind `svn`)
 and `tests` link it, and the plugin host loads it.

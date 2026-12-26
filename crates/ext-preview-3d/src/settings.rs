@@ -1,18 +1,13 @@
 //! The triangle budget: declared as the extension's one setting, which the
-//! Settings screen renders and writes to the extension's own TOML file in
-//! the config directory, `preview-3d.toml`, and read from that file at
-//! every open, so a change takes effect for the next file (QUESTIONS.md
-//! 143).
+//! Settings screen renders and Rick keeps in the extension's own TOML file in
+//! the config directory, `preview-3d.toml`. It is asked for at every open, so
+//! a change takes effect for the next file (QUESTIONS.md 143).
 
-use std::path::Path;
+use ext::{Field, SettingsSchema, SettingsStore, Text, Value};
 
-use ext::{Field, SettingsSchema, Text};
-
-/// The extension's settings file, in the config directory.
-pub const FILE: &str = "preview-3d.toml";
 /// The key of the triangle budget in that file.
 pub const KEY: &str = "triangle_budget";
-/// The budget when the file or the key is missing.
+/// The budget when none is set.
 pub const DEFAULT_BUDGET: usize = 2_000_000;
 /// The smallest budget the Settings screen accepts.
 pub const MIN_BUDGET: i64 = 1_000;
@@ -34,33 +29,14 @@ pub fn schema() -> SettingsSchema {
     }
 }
 
-/// The budget `text`, the settings file, sets, clamped into the bounds as
-/// the application clamps every integer setting; `None` when the file
-/// does not set it or is not TOML.
+/// The triangle budget the `settings` hold, within the bounds; the default
+/// without them.
 #[must_use]
-pub fn parse_budget(text: &str) -> Option<usize> {
-    let table: toml::Table = toml::from_str(text).ok()?;
-    let value = table.get(KEY)?.as_integer()?;
-    usize::try_from(value.clamp(MIN_BUDGET, MAX_BUDGET)).ok()
-}
-
-/// The triangle budget: the settings file's when the config directory is
-/// known and the file sets it, the default otherwise.
-#[must_use]
-pub fn triangle_budget(config_dir: Option<&Path>) -> usize {
-    let Some(dir) = config_dir else {
-        return DEFAULT_BUDGET;
-    };
-    let path = dir.join(FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => parse_budget(&text).unwrap_or_else(|| {
-            tracing::warn!(path = %path.display(), "no valid {KEY} in the settings file");
-            DEFAULT_BUDGET
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT_BUDGET,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "settings file not read");
-            DEFAULT_BUDGET
+pub fn triangle_budget(settings: Option<&dyn SettingsStore>) -> usize {
+    match settings.and_then(|settings| settings.get(crate::ID, KEY)) {
+        Some(Value::Integer(budget)) => {
+            usize::try_from(budget.clamp(MIN_BUDGET, MAX_BUDGET)).unwrap_or(DEFAULT_BUDGET)
         }
+        _ => DEFAULT_BUDGET,
     }
 }

@@ -21,7 +21,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
-    RenderRequest, TextBlock, TextLayer, TextSpan, Transport, Version, async_trait,
+    RenderRequest, TextBlock, TextLayer, TextSpan, Version, async_trait,
 };
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Theme, ThemeSet};
@@ -686,10 +686,6 @@ impl PreviewDoc for CodeDoc {
             (PRETTY, _, None) => Err(Error::Unsupported("this format has no pretty printer")),
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

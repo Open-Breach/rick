@@ -19,5 +19,5 @@ It is the reference plugin: the crate builds as a `cdylib` that
 `plugins-native` loads from `plugins/git/` through the entry point
 `ext::plugin!` declares (`crates/plugins-native/README.md` walks through the
 pattern), and as an `rlib` for the binary's opt-in `git` feature and the
-tests. It depends on `ext` and `types` only; `rick` (behind `git`) and
+tests. It depends on `ext`, `types` and `sys` only; `rick` (behind `git`) and
 `tests` link it, and the plugin host loads it.

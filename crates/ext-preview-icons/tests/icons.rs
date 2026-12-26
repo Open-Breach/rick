@@ -46,7 +46,7 @@ fn actual() -> RenderRequest {
     req(ACTUAL_SIZE, ACTUAL_SIZE)
 }
 
-fn pixels(doc: &mut IconDoc, page: usize, req: RenderRequest) -> (u32, u32, Arc<[u8]>) {
+fn pixels(doc: &mut IconDoc, page: usize, req: RenderRequest) -> (u32, u32, ext::Buffer) {
     match doc.render(page, req) {
         Ok(Frame::Rgba {
             width,
@@ -81,7 +81,7 @@ fn entry(name: &str) -> Entry {
 fn open_through_provider(path: &Path) -> Result<Box<dyn PreviewDoc>, types::Error> {
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path));
+    let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path));
     runtime::block_on(IconsPreviewer.open(&loc, provider, CancelToken::new()))
 }
 

@@ -12,8 +12,8 @@
 //! [`FieldKind::Secret`] into the platform keychain under
 //! [`secret_key`], and the connector is handed the list through
 //! [`Connector::update`] at start and after every change. The connector
-//! reads a secret through `platform::Secrets` when it needs one, never
-//! from a file.
+//! reads a secret through [`Host::get_secret`](crate::Host::get_secret)
+//! when it needs one, never from a file.
 //!
 //! The dialogue is one generic form, and a connector can make it react
 //! (API 24): after each edit the dialogue hands [`Connector::react`] the
@@ -572,8 +572,9 @@ pub trait Connector: Send + Sync + 'static {
     /// The connections as the application keeps them, once at start and
     /// after every change: the connector keeps them for its provider's
     /// root listing and path resolution, drops the state of a connection
-    /// that went, and fetches a secret through `platform::Secrets` when a
-    /// connection is used.
+    /// that went, and fetches a secret through
+    /// [`Host::get_secret`](crate::Host::get_secret) when a connection is
+    /// used.
     fn update(&self, connections: Vec<Connection>);
 
     /// Opens or verifies the connection `name`: authenticates, lists the

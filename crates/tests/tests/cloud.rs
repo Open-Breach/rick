@@ -279,7 +279,7 @@ fn the_three_plugins_load_through_the_host_with_a_provider_and_a_connector_each(
         assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
         assert_eq!(plugin.points, Points::PROVIDER, "{}", plugin.id);
     }
-    let mut registry = ext::Registry::with_platform(fake);
+    let mut registry = ext::Registry::with_host(platform::lend(fake));
     for extension in host.extensions() {
         registry.load(&*extension).unwrap_or_else(|e| panic!("{e}"));
     }

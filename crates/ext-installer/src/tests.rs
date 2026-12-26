@@ -5,14 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::platform::{ConfigDir, Fake, fs as pfs};
 use ext::runtime::JobEvent;
 use ext::{
     ActionCtx, ActionOutcome, Availability, CellValue, CliCtx, CliOutcome, DecorateCtx, Depth,
     Form, Invocation, Level, ListOptions, PaneId, Provider, Registry, UiHost, Value, Values,
 };
 use futures::StreamExt;
+use platform::{ConfigDir, Fake};
 use runtime::JobRunner;
+use sys::fs as pfs;
 use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Error, Location, ProviderId};
 
 use super::*;
@@ -135,7 +136,7 @@ fn harness_with_libraries(names: &[&str]) -> Harness {
 fn harness_on(extension: &InstallerExtension) -> Harness {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake.clone());
+    let mut registry = Registry::with_host(platform::lend(fake.clone()));
     registry.load(extension).unwrap_or_else(|e| panic!("{e}"));
     let fixtures = Fixture::ALL
         .iter()
@@ -163,7 +164,7 @@ impl Harness {
     }
 
     fn layout(&self) -> Layout {
-        Layout::user(&*self.fake)
+        Layout::user(&*platform::lend(self.fake.clone())).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn archive(&self, fixture: Fixture) -> &Path {
@@ -176,7 +177,7 @@ impl Harness {
         Entry {
             id: EntryId::new(ProviderId::LOCAL, u128::from(meta.len()) + 1),
             name: fixture.file_name().to_owned(),
-            path: ext::platform::paths::from_path(path),
+            path: sys::paths::from_path(path),
             kind: EntryKind::File,
             size: Some(meta.len()),
             created: None,
@@ -190,10 +191,7 @@ impl Harness {
     fn ctx_archive(&self, fixture: Fixture) -> ActionCtx {
         ActionCtx {
             pane: PaneId(1),
-            location: Location::new(
-                ProviderId::LOCAL,
-                ext::platform::paths::from_path(self.dir.path()),
-            ),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(self.dir.path())),
             selection: vec![self.archive_entry(fixture)],
             invoked_from: Invocation::ContextMenu,
             other: None,
@@ -234,7 +232,7 @@ impl Harness {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            path: ext::platform::paths::from_path(path),
+            path: sys::paths::from_path(path),
             kind: if meta.is_dir() {
                 EntryKind::Dir
             } else {
@@ -253,10 +251,7 @@ impl Harness {
     fn ctx_selection(&self, selection: Vec<Entry>) -> ActionCtx {
         ActionCtx {
             pane: PaneId(1),
-            location: Location::new(
-                ProviderId::LOCAL,
-                ext::platform::paths::from_path(self.dir.path()),
-            ),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(self.dir.path())),
             selection,
             invoked_from: Invocation::ContextMenu,
             other: None,
@@ -576,7 +571,7 @@ fn the_install_command_opens_the_form_on_an_archive_from_the_command_line() {
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         cwd: cwd.clone(),
         pane: PaneId(1),
-        location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
     };
     let name = Fixture::GuiWithDesktop.file_name();
     if !supported() {
@@ -1567,7 +1562,7 @@ fn uninstall_of_an_older_record_takes_a_link_into_the_app_folder_only() {
     let elsewhere = h.home().join("elsewhere");
     fs::write(&elsewhere, "x").unwrap_or_else(|e| panic!("{e}"));
     fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
-    ext::platform::fs::symlink(&elsewhere, &link).unwrap_or_else(|e| panic!("{e}"));
+    sys::fs::symlink(&elsewhere, &link).unwrap_or_else(|e| panic!("{e}"));
 
     h.ok(UNINSTALL, h.ctx_view(vec![h.row("Fixture GUI")]));
     assert!(
@@ -1731,7 +1726,7 @@ fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
     let cases: [(&str, &dyn Fn()); 5] = [
         ("a program or script (", &|| {
             fs::write(&link, "#!/bin/sh\necho mine\n").unwrap_or_else(|e| panic!("{e}"));
-            ext::platform::fs::set_unix_mode(&link, 0o755).unwrap_or_else(|e| panic!("{e}"));
+            sys::fs::set_unix_mode(&link, 0o755).unwrap_or_else(|e| panic!("{e}"));
         }),
         ("a file (", &|| {
             fs::write(&link, "notes").unwrap_or_else(|e| panic!("{e}"));
@@ -1740,12 +1735,10 @@ fn a_command_in_the_way_says_what_is_there_and_how_to_go_on() {
             fs::create_dir(&link).unwrap_or_else(|e| panic!("{e}"));
         }),
         ("a link to /bin/sh", &|| {
-            ext::platform::fs::symlink(Path::new("/bin/sh"), &link)
-                .unwrap_or_else(|e| panic!("{e}"));
+            sys::fs::symlink(Path::new("/bin/sh"), &link).unwrap_or_else(|e| panic!("{e}"));
         }),
         ("a link to /nowhere/gossip, which no longer exists", &|| {
-            ext::platform::fs::symlink(Path::new("/nowhere/gossip"), &link)
-                .unwrap_or_else(|e| panic!("{e}"));
+            sys::fs::symlink(Path::new("/nowhere/gossip"), &link).unwrap_or_else(|e| panic!("{e}"));
         }),
     ];
     for (holder, make) in cases {
@@ -1868,7 +1861,7 @@ fn a_toolchain_links_its_commands_or_goes_on_the_path() {
         );
     }
     let script = layout.version_dir("fixtool", "1.2.0").join("bin/fixscript");
-    let mode = ext::platform::fs::unix_mode(&script)
+    let mode = sys::fs::unix_mode(&script)
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_default();
     assert_eq!(
@@ -1977,7 +1970,7 @@ fn hostile_entries_are_left_out_and_nothing_runs() {
         fs::symlink_metadata(version_dir.join("pipe")).is_err(),
         "the FIFO is skipped"
     );
-    let suid = ext::platform::fs::unix_mode(&version_dir.join("suid"))
+    let suid = sys::fs::unix_mode(&version_dir.join("suid"))
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_default();
     assert_eq!(suid & 0o4000, 0, "set-uid stripped: {suid:o}");
@@ -2308,14 +2301,15 @@ kind = "symlink"
     let again = Record::parse(&record.to_toml()).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(again, record);
     assert!(Record::parse("id = 1").is_err());
-    let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
-    let layout = Layout::user(&fake);
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = platform::lend(fake.clone());
+    let layout = Layout::user(&*host).unwrap_or_else(|e| panic!("{e}"));
     let home = fake.home_dir();
     assert_eq!(layout.apps_root(), home.join(".local/opt"));
     assert_eq!(layout.tilde(&home.join(".local/bin/x")), "~/.local/bin/x");
     assert_eq!(layout.expand("~/.local/bin/x"), home.join(".local/bin/x"));
     assert_eq!(layout.expand("/opt/x"), PathBuf::from("/opt/x"));
-    let system = Layout::system(&fake);
+    let system = Layout::system(&*host).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(system.apps_root(), PathBuf::from("/opt"));
     assert_eq!(system.bin_dir(), PathBuf::from("/usr/local/bin"));
     assert_eq!(
@@ -2398,7 +2392,7 @@ fn the_path_file_keeps_the_rick_commands_block() {
         return;
     }
     let layout = h.layout();
-    let (begin, end) = ext::platform::integration::COMMAND_BLOCK;
+    let (begin, end) = sys::command_block::COMMAND_BLOCK;
     let block = format!("{begin}\nrick() {{ \"/elsewhere/rick\" \"$@\"; }}\n{end}\n");
     fs::create_dir_all(h.home().join(".config/fish/conf.d")).unwrap_or_else(|e| panic!("{e}"));
     let fish_file = h.home().join(".config/fish/conf.d/rick.fish");
@@ -2450,12 +2444,12 @@ fn unpacked_rick(folder: &Path) {
         "share/applications/rick.desktop",
         b"[Desktop Entry]\nName=Rick\nExec=rick %U\n",
     );
-    ext::platform::fs::symlink(
+    sys::fs::symlink(
         Path::new("libext_git.so"),
         &folder.join("plugins/git/libext_git.so.1"),
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    ext::platform::fs::symlink(
+    sys::fs::symlink(
         Path::new("/etc/hostname"),
         &folder.join("plugins/git/outside"),
     )
@@ -2529,7 +2523,7 @@ fn install_rick_command(h: &Harness) -> (Arc<dyn ext::CliCommand>, impl Fn(&[&st
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         cwd: cwd.clone(),
         pane: PaneId(1),
-        location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+        location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
     };
     (command, ctx)
 }
@@ -2739,7 +2733,7 @@ fn the_install_rick_command_copies_the_folder_to_the_standard_location() {
         fs::read(version.join("rick")).ok(),
         Some(tiny_elf(this_machine(), &[]))
     );
-    let mode = ext::platform::fs::unix_mode(&version.join("rick"))
+    let mode = sys::fs::unix_mode(&version.join("rick"))
         .ok()
         .flatten()
         .unwrap_or(0);
@@ -2880,10 +2874,10 @@ fn run_is_not_offered_inside_the_mount_of_a_running_appimage() {
     let volume = |name: &str, fs_type: &str| {
         let mount_point = h.dir.path().join(name);
         fs::create_dir(&mount_point).unwrap_or_else(|e| panic!("{e}"));
-        h.fake.add_volume(ext::platform::Volume {
+        h.fake.add_volume(platform::Volume {
             name: name.to_owned(),
             mount_point: mount_point.clone(),
-            kind: ext::platform::VolumeKind::Fixed,
+            kind: platform::VolumeKind::Fixed,
             fs_type: fs_type.to_owned(),
             device: None,
             total: None,
@@ -3754,7 +3748,7 @@ fn force_arch_on_the_command_line_overrides_the_architecture_and_nothing_else() 
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cwd: cwd.clone(),
             pane: PaneId(1),
-            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
         };
         let outcome = command.run(ctx, &h.jobs, &h.ui)?;
         let CliOutcome::Outcome(ActionOutcome::Later(later)) = outcome else {
@@ -3822,7 +3816,7 @@ fn force_arch_on_the_command_line_overrides_the_architecture_and_nothing_else() 
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cwd: cwd.clone(),
             pane: PaneId(1),
-            location: Location::new(ProviderId::LOCAL, ext::platform::paths::from_path(&cwd)),
+            location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
         };
         assert!(
             matches!(
@@ -3859,10 +3853,7 @@ fn the_command_line_and_update_from_archive_take_an_appimage() {
                     args: vec![name.to_owned()],
                     cwd: cwd.clone(),
                     pane: PaneId(1),
-                    location: Location::new(
-                        ProviderId::LOCAL,
-                        ext::platform::paths::from_path(&cwd),
-                    ),
+                    location: Location::new(ProviderId::LOCAL, sys::paths::from_path(&cwd)),
                 },
                 &h.jobs,
                 &h.ui,

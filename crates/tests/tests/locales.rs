@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{App, Config};
-use ext::platform::{ConfigDir as _, Fake};
 use model::SettingsChange;
+use platform::{ConfigDir as _, Fake};
 use tests::local;
 
 /// The repository root: two directories above this crate.

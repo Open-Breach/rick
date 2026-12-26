@@ -169,13 +169,13 @@ impl Extension for InstallerExtension {
             ("en", include_str!("../locales/en.ftl")),
             ("de", include_str!("../locales/de.ftl")),
         ]);
-        let platform = reg
-            .platform()
+        let host = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the installer needs the platform services the host lends",
+                "the installer needs the services the host lends",
             ))?
             .clone();
-        let provider = Arc::new(AppsProvider::new(platform));
+        let provider = Arc::new(AppsProvider::new(host)?);
         reg.view(VIEW, Arc::clone(&provider) as Arc<dyn Provider>);
         reg.decorator(Arc::new(AppsDecorator::new(Arc::clone(&provider))) as Arc<dyn Decorator>);
         #[cfg(any(test, feature = "fixtures"))]

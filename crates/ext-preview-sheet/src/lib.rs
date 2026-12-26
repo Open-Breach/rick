@@ -42,7 +42,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Grid, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -555,10 +555,6 @@ impl PreviewDoc for SheetDoc {
             (SHEET, _) => Err(Error::Unsupported("no such sheet")),
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

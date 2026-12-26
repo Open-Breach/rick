@@ -67,7 +67,7 @@ pub(crate) fn walk(
             return Ok(());
         }
         let path = Datasets::snapshot_dir(&fs, &snapshot.name).join(&rel);
-        if let Ok(raw) = ext::platform::fs::stat(&path) {
+        if let Ok(raw) = sys::fs::stat(&path) {
             let key = (raw.size, raw.modified);
             if last != Some(key) {
                 last = Some(key);

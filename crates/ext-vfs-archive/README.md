@@ -8,7 +8,7 @@ xz, bz2, lz4), 7z, RAR, ISO 9660 and UDF images, single-file codecs
 (gzip, zstd, xz, bzip2, LZ4, Brotli, Snappy) as one-entry archives, and
 the disk images of the spec's table (raw IMG, DMG, VHD, VHDX, VMDK, VDI,
 QCOW2) read-only through the 7-Zip library (`7z.so` / `7z.dll`, bound in
-`platform::sevenzip`), which opens the container, the partition table and
+`sys::sevenzip`), which opens the container, the partition table and
 the file systems inside the way 7-Zip's browser does, one folder per
 partition; the library is found lazily through the `sevenzip_library`
 setting (`vfs-archive.toml`, read and written through the settings store
@@ -27,6 +27,6 @@ rewrites the archive into a temporary file beside it and renames it over
 the original, inside the job that asked. RAR and the images are read-only
 and say so in their capabilities; `watch` is `Unsupported`, the kernel
 polls the archive file. An archive inside an archive is a file, not a
-location. It is a plugin (`plugins/vfs-archive/`) that depends on `ext` and
-`types` only; `rick` (behind `vfs-archive`), `tests`, the compress plugin
-and the archive previewer link it, and the plugin host loads it.
+location. It is a plugin (`plugins/vfs-archive/`) that depends on `ext`,
+`types` and `sys` only; `rick` (behind `vfs-archive`), `tests`, the compress
+plugin and the archive previewer link it, and the plugin host loads it.

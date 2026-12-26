@@ -49,7 +49,7 @@ fn actual(scale: f32) -> RenderRequest {
 }
 
 /// The pixels of a rendered frame.
-fn pixels(doc: &mut SvgDoc, req: RenderRequest) -> (u32, u32, Arc<[u8]>) {
+fn pixels(doc: &mut SvgDoc, req: RenderRequest) -> (u32, u32, ext::Buffer) {
     match doc.render(0, req) {
         Ok(Frame::Rgba {
             width,
@@ -85,7 +85,7 @@ fn entry(name: &str) -> Entry {
 fn open_through_provider(path: &Path) -> Box<dyn PreviewDoc> {
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(path));
+    let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path));
     runtime::block_on(ImagePreviewer.open(&loc, provider, CancelToken::new()))
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }

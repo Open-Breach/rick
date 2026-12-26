@@ -256,7 +256,7 @@ fn enter_on_a_video_opens_the_system_player_and_no_tab() {
         Event::PreviewReady { doc, .. } => Some(doc),
         _ => None,
     });
-    let mut doc = doc.unwrap_or_else(|| panic!("the media previewer did not open the clip"));
+    let doc = doc.unwrap_or_else(|| panic!("the media previewer did not open the clip"));
     assert!(
         doc.status().iter().any(|s| s.ends_with("video")),
         "a video: {:?}",

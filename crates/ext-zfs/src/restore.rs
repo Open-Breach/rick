@@ -7,7 +7,7 @@
 //! entry back: regular files, folders and symbolic links, with their
 //! permissions and modification times. The copy goes to a hidden staging
 //! name beside the live item first; only when it is complete is the live
-//! item moved to the trash through the platform's [`Trash`] and the copy
+//! item moved to the trash through the host ([`Host::trash`]) and the copy
 //! renamed into its place, so a copy that fails or is cancelled halfway
 //! leaves the live item as it was and removes what it had copied. The
 //! cancel token is checked between files. An item whose live version
@@ -18,12 +18,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::Trash;
-use ext::platform::fs as pfs;
+use ext::Host;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
     Text, UiHost, t,
 };
+use sys::fs as pfs;
 use types::{CancelToken, Error, Location, Progress};
 
 use crate::actions::{GROUP, Shared, live_path};
@@ -93,7 +93,7 @@ pub fn items(shared: &Shared, locations: &[Location]) -> Result<Vec<Item>, Error
 /// trashed or the copy failed.
 pub fn restore(
     items: &[Item],
-    trash: &dyn Trash,
+    trash: &dyn Host,
     cancel: &CancelToken,
     progress: &mut dyn FnMut(usize),
 ) -> Result<(), Error> {
@@ -128,7 +128,7 @@ pub fn restore(
 /// beside it, then trashes the live item at `to`, if any, and renames the
 /// copy into its place. A failed or cancelled copy, or a live item that
 /// cannot be trashed, removes the staging copy and leaves `to` alone.
-fn put_back(from: &Path, to: &Path, trash: &dyn Trash, cancel: &CancelToken) -> Result<(), Error> {
+fn put_back(from: &Path, to: &Path, trash: &dyn Host, cancel: &CancelToken) -> Result<(), Error> {
     let parent = to
         .parent()
         .ok_or(Error::Unsupported("nothing to restore over the root"))?;
@@ -301,7 +301,7 @@ impl Action for Restore {
     }
 
     fn availability(&self, ctx: &ActionCtx) -> Availability {
-        if !Self::applies(ctx) || self.0.platform.is_none() {
+        if !Self::applies(ctx) || self.0.host.is_none() {
             Availability::Hidden
         } else if ctx.selection.is_empty() {
             Availability::Disabled(t!("zfs-select-items-to-restore"))
@@ -316,11 +316,11 @@ impl Action for Restore {
         jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        let platform = self
+        let host = self
             .0
-            .platform
+            .host
             .clone()
-            .ok_or(Error::Unsupported("restoring needs the platform's trash"))?;
+            .ok_or(Error::Unsupported("restoring needs the host's trash"))?;
         let locations: Vec<Location> = ctx
             .selection
             .iter()
@@ -336,7 +336,7 @@ impl Action for Restore {
             let progress = job.progress.clone();
             let cancel = job.cancel.clone();
             ext::blocking(move || {
-                restore(&items, &*platform, &cancel, &mut |done| {
+                restore(&items, &*host, &cancel, &mut |done| {
                     progress.report(Progress::Items {
                         done: done as u64,
                         total: Some(total),

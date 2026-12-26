@@ -10,9 +10,18 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The plugin behind the C interface (specs/plugin-boundary.md), for
+# `cargo xtask boundary` alone: every plugin exports the same name then, so
+# no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 tracing = { workspace = true }
 
 [lints]

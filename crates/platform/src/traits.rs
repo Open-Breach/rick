@@ -6,24 +6,15 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use ext::{DialogFilter, ElevatedOutput, TrashedItem};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use sys::ImageFormat;
 use types::{CancelToken, Error, VPath};
 
 use crate::instance::Endpoint;
 use crate::integration::Integration;
 use crate::perms::Permissions;
 use crate::shares::{AskShare, ShareAddress};
-
-/// An entry in the trash, with enough to put it back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrashedItem {
-    /// Where the entry was before it was trashed.
-    pub original: PathBuf,
-    /// Where the trash keeps it now.
-    pub trashed: PathBuf,
-    /// When it was trashed.
-    pub deleted_at: SystemTime,
-}
 
 /// The platform trash: move to trash, restore, list.
 pub trait Trash: Send + Sync {
@@ -369,79 +360,6 @@ pub trait Volumes: Send + Sync {
     }
 }
 
-/// A disk-image format, by the file's extension: what the *Mount* action
-/// asks [`Mount::mountable`] about and what the archive provider browses
-/// (SPEC.md "Disk images").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ImageFormat {
-    /// An ISO 9660 or UDF disc image, `.iso`.
-    Iso,
-    /// A raw image of a disk or a partition, `.img`, `.ima`, `.raw`.
-    Img,
-    /// An Apple disk image, `.dmg`.
-    Dmg,
-    /// A Virtual PC or `Hyper-V` disk, `.vhd`.
-    Vhd,
-    /// A `Hyper-V` disk, `.vhdx`.
-    Vhdx,
-    /// A `VMware` disk, `.vmdk`.
-    Vmdk,
-    /// A `VirtualBox` disk, `.vdi`.
-    Vdi,
-    /// A QEMU copy-on-write disk, `.qcow2` or `.qcow`.
-    Qcow2,
-}
-
-impl ImageFormat {
-    /// Every format, in the order of the spec's Disk images table.
-    pub const ALL: [Self; 8] = [
-        Self::Iso,
-        Self::Img,
-        Self::Dmg,
-        Self::Vhd,
-        Self::Vhdx,
-        Self::Vmdk,
-        Self::Vdi,
-        Self::Qcow2,
-    ];
-
-    /// The format a file name's extension names, if any; case does not
-    /// matter.
-    #[must_use]
-    pub fn for_name(name: &str) -> Option<Self> {
-        let (stem, ext) = name.rsplit_once('.')?;
-        if stem.is_empty() {
-            return None;
-        }
-        Some(match ext.to_ascii_lowercase().as_str() {
-            "iso" => Self::Iso,
-            "img" | "ima" | "raw" => Self::Img,
-            "dmg" => Self::Dmg,
-            "vhd" => Self::Vhd,
-            "vhdx" => Self::Vhdx,
-            "vmdk" => Self::Vmdk,
-            "vdi" => Self::Vdi,
-            "qcow2" | "qcow" => Self::Qcow2,
-            _ => return None,
-        })
-    }
-
-    /// The format's name for messages: `ISO`, `raw image`, `DMG`, …
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Iso => "ISO",
-            Self::Img => "raw image",
-            Self::Dmg => "DMG",
-            Self::Vhd => "VHD",
-            Self::Vhdx => "VHDX",
-            Self::Vmdk => "VMDK",
-            Self::Vdi => "VDI",
-            Self::Qcow2 => "QCOW2",
-        }
-    }
-}
-
 /// Mounting a disk image through the operating system's own mechanism and
 /// nothing else: `Mount-DiskImage` on Windows (ISO, VHD, VHDX), `hdiutil
 /// attach` on macOS (DMG, ISO, raw images), `udisksctl loop-setup` on
@@ -673,25 +591,6 @@ pub trait Terminal: Send + Sync {
     fn open_terminal(&self, dir: &Path, command: Option<&[String]>) -> Result<(), Error>;
 }
 
-/// What a command run elevated produced.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ElevatedOutput {
-    /// The exit code, when the process ended by itself.
-    pub code: Option<i32>,
-    /// What it wrote to standard output.
-    pub stdout: Vec<u8>,
-    /// What it wrote to standard error.
-    pub stderr: Vec<u8>,
-}
-
-impl ElevatedOutput {
-    /// Whether the command ended with exit code 0.
-    #[must_use]
-    pub fn success(&self) -> bool {
-        self.code == Some(0)
-    }
-}
-
 /// Running one command as the administrator through the platform's own
 /// prompt, for the few steps that need it (the privileged helper of a
 /// system-wide install): `pkexec` and its polkit prompt on Linux. Rick
@@ -748,15 +647,6 @@ pub trait ConfigDir: Send + Sync {
     /// directory (`%USERPROFILE%`) on Windows; the current directory when
     /// neither is set.
     fn home_dir(&self) -> PathBuf;
-}
-
-/// A file-type filter for a file dialogue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DialogFilter {
-    /// What the user sees, e.g. `"Images"`.
-    pub name: &'static str,
-    /// Extensions without the dot, e.g. `&["png", "jpg"]`.
-    pub extensions: &'static [&'static str],
 }
 
 /// The platform's own file dialogues. Async because the UI thread never

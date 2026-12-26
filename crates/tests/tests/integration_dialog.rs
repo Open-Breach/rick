@@ -89,8 +89,22 @@ fn settle(harness: &mut Harness<'_, RickUi>) {
     }
 }
 
+/// Clicks the widget `label` names, once it stands still: a dialog moves
+/// for its first frames, until its size is known.
 fn click(harness: &mut Harness<'_, RickUi>, role: Role, label: &str) {
-    let at = harness.get_by_role_and_label(role, label).rect().center();
+    let place = |harness: &Harness<'_, RickUi>| {
+        let widget = harness.get_by_role_and_label(role, label);
+        widget.rect().center()
+    };
+    let mut at = place(harness);
+    loop {
+        harness.step();
+        let now = place(harness);
+        if now == at {
+            break;
+        }
+        at = now;
+    }
     harness.event(egui::Event::PointerMoved(at));
     harness.step();
     for pressed in [true, false] {

@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::{Elevate, Platform, paths};
+use ext::Host;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
     Text, UiHost, t,
 };
+use sys::paths;
 use types::{Entry, EntryKind, Error, Location, ProviderId};
 
 use crate::datasets::Datasets;
@@ -35,12 +36,12 @@ const LOCAL: ProviderId = ProviderId("local");
 pub struct Shared {
     /// The datasets and their snapshots.
     pub datasets: Arc<Datasets>,
-    /// The platform the host lent: its trash for Restore, its elevation
+    /// The services the host lent: its trash for Restore, its elevation
     /// prompt for management; without one those actions are hidden.
-    pub platform: Option<Arc<dyn Platform>>,
-    /// The elevation prompt, when the platform has one here (`pkexec` is
+    pub host: Option<Arc<dyn Host>>,
+    /// The host again, for its elevation prompt, when there is one here (`pkexec` is
     /// installed); without it a refused command is not offered elevated.
-    pub elevate: Option<Arc<dyn Elevate>>,
+    pub elevate: Option<Arc<dyn Host>>,
     /// The privileged helper `rick-zfs` that runs a refused change under
     /// the prompt; without it a refused command is not offered elevated.
     pub helper: Option<PathBuf>,
@@ -50,7 +51,7 @@ impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shared")
             .field("datasets", &self.datasets)
-            .field("platform", &self.platform.is_some())
+            .field("host", &self.host.is_some())
             .field("elevate", &self.elevate.is_some())
             .field("helper", &self.helper)
             .finish()

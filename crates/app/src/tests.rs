@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -1375,6 +1375,9 @@ impl SearchIndex for FakeWalk {
 struct FakeIndex {
     id: &'static str,
     available: AtomicBool,
+    /// How often its availability was asked for.
+    asked: AtomicUsize,
+    tell: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     hits: Vec<Entry>,
     queries: Mutex<Vec<Query>>,
 }
@@ -1384,9 +1387,18 @@ impl FakeIndex {
         Arc::new(Self {
             id,
             available: AtomicBool::new(true),
+            asked: AtomicUsize::new(0),
+            tell: Mutex::new(None),
             hits,
             queries: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The service behind it goes away, and it says so.
+    fn goes(&self) {
+        self.available.store(false, Ordering::SeqCst);
+        let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
+        tell.as_ref().unwrap_or_else(|| panic!("nobody listens"))();
     }
 
     fn queries(&self) -> Vec<String> {
@@ -1404,11 +1416,15 @@ impl SearchIndex for FakeIndex {
         ExtId(self.id)
     }
     fn availability(&self) -> Availability {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         if self.available.load(Ordering::SeqCst) {
             Availability::Enabled
         } else {
             Availability::Disabled("service gone".to_owned())
         }
+    }
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        *self.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell);
     }
     fn scope(&self) -> SearchScope {
         SearchScope::Everywhere
@@ -3613,6 +3629,27 @@ fn a_connection_keeps_its_secret_in_the_keychain_and_the_rest_in_the_settings() 
     drop(h.ui);
 }
 
+/// An index that comes after the start feeds the search box at once. It is
+/// asked again when it says that something changed, and not before.
+#[test]
+fn an_index_that_comes_late_is_there_at_once_and_followed() {
+    let mut h = harness();
+    h.settle();
+    assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
+    let late = FakeIndex::new("fake-late", Vec::new());
+    let extension = IndexExtension::around("fake-late", late.clone());
+    h.app.extension_arrived(&*extension, &mut h.events);
+    assert_eq!(h.app.model().search_indexes, [ExtId("fake-late")]);
+    let asked = late.asked.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        h.app.poll(&mut h.events);
+    }
+    assert_eq!(late.asked.load(Ordering::SeqCst), asked);
+    late.goes();
+    h.app.poll(&mut h.events);
+    assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
+}
+
 /// The title-row search box asks every available index once the text has
 /// stood for a moment, lists each hit once, follows the availability of
 /// the indexes, and an empty text ends the search.
@@ -3713,10 +3750,10 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
 
     // The service behind an index goes away: the box follows on the next
     // poll, and with no index left a search is done at once, unasked.
-    first.available.store(false, Ordering::SeqCst);
+    first.goes();
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, [ExtId("fake-two")]);
-    second.available.store(false, Ordering::SeqCst);
+    second.goes();
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
     h.send(Command::IndexSearch {
@@ -4454,23 +4491,24 @@ impl ext::Console for FakeConsole {
 struct ConsoleOpener {
     manifest: Manifest,
     console: Arc<FakeConsole>,
-    /// The id its action goes by.
-    action: ActionId,
 }
 
 const OPEN_FAKE_CONSOLE: ActionId = ActionId("fake.console");
 
-struct OpenFakeConsole(Arc<FakeConsole>, ActionId);
+struct OpenFakeConsole(Arc<FakeConsole>);
 
 impl ext::Action for OpenFakeConsole {
     fn id(&self) -> ActionId {
-        self.1
+        OPEN_FAKE_CONSOLE
     }
     fn label(&self) -> ext::Text {
         ext::Text("Fake console")
     }
     fn group(&self) -> ext::ActionGroup {
         ext::ActionGroup::Core
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Console)
     }
     fn default_shortcut(&self) -> Option<ext::Shortcut> {
         None
@@ -4495,12 +4533,97 @@ impl Extension for ConsoleOpener {
         &self.manifest
     }
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.action(Arc::new(OpenFakeConsole(
-            Arc::clone(&self.console),
-            self.action,
-        )));
+        reg.action(Arc::new(OpenFakeConsole(Arc::clone(&self.console))));
         Ok(())
     }
+}
+
+/// An action that asks with a form nobody's job brings: the test does.
+struct AsksLater {
+    manifest: Manifest,
+    form: Mutex<Option<ext::FormLater>>,
+}
+
+impl ext::Action for AsksLater {
+    fn id(&self) -> ActionId {
+        ActionId("later.ask")
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text("Ask later")
+    }
+    fn group(&self) -> ext::ActionGroup {
+        ext::ActionGroup::Core
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _: &ext::ActionCtx) -> Availability {
+        Availability::Enabled
+    }
+    fn run(
+        &self,
+        _: ext::ActionCtx,
+        _: &ext::JobRunner,
+        _: &dyn UiHost,
+    ) -> Result<ext::ActionOutcome, Error> {
+        let mut form = self.form.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(form
+            .take()
+            .map_or(ext::ActionOutcome::Done, ext::ActionOutcome::Later))
+    }
+}
+
+struct Later(Arc<AsksLater>);
+
+impl Extension for Later {
+    fn manifest(&self) -> &Manifest {
+        &self.0.manifest
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.action(Arc::clone(&self.0) as Arc<dyn ext::Action>);
+        Ok(())
+    }
+}
+
+/// The form of a plugin can arrive after the job that made it has ended,
+/// when no job event is left to look for it with.
+#[test]
+fn a_form_that_comes_with_no_job_running_is_shown() {
+    let (arrives, form) = ext::FormLater::channel();
+    let asks = Arc::new(AsksLater {
+        manifest: Manifest {
+            id: ExtId("later"),
+            name: "Later",
+            description: "",
+            icon: "",
+            version: Version::new(0, 1, 0),
+            api_version: API_VERSION,
+            requires: Capabilities::empty(),
+            points: Points::ACTION,
+            platforms: Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[],
+            commands: &[],
+        },
+        form: Mutex::new(Some(form)),
+    });
+    let mut h = harness_with(vec![Arc::new(Later(asks))]);
+    h.settle();
+    let pane = h.app.model().focused;
+    h.run(pane, "later.ask");
+    assert!(h.app.is_busy(), "a form is still to come");
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runs = Arc::clone(&ran);
+    let rest = ext::Continuation::new("Ask later", move |values| {
+        assert!(values.is_some());
+        runs.store(true, Ordering::SeqCst);
+        Ok(ext::ActionOutcome::Done)
+    });
+    assert!(arrives.send((ext::Form::new("Later", "OK"), rest)).is_ok());
+    h.settle();
+    assert!(ran.load(Ordering::SeqCst), "the form was answered");
+    assert!(!h.app.is_busy());
 }
 
 /// Writes `bytes` to `name` in the harness's root and sets its execute
@@ -4777,7 +4900,7 @@ fn an_executable_script_asks_to_run_edit_or_cancel() {
         h.fake.terminals(),
         [(
             h.root.path().to_path_buf(),
-            Some(vec![script.to_string_lossy().into_owned()])
+            Some(platform::process::in_terminal(&script.to_string_lossy()))
         )]
     );
     assert!(h.fake.ran().is_empty(), "a script is not started blind");
@@ -4799,13 +4922,13 @@ fn an_executable_script_asks_to_run_edit_or_cancel() {
     assert_eq!(h.fake.edited().len(), 1);
 }
 
-/// With the embedded console loaded, Run opens a console in the script's
-/// folder and types the script at its prompt.
+/// Where an action has the role of the console, whatever its id, Run opens
+/// that console in the script's folder and types the script at its prompt.
 #[cfg(unix)]
 #[test]
 fn run_starts_a_script_in_the_embedded_console_where_it_is_loaded() {
     let console = Arc::new(FakeConsole::default());
-    let mut h = harness_with(vec![console_opener(&console, ActionId("terminal.console"))]);
+    let mut h = harness_with(vec![console_opener(&console)]);
     program(&h, "it's a build.sh", b"#!/bin/sh\necho built\n", true);
     h.settle();
     // The shell is busy starting: nothing is typed yet.
@@ -4862,8 +4985,8 @@ fn without_the_execute_bit_a_file_opens_with_the_system_default() {
     assert!(h.fake.ran().is_empty(), "nothing is started");
 }
 
-/// An extension standing in for `ext-installer`: its one action goes by
-/// the id of *Run* on an AppImage, applies to a file named `*.AppImage`,
+/// An extension standing in for `ext-installer`: its one action has the
+/// role of *Run* under an id Rick does not know, applies to a file named `*.AppImage`,
 /// or `AppImage.pdf` for one told by its magic, and records the files it was run on.
 struct AppImageRunner {
     manifest: Manifest,
@@ -4874,7 +4997,10 @@ struct FakeAppImageRun(Arc<Mutex<Vec<String>>>);
 
 impl ext::Action for FakeAppImageRun {
     fn id(&self) -> ActionId {
-        ActionId("installer.run")
+        ActionId("fake.run")
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Run)
     }
     fn label(&self) -> ext::Text {
         ext::Text("Run")
@@ -5127,6 +5253,41 @@ fn a_folder_of_media_opens_in_icons_in_the_size_chosen_last() {
     );
 }
 
+/// An extension with one setting.
+struct Limited(Manifest);
+
+impl Extension for Limited {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.settings(ext::SettingsSchema {
+            ext: self.0.id,
+            fields: vec![ext::Field::integer("limit", ext::Text("limit"), 5, 1, 10)],
+        });
+        Ok(())
+    }
+}
+
+/// specs/engineering.md, *Configuration*: a settings file the user edits
+/// takes effect while Rick runs, an extension's as `rick.toml`.
+#[test]
+fn an_edited_settings_file_of_an_extension_takes_effect() {
+    let index = Arc::new(FakeWalk);
+    let manifest = IndexExtension::around("demo", index).manifest().clone();
+    let mut h = harness_with(vec![Arc::new(Limited(manifest))]);
+    let limit = |h: &Harness| h.app.ext_settings().get("demo", "limit");
+    assert_eq!(limit(&h), Some(ext::Value::Integer(5)));
+    fs::write(h.fake.config_dir().join("demo.toml"), "limit = 7\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        wait_until(&mut h, Duration::from_secs(10), |h| {
+            limit(h) == Some(ext::Value::Integer(7))
+        }),
+        "the edited value was not read"
+    );
+}
+
 /// Acceptance (issue 149, item 6): Open in editor opens the selected
 /// files in the system's default text editor, or with the command the
 /// setting names, split at spaces outside double quotes, the files
@@ -5202,8 +5363,8 @@ fn open_in_editor_uses_the_systems_editor_or_the_command_the_setting_names() {
     assert_eq!(action.label().get(), "Open in editor");
 }
 
-/// The extension whose action, known as `action`, opens `console`.
-fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Extension> {
+/// The extension whose action opens `console`.
+fn console_opener(console: &Arc<FakeConsole>) -> Arc<dyn Extension> {
     Arc::new(ConsoleOpener {
         manifest: Manifest {
             id: ExtId("fake-console"),
@@ -5221,7 +5382,6 @@ fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Exten
             commands: &[],
         },
         console: Arc::clone(console),
-        action,
     })
 }
 
@@ -5229,7 +5389,7 @@ fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Exten
 /// harness, the console and the pane both are in.
 fn with_fake_console() -> (Harness, Arc<FakeConsole>, model::PaneId) {
     let console = Arc::new(FakeConsole::default());
-    let opener = console_opener(&console, OPEN_FAKE_CONSOLE);
+    let opener = console_opener(&console);
     let mut h = harness_with(vec![opener]);
     h.settle();
     let pane = h.app.model().focused;

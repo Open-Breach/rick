@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app::{App, Command, Event, RegistryCommand};
 use egui::{ViewportBuilder, ViewportCommand, ViewportId};
 use egui_dock::{DockArea, TabViewer};
-use ext::{ActionCtx, ActionId, Invocation, Level};
+use ext::{ActionCtx, ActionId, ActionRole, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
@@ -71,8 +71,8 @@ pub struct TabUi {
     pub scroll_to: Option<usize>,
     /// The context menu the keyboard asked for, until it is open.
     pub(crate) menu: Option<crate::menus::MenuAt>,
-    /// What the context menu open on a row acts on.
-    pub(crate) menu_ctx: Option<crate::menus::RowContext>,
+    /// What the context menu open on a row or on the empty area acts on.
+    pub(crate) menu_ctx: Option<crate::menus::MenuContext>,
     /// The list has the keyboard, no control beside it.
     pub(crate) keyboard: bool,
     /// The toolbar's widget rectangles of the last frame by group ("left",
@@ -433,6 +433,8 @@ pub struct WindowUi {
     /// The dock tree of the shown workspace.
     dock: DockSync,
     search: SearchBox,
+    /// What the open application menu is about; `None` while it is closed.
+    app_menu: Option<menus::MenuContext>,
     /// Where the Preview tab's content was in the last frame, when the
     /// window showed it.
     preview_rect: Option<egui::Rect>,
@@ -501,6 +503,7 @@ impl WindowUi {
         Self {
             dock: DockSync::new(model, window),
             search: SearchBox::default(),
+            app_menu: None,
             preview_rect: None,
             hovered_tab: None,
             tab_headers: HashMap::new(),
@@ -3210,11 +3213,14 @@ impl RickUi {
 
     fn run_action(&mut self, action: ActionId, pane: PaneId, invoked_from: Invocation) {
         if let Some(ctx) = self.app.action_ctx(pane, invoked_from) {
-            // In the Trash view Enter restores through the trash plugin's
-            // action; the Delete key deletes for good through the view's
+            // In the Trash view Enter restores, through the action that is
+            // for that, and opens nothing; the Delete key deletes for good through the view's
             // own `remove`, as the core action does everywhere.
             let action = if vfs_rick::is_trash(&ctx.location) && action.0 == "core.open_default" {
-                ActionId("trash.restore_items")
+                let Some(restore) = self.action_for(ActionRole::Restore) else {
+                    return;
+                };
+                restore
             } else {
                 action
             };
@@ -3335,10 +3341,15 @@ impl RickUi {
     /// (QUESTIONS.md 19).
     fn intercept(&mut self, action: ActionId, ctx: &ActionCtx) -> bool {
         match action.0 {
-            // Rename with several selected is the bulk rename, when the
-            // rename plugin is loaded.
-            "core.rename" if ctx.selection.len() > 1 && self.has_action("rename.bulk") => {
-                self.run_action_with(ActionId("rename.bulk"), ctx.clone());
+            // Rename with several selected is another action's, where one is
+            // for that. One that goes by this very id would come back here
+            // without end.
+            "core.rename"
+                if ctx.selection.len() > 1
+                    && let Some(several) = self.action_for(ActionRole::RenameSeveral)
+                    && several != action =>
+            {
+                self.run_action_with(several, ctx.clone());
                 true
             }
             "core.rename" if !self.inline_commit && ctx.selection.len() == 1 => {
@@ -3415,9 +3426,10 @@ impl RickUi {
         values
     }
 
-    /// Whether the registry holds an action with this id.
-    fn has_action(&self, id: &str) -> bool {
-        self.app.registry().actions().iter().any(|a| a.id().0 == id)
+    /// The action Rick hands `role` over to, if one is for it.
+    fn action_for(&self, role: ActionRole) -> Option<ActionId> {
+        let mut actions = self.app.registry().actions_for(role);
+        actions.next().map(|action| action.id())
     }
 
     fn run_action_with(&mut self, action: ActionId, ctx: ActionCtx) {
@@ -3462,7 +3474,7 @@ impl RickUi {
             return;
         };
         // A trashed item opens nowhere; Enter and a double-click restore it
-        // through the trash plugin's action.
+        // through the action that is for that.
         if vfs_rick::is_trash(&tab.location) {
             let Some(entry) = tab.entry(id).cloned() else {
                 return;
@@ -3474,7 +3486,9 @@ impl RickUi {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            self.run_action_with(ActionId("trash.restore_items"), ctx);
+            if let Some(restore) = self.action_for(ActionRole::Restore) {
+                self.run_action_with(restore, ctx);
+            }
             return;
         }
         self.handle(Command::Open { pane, id });
@@ -4159,14 +4173,17 @@ impl RickUi {
                 if chrome.native_controls && chrome.controls == ControlsSide::Left {
                     left.add_space(chrome.native_controls_width);
                 }
-                menus::burger(
-                    &mut left,
-                    &mut self.requests,
-                    focused,
-                    &self.app,
-                    &self.keys,
-                    &self.about.build().version,
-                );
+                if let Some(w) = self.windows.get_mut(&window) {
+                    menus::burger(
+                        &mut left,
+                        &mut self.requests,
+                        focused,
+                        &self.app,
+                        &self.keys,
+                        &self.about.build().version,
+                        &mut w.app_menu,
+                    );
+                }
                 let side = self
                     .app
                     .model()

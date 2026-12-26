@@ -16,7 +16,7 @@ progress, then a delete for a move, through `transfer()` under
 made with *Connect…* in the side panel, in a dialogue whose fields the
 plugin's `Connector` declares (project and endpoint in `rick.toml`; the
 service account's key, the JSON file's contents or its path, in the
-platform keychain through `platform::Secrets`; no key means
+platform keychain through `Host::get_secret`; no key means
 unauthenticated requests, which an emulator takes). The key signs a JWT
 with ring's RSA that the token endpoint exchanges for a bearer token.
 Requests travel over rustls with ring. The store is a remote-latency mount

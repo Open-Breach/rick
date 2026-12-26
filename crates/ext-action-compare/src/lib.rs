@@ -89,7 +89,10 @@ impl Extension for CompareExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(CompareExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(CompareExtension::new()) as Arc<dyn Extension>);
 
 /// What a context offers to compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +106,7 @@ enum Sides {
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId("local"))
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 

@@ -1,5 +1,5 @@
 //! The plugin's own tests: scoring, the three parsers, the budget, the
-//! camera and its controls, the settings file, and, where a graphics
+//! camera and its controls, the setting, and, where a graphics
 //! adapter exists, the frames.
 
 // The fixtures are whole millimetres and the constants are exact, so the
@@ -9,7 +9,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ext::{ControlValue, Frame, PreviewControl, PreviewDoc, Previewer, Provider, RenderRequest};
+use ext::{
+    ControlValue, Frame, PreviewControl, PreviewDoc, Previewer, Provider, RenderRequest,
+    SettingsStore, Value,
+};
 use platform::{ConfigDir as _, Fake};
 use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Location, ProviderId};
 
@@ -535,42 +538,40 @@ fn a_request_is_capped_at_4096_a_side_keeping_the_aspect() {
     assert_eq!(capped(1000, 10_000), (410, 4096));
 }
 
+/// A store that holds this under every key.
+struct Holds(Option<Value>);
+
+impl SettingsStore for Holds {
+    fn get(&self, ext: ExtId, key: &str) -> Option<Value> {
+        assert_eq!((ext, key), (ID, settings::KEY));
+        self.0.clone()
+    }
+
+    fn set(&self, _: ExtId, _: &str, _: Value) -> Result<(), Error> {
+        panic!("the previewer sets nothing")
+    }
+}
+
 #[test]
-fn the_triangle_budget_comes_from_the_settings_file() {
+fn the_triangle_budget_comes_from_the_settings() {
+    let budget = |value| settings::triangle_budget(Some(&Holds(value)));
+    assert_eq!(budget(Some(Value::Integer(500_000))), 500_000);
     assert_eq!(
-        settings::parse_budget("triangle_budget = 500000\n"),
-        Some(500_000)
-    );
-    assert_eq!(
-        settings::parse_budget("triangle_budget = 1\n"),
-        Some(1_000),
+        budget(Some(Value::Integer(1))),
+        1_000,
         "clamped to the minimum"
     );
     assert_eq!(
-        settings::parse_budget("triangle_budget = 99_999_999_999\n"),
-        Some(20_000_000),
+        budget(Some(Value::Integer(99_999_999_999))),
+        20_000_000,
         "clamped to the maximum"
     );
-    assert_eq!(settings::parse_budget("triangle_budget = \"many\"\n"), None);
-    assert_eq!(settings::parse_budget("other = 3\n"), None);
-    assert_eq!(settings::parse_budget("not toml ="), None);
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        settings::triangle_budget(Some(dir.path())),
-        settings::DEFAULT_BUDGET,
-        "no file"
-    );
-    std::fs::write(
-        dir.path().join(settings::FILE),
-        "triangle_budget = 250000\n",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(settings::triangle_budget(Some(dir.path())), 250_000);
-    assert_eq!(settings::triangle_budget(None), settings::DEFAULT_BUDGET);
-    assert_eq!(
-        Previewer3d::new(Some(dir.path().to_owned())).triangle_budget(),
-        250_000
-    );
+    let default = settings::DEFAULT_BUDGET;
+    assert_eq!(budget(Some(Value::Text("many".to_owned()))), default);
+    assert_eq!(budget(None), default, "not set");
+    assert_eq!(settings::triangle_budget(None), default, "no settings");
+    let settings = Arc::new(Holds(Some(Value::Integer(250_000))));
+    assert_eq!(Previewer3d::new(Some(settings)).triangle_budget(), 250_000);
     assert_eq!(Previewer3d::with_budget(9_000).triangle_budget(), 9_000);
     let schema = settings::schema();
     assert_eq!(schema.ext, ID);
@@ -634,7 +635,7 @@ fn open_local(previewer: &Previewer3d, dir: &std::path::Path, name: &str) -> Box
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
     let loc = Location::new(
         vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&dir.join(name)),
+        sys::paths::from_path(&dir.join(name)),
     );
     runtime::block_on(previewer.open(&loc, provider, CancelToken::new()))
         .unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -680,7 +681,7 @@ fn files_open_through_the_provider_with_their_material_libraries() {
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
     let loc = Location::new(
         vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&dir.path().join("notes.stl")),
+        sys::paths::from_path(&dir.path().join("notes.stl")),
     );
     let error = runtime::block_on(previewer.open(&loc, provider, CancelToken::new()))
         .err()
@@ -695,7 +696,7 @@ fn files_open_through_the_provider_with_their_material_libraries() {
 fn the_extension_registers_a_previewer_and_the_setting() {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let _ = fake.config_dir();
-    let mut registry = ext::Registry::with_platform(fake);
+    let mut registry = ext::Registry::with_host(platform::lend(fake));
     registry
         .load(&Preview3d::new())
         .unwrap_or_else(|e| panic!("{e}"));

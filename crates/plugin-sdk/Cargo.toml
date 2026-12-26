@@ -1,0 +1,17 @@
+[package]
+name = "plugin-sdk"
+version.workspace = true
+description = "What a Rick plugin is built with: it puts an extension behind the C interface of plugin-abi."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+types = { workspace = true }
+ext = { workspace = true }
+plugin-abi = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

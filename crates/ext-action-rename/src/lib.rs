@@ -26,15 +26,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use ext::platform::fs::rename_no_replace;
 use ext::{
-    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
+    API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
     Capabilities, Extension, Field, Form, JobRunner, Key, Manifest, MenuPlace, Modifiers,
     Platforms, Points, PreviewRow, Registry, Shortcut, Text, UiHost, UndoCommand, Values, Version,
 };
+use sys::fs::rename_no_replace;
 use types::{Entry, Error, ExtId, Location, Progress, ProviderId};
 
-pub use plan::{Case, Planned, Rules, plan};
+pub use plan::{Case, Folder, Planned, Rules, plan};
 
 /// The extension id.
 pub const ID: ExtId = ExtId("action-rename");
@@ -94,12 +94,15 @@ impl Extension for RenameExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(RenameExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(RenameExtension::new()) as Arc<dyn Extension>);
 
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId("local"))
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 
@@ -116,7 +119,7 @@ fn rules_of(values: &Values) -> Rules {
 }
 
 /// The preview rows for `entries` under the form's values.
-fn preview(entries: &[Entry], folder: Option<&Path>, values: &Values) -> Vec<PreviewRow> {
+fn preview(entries: &[Entry], folder: &Folder, values: &Values) -> Vec<PreviewRow> {
     let rules = rules_of(values);
     match plan(entries, &rules, folder) {
         Ok(planned) => planned
@@ -159,6 +162,10 @@ impl Action for BulkRename {
     fn menu_place(&self) -> Option<MenuPlace> {
         Some(MenuPlace::Change)
     }
+
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::RenameSeveral)
+    }
     fn default_shortcut(&self) -> Option<Shortcut> {
         Some(Shortcut {
             modifiers: Modifiers::MOD,
@@ -194,7 +201,9 @@ impl Action for BulkRename {
         ))?;
         let entries = ctx.selection.clone();
         let preview_entries = entries.clone();
-        let preview_folder = folder.clone();
+        // As it is now: read on every key, a large folder would hold the
+        // typing up. The names are looked at again before the renames.
+        let now = Folder::read(&folder);
         let form = Form::new(
             format!("Rename {} entries", entries.len()),
             t!("rename-rename"),
@@ -235,16 +244,17 @@ impl Action for BulkRename {
             "",
         ))
         .preview(Arc::new(move |values: &Values| {
-            preview(&preview_entries, Some(&preview_folder), values)
+            preview(&preview_entries, &now, values)
         }));
         let Some(values) = ui.form(form) else {
             return Ok(ActionOutcome::Done);
         };
         let rules = rules_of(&values);
-        let planned = plan(&entries, &rules, Some(&folder)).map_err(|e| Error::Extension {
-            ext: ID,
-            source: e.into(),
-        })?;
+        let planned =
+            plan(&entries, &rules, &Folder::read(&folder)).map_err(|e| Error::Extension {
+                ext: ID,
+                source: e.into(),
+            })?;
         if let Some(problem) = planned.iter().find_map(|p| p.problem.clone()) {
             return Err(Error::Extension {
                 ext: ID,

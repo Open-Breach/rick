@@ -20,7 +20,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, ConnectionOp, Event, TransferMode};
-use ext::platform::{ConfigDir as _, Fake, Secrets as _};
 use ext::{
     API_VERSION, Capabilities, Extension, Manifest, Platforms, Points, Prompts, Provider, Registry,
     async_trait,
@@ -28,6 +27,7 @@ use ext::{
 use ext_ssh::fake_sshd::{FakeSshd, Options};
 use ext_ssh::{Hosts, Pool, SshConnector, SshProvider};
 use model::{JobState, SelectionChange};
+use platform::{ConfigDir as _, Fake, Secrets as _};
 use plugins_native::{Host, Library, MANIFEST_FILE, Options as HostOptions, Source};
 use tests::local;
 use types::{Answer, EntryId, Error, Location, ProviderId, Question, QuestionKind};
@@ -532,11 +532,11 @@ impl Extension for CountedSsh {
         &self.manifest
     }
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        let platform = reg
-            .platform()
-            .ok_or(Error::Unsupported("needs the platform"))?
+        let services = reg
+            .host()
+            .ok_or(Error::Unsupported("needs the host's services"))?
             .clone();
-        let hosts = Arc::new(Hosts::new(platform));
+        let hosts = Arc::new(Hosts::new(services)?);
         let pool = Pool::new(hosts, reg.prompts().cloned());
         reg.provider(Arc::new(Counting {
             inner: Arc::new(SshProvider::new(Arc::clone(&pool))),
@@ -996,14 +996,15 @@ fn previews_over_ssh_serve_a_prefix_with_load_more_and_cap_a_whole_file() {
     // previewer reports that instead of the cap.
     d.events.clear();
     d.send(Command::PreviewAnyway(pane));
-    d.settle();
-    assert!(
-        d.events
+    // Its answer, not a quiet moment: nothing tells of the time between the
+    // last read and the previewer's report.
+    let answered = d.run_until(Duration::from_mins(1), |_, events| {
+        events
             .iter()
-            .any(|e| matches!(e, Event::PreviewReady { .. } | Event::PreviewFailed { .. })),
-        "{:?}",
-        d.events
-    );
+            .any(|e| matches!(e, Event::PreviewReady { .. } | Event::PreviewFailed { .. }))
+    });
+    assert!(answered, "{:?}", d.events);
+    d.settle();
     assert!(
         !d.events
             .iter()
@@ -1216,7 +1217,7 @@ fn the_plugin_loads_through_the_host_and_without_it_network_is_empty() {
         "{plugin:?}"
     );
     assert_eq!(plugin.points, Points::PROVIDER | Points::ACTION);
-    let mut registry = Registry::with_platform(fake.clone()).with_prompts(prompts);
+    let mut registry = Registry::with_host(platform::lend(fake.clone())).with_prompts(prompts);
     for extension in host.extensions() {
         registry.load(&*extension).unwrap_or_else(|e| panic!("{e}"));
     }

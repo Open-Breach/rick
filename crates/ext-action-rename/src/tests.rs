@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::platform::Fake;
 use ext::{
     ActionCtx, ActionOutcome, Availability, Invocation, Level, PaneId, Provider, Registry, UiHost,
 };
+use platform::Fake;
 use runtime::JobRunner;
 use types::{Entry, Location};
 
@@ -44,10 +44,7 @@ impl UiHost for Scripted {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(
-        vfs_local::PROVIDER_ID,
-        ext::platform::paths::from_path(path),
-    )
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[PathBuf]) -> Vec<Entry> {
@@ -266,6 +263,22 @@ fn the_extension_registers_the_action() {
     assert_eq!(registry.actions().len(), 1);
     assert_eq!(registry.actions()[0].id(), BULK);
     assert!(registry.actions()[0].default_shortcut().is_some());
+}
+
+/// The preview is computed on every key, so it does not read the folder
+/// again: it says what stood there when the form was shown. The renames
+/// look again.
+#[test]
+fn the_preview_reads_the_folder_once() {
+    let dir = holding(&["a.txt", "b.txt"]);
+    let entries = entries(&[dir.path().join("a.txt")]);
+    let folder = Folder::read(dir.path());
+    let mut values = Values::default();
+    values.set("pattern", ext::Value::Text("b{ext}".to_owned()));
+    fs::remove_file(dir.path().join("b.txt")).unwrap_or_else(|e| panic!("{e}"));
+    let problem = |folder: &Folder| preview(&entries, folder, &values)[0].problem.clone();
+    assert!(problem(&folder).is_some());
+    assert_eq!(problem(&Folder::read(dir.path())), None);
 }
 
 /// The names are looked at when the form is shown; what another program

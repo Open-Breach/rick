@@ -30,7 +30,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Reads, Registry, RenderRequest, TextLayer, Transport, Version, async_trait,
+    Reads, Registry, RenderRequest, TextLayer, Version, async_trait,
 };
 use ext_preview_code::CodeDoc;
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -184,7 +184,10 @@ impl Extension for MarkupPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(MarkupPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(MarkupPreview::new()) as Arc<dyn Extension>);
 
 /// Previews Markdown files as rendered documents.
 #[derive(Debug, Default)]
@@ -322,10 +325,6 @@ impl PreviewDoc for MarkupDoc {
             (RENDERED, _) => Err(Error::Unsupported("the Rendered toggle takes on or off")),
             (id, value) => self.source.set_control(id, value),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

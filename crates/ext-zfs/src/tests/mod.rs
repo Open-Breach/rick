@@ -105,7 +105,7 @@ impl Fixture {
         let b = home.join(".zfs/snapshot/b/ann");
         write(&b.join(".hidden"), "h");
         write(&b.join("old.txt"), "gone live");
-        ext::platform::fs::symlink(Path::new("docs/report.txt"), &b.join("link"))
+        sys::fs::symlink(Path::new("docs/report.txt"), &b.join("link"))
             .unwrap_or_else(|e| panic!("{e}"));
         let datasets = Arc::new(Datasets::new(zfs.clone()));
         Self { dir, zfs, datasets }
@@ -216,10 +216,9 @@ pub(crate) fn ctx(location: Location, selection: Vec<Entry>) -> ext::ActionCtx {
 
 /// The entry for a live path, as the local provider would list it.
 pub(crate) fn live_entry(path: &Path) -> Entry {
-    let raw = ext::platform::fs::stat(path).unwrap_or_else(|e| panic!("{e}"));
+    let raw = sys::fs::stat(path).unwrap_or_else(|e| panic!("{e}"));
     let dir = path.parent().unwrap_or(path).to_path_buf();
-    let mut entry =
-        crate::provider::entry_from_raw(&dir, ext::platform::paths::from_path(path), raw);
+    let mut entry = crate::provider::entry_from_raw(&dir, sys::paths::from_path(path), raw);
     entry.id.provider = types::ProviderId("local");
     entry
 }

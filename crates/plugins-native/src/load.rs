@@ -5,9 +5,9 @@ use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::Platform;
 use ext::plugin::{EntryPoint, Status, entry_point};
 use ext::{Extension, Manifest, Registry};
+use platform::Platform;
 use tracing::{debug, warn};
 use types::Error;
 
@@ -51,11 +51,39 @@ pub struct Loaded {
     /// `Drop` implementations live in is still mapped.
     contributions: Registry,
     path: PathBuf,
+    /// What a plugin behind the C interface speaks, and the oldest it works
+    /// with; `None` for one that shares the kernel libraries.
+    protocols: Option<(u32, u32)>,
     /// Never dropped: see the type's documentation.
     _library: ManuallyDrop<libloading::Library>,
 }
 
 impl Loaded {
+    /// A plugin of [`crate::boundary`].
+    pub(crate) fn behind_the_boundary(
+        manifest: Manifest,
+        contributions: Registry,
+        path: &Path,
+        protocols: Option<(u32, u32)>,
+        library: ManuallyDrop<libloading::Library>,
+    ) -> Self {
+        Self {
+            manifest,
+            contributions,
+            path: path.to_owned(),
+            protocols,
+            _library: library,
+        }
+    }
+
+    /// The protocol a plugin behind the C interface was built with and the
+    /// oldest it works with; `None` for one that shares the kernel
+    /// libraries.
+    #[must_use]
+    pub fn protocols(&self) -> Option<(u32, u32)> {
+        self.protocols
+    }
+
     /// The plugin's manifest.
     #[must_use]
     pub fn manifest(&self) -> &Manifest {
@@ -137,7 +165,7 @@ pub fn load_library(
     // has checked the manifest that says it is one.
     let library = unsafe { libloading::Library::new(path) }.map_err(LoadError::Open)?;
     let symbol = entry_point(&crate_stem(path));
-    let mut registry = Registry::with_platform(platform);
+    let mut registry = Registry::with_host(platform::lend(platform));
     if let Some(prompts) = prompts {
         registry = registry.with_prompts(prompts);
     }
@@ -172,6 +200,7 @@ pub fn load_library(
             manifest,
             contributions: registry,
             path: path.to_owned(),
+            protocols: None,
             _library: library,
         }),
         Err(error) => {

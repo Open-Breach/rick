@@ -34,7 +34,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, Text, TextLayer, Transport, Version, async_trait, t,
+    RenderRequest, Text, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -286,7 +286,8 @@ impl PreviewDoc for FontDoc {
                 .data
                 .iter()
                 .flat_map(|alpha| [red, green, blue, *alpha])
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         })
     }
 
@@ -312,7 +313,8 @@ impl PreviewDoc for FontDoc {
                         u8::MAX,
                     ]
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         })
     }
 
@@ -384,10 +386,6 @@ impl PreviewDoc for FontDoc {
 
     fn set_control(&mut self, _: ControlId, _: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("no such control"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

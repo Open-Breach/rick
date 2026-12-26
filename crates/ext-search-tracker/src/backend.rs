@@ -153,8 +153,8 @@ pub fn sparql(q: &Query) -> Result<String, Error> {
     };
     let scope = match &q.root {
         Some(root) => {
-            let path = ext::platform::paths::to_path(&root.path)?;
-            let uri = ext::platform::paths::file_uri(&path);
+            let path = sys::paths::to_path(&root.path)?;
+            let uri = sys::paths::file_uri(&path);
             format!(
                 " FILTER (STRSTARTS(STR(?u), {}))",
                 literal(&format!("{}/", uri.trim_end_matches('/')))
@@ -195,7 +195,7 @@ pub fn path_of_line(line: &str) -> Option<PathBuf> {
     // `file:///home/x`: no host; `file://host/x` is not a local path.
     let path = uri.strip_prefix('/')?;
     let bytes = percent_decode(&format!("/{path}"));
-    ext::platform::paths::to_path(&VPath::from_bytes(bytes)).ok()
+    sys::paths::to_path(&VPath::from_bytes(bytes)).ok()
 }
 
 /// Decodes `%XX` escapes byte by byte; a malformed escape stays as it is.
@@ -254,7 +254,7 @@ pub(crate) mod tests {
         lines.extend(
             paths
                 .iter()
-                .map(|p| format!("  {}", ext::platform::paths::file_uri(p))),
+                .map(|p| format!("  {}", sys::paths::file_uri(p))),
         );
         lines.push(String::new());
         lines
@@ -282,7 +282,7 @@ pub(crate) mod tests {
         assert!(sparql.ends_with(&format!(" LIMIT {MAX_HITS}")), "{sparql}");
         match root {
             Some(root) => {
-                let uri = ext::platform::paths::file_uri(root);
+                let uri = sys::paths::file_uri(root);
                 assert!(
                     sparql.contains(&format!("STRSTARTS(STR(?u), \"{uri}/\")")),
                     "{sparql}"
