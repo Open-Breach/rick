@@ -99,7 +99,7 @@ the pull request that brought the change.
   text of the chapter, *File info* has the publisher, the date and the
   ISBN, and in the Icons view a book shows its cover. A book with DRM says
   that its text is protected. The file list still opens an EPUB as an
-  archive (#PR).
+  archive (#437).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
@@ -194,15 +194,15 @@ the pull request that brought the change.
 
 - The preview of an HTML or Markdown file no longer hangs or closes Rick
   on a file with thousands of nested elements, line breaks or stray text in
-  a table, and shows text that follows an unclosed list or a video (#PR).
+  a table, and shows text that follows an unclosed list or a video (#437).
 - Pictures inside a line of text or a table show in the preview of HTML and
   Markdown files, not only those on a line of their own. They are decoded
   when they come into view, so a large one no longer stops the window
-  (#PR).
+  (#437).
 - A wide table in the preview of an HTML or Markdown file stays inside the
-  pane, and so does the text after it (#PR).
+  pane, and so does the text after it (#437).
 - *Fit* and *1:1* no longer stand above a previewed table or text, where
-  they did nothing (#PR).
+  they did nothing (#437).
 - Rick in German is in German: the names of all commands and shortcuts, the
   side panel's places and sections, jobs and undo steps, notices, the search
   box, the compare view and the connection dialogue no longer have English
