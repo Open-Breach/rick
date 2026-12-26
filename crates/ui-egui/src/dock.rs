@@ -358,10 +358,17 @@ impl DockSync {
         self.place_panes(app, events, pointer);
 
         // Focus. A pane showing the Preview tab never takes it: the preview
-        // follows the focus, so the keyboard stays with the explorer.
+        // follows the focus, so the keyboard stays with the explorer. Only
+        // a pane that is not the window's own focused one says something
+        // new: where windows share one viewport each of them has the
+        // system's focus, and would take the model's from the others.
+        let known = app
+            .model()
+            .window(self.window)
+            .map_or(app.model().focused, model::Window::focused);
         if may_focus
             && let Some(pane) = self.focused_pane(app.model())
-            && pane != app.model().focused
+            && pane != known
             && !shows_preview(app.model(), pane)
         {
             app.handle(Command::FocusPane(pane), events);
