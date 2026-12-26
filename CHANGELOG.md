@@ -308,6 +308,8 @@ the pull request that brought the change.
   output can be read; a terminal Rick knows gets the command the way it takes
   one also when `$TERMINAL` names it, and Rick knows Terminator and MATE
   Terminal as well (#416).
+- On Windows a folder no longer stays on *listing…* for ever when it is
+  opened just as Rick stops watching another one (`notify` 8.2.2, #416).
 
 ### Security
 
