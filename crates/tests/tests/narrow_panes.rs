@@ -266,6 +266,8 @@ fn the_size_and_then_the_counts_give_way_and_the_selection_stays() {
 
 /// The filter field is 200 px wide where there is room, narrower where
 /// there is not, and keeps room for its text; it never covers the pill.
+/// How much room the counts leave it depends on the font, so in the pane in
+/// between it may still have its full width.
 #[test]
 fn the_filter_field_narrows_and_keeps_room_for_its_text() {
     let dir = files();
@@ -292,9 +294,10 @@ fn the_filter_field_narrows_and_keeps_room_for_its_text() {
     }
     assert!((widths[0] - 200.0).abs() < 0.5, "{widths:?}");
     assert!(
-        widths[1..].iter().all(|w| (110.0..200.0).contains(w)),
+        widths.is_sorted_by(|wide, narrow| wide >= narrow),
         "{widths:?}"
     );
+    assert!((110.0..200.0).contains(&widths[2]), "{widths:?}");
     event(&mut harness, egui::Event::Text("rep".to_owned()));
     settle(&mut harness);
     let model = harness.state().app().model();

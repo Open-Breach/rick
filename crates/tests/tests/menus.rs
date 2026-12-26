@@ -981,13 +981,16 @@ fn the_application_menu_scrolls_in_a_low_window() {
 }
 
 /// The list of the address bar's folded ancestors is the menu card every
-/// menu is (SPEC.md *Context menu* and *Sizes*): 260 px wide, a folder to
-/// an entry, each 30 px high. It was the toolkit's plain menu, as narrow
-/// as its longest name. Choosing a folder goes there.
+/// menu is (SPEC.md *Context menu* and *Sizes*): at least 260 px wide and
+/// wider for a long name, up to 400 px, a folder to an entry, each 30 px
+/// high. It was the toolkit's plain menu, as narrow as its longest name.
+/// Choosing a folder goes there.
 #[test]
 fn the_folded_ancestors_are_listed_on_the_menu_card() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let deep = dir.path().join("alpha/bravo/charlie/delta/echo");
+    // Too long for the least width, as macOS's temporary folders are.
+    let long = dir.path().join("a folder with a name that is rather long");
+    let deep = long.join("alpha/bravo/charlie/delta/echo");
     fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
     // A window too narrow for the whole path: its ancestors fold.
     let mut harness = git_harness(&deep, egui::vec2(560.0, 600.0));
@@ -1004,15 +1007,16 @@ fn the_folded_ancestors_are_listed_on_the_menu_card() {
     let entries: Vec<egui::Rect> = harness
         .query_all_by_role(egui::accesskit::Role::Button)
         .map(|n| n.rect())
-        .filter(|r| (r.height() - 30.0).abs() < 1.0 && (r.width() - 246.0).abs() < 2.0)
+        .filter(|r| (r.height() - 30.0).abs() < 1.0 && (248.0..388.0).contains(&r.width()))
         .collect();
     assert!(entries.len() >= 2, "the folded ancestors: {entries:?}");
     assert!(
         entries
             .windows(2)
             .all(|w| (w[0].left() - w[1].left()).abs() < 0.5
+                && (w[0].width() - w[1].width()).abs() < 0.5
                 && (w[1].top() - w[0].bottom()).abs() < 0.5),
-        "one under the other, at one edge: {entries:?}"
+        "one under the other, equally wide, at one edge: {entries:?}"
     );
     let folder = harness.get_by_label(&name).rect();
     assert!(
