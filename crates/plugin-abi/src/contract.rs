@@ -44,6 +44,9 @@ pub enum Unknown {
     Reads(&'static str),
     /// For nothing: what carries it is refused as *unsupported*.
     Refused,
+    /// For nothing, and passed over: what carries it is not given, or one
+    /// less in a list.
+    PassedOver,
 }
 
 /// A choice of one. As an argument it travels by name, in a structure by
@@ -65,7 +68,7 @@ impl Enumeration {
         let find = |name: &str| self.variants.iter().find(|v| v.name == name);
         find(name).or_else(|| match self.unknown {
             Unknown::Reads(other) => find(other),
-            Unknown::Refused => None,
+            Unknown::Refused | Unknown::PassedOver => None,
         })
     }
 
@@ -80,7 +83,7 @@ impl Enumeration {
             Some(known) => Some(known.number),
             None => match self.unknown {
                 Unknown::Reads(other) => self.named(other).map(|v| v.number),
-                Unknown::Refused => None,
+                Unknown::Refused | Unknown::PassedOver => None,
             },
         }
     }
@@ -95,7 +98,7 @@ impl Enumeration {
         }
         match self.unknown {
             Unknown::Reads(other) => self.named(other),
-            Unknown::Refused => None,
+            Unknown::Refused | Unknown::PassedOver => None,
         }
     }
 }
@@ -469,6 +472,52 @@ numbers! {
         1 CONSOLE = 3 "console",
     }
 
+    /// The part of Rick's own menu an action is shown in.
+    MENU_PLACE menu_place = "menu-place", unknown Unknown::PassedOver, {
+        /// Beside what makes something in the folder.
+        1 FOLDER = 1 "folder",
+        /// Beside *Open*.
+        1 OPEN = 2 "open",
+        /// Beside what changes the entries.
+        1 CHANGE = 3 "change",
+    }
+
+    /// Something Rick has an action do for it.
+    ROLE role = "role", unknown Unknown::PassedOver, {
+        /// It renames several entries.
+        1 RENAME_SEVERAL = 1 "rename-several",
+        /// It opens a console.
+        1 CONSOLE = 2 "console",
+        /// It runs a program.
+        1 RUN = 3 "run",
+        /// It takes entries out of the trash.
+        1 RESTORE = 4 "restore",
+    }
+
+    /// What a plugin's manifest says it adds.
+    POINT point = "point", unknown Unknown::PassedOver, {
+        /// Providers.
+        1 PROVIDER = 1 "provider",
+        /// Decorators.
+        1 DECORATOR = 2 "decorator",
+        /// Actions.
+        1 ACTION = 3 "action",
+        /// Previewers.
+        1 PREVIEWER = 4 "previewer",
+        /// Search indexes.
+        1 SEARCH_INDEX = 5 "search-index",
+    }
+
+    /// Where a plugin runs.
+    PLATFORM platform = "platform", unknown Unknown::PassedOver, {
+        /// Linux.
+        1 LINUX = 1 "linux",
+        /// macOS.
+        1 MACOS = 2 "macos",
+        /// Windows.
+        1 WINDOWS = 3 "windows",
+    }
+
     /// A glyph beside a document's facts.
     ICON icon = "icon", unknown Unknown::Reads("info"), {
         /// General.
@@ -481,6 +530,30 @@ numbers! {
         1 FILM = 4 "film",
         /// Labels.
         1 TAG = 5 "tag",
+        /// Setting out nicely.
+        1 PRETTY_PRINT = 6 "pretty-print",
+        /// Upper and lower case.
+        1 TEXT_CASE = 7 "text-case",
+        /// Line numbers.
+        1 LINE_NUMBERS = 8 "line-numbers",
+        /// Wrapping long lines.
+        1 WRAP = 9 "wrap",
+        /// Fitting the view.
+        1 FIT = 10 "fit",
+        /// The size it has.
+        1 ACTUAL_SIZE = 11 "actual-size",
+        /// The one before.
+        1 PREVIOUS = 12 "previous",
+        /// The one after.
+        1 NEXT = 13 "next",
+        /// Turning.
+        1 ROTATE = 14 "rotate",
+        /// Larger.
+        1 ZOOM_IN = 15 "zoom-in",
+        /// Smaller.
+        1 ZOOM_OUT = 16 "zoom-out",
+        /// The finished look rather than the source.
+        1 RENDERED = 17 "rendered",
     }
 }
 
@@ -766,8 +839,8 @@ records! {
         need("icon", Type::Text),
         need("version", Type::Text),
         need("requires", Type::Flags(&CAPABILITIES)),
-        need("points", TEXTS),
-        need("platforms", TEXTS),
+        need("points", Type::List(&Type::Name(&POINT))),
+        need("platforms", Type::List(&Type::Name(&PLATFORM))),
         need("previews", TEXTS),
         need("markers", TEXTS),
     ];
@@ -798,9 +871,9 @@ records! {
         may("group_label", Type::Text),
         may("group_icon", Type::Text),
         need("icon", Type::Text),
-        may("menu_place", Type::Text),
+        may("menu_place", Type::Name(&MENU_PLACE)),
         need("app_menu", Type::Bool),
-        may("role", Type::Text),
+        may("role", Type::Name(&ROLE)),
         may("shortcut", Type::Text),
     ];
     /// A provider.
@@ -882,6 +955,14 @@ calls! {
             may("args", Type::List(&Type::Record(&TEXT_ARGUMENT))),
         ],
         gives: &[need("text", Type::Text)],
+        ..IMMEDIATE
+    };
+
+    /// Says that the plugin needs the user's attention, and why; without a
+    /// reason it does not any more.
+    HOST_ATTENTION = Call {
+        name: "host.attention",
+        takes: &[need("extension", Type::Text), may("reason", Type::Text)],
         ..IMMEDIATE
     };
 
@@ -1148,6 +1229,13 @@ calls! {
     CONSOLE_RESIZE = Call {
         name: "console.resize",
         takes: &[need("cols", Type::Uint), need("rows", Type::Uint)],
+        ..IMMEDIATE
+    };
+    /// Whether a program other than the shell has it right now; nothing
+    /// when it cannot tell. No change of the screen goes with that.
+    CONSOLE_FOREGROUND = Call {
+        name: "console.foreground",
+        gives: &[may("busy", Type::Bool)],
         ..IMMEDIATE
     };
 }

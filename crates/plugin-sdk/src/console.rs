@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use ext::Console;
 use plugin_abi::args::{Args, Fault, Pack, bad};
-use plugin_abi::contract::{CONSOLE_RESIZE, CONSOLE_SCREEN, CONSOLE_WRITE, Call};
+use plugin_abi::contract::{
+    CONSOLE_FOREGROUND, CONSOLE_RESIZE, CONSOLE_SCREEN, CONSOLE_WRITE, Call,
+};
 use plugin_abi::convert::ConsoleState;
 use plugin_abi::link::{Link, Object};
 use types::VPath;
@@ -59,6 +61,11 @@ impl Object for Terminal {
                 cells.map_err(|_| bad("too many cells"))
             };
             self.0.resize(cells("cols")?, cells("rows")?);
+        } else if call.name == CONSOLE_FOREGROUND.name {
+            match self.0.foreground_job() {
+                Some(busy) => answer.bool("busy", busy),
+                None => answer.nothing("busy"),
+            }
         } else {
             return Err(Fault::UnknownCall);
         }

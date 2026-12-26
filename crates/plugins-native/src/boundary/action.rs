@@ -10,6 +10,7 @@ use plugin_abi::args::{Args, Fault, Pack};
 use plugin_abi::contract::{
     ACTIONS_AVAILABILITY, ACTIONS_RUN, Call, OUTCOME, UI_CONFIRM, UI_NOTIFY, UI_PROMPT, UI_SHOW,
 };
+use plugin_abi::convert::Named;
 use plugin_abi::link::{self, Object};
 use types::{Error, JobId};
 
@@ -59,14 +60,24 @@ pub(super) struct Remote {
 }
 
 impl Remote {
-    pub(super) fn read(all: &Arc<Actions>, record: &Args<'_>) -> Result<Self, Fault> {
+    /// The action `record` describes, of the plugin called `plugin`.
+    pub(super) fn read(
+        all: &Arc<Actions>,
+        plugin: &'static str,
+        record: &Args<'_>,
+    ) -> Result<Self, Fault> {
         let link = record.link();
         let named = |key| name(link, record.some_text(key)?);
         let group = match record.name("group", &plugin_abi::contract::GROUP)? {
             "core" => ActionGroup::Core,
+            // A group of a newer plugin is read as this one, and may come
+            // without a label.
             _ => ActionGroup::Extension {
-                label: Text(named("group_label")?),
-                icon: named("group_icon")?,
+                label: Text(match record.text("group_label") {
+                    Some(label) => name(link, label)?,
+                    None => plugin,
+                }),
+                icon: name(link, record.text("group_icon").unwrap_or_default())?,
             },
         };
         Ok(Self {
@@ -75,9 +86,11 @@ impl Remote {
             label: Text(named("label")?),
             group,
             icon: named("icon")?,
-            menu_place: record.text("menu_place").and_then(MenuPlace::named),
+            menu_place: record
+                .text("menu_place")
+                .and_then(<MenuPlace as Named>::named),
             app_menu: record.bool("app_menu"),
-            role: record.text("role").and_then(ActionRole::named),
+            role: record.text("role").and_then(<ActionRole as Named>::named),
             shortcut: record.text("shortcut").and_then(|text| text.parse().ok()),
         })
     }

@@ -326,6 +326,37 @@ fn a_variant_of_a_newer_side_reads_as_the_contract_says() {
         ..READS
     };
     assert!(REFUSES.for_protocol("hint", PROTOCOL).is_none());
+    // One that is passed over is left out, and what goes with it goes on.
+    static PASSES: Enumeration = Enumeration {
+        unknown: Unknown::PassedOver,
+        ..READS
+    };
+    static KEYS: [Key; 2] = [
+        Key {
+            name: "one",
+            ty: Type::Name(&PASSES),
+            needed: false,
+            marks: 0,
+            since: 1,
+        },
+        Key {
+            name: "some",
+            ty: Type::List(&Type::Name(&PASSES)),
+            needed: true,
+            marks: 0,
+            since: 1,
+        },
+    ];
+    let (host, ..) = sides(nothing());
+    let mut pack = Pack::new(&host, &KEYS);
+    pack.name("one", "hint");
+    pack.names("some", ["info", "hint"]);
+    pack.finish().unwrap().leave(|args| {
+        // SAFETY: lent by the pack that was just made.
+        let args = unsafe { Args::take(&host, args, &KEYS) }.unwrap();
+        assert!(!args.mentions("one"));
+        assert_eq!(args.texts("some"), ["info"]);
+    });
 
     // And what is newer than this side is read so.
     assert_eq!(ext::Level::named("catastrophe"), Some(ext::Level::Info));
@@ -857,6 +888,73 @@ fn an_event_only_notes() {
     eventually("it is dropped", || dropped.lock().unwrap().is_some());
     let (noting, thread) = dropped.lock().unwrap().unwrap();
     assert!(!noting && thread != std::thread::current().id());
+}
+
+#[test]
+fn a_listing_with_an_item_that_cannot_be_read_ends() {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let saw = Arc::clone(&cancelled);
+    let (host, ..) = sides(starts(move |_, _, started| {
+        let saw = Arc::clone(&saw);
+        started.on_cancel(move || saw.store(true, SeqCst));
+        // One without its entries, and then it waits to be asked for more.
+        started.item(|_| {}).unwrap();
+        ext::runtime::handle().spawn(async move {
+            started.credit().await;
+            started.credit().await;
+            started.done(|_| {});
+        });
+        Ok(())
+    }));
+    let here = at("/");
+    let list = host.other_side().stream(
+        &contract::PROVIDER_LIST,
+        |args| {
+            args.location("at", &here);
+            args.bool("hidden", true);
+            args.bool("system", true);
+            args.named("depth", ext::Depth::One);
+        },
+        |item| item.entries("entries"),
+    );
+    let all = ext::runtime::block_on(async {
+        tokio::time::timeout(WAIT, list.unwrap().collect::<Vec<_>>()).await
+    });
+    let all = all.unwrap();
+    assert!(matches!(&all[..], [Err(Fault::Bad(_))]), "{}", all.len());
+    eventually("the other side hears of it", || cancelled.load(SeqCst));
+}
+
+/// The numbers other libraries were built with. Both sides of every other
+/// test here come from the same code, and would change together.
+#[test]
+fn values_are_written_as_they_always_were() {
+    use crate::convert::{color_number, raw_color};
+
+    let words = |fill: &dyn Fn(&mut RickValue)| {
+        let mut value: RickValue = crate::args::zeroed();
+        fill(&mut value);
+        // SAFETY: 32 bytes of plain data, zero where nothing was written.
+        unsafe { std::mem::transmute::<RickValue, [u64; 4]>(value) }
+    };
+    assert_eq!(words(&|v| v.uint = 7), [7, 0, 0, 0]);
+    assert_eq!(words(&|v| v.int = -1), [u64::MAX, 0, 0, 0]);
+    let one_and_a_half = 0x3FF8_0000_0000_0000;
+    assert_eq!(words(&|v| v.float = 1.5), [one_and_a_half, 0, 0, 0]);
+    let bytes = b"bytes";
+    let at = bytes.as_ptr() as u64;
+    assert_eq!(words(&|v| v.bytes = RickBytes::of(bytes)), [at, 5, 0, 0]);
+
+    assert_eq!(raw_color(TermColor::Default), 0x0100_0000);
+    assert_eq!(raw_color(TermColor::Indexed(255)), 0x0200_00FF);
+    assert_eq!(raw_color(TermColor::Rgb(1, 2, 3)), 0x0303_0201);
+    let color = Color {
+        r: 1,
+        g: 2,
+        b: 3,
+        a: 4,
+    };
+    assert_eq!(color_number(color), 0x0403_0201);
 }
 
 #[test]
@@ -1511,6 +1609,22 @@ fn ricks_own_names_and_bits_are_those_of_the_contract() {
     each::<ext::Reads>();
     each::<ext::Icon>();
     each::<tracing::Level>();
+
+    // These have a spelling of their own, which `plugin.toml` uses too.
+    for (place, _) in <ext::MenuPlace as Named>::EACH {
+        assert_eq!(place.name(), Named::name(*place));
+    }
+    each::<ext::MenuPlace>();
+    for (role, _) in <ext::ActionRole as Named>::EACH {
+        assert_eq!(role.name(), Named::name(*role));
+    }
+    each::<ext::ActionRole>();
+    let names =
+        |of: &contract::Enumeration| -> Vec<_> { of.variants.iter().map(|v| v.name).collect() };
+    each::<ext::Points>();
+    assert_eq!(ext::Points::all().names(), names(&contract::POINT));
+    each::<ext::Platforms>();
+    assert_eq!(ext::Platforms::all().names(), names(&contract::PLATFORM));
 
     let bits = |of: &contract::Flags| of.bits.iter().map(|b| b.number).fold(0, |a, b| a | b);
     let constant = |name: &str| name.replace('-', "_").to_uppercase();

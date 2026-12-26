@@ -10,8 +10,9 @@ use std::io::ErrorKind;
 
 use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
-    ActionCtx, Availability, Badge, Buffer, CellValue, Color, ColumnId, Decoration, Depth, Frame,
-    Icon, Invocation, JobKind, Level, PaneId, Reads, TextBlock, TextSpan,
+    ActionCtx, ActionRole, Availability, Badge, Buffer, CellValue, Color, ColumnId, Decoration,
+    Depth, Frame, Icon, Invocation, JobKind, Level, MenuPlace, PaneId, Platforms, Points, Reads,
+    TextBlock, TextSpan,
 };
 use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId, Mime, Progress, ProviderId, VPath};
 
@@ -40,7 +41,7 @@ unsafe fn lossy(bytes: RickBytes) -> String {
     String::from_utf8_lossy(unsafe { bytes.get() }.unwrap_or(&[])).into_owned()
 }
 
-fn color_number(color: Color) -> u32 {
+pub(crate) fn color_number(color: Color) -> u32 {
     u32::from_le_bytes([color.r, color.g, color.b, color.a])
 }
 
@@ -223,7 +224,9 @@ impl<'a> Pack<'a> {
 
 impl Args<'_> {
     fn array<T: Structure>(&self, name: &str) -> Result<RickArray, Fault> {
-        let array = self.raw_array(name).ok_or_else(|| missing(name))?;
+        let array = self
+            .raw_array(name, &T::SHAPE)
+            .ok_or_else(|| missing(name))?;
         if array.fits(&T::SHAPE) {
             Ok(array)
         } else {
@@ -602,7 +605,7 @@ pub struct ConsoleState {
     pub exit_status: Option<i32>,
 }
 
-fn raw_color(color: TermColor) -> u32 {
+pub(crate) fn raw_color(color: TermColor) -> u32 {
     match color {
         TermColor::Default => term_color::DEFAULT << 24,
         TermColor::Indexed(at) => term_color::INDEXED << 24 | u32::from(at),
@@ -908,6 +911,23 @@ named! {
     Reads = READS reads { Whole WHOLE, Prefix PREFIX, }
     Icon = ICON icon {
         Info INFO, Camera CAMERA, Branch BRANCH, Film FILM, Tag TAG,
+        PrettyPrint PRETTY_PRINT, TextCase TEXT_CASE, LineNumbers LINE_NUMBERS,
+        Wrap WRAP, Fit FIT, ActualSize ACTUAL_SIZE, Previous PREVIOUS,
+        Next NEXT, Rotate ROTATE, ZoomIn ZOOM_IN, ZoomOut ZOOM_OUT,
+        Rendered RENDERED,
+    }
+    MenuPlace = MENU_PLACE menu_place {
+        Folder FOLDER, Open OPEN, Change CHANGE,
+    }
+    ActionRole = ROLE role {
+        RenameSeveral RENAME_SEVERAL, Console CONSOLE, Run RUN, Restore RESTORE,
+    }
+    Points = POINT point {
+        PROVIDER PROVIDER, DECORATOR DECORATOR, ACTION ACTION,
+        PREVIEWER PREVIEWER, SEARCH_INDEX SEARCH_INDEX,
+    }
+    Platforms = PLATFORM platform {
+        LINUX LINUX, MACOS MACOS, WINDOWS WINDOWS,
     }
     tracing::Level = LOG log {
         ERROR ERROR, WARN WARN, INFO INFO, DEBUG DEBUG, TRACE TRACE,

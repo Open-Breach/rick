@@ -26,7 +26,8 @@ use ext::i18n::FluentValue;
 use ext::{API_VERSION, ColumnDef, ColumnId, Manifest, Platforms, Points, Registry, Text, Version};
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    Call, ENTRY_POINT, HOST_LOG, HOST_TRANSLATE, PLUGIN_REGISTER, PROTOCOL, PROTOCOL_MIN,
+    Call, ENTRY_POINT, HOST_ATTENTION, HOST_LOG, HOST_TRANSLATE, PLUGIN_REGISTER, PROTOCOL,
+    PROTOCOL_MIN,
 };
 use plugin_abi::link::{Link, Object, Side, Task, run_here};
 use plugin_abi::provider::Proxy;
@@ -101,6 +102,16 @@ impl Object for Desk {
             }
             let text = ext::i18n::lookup(args.some_text("key")?, &values);
             answer.text("text", text);
+        } else if call.name == HOST_ATTENTION.name {
+            // Whatever it calls itself, once its name is known.
+            let id = match self.0.get() {
+                Some(id) => *id,
+                None => ExtId(name(args.link(), args.some_text("extension")?)?),
+            };
+            match args.text("reason") {
+                Some(reason) => ext::attention::report(id, reason),
+                None => ext::attention::clear(id),
+            }
         } else {
             return Err(Fault::UnknownCall);
         }
@@ -225,7 +236,11 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
             "previewer" => {
                 registry.previewer(Arc::new(preview::Remote::read(id, &mut one)?));
             }
-            "action" => registry.action(Arc::new(action::Remote::read(&actions, &one)?)),
+            "action" => registry.action(Arc::new(action::Remote::read(
+                &actions,
+                manifest.name,
+                &one,
+            )?)),
             "provider" => registry.provider(Arc::new(provider(&link, &mut one)?)),
             "view" => {
                 let provider = Arc::new(provider(&link, &mut one)?);

@@ -65,8 +65,11 @@ impl Previewer for Remote {
         provider: Arc<dyn Provider>,
         cancel: CancelToken,
     ) -> Result<Box<dyn PreviewDoc>, Error> {
-        let opened = self.object.ask(
+        // Cancelled, it still waits for the plugin to let go: until then the
+        // work takes the memory this one is counted for.
+        let opened = self.object.ask_to_the_end(
             &PREVIEWER_OPEN,
+            &cancel,
             |args| {
                 args.location("at", loc);
                 args.object("provider", Arc::new(Served(provider)));
@@ -77,14 +80,8 @@ impl Previewer for Remote {
                 Ok((end.object("document")?, facts))
             },
         );
-        tokio::select! {
-            opened = opened => {
-                let (remote, facts) = opened?;
-                Ok(Box::new(Document { remote, facts }))
-            }
-            // The plugin is told by the call being dropped.
-            () = cancel.cancelled() => Err(Error::Cancelled),
-        }
+        let (remote, facts) = opened.await?;
+        Ok(Box::new(Document { remote, facts }))
     }
 }
 

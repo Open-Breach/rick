@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use ext::Buffer;
 use types::{Error, Location, ProviderId, VPath};
 
-use crate::contract::{ARG, Enumeration, Key, Type, arg, error, marks};
+use crate::contract::{ARG, Enumeration, Key, Type, Unknown, arg, error, marks};
 use crate::link::{Link, Object, Remote};
 use crate::raw::{
     RickArg, RickArray, RickBuffer, RickBytes, RickError, RickLocation, RickValue, Shape,
@@ -260,10 +260,26 @@ impl<'a> Pack<'a> {
                 value.bytes = RickBytes::of(variant.name.as_bytes());
                 self.put(key, arg::TEXT, value);
             }
+            // As if it had not been given; one that is needed is missed.
+            None if of.unknown == Unknown::PassedOver => {}
             None => self.fail(Fault::Failed(Error::Unsupported(
                 "the other side is too old for this",
             ))),
         }
+    }
+
+    /// Variants of an enumeration, less those an older other side passes
+    /// over.
+    pub fn names(&mut self, name: &str, variants: impl IntoIterator<Item = &'static str>) {
+        let Some(key) = self.key(name) else { return };
+        let Type::List(Type::Name(of)) = key.ty else {
+            return self.fail(bad(format!("`{name}` is no list of an enumeration")));
+        };
+        let protocol = self.link.protocol();
+        let known = variants
+            .into_iter()
+            .filter_map(|variant| of.for_protocol(variant, protocol));
+        self.texts(name, known.map(|variant| variant.name));
     }
 
     /// An object the other side may call, which it gives back.
@@ -401,6 +417,9 @@ impl<'a> Pack<'a> {
         mut make: impl FnMut(&mut Self, T) -> S,
     ) {
         if let Some(key) = self.key(name) {
+            if !matches!(key.ty, Type::Structures(shape) if shape.name == S::SHAPE.name) {
+                return self.fail(bad(format!("`{name}` takes no {}", S::SHAPE.name)));
+            }
             let elements = items.into_iter().map(|item| make(self, item)).collect();
             let mut value = zeroed();
             value.array = self.array::<S>(elements);
@@ -415,6 +434,9 @@ impl<'a> Pack<'a> {
         make: impl FnOnce(&mut Self) -> S,
     ) {
         if let Some(key) = self.key(name) {
+            if !matches!(key.ty, Type::Structure(shape) if shape.name == S::SHAPE.name) {
+                return self.fail(bad(format!("`{name}` takes no {}", S::SHAPE.name)));
+            }
             let structure = make(self);
             let mut value = zeroed();
             value.structure = self.keep(vec![structure]).cast();
@@ -851,9 +873,14 @@ impl<'a> Args<'a> {
         }
     }
 
-    pub(crate) fn raw_array(&self, name: &str) -> Option<RickArray> {
-        match self.find(name) {
-            Some(Value::Structures(array)) => Some(*array),
+    /// An array of the structures of this shape, which is what the contract
+    /// says of the key: another one would be read as what it is not.
+    pub(crate) fn raw_array(&self, name: &str, shape: &Shape) -> Option<RickArray> {
+        let (key, value) = self.values.iter().find(|(key, _)| key.name == name)?;
+        match (&key.ty, value) {
+            (Type::Structures(of), Value::Structures(array)) if of.name == shape.name => {
+                Some(*array)
+            }
             _ => None,
         }
     }
@@ -863,6 +890,9 @@ impl<'a> Args<'a> {
         let Some(Value::Structure(loan)) = self.pull(name) else {
             return Err(missing(name));
         };
+        if loan.shape.name != T::SHAPE.name {
+            return Err(bad(format!("`{name}` is no {}", T::SHAPE.name)));
+        }
         // SAFETY: the other side handed over a structure of this shape,
         // which is lent like the arguments.
         let structure = unsafe { alone::<T>(loan.ptr) };

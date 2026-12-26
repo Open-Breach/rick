@@ -6,12 +6,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ext::runtime::{self, HostedJob, JobControls, JobTable};
+use ext::runtime::{HostedJob, JobControls, JobTable};
 use ext::{JobRunner, JobTitle};
 use plugin_abi::args::{Args, Fault, Pack};
 use plugin_abi::contract::{Call, JOB_PAUSE, JOB_RUN, JOBS_START};
 use plugin_abi::link::{Object, Remote, Started, noting};
-use types::{CancelToken, Error, JobId, Progress};
+use types::{Error, JobId, Progress};
 
 /// A runner whose jobs stand in `list`, a list of jobs Rick lent.
 pub(crate) fn runner(list: Remote) -> JobRunner {
@@ -54,8 +54,6 @@ impl JobTable for List {
 #[derive(Default)]
 struct Shared {
     now: Mutex<Now>,
-    /// Fires at the end.
-    over: CancelToken,
 }
 
 #[derive(Default)]
@@ -63,6 +61,7 @@ struct Now {
     /// Said before anyone listened.
     progress: Option<Progress>,
     end: Option<Result<(), Fault>>,
+    ended: bool,
     followed: bool,
     follower: Option<Started>,
 }
@@ -74,12 +73,11 @@ impl Shared {
 
     fn end(&self, end: Result<(), Fault>) {
         let mut now = self.now();
+        now.ended = true;
         match now.follower.take() {
             Some(follower) => tell_end(follower, end),
             None => now.end = Some(end),
         }
-        drop(now);
-        self.over.cancel();
     }
 }
 
@@ -124,17 +122,11 @@ impl Object for Job {
             tell_end(follower, end);
             return Ok(());
         }
-        let cancel = follower.cancel().clone();
-        now.follower = Some(follower);
-        drop(now);
-        let over = self.shared.over.clone();
+        // The job's own flag is set where Rick cancels: a task that did it
+        // might have to wait for the job itself.
         let controls = self.controls.clone();
-        runtime::handle().spawn(async move {
-            tokio::select! {
-                () = cancel.cancelled() => controls.cancel(),
-                () = over.cancelled() => {}
-            }
-        });
+        follower.on_cancel(move || controls.cancel());
+        now.follower = Some(follower);
         Ok(())
     }
 }
@@ -167,7 +159,8 @@ impl HostedJob for Row {
 
 impl Drop for Row {
     fn drop(&mut self) {
-        if !self.0.over.is_cancelled() {
+        let ended = self.0.now().ended;
+        if !ended {
             self.0
                 .end(Err(Fault::Panicked("the job panicked".to_owned())));
         }

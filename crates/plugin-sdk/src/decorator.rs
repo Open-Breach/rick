@@ -63,7 +63,10 @@ impl Later {
     fn publish(&self, decorations: Decorations) {
         let started = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(started) = &*started {
-            started.item(|item| item.decorations("decorations", decorations));
+            let sent = started.item(|item| item.decorations("decorations", decorations));
+            if let Err(fault) = sent {
+                tracing::warn!(%fault, "decorations were not sent");
+            }
         }
     }
 }
@@ -71,8 +74,12 @@ impl Later {
 impl Drop for Later {
     fn drop(&mut self) {
         let started = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if let Some(started) = started.take() {
-            started.done(|_| {});
+        match started.take() {
+            // The context goes with a panic: dropped unanswered, the call
+            // ends as that.
+            Some(started) if std::thread::panicking() => drop(started),
+            Some(started) => started.done(|_| {}),
+            None => {}
         }
     }
 }

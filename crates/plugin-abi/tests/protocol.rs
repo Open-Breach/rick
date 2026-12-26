@@ -98,6 +98,7 @@ fn lines() -> Vec<(u32, String)> {
         let unknown = match of.unknown {
             Unknown::Reads(other) => format!("an unknown one reads as {other}"),
             Unknown::Refused => "an unknown one is refused".to_owned(),
+            Unknown::PassedOver => "an unknown one is passed over".to_owned(),
         };
         let since = of.variants[0].since;
         lines.push((since, format!("enumeration {}: {unknown}", of.name)));

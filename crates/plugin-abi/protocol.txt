@@ -297,12 +297,43 @@ protocol 1
   enumeration outcome 1 done
   enumeration outcome 2 started
   enumeration outcome 3 console
+  enumeration menu-place: an unknown one is passed over
+  enumeration menu-place 1 folder
+  enumeration menu-place 2 open
+  enumeration menu-place 3 change
+  enumeration role: an unknown one is passed over
+  enumeration role 1 rename-several
+  enumeration role 2 console
+  enumeration role 3 run
+  enumeration role 4 restore
+  enumeration point: an unknown one is passed over
+  enumeration point 1 provider
+  enumeration point 2 decorator
+  enumeration point 3 action
+  enumeration point 4 previewer
+  enumeration point 5 search-index
+  enumeration platform: an unknown one is passed over
+  enumeration platform 1 linux
+  enumeration platform 2 macos
+  enumeration platform 3 windows
   enumeration icon: an unknown one reads as info
   enumeration icon 1 info
   enumeration icon 2 camera
   enumeration icon 3 branch
   enumeration icon 4 film
   enumeration icon 5 tag
+  enumeration icon 6 pretty-print
+  enumeration icon 7 text-case
+  enumeration icon 8 line-numbers
+  enumeration icon 9 wrap
+  enumeration icon 10 fit
+  enumeration icon 11 actual-size
+  enumeration icon 12 previous
+  enumeration icon 13 next
+  enumeration icon 14 rotate
+  enumeration icon 15 zoom-in
+  enumeration icon 16 zoom-out
+  enumeration icon 17 rendered
   flags marks 1 must-be-understood
   flags marks 2 secret
   flags attributes 1 hidden
@@ -352,8 +383,8 @@ protocol 1
   record manifest has icon: text
   record manifest has version: text
   record manifest has requires: uint of capabilities
-  record manifest has points: list of text
-  record manifest has platforms: list of text
+  record manifest has points: list of text of point
+  record manifest has platforms: list of text of platform
   record manifest has previews: list of text
   record manifest has markers: list of text
   record translation has language: text
@@ -371,9 +402,9 @@ protocol 1
   record action has group_label: text, optional
   record action has group_icon: text, optional
   record action has icon: text
-  record action has menu_place: text, optional
+  record action has menu_place: text of menu-place, optional
   record action has app_menu: bool
-  record action has role: text, optional
+  record action has role: text of role, optional
   record action has shortcut: text, optional
   record provider has object: handle
   record provider has id: text
@@ -407,6 +438,9 @@ protocol 1
   call host.translate takes key: text
   call host.translate takes args: list of record text-argument, optional
   call host.translate gives text: text
+  call host.attention answers at once
+  call host.attention takes extension: text
+  call host.attention takes reason: text, optional
   call jobs.start answers at once
   call jobs.start takes title: text
   call jobs.start takes kind: text of job-kind
@@ -517,3 +551,5 @@ protocol 1
   call console.resize answers at once
   call console.resize takes cols: uint
   call console.resize takes rows: uint
+  call console.foreground answers at once
+  call console.foreground gives busy: bool, optional

@@ -15,7 +15,7 @@ use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Badge, Buffer,
     Capabilities, Cell, CellStyle, CellValue, ChangeStream, Color, ColumnDef, ColumnId, Console,
     ConsoleWaker, ControlId, ControlValue, CopyOptions, DecorateCtx, Decoration, Decorator,
-    EntryStream, Frame, InfoSection, JobRunner, Level, LinkKind, ListOptions, PanelSection,
+    EntryStream, Form, Frame, InfoSection, JobRunner, Level, LinkKind, ListOptions, PanelSection,
     PreviewControl, PreviewDoc, Previewer, ProgressSink, Provider, ReadHandle, Registry,
     RemoveMode, RenderRequest, Screen, Shortcut, TermColor, Text, TextLayer, Transport, UiHost,
     View, WriteHandle, WriteOptions, async_trait,
@@ -44,6 +44,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.translations(&[("en", include_str!("../texts/en.ftl"))]);
     reg.previewer(Arc::new(Films));
     reg.previewer(Arc::new(Broken));
+    reg.previewer(Arc::new(Slow));
     reg.provider(Arc::new(Folders));
     reg.view("probe", Arc::new(Folders));
     reg.decorator(Arc::new(Badges));
@@ -174,7 +175,7 @@ impl Provider for Folders {
 }
 
 /// Gives every entry of [`Folders`] a badge and a number: the even ones at
-/// once, the odd ones from a job.
+/// once, the odd ones from a job. It panics over `/panics`.
 #[derive(Debug)]
 pub struct Badges;
 
@@ -217,6 +218,10 @@ impl Decorator for Badges {
     }
 
     fn decorate(&self, entries: &[Entry], ctx: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
+        assert!(
+            &*ctx.location.path.to_string_lossy() != "/panics",
+            "the probe panics in a decorator"
+        );
         let odd = |entry: &Entry| entry.id.key % 2 == 1;
         let later: Vec<Entry> = entries.iter().filter(|e| odd(e)).cloned().collect();
         if !later.is_empty() {
@@ -319,16 +324,29 @@ pub enum What {
     Lose,
     /// Panics itself.
     Panic,
+    /// Starts a job that never lets its thread go and only looks at its
+    /// flag, until it is cancelled.
+    Spin,
+    /// Says that the plugin needs attention.
+    Report,
+    /// Takes that back.
+    Recover,
+    /// Shows a form.
+    Form,
 }
 
 impl What {
     /// Each of them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::Console,
         Self::Ask,
         Self::Count,
         Self::Lose,
         Self::Panic,
+        Self::Spin,
+        Self::Report,
+        Self::Recover,
+        Self::Form,
     ];
 }
 
@@ -344,6 +362,10 @@ impl Action for Does {
             What::Count => "probe.count",
             What::Lose => "probe.lose",
             What::Panic => "probe.panic",
+            What::Spin => "probe.spin",
+            What::Report => "probe.report",
+            What::Recover => "probe.recover",
+            What::Form => "probe.form",
         })
     }
 
@@ -403,6 +425,36 @@ impl Action for Does {
                 Ok(ActionOutcome::Started(job.id))
             }
             What::Panic => panic!("the probe panics in an action"),
+            What::Spin => {
+                let job = jobs.spawn_named("Probe: spin", |ctx| async move {
+                    while !ctx.cancel.is_cancelled() {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err::<(), _>(Error::Cancelled)
+                });
+                Ok(ActionOutcome::Started(job.id))
+            }
+            What::Report => {
+                ext::attention::report(ID, "the probe misses its helper");
+                Ok(ActionOutcome::Done)
+            }
+            What::Recover => {
+                ext::attention::clear(ID);
+                Ok(ActionOutcome::Done)
+            }
+            What::Form => {
+                // As a plugin does whose user closes the dialogue.
+                let _ = ui.form(Form {
+                    title: "Probe".to_owned(),
+                    ok: "OK".to_owned(),
+                    fields: Vec::new(),
+                    header: None,
+                    note: None,
+                    preview_title: None,
+                    preview: None,
+                });
+                Ok(ActionOutcome::Done)
+            }
         }
     }
 }
@@ -481,6 +533,11 @@ impl Console for Grid {
     fn exit_status(&self) -> Option<i32> {
         let typed = self.typed.lock().unwrap_or_else(PoisonError::into_inner);
         typed.contains("exit").then_some(0)
+    }
+
+    fn foreground_job(&self) -> Option<bool> {
+        let typed = self.typed.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(typed.contains("sleep"))
     }
 
     fn set_waker(&self, waker: ConsoleWaker) {
@@ -602,5 +659,41 @@ impl Previewer for Broken {
         _: CancelToken,
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         panic!("the probe panics in a preview")
+    }
+}
+
+/// How long [`Slow`] works.
+pub const SLOW: Duration = Duration::from_millis(500);
+
+/// Previews `*.slow` files by work on another thread that does not look at
+/// the token, as many a decoder.
+#[derive(Debug)]
+pub struct Slow;
+
+#[async_trait]
+impl Previewer for Slow {
+    fn id(&self) -> ExtId {
+        ID
+    }
+
+    fn score(&self, entry: &Entry, _: &[u8]) -> u8 {
+        ends_with(entry, "slow")
+    }
+
+    async fn open(
+        &self,
+        _: &Location,
+        _: Arc<dyn Provider>,
+        cancel: CancelToken,
+    ) -> Result<Box<dyn PreviewDoc>, Error> {
+        ext::blocking(|| {
+            std::thread::sleep(SLOW);
+            Ok(())
+        })
+        .await?;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(Box::new(Film(None)))
     }
 }

@@ -77,11 +77,13 @@ impl Object for Plugin {
 
 /// Refuses what protocol 1 has no call for, rather than leave it out.
 fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
+    let timelines = registry.decorators().iter().any(|d| d.offers_timelines());
     let missing = [
         (!registry.connectors().is_empty(), "a connector"),
         (!registry.search_indexes().is_empty(), "a search index"),
         (!registry.settings_schemas().is_empty(), "settings"),
         (!registry.commands().is_empty(), "a command"),
+        (timelines, "a timeline"),
         (!manifest.connections.is_empty(), "a kind of connection"),
     ];
     match missing.iter().find(|(there, _)| *there) {
@@ -100,8 +102,8 @@ fn describe(record: &mut Pack<'_>, manifest: &Manifest) {
     record.text("icon", manifest.icon);
     record.text("version", manifest.version.to_string());
     record.uint("requires", manifest.requires.bits().into());
-    record.texts("points", manifest.points.names());
-    record.texts("platforms", manifest.platforms.names());
+    record.names("points", manifest.points.names());
+    record.names("platforms", manifest.platforms.names());
     record.texts("previews", manifest.previews.iter().copied());
     record.texts("markers", manifest.markers.iter().copied());
 }
@@ -167,11 +169,11 @@ fn describe_action(record: &mut Pack<'_>, action: &dyn Action) {
     }
     record.text("icon", action.icon());
     if let Some(place) = action.menu_place() {
-        record.text("menu_place", place.name());
+        record.named("menu_place", place);
     }
     record.bool("app_menu", action.app_menu());
     if let Some(role) = action.role() {
-        record.text("role", role.name());
+        record.named("role", role);
     }
     if let Some(shortcut) = action.default_shortcut() {
         record.text("shortcut", shortcut.to_string());

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ext::{Console, ConsoleWaker, Screen};
 use platform::paths::to_path;
-use plugin_abi::contract::{CONSOLE_RESIZE, CONSOLE_SCREEN, CONSOLE_WRITE};
+use plugin_abi::contract::{CONSOLE_FOREGROUND, CONSOLE_RESIZE, CONSOLE_SCREEN, CONSOLE_WRITE};
 use plugin_abi::convert::ConsoleState;
 use plugin_abi::link::Remote;
 
@@ -144,5 +144,15 @@ impl Console for Terminal {
     fn cwd(&self) -> Option<PathBuf> {
         let cwd = self.read(None, |s| s.cwd.clone()).flatten()?;
         to_path(&cwd).ok()
+    }
+
+    fn foreground_job(&self) -> Option<bool> {
+        // Asked each time: it changes without the screen.
+        let busy = self.remote.call(
+            &CONSOLE_FOREGROUND,
+            |_| {},
+            |answer| Ok(answer.given("busy").then(|| answer.bool("busy"))),
+        );
+        busy.unwrap_or(None)
     }
 }

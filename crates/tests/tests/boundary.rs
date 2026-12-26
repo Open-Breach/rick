@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app::{App, Command, Config};
 use ext::{
@@ -314,6 +314,9 @@ fn the_actions_of_a_plugin_answer_together_and_ask_the_user() {
     assert_eq!(shown.len(), 1);
     assert!(shown[0].starts_with("Warning ") && shown[0].contains("hellos"));
     assert!(shown[0].contains("Ada"), "{shown:?}");
+    // A form it cannot show yet is no dialogue the user closed.
+    let form = action(&registry, "probe.form").run(ctx(1), &jobs, &user);
+    assert!(matches!(form, Err(Error::Unsupported(_))), "{form:?}");
     // A question that will be answered later comes back as one that was not.
     let later = ask.run(ctx(1), &jobs, &User::default());
     assert!(matches!(later, Err(Error::Cancelled)), "{later:?}");
@@ -374,6 +377,22 @@ fn a_job_of_a_plugin_is_a_job_of_rick() {
             }
         };
         assert!(ended.0 == id && ended.1.is_err(), "{ended:?}");
+
+        // One that keeps the plugin's only thread busy still sees that it
+        // is cancelled.
+        let id = start("probe.spin");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let asked = Instant::now();
+        assert!(jobs.cancel(id));
+        loop {
+            match events.recv().await {
+                Some(runtime::JobEvent::Finished { id: ended, .. }) if ended == id => break,
+                Some(_) => {}
+                None => panic!("no more"),
+            }
+        }
+        let took = asked.elapsed();
+        assert!(took < Duration::from_secs(5), "given up on: {took:?}");
     });
 }
 
@@ -431,7 +450,7 @@ fn a_plugin_decorates_at_once_and_later() {
             },
         );
         let now = decorator.decorate(&entries, &ctx);
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let mut later = published
                 .lock()
@@ -441,7 +460,7 @@ fn a_plugin_decorates_at_once_and_later() {
                 later.sort_by_key(|(id, _)| id.key);
                 return (now, later);
             }
-            assert!(std::time::Instant::now() < deadline, "{}", later.len());
+            assert!(Instant::now() < deadline, "{}", later.len());
             std::thread::sleep(Duration::from_millis(5));
         }
     };
@@ -475,6 +494,7 @@ fn a_terminal_of_a_plugin_shows_types_and_says_when_it_changed() {
     assert_eq!(console.screen(0), stand_in::Grid::default().screen(0));
     assert_eq!(console.screen(7).scrollback, 7);
     assert_eq!(console.exit_status(), None);
+    assert_eq!(console.foreground_job(), Some(false));
     let before = console.generation();
     console.write("héllo, exit".as_bytes());
     assert!(console.generation() > before);
@@ -483,6 +503,8 @@ fn a_terminal_of_a_plugin_shows_types_and_says_when_it_changed() {
     let screen = console.screen(0);
     let typed: String = screen.cells[..11].iter().map(|cell| cell.ch).collect();
     assert_eq!(typed, "héllo, exit");
+    console.write(b"; sleep 1");
+    assert_eq!(console.foreground_job(), Some(true));
     console.resize(20, 3);
     assert_eq!((console.screen(0).cols, console.screen(0).rows), (20, 3));
 }
@@ -509,6 +531,29 @@ fn a_picture_of_a_plugin_arrives_whole() {
     // The pixels outlive the document they came from.
     drop(doc);
     assert_eq!(data[64 * 32 * 4 - 1], 127);
+}
+
+#[test]
+fn a_cancelled_preview_has_ended_when_it_says_so() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let previewer = Arc::clone(&registry.previewers()[3]);
+    let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
+    let provider = Arc::new(vfs_local::LocalProvider::new(Arc::new(fake)));
+    let cancel = CancelToken::new();
+    let began = Instant::now();
+    let opened = runtime::block_on(async {
+        let file = local(Path::new("/x.slow"));
+        let open = previewer.open(&file, provider, cancel.clone());
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel.cancel();
+        };
+        futures::join!(open, stop).0
+    });
+    assert!(matches!(opened.err(), Some(Error::Cancelled)));
+    let took = began.elapsed();
+    assert!(took >= stand_in::SLOW, "still at work: {took:?}");
 }
 
 /// Everything the process logs.
@@ -563,6 +608,19 @@ fn a_plugin_logs_to_rick_and_a_panic_in_it_is_reported_and_no_more() {
     }
 
     assert_eq!(ext::attention::of("probe"), None);
+    let run = |id: &str| action(&registry, id).run(ctx(0), &JobRunner::new(), &User::default());
+    assert!(run("probe.report").is_ok());
+    let said = ext::attention::of("probe");
+    assert_eq!(said.as_deref(), Some("the probe misses its helper"));
+    assert!(run("probe.recover").is_ok());
+    assert_eq!(ext::attention::of("probe"), None);
+
+    // A decorator that panics leaves a folder as it is.
+    let bare = DecorateCtx::new(at("/panics"), CancelToken::new(), JobRunner::new(), |_| {});
+    assert_eq!(registry.decorators()[0].decorate(&[entry(1)], &bare), []);
+    let said = ext::attention::of("probe").unwrap_or_default();
+    assert!(said.contains("the probe panics in a decorator"), "{said}");
+
     let mut failures = vec![
         runtime::block_on(preview(&*registry.previewers()[2], &path)).err(),
         action(&registry, "probe.panic")

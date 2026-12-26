@@ -1,5 +1,5 @@
-//! What the plugin's own copies of `tracing`, `ext::i18n` and `runtime`
-//! hand on to Rick.
+//! What the plugin's own copies of `tracing`, `ext::i18n`, `ext::attention`
+//! and `runtime` hand on to Rick.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use ext::i18n::FluentValue;
 use ext::runtime::{self, Guest, Pool};
-use plugin_abi::contract::{HOST_LOG, HOST_TRANSLATE, pool};
+use plugin_abi::contract::{HOST_ATTENTION, HOST_LOG, HOST_TRANSLATE, pool};
 use plugin_abi::link::{Link, noting};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
+use types::ExtId;
 
 /// How many log records wait at most.
 const WAITING: usize = 1024;
@@ -35,6 +36,17 @@ pub(crate) fn install(link: &Arc<Link>, level: Level) {
         let _ = tracing::subscriber::set_global_default(log);
         let texts = Arc::clone(link);
         let _ = ext::i18n::forward(Box::new(move |key, args| translate(&texts, key, args)));
+        let reports = Arc::clone(link);
+        let _ = ext::attention::forward(Box::new(move |id, reason| {
+            let link = Arc::clone(&reports);
+            let tell = move || attention(&link, id, reason);
+            // Rick must not be called while it only notes something.
+            if noting() {
+                runtime::handle().spawn(async move { tell() });
+            } else {
+                tell();
+            }
+        }));
         let _ = runtime::be_a_guest(Guest {
             thread_name: "rick-plugin",
             blocking: on(link, pool::BLOCKING),
@@ -51,6 +63,23 @@ fn on(link: &Arc<Link>, pool: u32) -> Pool {
             std::thread::spawn(task);
         }
     })
+}
+
+/// Tells Rick that the plugin needs the user, or does no more.
+fn attention(link: &Arc<Link>, id: ExtId, reason: Option<String>) {
+    let told = link.other_side().call(
+        &HOST_ATTENTION,
+        |args| {
+            args.text("extension", id.0);
+            if let Some(reason) = reason {
+                args.text("reason", reason);
+            }
+        },
+        |_| Ok(()),
+    );
+    if let Err(fault) = told {
+        tracing::warn!(%fault, "Rick was not told that the plugin needs attention");
+    }
 }
 
 /// The text of `key` in Rick's language; the key itself when Rick gives

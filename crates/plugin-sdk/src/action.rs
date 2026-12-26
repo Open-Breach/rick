@@ -1,6 +1,7 @@
 //! The plugin's actions, and Rick's user interface for them.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ext::{Action, ActionOutcome, Availability, Form, Level, UiHost, Values, View};
 use plugin_abi::args::{Args, Fault, Pack};
@@ -46,10 +47,21 @@ pub(crate) fn run(
 ) -> Result<(), Fault> {
     let ctx = args.action_ctx("context")?;
     let jobs = jobs::runner(args.object("jobs")?);
-    let ui = Ui(args.object("ui")?);
+    let ui = Ui {
+        rick: args.object("ui")?,
+        form: AtomicBool::new(false),
+    };
     let action = find(actions, args.some_text("action")?)
         .ok_or(Error::Unsupported("the plugin has no such action"))?;
-    match action.run(ctx, &jobs, &ui)? {
+    let outcome = action.run(ctx, &jobs, &ui)?;
+    if ui.form.load(Ordering::Acquire) {
+        // The action took it for a dialogue the user closed, and the user
+        // saw none.
+        return Err(Fault::Failed(Error::Unsupported(
+            "a plugin of this kind cannot show a form yet",
+        )));
+    }
+    match outcome {
         ActionOutcome::Done => answer.name("outcome", "done"),
         ActionOutcome::Started(id) => {
             answer.name("outcome", "started");
@@ -70,11 +82,15 @@ pub(crate) fn run(
 
 /// Rick's user interface, while an action runs. Rick answers nothing after
 /// that, and says so in its own log.
-struct Ui(Remote);
+struct Ui {
+    rick: Remote,
+    /// Whether a form was asked for.
+    form: AtomicBool,
+}
 
 impl UiHost for Ui {
     fn notify(&self, level: Level, text: &str) {
-        let _ = self.0.call(
+        let _ = self.rick.call(
             &UI_NOTIFY,
             |args| {
                 args.named("level", level);
@@ -85,7 +101,7 @@ impl UiHost for Ui {
     }
 
     fn confirm(&self, title: &str, text: &str) -> bool {
-        let yes = self.0.call(
+        let yes = self.rick.call(
             &UI_CONFIRM,
             |args| {
                 args.text("title", title.to_owned());
@@ -97,7 +113,7 @@ impl UiHost for Ui {
     }
 
     fn prompt(&self, title: &str, default: &str) -> Option<String> {
-        let text = self.0.call(
+        let text = self.rick.call(
             &UI_PROMPT,
             |args| {
                 args.text("title", title.to_owned());
@@ -109,7 +125,7 @@ impl UiHost for Ui {
     }
 
     fn show(&self, title: &str, text: &str) {
-        let _ = self.0.call(
+        let _ = self.rick.call(
             &UI_SHOW,
             |args| {
                 args.text("title", title.to_owned());
@@ -121,6 +137,7 @@ impl UiHost for Ui {
 
     fn form(&self, form: Form) -> Option<Values> {
         tracing::warn!(title = form.title, "a plugin cannot show a form yet");
+        self.form.store(true, Ordering::Release);
         None
     }
 }

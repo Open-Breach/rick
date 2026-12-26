@@ -40,7 +40,9 @@ impl Object for Preview {
         let previewer = Arc::clone(&self.0);
         let cancel = started.cancel().clone();
         let open = async move { previewer.open(&at, provider, cancel).await };
-        started.answer_with(open, |end, doc| {
+        // A cancelled one is not dropped: what it still does on another
+        // thread takes the memory Rick counts it for.
+        started.answer_to_the_end(open, |end, doc| {
             let mut told = Told::default();
             end.record("facts", |facts| told.tell(&*doc, facts));
             end.object("document", Arc::new(Document(Mutex::new((doc, told)))));

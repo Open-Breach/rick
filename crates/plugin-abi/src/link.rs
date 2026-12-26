@@ -521,6 +521,7 @@ impl Link {
                 number,
                 call,
                 cancel: CancelToken::new(),
+                also: OnceLock::new(),
                 credit: Semaphore::new(usize::from(call.stream)),
                 state: Mutex::new(State::Starting { lost: None }),
             });
@@ -594,11 +595,15 @@ impl Link {
             (event::DONE, Ok(args)) => Said::Done(args),
             (event::DONE, Err(fault)) => Said::Failed(fault),
             (event::ITEM, Ok(args)) => Said::Item(args),
+            // No more is asked for after it, so the call would never end.
+            // It stays noted: whoever hears this drops it, and it is
+            // cancelled.
+            (event::ITEM, Err(fault)) => Said::Failed(fault),
             (event::PROGRESS, Ok(mut args)) => match crate::convert::read_progress(&mut args) {
                 Ok(progress) => Said::Progress(progress),
                 Err(_) => return,
             },
-            // A broken item, or an event newer than this side.
+            // An event newer than this side.
             _ => return,
         };
         lock(&hear)(said);
@@ -665,7 +670,7 @@ unsafe extern "C" fn on_cancel(to: *const RickPeer, number: u64) {
         let link = unsafe { mine(to) };
         let serving = lock(&link.serving).get(&number).cloned();
         if let Some(serving) = serving {
-            note(|| serving.cancel.cancel());
+            note(|| serving.cancelled());
         }
     });
 }
@@ -806,11 +811,21 @@ struct Serving {
     number: u64,
     call: &'static Call,
     cancel: CancelToken,
+    /// What to do besides.
+    also: OnceLock<Box<dyn Fn() + Send + Sync>>,
     credit: Semaphore,
     state: Mutex<State>,
 }
 
 impl Serving {
+    /// The other side does not want the answer any more.
+    fn cancelled(&self) {
+        self.cancel.cancel();
+        if let Some(also) = self.also.get() {
+            also();
+        }
+    }
+
     /// `start` is about to answer. An error is the end, unless the last
     /// event is out; a call that was dropped on the way ends now.
     fn settle(&self, answer: Result<Packed<'static>, Fault>) -> Result<Packed<'static>, Fault> {
@@ -890,6 +905,18 @@ impl Started {
         &self.0.cancel
     }
 
+    /// Has `also` run when the other side cancels, at once and wherever it
+    /// does so, or now when it has. It may set a flag and wake a task, and
+    /// no more. The first one stays.
+    pub fn on_cancel(&self, also: impl Fn() + Send + Sync + 'static) {
+        let first = self.0.also.set(Box::new(also)).is_ok();
+        // Looked at after it was set: a cancel in between runs it twice
+        // rather than never.
+        if first && self.0.cancel.is_cancelled() {
+            self.0.cancelled();
+        }
+    }
+
     /// Waits until the other side takes one more item, or cancels.
     pub async fn credit(&self) {
         tokio::select! {
@@ -903,15 +930,16 @@ impl Started {
     }
 
     /// Sends an item. Of a stream, [`credit`](Self::credit) comes first.
-    pub fn item<'a>(&self, fill: impl FnOnce(&mut Pack<'a>)) {
+    ///
+    /// # Errors
+    ///
+    /// Why it was not sent: `fill` did not keep to the contract.
+    pub fn item<'a>(&self, fill: impl FnOnce(&mut Pack<'a>)) -> Result<(), Fault> {
         let mut pack = Pack::new(&self.0.link, self.0.call.items);
         fill(&mut pack);
-        match pack.finish() {
-            Ok(packed) => {
-                packed.leave(|args| self.0.send(event::ITEM, args, std::ptr::null()));
-            }
-            Err(fault) => tracing::warn!(call = self.0.call.name, %fault, "an item was not sent"),
-        }
+        let packed = pack.finish()?;
+        packed.leave(|args| self.0.send(event::ITEM, args, std::ptr::null()));
+        Ok(())
     }
 
     /// Says how far it is.
@@ -952,11 +980,31 @@ impl Started {
         F: FnOnce(&mut Pack<'_>, T) + Send + 'static,
     {
         ext::runtime::handle().spawn(async move {
-            match self.guarded(work).await {
-                Ok(value) => self.done(|pack| fill(pack, value)),
-                Err(fault) => self.failed(fault),
-            }
+            let result = self.guarded(work).await;
+            self.end_with(result, fill);
         });
+    }
+
+    /// The same for `work` that holds what must be free when the call ends,
+    /// and looks at [`cancel`](Self::cancel) itself: it is not dropped, and
+    /// the call ends with it.
+    pub fn answer_to_the_end<T, W, F>(self, work: W, fill: F)
+    where
+        T: Send + 'static,
+        W: Future<Output = Result<T, Error>> + Send + 'static,
+        F: FnOnce(&mut Pack<'_>, T) + Send + 'static,
+    {
+        ext::runtime::handle().spawn(async move {
+            let result = caught(work).await;
+            self.end_with(result, fill);
+        });
+    }
+
+    fn end_with<T>(self, result: Result<T, Fault>, fill: impl FnOnce(&mut Pack<'_>, T)) {
+        match result {
+            Ok(value) => self.done(|pack| fill(pack, value)),
+            Err(fault) => self.failed(fault),
+        }
     }
 
     /// Sends the items `stream` gives, each when the other side takes it,
@@ -976,7 +1024,7 @@ impl Started {
                 while let Some(item) = stream.next().await {
                     let item = item?;
                     self.credit().await;
-                    self.item(|pack| fill(pack, item));
+                    self.item(|pack| fill(pack, item))?;
                 }
                 Ok(())
             };
@@ -990,15 +1038,19 @@ impl Started {
     /// `work`, until it is cancelled or panics. It is dropped before the
     /// call ends, so what it holds is free by then.
     async fn guarded<T>(&self, work: impl Future<Output = Result<T, Error>>) -> Result<T, Fault> {
-        let work = AssertUnwindSafe(work).catch_unwind();
         tokio::select! {
             biased;
             () = self.0.cancel.cancelled() => Err(Fault::Failed(Error::Cancelled)),
-            result = work => match result {
-                Ok(result) => result.map_err(Fault::Failed),
-                Err(payload) => Err(Fault::Panicked(message_of(payload))),
-            }
+            result = caught(work) => result,
         }
+    }
+}
+
+/// `work`, whose panic is an error.
+async fn caught<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, Fault> {
+    match AssertUnwindSafe(work).catch_unwind().await {
+        Ok(result) => result.map_err(Fault::Failed),
+        Err(payload) => Err(Fault::Panicked(message_of(payload))),
     }
 }
 
@@ -1219,6 +1271,44 @@ impl Remote {
         fill: impl FnOnce(&mut Pack<'a>),
         read: impl FnOnce(Args<'_>) -> Result<T, Fault> + Send + 'static,
     ) -> Result<T, Fault> {
+        let (told, asking) = self.asked(call, fill, read)?;
+        let result = told.await;
+        drop(asking);
+        result.unwrap_or_else(|_| Err(silent()))
+    }
+
+    /// The same, and `cancel` is passed on. Then too this waits for the end,
+    /// for a call that holds something until it has come to one.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ask`](Self::ask).
+    pub async fn ask_to_the_end<'a, T: Send + 'static>(
+        &self,
+        call: &'static Call,
+        cancel: &CancelToken,
+        fill: impl FnOnce(&mut Pack<'a>),
+        read: impl FnOnce(Args<'_>) -> Result<T, Fault> + Send + 'static,
+    ) -> Result<T, Fault> {
+        let (mut told, asking) = self.asked(call, fill, read)?;
+        let result = tokio::select! {
+            result = &mut told => result,
+            () = cancel.cancelled() => {
+                asking.cancel();
+                told.await
+            }
+        };
+        drop(asking);
+        result.unwrap_or_else(|_| Err(silent()))
+    }
+
+    /// Starts a call whose end is told.
+    fn asked<'a, T: Send + 'static>(
+        &self,
+        call: &'static Call,
+        fill: impl FnOnce(&mut Pack<'a>),
+        read: impl FnOnce(Args<'_>) -> Result<T, Fault> + Send + 'static,
+    ) -> Result<(oneshot::Receiver<Result<T, Fault>>, Asking), Fault> {
         let (tell, told) = oneshot::channel();
         let mut last = Some((tell, read));
         let hear = move |said: Said<'_>| {
@@ -1234,9 +1324,7 @@ impl Remote {
             }
         };
         let ((), asking) = self.start(call, fill, |_| Ok(()), hear)?;
-        let result = told.await;
-        drop(asking);
-        result.unwrap_or_else(|_| Err(bad("the call ended without a word")))
+        Ok((told, asking))
     }
 
     /// Starts a call that sends items, and gives them as a stream. The other
@@ -1276,6 +1364,10 @@ impl Remote {
             .boxed(),
         )
     }
+}
+
+fn silent() -> Fault {
+    bad("the call ended without a word")
 }
 
 /// An answer of the other side, freed when it is dropped.

@@ -30,3 +30,8 @@ What differs for the plugin:
   computing belongs on the compute pool, as before.
 - What the interface has no call for yet is refused when the plugin
   registers, with the name of the contribution.
+- An action that shows a form (`UiHost::form`) fails when it runs, since
+  nobody can know before; so does one that leads to something else than a
+  job or a console.
+- A question about a name conflict (`JobCtx::conflicts`) is answered with
+  *Cancel* at once, and logged.
