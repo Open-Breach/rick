@@ -92,7 +92,7 @@ the pull request that brought the change.
   without Latin letters show the characters they have, and the pager steps
   through the fonts of a collection. *File info* has the version, the
   designer, the licence and whether the font may be embedded. In the Icons
-  view a font shows *Aa*. Nothing is installed (#PR).
+  view a font shows *Aa*. Nothing is installed (#435).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
