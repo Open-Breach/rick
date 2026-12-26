@@ -333,7 +333,9 @@ fn scrolled(harness: &Harness<'_, RickUi>) -> (f32, bool) {
         .clone()
         .unwrap_or_else(|| panic!("a table"));
     let first = table.first_row.unwrap_or_else(|| panic!("rows"));
-    let top = harness.query_all_by_label_contains(" 0").count() > 0;
+    // By its whole name: the file list has *Today 09:30* in the morning.
+    let title = drawn(harness).unwrap_or_else(|| panic!("no grid"));
+    let top = harness.query_all_by_label(&format!("{title} 0")).count() > 0;
     (first.top() - table.header.bottom(), top)
 }
 
