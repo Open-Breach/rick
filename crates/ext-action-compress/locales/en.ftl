@@ -18,3 +18,12 @@ compress-left-out = { $count ->
 compress-left-out-more = { $items }; and { $count } more
 compress-left-out-outside = { $path } (a link leads out of the folder)
 compress-left-out-hard-link = { $path } (a hard link to something that was not extracted)
+compress-items = { $count } items
+compress-what = Compress { $what }
+compress-extract-what = Extract { $what }
+compress-archive-name-hint = without the extension
+compress-archive-name-missing = name the archive
+
+# The plugin itself, in the Extensions dialogue and the settings.
+plugin-action-compress-name = Compress and extract
+plugin-action-compress-description = Compresses the selection into zip, tar.gz, tar.zst, 7z and other archives, and extracts an archive here, into a folder of its own or to a folder you choose.

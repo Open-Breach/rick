@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ext::platform::fs::{Below, resolve_below};
+use ext::t;
 use types::{CancelToken, Error};
 
 use crate::error::{InstallError, err, io_read, io_write};
@@ -121,13 +122,13 @@ impl Format {
         match (by_name, by_magic) {
             (_, Some(magic)) => Ok(magic),
             (Some(Self::Tar(Codec::Plain)), None) => Ok(Self::Tar(Codec::Plain)),
-            (Some(named), None) => Err(err(InstallError::Corrupt(format!(
-                "the file is named like a {} archive but does not start like one",
-                named.name()
+            (Some(named), None) => Err(err(InstallError::Corrupt(t!(
+                "installer-corrupt-misnamed",
+                format = named.name()
             )))),
-            (None, None) => Err(err(InstallError::Corrupt(
-                "not a tar or zip archive".to_owned(),
-            ))),
+            (None, None) => Err(err(InstallError::Corrupt(t!(
+                "installer-corrupt-no-archive"
+            )))),
         }
     }
 
@@ -443,8 +444,9 @@ fn visit_folder(root: &Path, f: &mut CountingVisitor<'_>) -> Result<(), Error> {
         for entry in entries {
             count += 1;
             if count > MAX_ENTRIES {
-                return Err(err(InstallError::Corrupt(format!(
-                    "more than {MAX_ENTRIES} entries"
+                return Err(err(InstallError::Corrupt(t!(
+                    "installer-corrupt-too-many",
+                    count = MAX_ENTRIES
                 ))));
             }
             let name = entry.file_name();
@@ -522,8 +524,9 @@ fn visit_tar(path: &Path, codec: Codec, f: &mut CountingVisitor<'_>) -> Result<(
         let mut entry = entry.map_err(io_read)?;
         count += 1;
         if count > MAX_ENTRIES {
-            return Err(err(InstallError::Corrupt(format!(
-                "more than {MAX_ENTRIES} entries"
+            return Err(err(InstallError::Corrupt(t!(
+                "installer-corrupt-too-many",
+                count = MAX_ENTRIES
             ))));
         }
         let (normalised, hostile) = normalise(&entry.path_bytes());
@@ -569,8 +572,9 @@ fn visit_zip(path: &Path, f: &mut CountingVisitor<'_>) -> Result<(), Error> {
     let file = File::open(path).map_err(io_read)?;
     let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
     if archive.len() > MAX_ENTRIES {
-        return Err(err(InstallError::Corrupt(format!(
-            "more than {MAX_ENTRIES} entries"
+        return Err(err(InstallError::Corrupt(t!(
+            "installer-corrupt-too-many",
+            count = MAX_ENTRIES
         ))));
     }
     let mut passed: u64 = 0;
@@ -716,9 +720,9 @@ pub type OnProgress<'a> = dyn FnMut(u64) + 'a;
 const MODE_MASK: u32 = 0o777;
 
 /// What the summary says of an entry behind a link that leads out.
-const BEHIND: &str = "it lies behind a link that leads outside the app's folder";
+const BEHIND: &str = "installer-skipped-behind-a-link";
 /// What it says of a second entry in one place.
-const TWICE: &str = "written twice by the archive";
+const TWICE: &str = "installer-skipped-twice";
 
 /// The folder an extraction writes to, empty when it began: what is in it
 /// is the archive's, and a link of the archive is never followed out of it.
@@ -761,7 +765,7 @@ impl Dest<'_> {
     }
 
     /// The place of a new entry: with its folder made, or why the entry is
-    /// left out.
+    /// left out, as the key of the text.
     fn fresh(&mut self, rel: &str) -> Result<Result<PathBuf, &'static str>, Error> {
         let Some(place) = self.place(rel)? else {
             return Ok(Err(BEHIND));
@@ -839,7 +843,7 @@ pub fn extract(
             Ok(Visit::Next)
         };
         if item.hostile {
-            return skip("its path is absolute or leaves the folder".to_owned());
+            return skip(t!("installer-skipped-unsafe-path"));
         }
         let Some(rel) = index.relative(&item.path) else {
             // The top-level folder itself.
@@ -848,7 +852,7 @@ pub fn extract(
         match item.kind {
             ItemKind::Dir => {
                 let Some(place) = dest.followed(rel)? else {
-                    return skip(BEHIND.to_owned());
+                    return skip(t!(BEHIND));
                 };
                 std::fs::create_dir_all(&place).map_err(io_write)?;
                 let _ = ext::platform::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o700);
@@ -856,7 +860,7 @@ pub fn extract(
             ItemKind::File => {
                 let place = match dest.fresh(rel)? {
                     Ok(place) => place,
-                    Err(why) => return skip(why.to_owned()),
+                    Err(why) => return skip(t!(why)),
                 };
                 let mut file = File::create_new(&place).map_err(io_write)?;
                 loop {
@@ -873,9 +877,7 @@ pub fn extract(
                                 folder: path.display().to_string(),
                             }
                         } else {
-                            InstallError::Corrupt(
-                                "the archive unpacks to far more than it declares".to_owned(),
-                            )
+                            InstallError::Corrupt(t!("installer-corrupt-larger"))
                         }));
                     }
                     io::Write::write_all(&mut file, &buf[..got]).map_err(io_write)?;
@@ -889,14 +891,14 @@ pub fn extract(
             }
             ItemKind::Symlink => {
                 let Some(link) = item.link.as_deref() else {
-                    return skip("a link without a target".to_owned());
+                    return skip(t!("installer-skipped-no-target"));
                 };
                 if resolve_link(rel, link).is_none() {
-                    return skip(format!("a link to {link}, outside the app's folder"));
+                    return skip(t!("installer-skipped-link-outside", target = link));
                 }
                 let place = match dest.fresh(rel)? {
                     Ok(place) => place,
-                    Err(why) => return skip(why.to_owned()),
+                    Err(why) => return skip(t!(why)),
                 };
                 ext::platform::fs::symlink(Path::new(link), &place).map_err(io_write)?;
                 dest.made_link(&item.path, place);
@@ -917,11 +919,11 @@ pub fn extract(
                     .and_then(|source| std::fs::symlink_metadata(source).ok())
                     .filter(|meta| !meta.is_dir());
                 let (Some(source), Some(meta)) = (source, meta) else {
-                    return skip("a hard link to something outside the app's folder".to_owned());
+                    return skip(t!("installer-skipped-hard-link-outside"));
                 };
                 let place = match dest.fresh(rel)? {
                     Ok(place) => place,
-                    Err(why) => return skip(why.to_owned()),
+                    Err(why) => return skip(t!(why)),
                 };
                 std::fs::hard_link(&source, &place).map_err(io_write)?;
                 if meta.is_symlink() {
@@ -929,16 +931,15 @@ pub fn extract(
                 }
             }
             ItemKind::Other => {
-                return skip("a device node, FIFO or other special entry".to_owned());
+                return skip(t!("installer-skipped-special"));
             }
         }
         Ok(Visit::Next)
     })?;
     for link in dest.drop_outside()? {
-        skipped.entries.push((
-            link,
-            "a link that leads outside the app's folder by way of another".to_owned(),
-        ));
+        skipped
+            .entries
+            .push((link, t!("installer-skipped-link-outside-by-another")));
     }
     progress(written_bytes);
     Ok(skipped)

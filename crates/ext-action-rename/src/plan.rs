@@ -55,18 +55,24 @@ pub enum Case {
 }
 
 impl Case {
-    /// The options, in the order the form lists them.
-    pub const OPTIONS: [&'static str; 4] = ["Keep", "lower case", "UPPER CASE", "Title Case"];
+    /// Every case change, in the order the form lists them.
+    pub const ALL: [Self; 4] = [Self::Keep, Self::Lower, Self::Upper, Self::Title];
+
+    /// The option's text in the form.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Keep => t!("rename-case-keep"),
+            Self::Lower => t!("rename-case-lower"),
+            Self::Upper => t!("rename-case-upper"),
+            Self::Title => t!("rename-case-title"),
+        }
+    }
 
     /// The case for the form's choice index.
     #[must_use]
     pub fn from_index(index: usize) -> Self {
-        match index {
-            1 => Self::Lower,
-            2 => Self::Upper,
-            3 => Self::Title,
-            _ => Self::Keep,
-        }
+        Self::ALL.get(index).copied().unwrap_or_default()
     }
 
     fn apply(self, text: &str) -> String {
@@ -212,6 +218,10 @@ pub fn plan(
         .to_string()
         .len();
     let allowed = folder.map(NameRules::of);
+    // Looked up once: a pattern can give every entry the same problem.
+    let empty = t!("rename-name-empty");
+    let separator = t!("rename-name-separator");
+    let no_name = t!("rename-not-a-name");
     let mut planned: Vec<Planned> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let replaced = if rules.find.is_empty() {
@@ -236,11 +246,11 @@ pub fn plan(
         );
         let to = rules.case.apply(&expanded);
         let problem = if to.trim().is_empty() {
-            Some("the name is empty".to_owned())
+            Some(empty.clone())
         } else if to.contains(['/', '\\']) {
-            Some("a name cannot hold a separator".to_owned())
+            Some(separator.clone())
         } else if to == "." || to == ".." {
-            Some("not a name".to_owned())
+            Some(no_name.clone())
         } else if to == entry.name {
             None
         } else {
@@ -268,14 +278,16 @@ pub fn plan(
                 .filter(|name| !renamed.contains(name.as_str()))
                 .collect()
         });
+    let twice = t!("rename-name-twice");
+    let of_another = t!("rename-name-of-another");
     for p in &mut planned {
         if p.problem.is_some() {
             continue;
         }
         if counts.get(&p.to).copied().unwrap_or(0) > 1 {
-            p.problem = Some("two entries would get this name".to_owned());
+            p.problem = Some(twice.clone());
         } else if !p.unchanged() && taken.contains(&p.to) {
-            p.problem = Some("another entry has this name".to_owned());
+            p.problem = Some(of_another.clone());
         }
     }
     Ok(planned)

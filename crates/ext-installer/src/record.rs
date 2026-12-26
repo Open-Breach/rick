@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ext::platform::ConfigDir;
+use ext::t;
 use serde::{Deserialize, Serialize};
 use types::Error;
 
@@ -35,10 +36,10 @@ pub enum Kind {
 impl Kind {
     /// `GUI application` or `command-line tool`.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Gui => "GUI application",
-            Self::Cli => "command-line tool",
+            Self::Gui => t!("installer-gui-application"),
+            Self::Cli => t!("installer-kind-command-line-tool"),
         }
     }
 }
@@ -56,10 +57,10 @@ pub enum Scope {
 impl Scope {
     /// `user space` or `system-wide`.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::User => "user space",
-            Self::System => "system-wide",
+            Self::User => t!("installer-user-space"),
+            Self::System => t!("installer-system-wide"),
         }
     }
 }
@@ -398,14 +399,14 @@ pub enum Problem {
 
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::VersionMissing => f.write_str("version folder missing"),
-            Self::CurrentDangling => f.write_str("current symlink dangling"),
-            Self::MainMissing => f.write_str("main executable missing"),
-            Self::DesktopMissing => f.write_str("desktop entry missing"),
-            Self::IconMissing => f.write_str("icon missing"),
-            Self::SymlinkBroken(name) => write!(f, "symlink {name} broken"),
-        }
+        f.write_str(&match self {
+            Self::VersionMissing => t!("installer-problem-version"),
+            Self::CurrentDangling => t!("installer-problem-current"),
+            Self::MainMissing => t!("installer-problem-main-executable"),
+            Self::DesktopMissing => t!("installer-problem-entry"),
+            Self::IconMissing => t!("installer-problem-icon"),
+            Self::SymlinkBroken(name) => t!("installer-problem-symlink", name = name.as_str()),
+        })
     }
 }
 
@@ -451,11 +452,11 @@ impl Installed {
             .map(|f| self.layout.expand(&f.path))
     }
 
-    /// The state text the view shows: the problems, or `ok`.
+    /// The state text the view shows: the problems, or that all is well.
     #[must_use]
     pub fn state(&self) -> String {
         if self.problems.is_empty() {
-            "ok".to_owned()
+            t!("installer-state-ok")
         } else {
             self.problems
                 .iter()
