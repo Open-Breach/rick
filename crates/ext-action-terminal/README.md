@@ -18,6 +18,9 @@ console on the tab's navigation only at the prompt
 Settings window: `embedded` or `system`) sends the action to the user's
 terminal emulator through `Host::open_terminal` instead. *Open in system
 file manager* stays a core action. It is a plugin
-(`plugins/action-terminal/`) that depends on `ext`, `types` and `sys` only and
-takes the host's services from the registry; `rick` (behind
-`action-terminal`) and `tests` link it, and the plugin host loads it.
+(`plugins/action-terminal/`) that ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the
+feature `boundary`. It takes the host's services from the registry. It may
+depend on `ext`, `types` and `sys`, and with `boundary` on `plugin-sdk`;
+`rick` (behind `action-terminal`) and `tests` link it, and the plugin host
+loads it.

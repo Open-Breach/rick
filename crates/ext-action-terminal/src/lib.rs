@@ -109,7 +109,10 @@ impl Extension for TerminalExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(TerminalExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(TerminalExtension::new()) as Arc<dyn Extension>);
 
 /// Opens a terminal at the pane's location.
 pub struct OpenConsole {
