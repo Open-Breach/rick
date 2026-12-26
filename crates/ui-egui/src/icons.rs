@@ -448,6 +448,7 @@ const DECLARABLE: &[(&str, &str)] = &[
     ("PLAY", ph::PLAY),
     ("PUZZLE_PIECE", ph::PUZZLE_PIECE),
     ("TERMINAL_WINDOW", ph::TERMINAL_WINDOW),
+    ("TEXT_AA", ph::TEXT_AA),
 ];
 
 /// A plugin's icon, by the name its manifest declares: the glyph beside

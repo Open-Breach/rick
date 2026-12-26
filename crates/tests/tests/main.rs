@@ -67,6 +67,7 @@ mod permissions;
 mod plugins;
 mod preview;
 mod preview_3d;
+mod preview_font;
 mod preview_icons;
 mod preview_pane;
 mod preview_parts;
