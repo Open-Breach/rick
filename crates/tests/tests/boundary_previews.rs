@@ -505,3 +505,62 @@ fn moved_and_unmoved_previewers_load_from_one_folder() {
     let behind = host.loaded().iter().filter(|p| p.protocols().is_some());
     assert_eq!(behind.count(), moved);
 }
+
+/// A plugin that brings its own copy of the lookup says its texts in the
+/// language Rick is in, from the next one on after a change: its own, a
+/// switch's label, and those of a crate linked into it, which a plugin of
+/// its own brings elsewhere.
+#[test]
+fn a_plugin_speaks_the_language_rick_is_in() {
+    // The language is one for the whole process, and the plugins of this
+    // process must not bring the texts.
+    if !tests::alone("boundary_previews::a_plugin_speaks_the_language_rick_is_in") {
+        return;
+    }
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let empty = write(files.path(), "empty.bin", b"");
+    let table = write(files.path(), "table.md", b"# One\n");
+    let disk = ext_vfs_archive::fixtures::vhdx(&ext_vfs_archive::fixtures::fat12_image());
+    let disk = write(files.path(), "disk.vhdx", &disk);
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for stem in [
+        "ext_preview_hex",
+        "ext_preview_markup",
+        "ext_preview_archive",
+    ] {
+        install_library(dir.path(), library(stem));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: Some(fake as _),
+        ..Options::default()
+    });
+    let open = |id: &str, path: &Path| {
+        let registry = registry(&host, id);
+        runtime::block_on(preview(&*registry.previewers()[0], path))
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    for (language, size, rendered, name) in [
+        ("en", "Size", "Rendered", "7-Zip library"),
+        ("de", "Größe", "Gerendert", "7-Zip-Bibliothek"),
+        ("en", "Size", "Rendered", "7-Zip library"),
+    ] {
+        ext::i18n::set_language(Some(language));
+        let rows = &open("preview-hex", &empty).sections()[0].rows;
+        assert_eq!(rows[0].0, size, "{language}");
+        let controls = open("preview-markup", &table).controls();
+        assert!(
+            controls
+                .iter()
+                .any(|c| matches!(c, PreviewControl::Toggle { label, .. } if *label == rendered)),
+            "{language}: {controls:?}"
+        );
+        // Where the machine has the library, the disk is listed instead.
+        if let Some(Content::MissingLibrary(missing)) = open("preview-archive", &disk).content() {
+            assert_eq!(missing.name, name, "{language}");
+            assert!(missing.install.contains("7-zip.org"), "{}", missing.install);
+        }
+    }
+}
