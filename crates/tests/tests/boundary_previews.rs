@@ -362,6 +362,42 @@ fn models_show_what_they_show_without_the_interface() {
     }
 }
 
+/// Office files, converted where LibreOffice and pdfium are and with the
+/// hint what is missing where they are not. The conversions of two copies of
+/// the plugin would be in each other's way (`previewers.rs` has another).
+#[test]
+#[serial_test::serial(libreoffice)]
+fn office_files_show_what_they_show_without_the_interface() {
+    use ext_preview_office::{ID, Kind, OfficePreview, fixtures};
+    let settings = Arc::<Memory>::default();
+    let (_dir, _host, both) = both("ext_preview_office", &OfficePreview::new(), &settings);
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let [there, here] = both.each_ref().map(|r| r.settings_schemas().to_vec());
+    assert_eq!(there, here);
+    assert_eq!(there.len(), 1);
+    let mut all: Vec<_> = Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            let name = format!("report.{}", kind.extension());
+            (name, fixtures::sample(kind, "Report", "Ada", 3))
+        })
+        .collect();
+    let cut = all[0].1.len() / 2;
+    all.push(("cut.docx".to_owned(), all[0].1[..cut].to_vec()));
+    all.push(("notes.docx".to_owned(), b"nothing like a document".to_vec()));
+    for (name, bytes) in &all {
+        let path = write(files.path(), name, bytes);
+        // The first look converts and says so, those after it are from the
+        // cache, which both share.
+        let first = runtime::block_on(preview(&*both[0].previewers()[0], &path));
+        drop(first.unwrap_or_else(|e| panic!("{name}: {e}")));
+        compare(&both, &path);
+    }
+    // The program that was found is written into the setting.
+    let found = settings.get(ID, "soffice");
+    assert_eq!(found.is_some(), ext_preview_office::available());
+}
+
 /// Music and films: their facts everywhere, and what they show and play
 /// where GStreamer is built in.
 #[test]
@@ -440,9 +476,7 @@ fn plays_what_it_plays_without(both: &[Registry; 2], dir: &Path) {
 #[test]
 fn moved_and_unmoved_previewers_load_from_one_folder() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    for stem in ["ext_preview_office", "ext_vfs_archive"] {
-        install_shared(dir.path(), stem);
-    }
+    install_shared(dir.path(), "ext_vfs_archive");
     for name in xtask::boundary::MOVED {
         install_library(dir.path(), library(&name.replace('-', "_")));
     }
@@ -450,7 +484,7 @@ fn moved_and_unmoved_previewers_load_from_one_folder() {
         dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
         ..Options::default()
     });
-    assert_eq!(host.plugins().len(), 2 + xtask::boundary::MOVED.len());
+    assert_eq!(host.plugins().len(), 1 + xtask::boundary::MOVED.len());
     for plugin in host.plugins() {
         assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
     }

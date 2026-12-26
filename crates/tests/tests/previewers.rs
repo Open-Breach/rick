@@ -278,6 +278,7 @@ fn check_markup(name: &str, content: Option<Content>, frame: &Frame) {
 }
 
 #[test]
+#[serial_test::serial(libreoffice)]
 fn every_fixture_opens_with_the_right_previewer_by_sniff() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fixtures = fixtures(dir.path());

@@ -2527,8 +2527,10 @@ name = "ext-preview-office"
 version = "0.6.2"
 dependencies = [
  "ext",
+ "flate2",
  "pdfium-render",
  "platform",
+ "plugin-sdk",
  "roxmltree 0.21.2",
  "runtime",
  "sys",

@@ -14,13 +14,14 @@ use crate::Result;
 
 /// The plugins that have moved behind the C interface: the bundle takes
 /// their libraries from here. Built by their feature `boundary`.
-pub const MOVED: [&str; 6] = [
+pub const MOVED: [&str; 7] = [
     "ext-preview-3d",
     "ext-preview-archive",
     "ext-preview-hex",
     "ext-preview-icons",
     "ext-preview-markup",
     "ext-preview-media",
+    "ext-preview-office",
 ];
 
 /// The probe, which is built the same way and never shipped.
