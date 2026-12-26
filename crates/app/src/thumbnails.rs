@@ -22,8 +22,22 @@ use types::{CancelToken, Entry, EntryId, ExtId};
 const BYTES_AT_ONCE: u64 = 64 * 1024 * 1024;
 
 /// The previewer that starts LibreOffice, a process of several hundred
-/// megabytes with one profile: its documents are drawn one at a time.
+/// megabytes with one profile.
 const OFFICE: ExtId = ExtId("preview-office");
+
+/// The previewer of the 3D models, which reads one STEP file at a time.
+const MODELS: ExtId = ExtId("preview-3d");
+
+/// What draws one file at a time. A second one beside it would only hold a
+/// place that a picture could have, and come before the file the user has
+/// selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Alone {
+    /// LibreOffice.
+    Office,
+    /// The reader of the STEP files.
+    Step,
+}
 
 /// How many thumbnails are drawn at a time: one per core, at least two and
 /// at most eight.
@@ -32,14 +46,26 @@ pub fn workers() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8))
 }
 
-/// Whether the best of `previewers` for `entry`, as far as its name tells,
-/// is the one that starts LibreOffice.
-pub(crate) fn through_office(previewers: &[Arc<dyn Previewer>], entry: &Entry) -> bool {
-    previewers
+/// What draws `entry` one file at a time, when the best of `previewers`
+/// for it, as far as its name tells, does.
+pub(crate) fn alone(previewers: &[Arc<dyn Previewer>], entry: &Entry) -> Option<Alone> {
+    let (_, best) = previewers
         .iter()
         .map(|p| (p.score(entry, &[]), p.id()))
         .max_by_key(|(score, _)| *score)
-        .is_some_and(|(score, id)| score > 0 && id == OFFICE)
+        .filter(|(score, _)| *score > 0)?;
+    let step = || {
+        std::path::Path::new(&entry.name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("stp") || ext.eq_ignore_ascii_case("step"))
+    };
+    if best == OFFICE {
+        Some(Alone::Office)
+    } else if best == MODELS && step() {
+        Some(Alone::Step)
+    } else {
+        None
+    }
 }
 
 /// An entry at a size in pixels.
@@ -54,8 +80,8 @@ pub(crate) struct Ask {
     pub size: u32,
     /// The panes that show it.
     panes: BTreeSet<PaneId>,
-    /// Drawn through LibreOffice.
-    office: bool,
+    /// What draws it, if that draws one file at a time.
+    alone: Option<Alone>,
 }
 
 impl Ask {
@@ -111,9 +137,9 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
-    /// Asks for `entry` at `size` for `pane`; `office` says that
-    /// LibreOffice draws it ([`through_office`]).
-    pub fn ask(&mut self, pane: PaneId, entry: Entry, size: u32, office: bool) {
+    /// Asks for `entry` at `size` for `pane`; `alone` is what [`alone`]
+    /// says of it.
+    pub fn ask(&mut self, pane: PaneId, entry: Entry, size: u32, alone: Option<Alone>) {
         let cell = (entry.id, size);
         let mut panes = BTreeSet::from([pane]);
         for running in self.running.values_mut() {
@@ -135,7 +161,7 @@ impl Queue {
             entry,
             size,
             panes,
-            office,
+            alone,
         });
     }
 
@@ -169,19 +195,19 @@ impl Queue {
     }
 
     /// A previewer came that was not asked for what is being drawn: it is
-    /// drawn again, and `office` says once more what LibreOffice draws.
-    pub fn again(&mut self, office: impl Fn(&Entry) -> bool) {
+    /// drawn again, and `alone` says once more what is drawn alone.
+    pub fn again(&mut self, alone: impl Fn(&Entry) -> Option<Alone>) {
         for running in self.running.values_mut().filter(|r| !r.dropped) {
             running.drop_it();
             self.waiting.push(Ask {
                 entry: running.ask.entry.clone(),
                 size: running.ask.size,
                 panes: std::mem::take(&mut running.ask.panes),
-                office: false,
+                alone: None,
             });
         }
         for ask in &mut self.waiting {
-            ask.office = office(&ask.entry);
+            ask.alone = alone(&ask.entry);
         }
     }
 
@@ -190,10 +216,10 @@ impl Queue {
         if self.running.len() >= places {
             return None;
         }
-        let office = self.running.values().any(|r| r.ask.office);
         let bytes: u64 = self.running.values().map(|r| r.ask.bytes()).sum();
         let at = self.waiting.iter().rposition(|ask| {
-            !(ask.office && office)
+            let busy = |alone| self.running.values().any(|r| r.ask.alone == Some(alone));
+            !ask.alone.is_some_and(busy)
                 && (bytes == 0 || bytes.saturating_add(ask.bytes()) <= BYTES_AT_ONCE)
         })?;
         let ask = self.waiting.remove(at);
@@ -273,14 +299,14 @@ mod tests {
     fn the_cells_in_view_come_first_in_reading_order_and_the_others_go() {
         let mut queue = Queue::default();
         for id in 0..6 {
-            queue.ask(A, entry(id, &format!("{id}.png"), 1), 80, false);
+            queue.ask(A, entry(id, &format!("{id}.png"), 1), 80, None);
         }
         queue.visible(A, &(0..6).map(cell).collect::<Vec<_>>());
         let first = start(&mut queue, 2);
         assert_eq!(names(&first), ["0.png", "1.png"]);
         // Scrolled: 4 and 5 stay, 8 and 9 are new.
         for id in 8..10 {
-            queue.ask(A, entry(id, &format!("{id}.png"), 1), 80, false);
+            queue.ask(A, entry(id, &format!("{id}.png"), 1), 80, None);
         }
         queue.visible(A, &[cell(4), cell(5), cell(8), cell(9)]);
         assert!(start(&mut queue, 2).is_empty(), "the places are taken");
@@ -295,11 +321,11 @@ mod tests {
     #[test]
     fn a_cell_two_panes_show_is_drawn_once_and_stays_while_one_shows_it() {
         let mut queue = Queue::default();
-        queue.ask(A, entry(1, "1.png", 1), 80, false);
-        queue.ask(B, entry(1, "1.png", 1), 80, false);
+        queue.ask(A, entry(1, "1.png", 1), 80, None);
+        queue.ask(B, entry(1, "1.png", 1), 80, None);
         let started = start(&mut queue, 4);
         assert_eq!(started.len(), 1);
-        queue.ask(B, entry(1, "1.png", 1), 80, false);
+        queue.ask(B, entry(1, "1.png", 1), 80, None);
         assert!(start(&mut queue, 4).is_empty(), "it runs already");
         queue.visible(A, &[]);
         assert_eq!(queue.ended(started[0].0), Some(cell(1)));
@@ -308,11 +334,11 @@ mod tests {
     #[test]
     fn a_file_that_changes_while_it_is_drawn_is_drawn_again() {
         let mut queue = Queue::default();
-        queue.ask(A, entry(1, "1.png", 1), 80, false);
+        queue.ask(A, entry(1, "1.png", 1), 80, None);
         let old = start(&mut queue, 4);
         let mut changed = entry(1, "1.png", 1);
         changed.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
-        queue.ask(A, changed, 80, false);
+        queue.ask(A, changed, 80, None);
         let new = start(&mut queue, 4);
         assert_eq!(new.len(), 1);
         assert_eq!(queue.ended(old[0].0), None, "the old picture is not shown");
@@ -322,10 +348,10 @@ mod tests {
     #[test]
     fn what_is_drawn_is_drawn_again_when_a_previewer_comes() {
         let mut queue = Queue::default();
-        queue.ask(A, entry(1, "1.docx", 1), 80, false);
+        queue.ask(A, entry(1, "1.docx", 1), 80, None);
         let old = start(&mut queue, 1);
-        queue.ask(B, entry(2, "2.docx", 1), 80, false);
-        queue.again(|entry| entry.name.ends_with("docx"));
+        queue.ask(B, entry(2, "2.docx", 1), 80, None);
+        queue.again(|entry| entry.name.ends_with("docx").then_some(Alone::Office));
         assert_eq!(queue.ended(old[0].0), None, "nobody waits for the old one");
         // Both are LibreOffice's now, which draws one at a time.
         let first = start(&mut queue, 4);
@@ -342,7 +368,7 @@ mod tests {
         let mut queue = Queue::default();
         let large = BYTES_AT_ONCE;
         for (id, name) in [(1, "1.tif"), (2, "2.tif"), (3, "3.mkv"), (4, "4.mkv")] {
-            queue.ask(A, entry(id, name, large), 80, false);
+            queue.ask(A, entry(id, name, large), 80, None);
         }
         queue.visible(A, &(1..5).map(cell).collect::<Vec<_>>());
         let started = start(&mut queue, 8);
@@ -355,13 +381,35 @@ mod tests {
     fn documents_go_through_libreoffice_one_at_a_time_beside_the_pictures() {
         let mut queue = Queue::default();
         for (id, name) in [(1, "1.docx"), (2, "2.xlsx"), (3, "3.png")] {
-            let office = id != 3;
-            queue.ask(A, entry(id, name, 1), 80, office);
+            let alone = (id != 3).then_some(Alone::Office);
+            queue.ask(A, entry(id, name, 1), 80, alone);
         }
         queue.visible(A, &(1..4).map(cell).collect::<Vec<_>>());
         let started = start(&mut queue, 8);
         assert_eq!(names(&started), ["1.docx", "3.png"]);
         queue.ended(started[0].0);
         assert_eq!(names(&start(&mut queue, 8)), ["2.xlsx"]);
+    }
+
+    #[test]
+    fn step_files_take_one_place_beside_the_documents_and_the_pictures() {
+        let mut queue = Queue::default();
+        let files = [
+            (1, "1.stp", Some(Alone::Step)),
+            (2, "2.step", Some(Alone::Step)),
+            (3, "3.docx", Some(Alone::Office)),
+            (4, "4.png", None),
+        ];
+        for (id, name, alone) in files {
+            queue.ask(A, entry(id, name, 1), 80, alone);
+        }
+        queue.visible(A, &(1..5).map(cell).collect::<Vec<_>>());
+        let started = start(&mut queue, 8);
+        assert_eq!(names(&started), ["1.stp", "3.docx", "4.png"]);
+        // Scrolled away: the reader is still at it, so the next one waits.
+        queue.visible(A, &[cell(2)]);
+        assert_eq!(start(&mut queue, 8), []);
+        queue.ended(started[0].0);
+        assert_eq!(names(&start(&mut queue, 8)), ["2.step"]);
     }
 }

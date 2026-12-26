@@ -96,7 +96,7 @@ The 7-Zip library (`7z.so` / `7z.dll`, LGPL) is bundled in the plugins directory
 | Icon containers | ICO, CUR, ICNS, XPM | `ext-preview-icons`: every embedded variant, stepped through as pages, magnified pixel-sharp (see *Icon containers*) |
 | Audio | MP3, WAV, FLAC, Ogg (Vorbis, FLAC), Opus, AAC | Waveform and playback |
 | Video | MP4, AVI, MKV, WebM, Ogg (Theora) | GStreamer on all platforms, hardware-decoded where available, frames to texture |
-| 3D models | STL, OBJ, 3MF | Parsed natively, shaded mesh rendered through wgpu; orbit, zoom; triangle count and bounding box (0.2) |
+| 3D models | STL, OBJ, 3MF, STEP (`.stp`, `.step`) | Parsed natively, shaded mesh rendered through wgpu; orbit, zoom; triangle count and bounding box (0.2). A STEP file's surfaces are turned into triangles in its own colours, assemblies in place; faces that cannot be read are counted in the footer, and the source is one toggle away |
 
 ### Source code repositories
 

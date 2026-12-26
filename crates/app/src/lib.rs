@@ -6056,8 +6056,8 @@ impl App {
             });
             return;
         };
-        let office = thumbnails::through_office(self.registry.previewers(), &entry);
-        self.thumbnails.ask(pane, entry, size, office);
+        let alone = thumbnails::alone(self.registry.previewers(), &entry);
+        self.thumbnails.ask(pane, entry, size, alone);
         self.start_thumbnails();
     }
 

@@ -263,6 +263,23 @@ fn a_duplicate_can_go_to_a_new_window() {
     assert_eq!(model(&harness).workspaces(first).len(), 1, "a copy");
 }
 
+/// Each window took the focus from the other in every frame, and the
+/// preview of the selected file began again each time.
+#[test]
+fn two_windows_leave_each_other_the_focus() {
+    let dir = folders();
+    let (mut harness, _fake) = window(&dir.path().join("a"));
+    arrange(&mut harness, dir.path());
+    let first = model(&harness).focused_window;
+    let id = model(&harness).workspaces(first)[0].id;
+    let new_window = true;
+    command(&mut harness, Command::DuplicateWorkspace { id, new_window });
+    for frame in 0..20 {
+        harness.step();
+        assert!(!harness.state().app().is_busy(), "work in frame {frame}");
+    }
+}
+
 /// The centre of the tab titled `title`.
 fn tab_centre(harness: &Harness<'_, RickUi>, title: &str) -> egui::Pos2 {
     let row = harness

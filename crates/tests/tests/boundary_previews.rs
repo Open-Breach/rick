@@ -322,11 +322,14 @@ fn models_show_what_they_show_without_the_interface() {
     }
     let (cubes, materials) = meshes::three_cubes_obj();
     write(dir, meshes::OBJ_MATERIALS, &materials);
+    let assembly = meshes::step::assembly();
     for (name, bytes) in [
         ("cube.stl", meshes::cube_stl_ascii(10.0)),
         ("cubes.obj", cubes),
         ("cube.3mf", meshes::cube_3mf(2.0, "centimeter")),
         ("notes.stl", b"nothing like a model".to_vec()),
+        ("assembly.stp", assembly.clone()),
+        ("cut.stp", assembly[..assembly.len() / 2].to_vec()),
     ] {
         assert!(compare(&both, &write(dir, name, &bytes)).is_none());
     }
