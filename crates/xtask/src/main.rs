@@ -835,6 +835,13 @@ fn libstd(cargo: &std::ffi::OsStr) -> Result<Vec<PathBuf>> {
 /// only the `rick` binary's run path resolves), ahead of what the variable
 /// holds. Every platform's variable is set; the loader reads the one it
 /// knows.
+///
+/// On macOS that is the fallback path, as cargo sets it. The loader looks in
+/// `DYLD_LIBRARY_PATH` first, for the file name alone and even for a library
+/// opened by its full path: the manifest helper, given a plugin behind the C
+/// interface in `target/boundary/`, got the one of the same name in the
+/// profile directory, and the bundle held the library of one kind with the
+/// `plugin.toml` of the other (full.yml run 52017732659).
 fn with_library_path(command: &mut Command, profile_dir: &Path, libstd: &[PathBuf]) -> Result<()> {
     let mut dirs: Vec<PathBuf> = vec![profile_dir.to_path_buf(), profile_dir.join("deps")];
     for lib in libstd {
@@ -852,7 +859,7 @@ fn with_library_path(command: &mut Command, profile_dir: &Path, libstd: &[PathBu
             }
         }
     }
-    for var in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PATH"] {
+    for var in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "PATH"] {
         let mut paths = dirs.clone();
         if let Some(existing) = std::env::var_os(var) {
             paths.extend(std::env::split_paths(&existing));
@@ -919,6 +926,25 @@ mod tests {
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// On macOS a folder in `DYLD_LIBRARY_PATH` wins over the full path a
+    /// library is opened by, so the manifest helper read another library
+    /// than the one it was given.
+    #[test]
+    fn the_search_path_does_not_win_over_a_library_s_full_path() {
+        let mut command = Command::new("helper");
+        with_library_path(&mut command, Path::new("profile"), &[])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let value = |name: &str| {
+            let mut set = command.get_envs().filter(|(key, _)| *key == name);
+            set.next().and_then(|(_, value)| value)
+        };
+        assert_eq!(value("DYLD_LIBRARY_PATH"), None);
+        for name in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "PATH"] {
+            let first = value(name).and_then(|dirs| std::env::split_paths(dirs).next());
+            assert_eq!(first.as_deref(), Some(Path::new("profile")), "{name}");
         }
     }
 
