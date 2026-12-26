@@ -996,14 +996,15 @@ fn previews_over_ssh_serve_a_prefix_with_load_more_and_cap_a_whole_file() {
     // previewer reports that instead of the cap.
     d.events.clear();
     d.send(Command::PreviewAnyway(pane));
-    d.settle();
-    assert!(
-        d.events
+    // Its answer, not a quiet moment: nothing tells of the time between the
+    // last read and the previewer's report.
+    let answered = d.run_until(Duration::from_mins(1), |_, events| {
+        events
             .iter()
-            .any(|e| matches!(e, Event::PreviewReady { .. } | Event::PreviewFailed { .. })),
-        "{:?}",
-        d.events
-    );
+            .any(|e| matches!(e, Event::PreviewReady { .. } | Event::PreviewFailed { .. }))
+    });
+    assert!(answered, "{:?}", d.events);
+    d.settle();
     assert!(
         !d.events
             .iter()
