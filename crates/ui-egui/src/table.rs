@@ -10,8 +10,8 @@
 //! column-resize cursor under the pointer, a drag resizes the column
 //! before it, a double-click fits that column to the cells in view, no
 //! column gets narrower than 48 px and the last one takes the rest. Rows
-//! are laid out only where they are in view; a table wider than the pane
-//! scrolls sideways, its header with it.
+//! and cells are laid out only where they are in view; a table wider than
+//! the pane scrolls sideways, its header with it.
 //!
 //! The caller owns the widths — every column's but the last — and is told
 //! when a resize ends, so it can remember them.
@@ -185,6 +185,12 @@ fn body(
                         pos2(left + PAD, top),
                         vec2((width - 2.0 * PAD).max(0.0), row_h),
                     );
+                    left += width;
+                    // Scrolled out at a side: a sheet has columns by the
+                    // hundred.
+                    if !ui.clip_rect().x_range().intersects(cell_rect.x_range()) {
+                        continue;
+                    }
                     let layout = if columns[col].right {
                         egui::Layout::right_to_left(Align::Center)
                     } else {
@@ -198,7 +204,6 @@ fn body(
                     );
                     cell_ui.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
                     cell(&mut cell_ui, row, col);
-                    left += width;
                 }
             }
         });

@@ -10,6 +10,7 @@
 //! scrolls its code sideways, and a picture is scaled down to fit, never
 //! up.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use egui::{Align, Rect, RichText, TextureHandle, TextureOptions, pos2, vec2};
@@ -405,11 +406,16 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
         let defaults = vec![GRID_COLUMN; columns.len() - 1];
         state.widths = start_widths(remembered, &defaults);
     }
+    // The table asks cell by cell, a row's one after the other: the row is
+    // read once.
+    let last: RefCell<Option<(usize, Vec<String>)>> = RefCell::new(None);
     let cell_text = |row: usize, col: usize| {
-        grid.cells(row..row + 1)
-            .into_iter()
-            .next()
-            .and_then(|mut cells| (col < cells.len()).then(|| cells.swap_remove(col)))
+        let mut last = last.borrow_mut();
+        if last.as_ref().is_none_or(|(at, _)| *at != row) {
+            let cells = grid.cells(row..row + 1).into_iter().next();
+            *last = Some((row, cells.unwrap_or_default()));
+        }
+        last.as_ref().and_then(|(_, cells)| cells.get(col).cloned())
     };
     let drawn = crate::table::show(
         ui,
