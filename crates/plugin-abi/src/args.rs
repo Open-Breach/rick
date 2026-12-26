@@ -15,6 +15,7 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::ffi::c_void;
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -313,6 +314,20 @@ impl<'a> Pack<'a> {
             value.buffer = self.raw_buffer(buffer);
             self.put(key, arg::BUFFER, value);
         }
+    }
+
+    /// A list of buffers.
+    pub fn buffers(&mut self, name: &str, buffers: Vec<Buffer>) {
+        let Some(key) = self.key(name) else { return };
+        let list = buffers
+            .into_iter()
+            .map(|buffer| {
+                let mut value = zeroed();
+                value.buffer = self.raw_buffer(buffer);
+                element(arg::BUFFER, value)
+            })
+            .collect();
+        self.list(key, list);
     }
 
     pub(crate) fn raw_buffer(&mut self, buffer: Buffer) -> RickBuffer {
@@ -786,6 +801,13 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// A path as the system's own functions take one; `None` also for one
+    /// that cannot be a path here.
+    #[must_use]
+    pub fn system_path(&self, name: &str) -> Option<PathBuf> {
+        sys::paths::to_path(&self.path(name)?).ok()
+    }
+
     /// A location.
     ///
     /// # Errors
@@ -819,6 +841,19 @@ impl<'a> Args<'a> {
         match self.pull(name) {
             Some(Value::Buffer(buffer)) => Ok(buffer),
             _ => Err(missing(name)),
+        }
+    }
+
+    /// A list of buffers; empty when it is not there.
+    #[must_use]
+    pub fn buffers(&mut self, name: &str) -> Vec<Buffer> {
+        let buffer = |value| match value {
+            Value::Buffer(buffer) => Some(buffer),
+            _ => None,
+        };
+        match self.pull(name) {
+            Some(Value::List(list)) => list.into_iter().filter_map(buffer).collect(),
+            _ => Vec::new(),
         }
     }
 

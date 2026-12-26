@@ -76,6 +76,7 @@
 #![allow(unsafe_code)]
 
 pub mod args;
+pub mod content;
 pub mod contract;
 pub mod convert;
 pub mod link;

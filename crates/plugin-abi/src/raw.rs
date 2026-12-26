@@ -497,6 +497,78 @@ structures! {
         /// Zero.
         1 reserved: u32,
     }
+
+    /// A row of a table.
+    Element RickTableRow {
+        /// Its cells, each [`RickBytes`] of text.
+        2 cells: RickArray,
+    }
+
+    /// An entry of an archive.
+    Element RickListedEntry {
+        /// The name shown.
+        2 name: RickBytes,
+        /// The path in the archive, UTF-8 with `/` between its parts.
+        2 path: RickBytes,
+        /// Where a symbolic link leads.
+        2 target: RickBytes,
+        /// The size in bytes.
+        2 size: u64,
+        /// The size in the archive.
+        2 compressed: u64,
+        /// Seconds since 1970, rounded down.
+        2 modified_secs: i64,
+        /// What comes on top of the seconds.
+        2 modified_nanos: u32,
+        /// How deep it lies; 0 at the top.
+        2 depth: u32,
+        /// The number of an [`ENTRY_KIND`](crate::contract::ENTRY_KIND).
+        2 kind: u32,
+        /// [`LISTED_GIVEN`](crate::contract::LISTED_GIVEN).
+        2 given: u32,
+    }
+
+    /// A part of a line of a document.
+    Element RickInline {
+        /// The number of an [`INLINE`](crate::contract::INLINE).
+        2 kind: u32,
+        /// [`INLINE_STYLE`](crate::contract::INLINE_STYLE), for text.
+        2 style: u32,
+        /// The text; of a picture what stands for it.
+        2 text: RickBytes,
+        /// Where a link leads, or a picture comes from, as written.
+        2 target: RickBytes,
+        /// Which of the document's pictures it is, counted from 1; 0 when
+        /// it was not read.
+        2 picture: u64,
+    }
+
+    /// A block of a document. Its kind says which fields it has.
+    Element RickBlock {
+        /// The number of a [`BLOCK`](crate::contract::BLOCK).
+        2 kind: u32,
+        /// Of a heading, 1 to 6.
+        2 level: u32,
+        /// The first number of a list with numbers.
+        2 start: u64,
+        /// Code.
+        2 text: RickBytes,
+        /// Its language; empty for none.
+        2 language: RickBytes,
+        /// The parts of a heading or a paragraph, or the one picture, each
+        /// a [`RickInline`].
+        2 inlines: RickArray,
+        /// The blocks of a quotation, each a [`RickBlock`].
+        2 blocks: RickArray,
+        /// The items of a list, each a [`RickArray`] of [`RickBlock`]s.
+        2 items: RickArray,
+        /// The titles of a table's columns, each a [`RickArray`] of
+        /// [`RickInline`]s; empty for a table without them.
+        2 header: RickArray,
+        /// The rows of a table, each a [`RickArray`] of cells, and those
+        /// each a [`RickArray`] of [`RickInline`]s.
+        2 rows: RickArray,
+    }
 }
 
 /// The value of a [`RickArg`]; its `kind` says which. The rest is zero.

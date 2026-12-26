@@ -9,12 +9,12 @@
 //! committed list (`crates/plugin-abi/protocol.txt`) is made from them.
 
 use crate::raw::{
-    RickActionCtx, RickAvailability, RickDecoration, RickEntry, RickFrame, RickProgress,
-    RickScreen, Shape, Structure as _,
+    RickActionCtx, RickAvailability, RickBlock, RickDecoration, RickEntry, RickFrame,
+    RickListedEntry, RickProgress, RickScreen, RickTableRow, Shape, Structure as _,
 };
 
 /// The protocol this side speaks. It goes up by one with every addition.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The oldest protocol this side still works with.
 pub const PROTOCOL_MIN: u32 = 1;
@@ -555,6 +555,46 @@ numbers! {
         /// The finished look rather than the source.
         1 RENDERED = 17 "rendered",
     }
+
+    /// What a control of a document is.
+    CONTROL_KIND control_kind = "control-kind", unknown Unknown::PassedOver, {
+        /// On or off.
+        2 TOGGLE = 1 "toggle",
+    }
+
+    /// What a block of a document is. An unknown one shows the text it has.
+    BLOCK block = "block", unknown Unknown::Reads("paragraph"), {
+        /// Running text.
+        2 PARAGRAPH = 1 "paragraph",
+        /// A heading.
+        2 HEADING = 2 "heading",
+        /// A list with bullets.
+        2 LIST = 3 "list",
+        /// A list with numbers.
+        2 NUMBERED_LIST = 4 "numbered-list",
+        /// Preformatted code.
+        2 CODE = 5 "code",
+        /// A quotation.
+        2 QUOTE = 6 "quote",
+        /// A table.
+        2 TABLE = 7 "table",
+        /// A picture on its own.
+        2 IMAGE = 8 "image",
+        /// A horizontal rule.
+        2 RULE = 9 "rule",
+    }
+
+    /// What a part of a line is.
+    INLINE inline = "inline", unknown Unknown::Reads("text"), {
+        /// Text in one style.
+        2 TEXT = 1 "text",
+        /// A link.
+        2 LINK = 2 "link",
+        /// A picture.
+        2 IMAGE = 3 "image",
+        /// A new line.
+        2 BREAK = 4 "break",
+    }
 }
 
 flags! {
@@ -679,6 +719,32 @@ flags! {
         /// Download.
         1 DOWNLOAD = 32768 "download",
     }
+
+    /// Which fields of an entry of an archive are given.
+    LISTED_GIVEN listed_given = "listed-given" {
+        /// The size.
+        2 SIZE = 1 "size",
+        /// The size in the archive.
+        2 COMPRESSED = 2 "compressed",
+        /// When it was modified.
+        2 MODIFIED = 4 "modified",
+        /// Its content is encrypted.
+        2 ENCRYPTED = 8 "encrypted",
+        /// A link that leads nowhere.
+        2 BROKEN = 16 "broken",
+    }
+
+    /// How text in a document looks.
+    INLINE_STYLE inline_style = "inline-style" {
+        /// Bold.
+        2 BOLD = 1 "bold",
+        /// Italic.
+        2 ITALIC = 2 "italic",
+        /// Code.
+        2 CODE = 4 "code",
+        /// Struck through.
+        2 STRIKETHROUGH = 8 "strikethrough",
+    }
 }
 
 /// The type of an argument, as far as the contract says it.
@@ -739,6 +805,13 @@ impl Key {
     #[must_use]
     pub const fn must(mut self) -> Self {
         self.marks |= marks::MUST_BE_UNDERSTOOD;
+        self
+    }
+
+    /// This key, brought by a later protocol than the first.
+    #[must_use]
+    pub const fn from(mut self, protocol: u32) -> Self {
+        self.since = protocol;
         self
     }
 }
@@ -923,6 +996,57 @@ records! {
         may("text", TEXTS),
         may("sections", Type::List(&Type::Record(&SECTION))),
         may("status", TEXTS),
+        may("controls", Type::List(&Type::Record(&CONTROL))).from(2),
+        may("content", Type::Record(&CONTENT)).from(2),
+    ];
+    /// A control of a document in the pane's toolbar. One of a kind the
+    /// receiver does not know is left out.
+    CONTROL = "control" [
+        need("id", Type::Text).from(2),
+        may("kind", Type::Name(&CONTROL_KIND)).from(2),
+        need("label", Type::Text).from(2),
+        may("icon", Type::Name(&ICON)).from(2),
+        may("on", Type::Bool).from(2),
+    ];
+    /// What the pane lays out itself. The one that is there says what it
+    /// is; for one the receiver does not know it shows the text that is
+    /// drawn.
+    CONTENT = "content" [
+        may("listing", Type::Record(&LISTING)).from(2),
+        may("grid", Type::Record(&GRID)).from(2),
+        may("document", Type::Record(&DOCUMENT)).from(2),
+        may("missing_library", Type::Record(&MISSING_LIBRARY)).from(2),
+    ];
+    /// What an archive holds.
+    LISTING = "listing" [
+        need("entries", Type::Structures(&RickListedEntry::SHAPE)).from(2),
+        need("stats", Type::Text).from(2),
+        need("truncated", Type::Bool).from(2),
+    ];
+    /// A table, whose rows are asked for with [`GRID_CELLS`].
+    GRID = "grid" [
+        need("object", Type::Handle).from(2),
+        need("header", TEXTS).from(2),
+        need("rows", Type::Uint).from(2),
+    ];
+    /// Text with headings, lists and pictures.
+    DOCUMENT = "document" [
+        need("blocks", Type::Structures(&RickBlock::SHAPE)).from(2),
+        need("pictures", Type::List(&Type::Buffer)).from(2),
+    ];
+    /// A library the previewer needs and did not find.
+    MISSING_LIBRARY = "missing-library" [
+        need("name", Type::Text).from(2),
+        need("install", Type::Text).from(2),
+        need("extension", Type::Text).from(2),
+        need("setting", Type::Text).from(2),
+        need("filters", Type::List(&Type::Record(&FILE_FILTER))).from(2),
+        need("detail", Type::Text).from(2),
+    ];
+    /// The files a dialogue offers.
+    FILE_FILTER = "file-filter" [
+        need("name", Type::Text).from(2),
+        need("extensions", TEXTS).from(2),
     ];
 }
 
@@ -963,6 +1087,30 @@ calls! {
     HOST_ATTENTION = Call {
         name: "host.attention",
         takes: &[need("extension", Type::Text), may("reason", Type::Text)],
+        ..IMMEDIATE
+    };
+
+    // The settings, which the host lends when the plugin registers.
+
+    /// The value of a setting; none for one nobody declared, and for one
+    /// that is no text.
+    SETTINGS_GET = Call {
+        name: "settings.get",
+        since: 2,
+        takes: &[need("extension", Type::Text).from(2), need("key", Type::Text).from(2)],
+        gives: &[may("text", Type::Text).from(2)],
+        ..IMMEDIATE
+    };
+    /// Stores a value and writes the extension's file.
+    SETTINGS_SET = Call {
+        name: "settings.set",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[
+            need("extension", Type::Text).from(2),
+            need("key", Type::Text).from(2),
+            may("text", Type::Text).from(2),
+        ],
         ..IMMEDIATE
     };
 
@@ -1085,7 +1233,11 @@ calls! {
     /// Registers the plugin. Asked once, before anything else.
     PLUGIN_REGISTER = Call {
         name: "plugin.register",
-        takes: &[need("log", Type::Name(&LOG))],
+        takes: &[
+            need("log", Type::Name(&LOG)),
+            may("config_dir", Type::Path).from(2),
+            may("settings", Type::Handle).from(2),
+        ],
         gives: &[
             need("manifest", Type::Record(&MANIFEST)),
             need("contributions", Type::List(&Type::Record(&CONTRIBUTION))),
@@ -1128,6 +1280,22 @@ calls! {
             need("frame", Type::Structure(&RickFrame::SHAPE)),
             need("facts", Type::Record(&FACTS)),
         ],
+        ..IMMEDIATE
+    };
+    /// Sets a control: a toggle to `on`.
+    DOCUMENT_SET_CONTROL = Call {
+        name: "document.set_control",
+        since: 2,
+        takes: &[need("id", Type::Text).from(2), may("on", Type::Bool).from(2)],
+        gives: &[need("facts", Type::Record(&FACTS)).from(2)],
+        ..IMMEDIATE
+    };
+    /// The rows of a table from `start` to before `end`.
+    GRID_CELLS = Call {
+        name: "grid.cells",
+        since: 2,
+        takes: &[need("start", Type::Uint).from(2), need("end", Type::Uint).from(2)],
+        gives: &[need("rows", Type::Structures(&RickTableRow::SHAPE)).from(2)],
         ..IMMEDIATE
     };
 

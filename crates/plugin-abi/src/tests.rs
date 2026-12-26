@@ -1698,3 +1698,186 @@ fn ricks_own_names_and_bits_are_those_of_the_contract() {
         assert_eq!(found.name, call.name);
     }
 }
+
+#[test]
+fn tables_and_archives_cross_whole() {
+    let rows = vec![
+        vec!["a".to_owned(), "grüße".into()],
+        vec![],
+        vec![String::new()],
+    ];
+    let sent = rows.clone();
+    let read = across(
+        contract::GRID_CELLS.gives,
+        |args| args.table_rows("rows", sent),
+        |args| args.table_rows("rows"),
+    );
+    assert_eq!(read.unwrap(), rows);
+
+    static KEYS: [Key; 1] = [contract::LISTING.keys[0]];
+    let entry = |kind| ext::ListingEntry {
+        name: "one".into(),
+        path: "a/one".into(),
+        depth: 1,
+        kind,
+        size: Some(0),
+        compressed: None,
+        modified: SystemTime::UNIX_EPOCH.checked_sub(Duration::from_millis(1500)),
+        encrypted: false,
+    };
+    let link = |broken| EntryKind::Symlink {
+        target: b"\xff/there".as_slice().into(),
+        broken,
+    };
+    let entries = vec![
+        entry(EntryKind::File),
+        entry(EntryKind::Dir),
+        entry(link(true)),
+        entry(link(false)),
+        ext::ListingEntry {
+            size: None,
+            compressed: Some(7),
+            modified: None,
+            encrypted: true,
+            ..entry(EntryKind::Other)
+        },
+    ];
+    let listing = Arc::new(ext::Listing {
+        entries: entries.clone(),
+        ..ext::Listing::default()
+    });
+    let read = across(
+        &KEYS,
+        |args| args.listed_entries("entries", listing),
+        |args| args.listed_entries("entries"),
+    );
+    assert_eq!(read.unwrap(), entries);
+}
+
+static BLOCKS: [Key; 2] = [contract::DOCUMENT.keys[0], contract::DOCUMENT.keys[1]];
+
+#[test]
+fn a_document_crosses_whole() {
+    use ext::{Block, Document, Image, Inline, Style};
+    let text = |text: &str, style| Inline::Text {
+        text: text.into(),
+        style,
+    };
+    let plain = |of: &str| vec![text(of, Style::default())];
+    let count = Arc::new(AtomicUsize::new(0));
+    let image = |source: &str, data| Image {
+        alt: "Alt".into(),
+        source: source.into(),
+        data,
+    };
+    let (one, two) = (counted_buffer(&count), Buffer::from(vec![9; 3]));
+    let list = |ordered| Block::List {
+        ordered,
+        start: 3,
+        items: vec![
+            vec![Block::Paragraph(plain("a")), Block::Rule],
+            vec![],
+            vec![Block::Quote(vec![Block::Image(image(
+                "two",
+                Some(two.clone()),
+            ))])],
+        ],
+    };
+    let document = Document {
+        blocks: vec![
+            Block::Heading {
+                level: 6,
+                text: plain("Title"),
+            },
+            Block::Paragraph(vec![
+                text("all", Style::all()),
+                Inline::Image(image("one", Some(one))),
+                Inline::Image(image("none", None)),
+                Inline::Break,
+                Inline::Link {
+                    text: "a link".into(),
+                    href: "#here".into(),
+                },
+            ]),
+            list(false),
+            list(true),
+            Block::Code {
+                language: Some("rust".into()),
+                text: "fn main() {}\n".into(),
+            },
+            Block::Code {
+                language: None,
+                text: String::new(),
+            },
+            Block::Table {
+                header: vec![plain("A"), vec![]],
+                rows: vec![vec![plain("1"), plain("2")], vec![]],
+            },
+        ],
+    };
+    let sent = Arc::new(document.clone());
+    let read = across(
+        &BLOCKS,
+        |args| args.document("blocks", "pictures", sent),
+        |mut args| args.document("blocks", "pictures"),
+    );
+    let read = read.unwrap();
+    assert_eq!(read, document);
+    drop((read, document));
+    assert_eq!(count.load(SeqCst), 1, "the picture was given back once");
+}
+
+#[test]
+fn what_is_new_or_wrong_in_a_document_is_read_as_the_contract_says() {
+    use crate::raw::{RickBlock, RickInline};
+    use ext::{Block, Image, Inline, Style};
+    let words = RickInline {
+        kind: 99,
+        style: !0,
+        text: RickBytes::of(b"words"),
+        ..RickInline::zero()
+    };
+    let nowhere = RickInline {
+        kind: contract::inline::IMAGE,
+        picture: 7,
+        ..RickInline::zero()
+    };
+    let kinds = [
+        (99, words),
+        (contract::block::IMAGE, nowhere),
+        // A picture that is none.
+        (contract::block::IMAGE, words),
+        (contract::block::HEADING, words),
+    ];
+    let read = across(
+        &BLOCKS,
+        |args| {
+            args.structures("blocks", &kinds, |pack, (kind, inline)| RickBlock {
+                kind: *kind,
+                level: 77,
+                inlines: pack.array::<RickInline>(vec![*inline]),
+                ..RickBlock::zero()
+            });
+            args.buffers("pictures", Vec::new());
+        },
+        |mut args| args.document("blocks", "pictures"),
+    );
+    let text = vec![Inline::Text {
+        text: "words".into(),
+        style: Style::all(),
+    }];
+    let image = Image {
+        alt: String::new(),
+        source: String::new(),
+        data: None,
+    };
+    assert_eq!(
+        read.unwrap().blocks,
+        [
+            Block::Paragraph(text.clone()),
+            Block::Image(image),
+            Block::Paragraph(text.clone()),
+            Block::Heading { level: 6, text },
+        ]
+    );
+}

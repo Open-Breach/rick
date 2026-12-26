@@ -279,9 +279,8 @@ impl Provider for Proxy {
     }
 
     fn local_path(&self, loc: &Location) -> Option<PathBuf> {
-        let read = |answer: Args<'_>| answer.path("path");
-        let path = self.ask(&PROVIDER_LOCAL_PATH, |args| args.location("at", loc), read);
-        sys::paths::to_path(&path?).ok()
+        let read = |answer: Args<'_>| answer.system_path("path");
+        self.ask(&PROVIDER_LOCAL_PATH, |args| args.location("at", loc), read)
     }
 
     fn source_properties(&self, loc: &Location) -> SourceProperties {

@@ -553,3 +553,109 @@ protocol 1
   call console.resize takes rows: uint
   call console.foreground answers at once
   call console.foreground gives busy: bool, optional
+protocol 2
+  structure RickTableRow, in arrays, align 8
+  structure RickTableRow at 0: cells RickArray, 24 bytes
+  structure RickTableRow takes 24 bytes
+  structure RickListedEntry, in arrays, align 8
+  structure RickListedEntry at 0: name RickBytes, 16 bytes
+  structure RickListedEntry at 16: path RickBytes, 16 bytes
+  structure RickListedEntry at 32: target RickBytes, 16 bytes
+  structure RickListedEntry at 48: size u64, 8 bytes
+  structure RickListedEntry at 56: compressed u64, 8 bytes
+  structure RickListedEntry at 64: modified_secs i64, 8 bytes
+  structure RickListedEntry at 72: modified_nanos u32, 4 bytes
+  structure RickListedEntry at 76: depth u32, 4 bytes
+  structure RickListedEntry at 80: kind u32, 4 bytes
+  structure RickListedEntry at 84: given u32, 4 bytes
+  structure RickListedEntry takes 88 bytes
+  structure RickInline, in arrays, align 8
+  structure RickInline at 0: kind u32, 4 bytes
+  structure RickInline at 4: style u32, 4 bytes
+  structure RickInline at 8: text RickBytes, 16 bytes
+  structure RickInline at 24: target RickBytes, 16 bytes
+  structure RickInline at 40: picture u64, 8 bytes
+  structure RickInline takes 48 bytes
+  structure RickBlock, in arrays, align 8
+  structure RickBlock at 0: kind u32, 4 bytes
+  structure RickBlock at 4: level u32, 4 bytes
+  structure RickBlock at 8: start u64, 8 bytes
+  structure RickBlock at 16: text RickBytes, 16 bytes
+  structure RickBlock at 32: language RickBytes, 16 bytes
+  structure RickBlock at 48: inlines RickArray, 24 bytes
+  structure RickBlock at 72: blocks RickArray, 24 bytes
+  structure RickBlock at 96: items RickArray, 24 bytes
+  structure RickBlock at 120: header RickArray, 24 bytes
+  structure RickBlock at 144: rows RickArray, 24 bytes
+  structure RickBlock takes 168 bytes
+  enumeration control-kind: an unknown one is passed over
+  enumeration control-kind 1 toggle
+  enumeration block: an unknown one reads as paragraph
+  enumeration block 1 paragraph
+  enumeration block 2 heading
+  enumeration block 3 list
+  enumeration block 4 numbered-list
+  enumeration block 5 code
+  enumeration block 6 quote
+  enumeration block 7 table
+  enumeration block 8 image
+  enumeration block 9 rule
+  enumeration inline: an unknown one reads as text
+  enumeration inline 1 text
+  enumeration inline 2 link
+  enumeration inline 3 image
+  enumeration inline 4 break
+  flags listed-given 1 size
+  flags listed-given 2 compressed
+  flags listed-given 4 modified
+  flags listed-given 8 encrypted
+  flags listed-given 16 broken
+  flags inline-style 1 bold
+  flags inline-style 2 italic
+  flags inline-style 4 code
+  flags inline-style 8 strikethrough
+  record facts has controls: list of record control, optional
+  record facts has content: record content, optional
+  record control has id: text
+  record control has kind: text of control-kind, optional
+  record control has label: text
+  record control has icon: text of icon, optional
+  record control has on: bool, optional
+  record content has listing: record listing, optional
+  record content has grid: record grid, optional
+  record content has document: record document, optional
+  record content has missing_library: record missing-library, optional
+  record listing has entries: structures RickListedEntry
+  record listing has stats: text
+  record listing has truncated: bool
+  record grid has object: handle
+  record grid has header: list of text
+  record grid has rows: uint
+  record document has blocks: structures RickBlock
+  record document has pictures: list of buffer
+  record missing-library has name: text
+  record missing-library has install: text
+  record missing-library has extension: text
+  record missing-library has setting: text
+  record missing-library has filters: list of record file-filter
+  record missing-library has detail: text
+  record file-filter has name: text
+  record file-filter has extensions: list of text
+  call settings.get answers at once
+  call settings.get takes extension: text
+  call settings.get takes key: text
+  call settings.get gives text: text, optional
+  call settings.set answers when it is done, from a worker
+  call settings.set takes extension: text
+  call settings.set takes key: text
+  call settings.set takes text: text, optional
+  call plugin.register takes config_dir: path, optional
+  call plugin.register takes settings: handle, optional
+  call document.set_control answers at once
+  call document.set_control takes id: text
+  call document.set_control takes on: bool, optional
+  call document.set_control gives facts: record facts
+  call grid.cells answers at once
+  call grid.cells takes start: uint
+  call grid.cells takes end: uint
+  call grid.cells gives rows: structures RickTableRow

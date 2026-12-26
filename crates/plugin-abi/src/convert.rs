@@ -36,7 +36,7 @@ use crate::raw::{
 /// # Safety
 ///
 /// The bytes are there while this reads them.
-unsafe fn lossy(bytes: RickBytes) -> String {
+pub(crate) unsafe fn lossy(bytes: RickBytes) -> String {
     // SAFETY: the caller's word.
     String::from_utf8_lossy(unsafe { bytes.get() }.unwrap_or(&[])).into_owned()
 }
@@ -223,7 +223,7 @@ impl<'a> Pack<'a> {
 }
 
 impl Args<'_> {
-    fn array<T: Structure>(&self, name: &str) -> Result<RickArray, Fault> {
+    pub(crate) fn array<T: Structure>(&self, name: &str) -> Result<RickArray, Fault> {
         let array = self
             .raw_array(name, &T::SHAPE)
             .ok_or_else(|| missing(name))?;

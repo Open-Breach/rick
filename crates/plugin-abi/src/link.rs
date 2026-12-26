@@ -386,6 +386,26 @@ impl Link {
         Some(name)
     }
 
+    /// A list of names, each as [`name`](Self::name) keeps it; one copy of
+    /// the same list.
+    #[must_use]
+    pub fn names(&self, texts: &[&str]) -> Option<&'static [&'static str]> {
+        static ALL: Mutex<Vec<&'static [&'static str]>> = Mutex::new(Vec::new());
+        let mut all = lock(&ALL);
+        // A handful in all: the files a dialogue offers.
+        if let Some(known) = all.iter().find(|known| **known == texts) {
+            return Some(known);
+        }
+        // It counts as one name more.
+        if self.names.fetch_add(1, Ordering::Relaxed) >= NAMES as u64 {
+            return None;
+        }
+        let names: Option<Vec<_>> = texts.iter().map(|text| self.name(text)).collect();
+        let names: &'static [&'static str] = Box::leak(names?.into_boxed_slice());
+        all.push(names);
+        Some(names)
+    }
+
     /// Says that the object with the handle `number` changed.
     pub fn changed(&self, number: u64) {
         if let Ok(theirs) = self.theirs() {
