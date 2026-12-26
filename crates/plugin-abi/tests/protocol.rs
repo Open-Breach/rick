@@ -26,6 +26,7 @@ fn ty(of: &Type) -> String {
     match of {
         Type::Bool => "bool".into(),
         Type::Uint => "uint".into(),
+        Type::Int => "int".into(),
         Type::Float => "float".into(),
         Type::Text => "text".into(),
         Type::Bytes => "bytes".into(),

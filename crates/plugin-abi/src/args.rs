@@ -203,6 +203,15 @@ impl<'a> Pack<'a> {
         }
     }
 
+    /// A whole number with a sign.
+    pub fn int(&mut self, name: &str, number: i64) {
+        if let Some(key) = self.key(name) {
+            let mut value = zeroed();
+            value.int = number;
+            self.put(key, arg::INT, value);
+        }
+    }
+
     /// A floating point number.
     pub fn float(&mut self, name: &str, number: f64) {
         if let Some(key) = self.key(name) {
@@ -627,6 +636,7 @@ impl Drop for Loan<'_> {
 pub(crate) enum Value<'a> {
     Nothing,
     Uint(u64),
+    Int(i64),
     Float(f64),
     Text(&'a str),
     Bytes(&'a [u8]),
@@ -752,6 +762,15 @@ impl<'a> Args<'a> {
     pub fn uint(&self, name: &str) -> Option<u64> {
         match self.find(name) {
             Some(Value::Uint(number)) => Some(*number),
+            _ => None,
+        }
+    }
+
+    /// A whole number with a sign.
+    #[must_use]
+    pub fn int(&self, name: &str) -> Option<i64> {
+        match self.find(name) {
+            Some(Value::Int(number)) => Some(*number),
             _ => None,
         }
     }
@@ -976,6 +995,7 @@ unsafe fn value<'a>(
         match raw.kind {
             arg::NOTHING => Value::Nothing,
             arg::BOOL | arg::UINT => Value::Uint(value.uint),
+            arg::INT => Value::Int(value.int),
             arg::FLOAT => Value::Float(value.float),
             arg::TEXT => {
                 let bytes = value.bytes.get().ok_or("a null pointer")?;
@@ -1033,6 +1053,7 @@ fn is(value: &Value<'_>, ty: &Type, kind: u32) -> bool {
         (_, Value::Nothing) => true,
         (Type::Bool, _) => kind == arg::BOOL,
         (Type::Uint | Type::Flags(_), _) => kind == arg::UINT,
+        (Type::Int, _) => kind == arg::INT,
         (Type::Float, _) => kind == arg::FLOAT,
         (Type::Text | Type::Name(_), _) => kind == arg::TEXT,
         (Type::Bytes, _) => kind == arg::BYTES,

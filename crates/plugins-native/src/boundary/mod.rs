@@ -25,8 +25,8 @@ use std::sync::{Arc, OnceLock};
 
 use ext::i18n::FluentValue;
 use ext::{
-    API_VERSION, ColumnDef, ColumnId, Manifest, Platforms, Points, Registry, SettingsStore, Text,
-    Version,
+    API_VERSION, ColumnDef, ColumnId, Field, Manifest, Platforms, Points, Registry, SettingsSchema,
+    SettingsStore, Text, Version,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
@@ -251,6 +251,7 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
     let id = *id.get_or_init(|| manifest.id);
     let mut registry = Registry::new();
     let actions = Arc::new(action::Actions::new(link.other_side()));
+    let mut settings = Vec::new();
     for mut contribution in answer.records("contributions") {
         let Some(kind) = contribution.first() else {
             debug!("a kind of contribution this Rick does not know");
@@ -286,8 +287,15 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
                 let remote = one.object("object")?;
                 registry.decorator(Arc::new(decorator::Remote::new(id, columns, remote)));
             }
+            "setting" => settings.extend(setting(&one)?),
             _ => {}
         }
+    }
+    if !settings.is_empty() {
+        registry.settings(SettingsSchema {
+            ext: id,
+            fields: settings,
+        });
     }
     let translations = answer
         .records("translations")
@@ -301,6 +309,23 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
         .collect::<Result<Vec<_>, Fault>>()?;
     registry.translations(&translations);
     Ok((manifest, registry))
+}
+
+/// A setting, unless it is of a kind this Rick does not know.
+fn setting(record: &Args<'_>) -> Result<Option<Field>, Fault> {
+    let key = kept(record.some_text("key")?);
+    let label = Text(kept(record.some_text("label")?));
+    let field = if let Some(text) = record.text("text") {
+        Field::text(key, label, text, "")
+    } else if let Some(number) = record.int("number") {
+        let min = record.int("min").unwrap_or(i64::MIN);
+        let max = record.int("max").unwrap_or(i64::MAX);
+        Field::integer(key, label, number, min, max)
+    } else {
+        debug!(key, "a kind of setting this Rick does not know");
+        return Ok(None);
+    };
+    Ok(Some(field))
 }
 
 fn provider(link: &Link, record: &mut Args<'_>) -> Result<Proxy, Fault> {

@@ -11,8 +11,8 @@ use std::io::ErrorKind;
 use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
     ActionCtx, ActionRole, Availability, Badge, Buffer, CellValue, Color, ColumnId, Decoration,
-    Depth, Frame, Icon, Invocation, JobKind, Level, MenuPlace, PaneId, Platforms, Points, Reads,
-    TextBlock, TextSpan,
+    Depth, Frame, Gesture, Icon, Invocation, JobKind, Level, MenuPlace, PaneId, Platforms, Points,
+    Reads, TextBlock, TextSpan,
 };
 use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId, Mime, Progress, ProviderId, VPath};
 
@@ -915,6 +915,9 @@ named! {
         Wrap WRAP, Fit FIT, ActualSize ACTUAL_SIZE, Previous PREVIOUS,
         Next NEXT, Rotate ROTATE, ZoomIn ZOOM_IN, ZoomOut ZOOM_OUT,
         Rendered RENDERED,
+    }
+    Gesture = GESTURE gesture {
+        Drag DRAG, Wheel WHEEL, DoubleClick DOUBLE_CLICK,
     }
     MenuPlace = MENU_PLACE menu_place {
         Folder FOLDER, Open OPEN, Change CHANGE,

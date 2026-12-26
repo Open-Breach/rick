@@ -590,6 +590,11 @@ protocol 2
   structure RickBlock takes 168 bytes
   enumeration control-kind: an unknown one is passed over
   enumeration control-kind 1 toggle
+  enumeration control-kind 2 pointer
+  enumeration gesture: an unknown one is passed over
+  enumeration gesture 1 drag
+  enumeration gesture 2 wheel
+  enumeration gesture 3 double-click
   enumeration block: an unknown one reads as paragraph
   enumeration block 1 paragraph
   enumeration block 2 heading
@@ -614,6 +619,13 @@ protocol 2
   flags inline-style 2 italic
   flags inline-style 4 code
   flags inline-style 8 strikethrough
+  record contribution has setting: record setting, optional
+  record setting has key: text
+  record setting has label: text
+  record setting has text: text, optional
+  record setting has number: int, optional
+  record setting has min: int, optional
+  record setting has max: int, optional
   record facts has controls: list of record control, optional
   record facts has content: record content, optional
   record control has id: text
@@ -621,6 +633,7 @@ protocol 2
   record control has label: text
   record control has icon: text of icon, optional
   record control has on: bool, optional
+  record control has gesture: text of gesture, optional
   record content has listing: record listing, optional
   record content has grid: record grid, optional
   record content has document: record document, optional
@@ -645,6 +658,7 @@ protocol 2
   call settings.get takes extension: text
   call settings.get takes key: text
   call settings.get gives text: text, optional
+  call settings.get gives number: int, optional
   call settings.set answers when it is done, from a worker
   call settings.set takes extension: text
   call settings.set takes key: text
@@ -654,6 +668,8 @@ protocol 2
   call document.set_control answers at once
   call document.set_control takes id: text
   call document.set_control takes on: bool, optional
+  call document.set_control takes x: float, optional
+  call document.set_control takes y: float, optional
   call document.set_control gives facts: record facts
   call grid.cells answers at once
   call grid.cells takes start: uint

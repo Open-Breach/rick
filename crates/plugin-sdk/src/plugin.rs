@@ -3,7 +3,10 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use ext::{Action, ActionGroup, Decorator, Extension, Manifest, Previewer, Provider, Registry};
+use ext::{
+    Action, ActionGroup, Decorator, Extension, Field, FieldKind, Manifest, Previewer, Provider,
+    Registry,
+};
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{ACTIONS_AVAILABILITY, ACTIONS_RUN, Call, PLUGIN_REGISTER};
 use plugin_abi::link::{Link, Object};
@@ -78,10 +81,16 @@ impl Object for Plugin {
 /// Refuses what the protocol has no call for, rather than leave it out.
 fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
     let timelines = registry.decorators().iter().any(|d| d.offers_timelines());
+    let schemas = registry.settings_schemas();
+    let foreign = schemas.iter().any(|schema| schema.ext != manifest.id);
+    let mut fields = schemas.iter().flat_map(|schema| &schema.fields);
+    let known = |kind: &_| matches!(kind, FieldKind::Text { .. } | FieldKind::Integer { .. });
+    let other = fields.any(|field| !known(&field.kind));
     let missing = [
         (!registry.connectors().is_empty(), "a connector"),
         (!registry.search_indexes().is_empty(), "a search index"),
-        (!registry.settings_schemas().is_empty(), "settings"),
+        (foreign, "a setting of another plugin"),
+        (other, "a setting that is neither a text nor a number"),
         (!registry.commands().is_empty(), "a command"),
         (timelines, "a timeline"),
         (!manifest.connections.is_empty(), "a kind of connection"),
@@ -114,6 +123,7 @@ enum Contribution<'a> {
     Provider(&'a Arc<dyn Provider>),
     View(&'a (String, Arc<dyn Provider>)),
     Decorator(&'a Arc<dyn Decorator>),
+    Setting(&'a Field),
 }
 
 fn all(registry: &Registry) -> impl Iterator<Item = Contribution<'_>> {
@@ -122,11 +132,14 @@ fn all(registry: &Registry) -> impl Iterator<Item = Contribution<'_>> {
     let providers = registry.providers().iter().map(Contribution::Provider);
     let views = registry.views().iter().map(Contribution::View);
     let decorators = registry.decorators().iter().map(Contribution::Decorator);
+    let schemas = registry.settings_schemas().iter();
+    let settings = schemas.flat_map(|schema| schema.fields.iter().map(Contribution::Setting));
     previewers
         .chain(actions)
         .chain(providers)
         .chain(views)
         .chain(decorators)
+        .chain(settings)
 }
 
 fn contribute(record: &mut Pack<'_>, contribution: &Contribution<'_>) {
@@ -152,6 +165,20 @@ fn contribute(record: &mut Pack<'_>, contribution: &Contribution<'_>) {
                 column.text("id", from.id.0);
                 column.text("label", from.label.0);
             });
+        }),
+        Contribution::Setting(field) => record.record("setting", |r| {
+            r.text("key", field.key);
+            r.text("label", field.label.source().to_owned());
+            match &field.kind {
+                FieldKind::Text { value, .. } => r.text("text", value.clone()),
+                FieldKind::Integer { value, min, max } => {
+                    r.int("number", *value);
+                    r.int("min", *min);
+                    r.int("max", *max);
+                }
+                // `carried` let no other pass.
+                _ => {}
+            }
         }),
     }
 }

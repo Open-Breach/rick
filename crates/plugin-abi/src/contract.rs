@@ -560,6 +560,18 @@ numbers! {
     CONTROL_KIND control_kind = "control-kind", unknown Unknown::PassedOver, {
         /// On or off.
         2 TOGGLE = 1 "toggle",
+        /// A gesture over the content that the document takes for itself.
+        2 POINTER = 2 "pointer",
+    }
+
+    /// What the pointer does over the content of a document.
+    GESTURE gesture = "gesture", unknown Unknown::PassedOver, {
+        /// A drag with the primary button.
+        2 DRAG = 1 "drag",
+        /// The wheel, or a scroll with two fingers.
+        2 WHEEL = 2 "wheel",
+        /// Two clicks.
+        2 DOUBLE_CLICK = 3 "double-click",
     }
 
     /// What a block of a document is. An unknown one shows the text it has.
@@ -754,6 +766,8 @@ pub enum Type {
     Bool,
     /// A whole number.
     Uint,
+    /// A whole number with a sign.
+    Int,
     /// A floating point number.
     Float,
     /// Text.
@@ -930,6 +944,18 @@ records! {
         may("provider", Type::Record(&PROVIDER)),
         may("view", Type::Record(&VIEW)),
         may("decorator", Type::Record(&DECORATOR)),
+        may("setting", Type::Record(&SETTING)).from(2),
+    ];
+    /// A setting of the plugin's own, for the Settings screen: a `text` or
+    /// a `number`, which is what it has while the user set nothing. One
+    /// that is neither is of a kind this Rick does not know.
+    SETTING = "setting" [
+        need("key", Type::Text).from(2),
+        need("label", Type::Text).from(2),
+        may("text", Type::Text).from(2),
+        may("number", Type::Int).from(2),
+        may("min", Type::Int).from(2),
+        may("max", Type::Int).from(2),
     ];
     /// A previewer.
     PREVIEWER = "previewer" [
@@ -1007,6 +1033,7 @@ records! {
         need("label", Type::Text).from(2),
         may("icon", Type::Name(&ICON)).from(2),
         may("on", Type::Bool).from(2),
+        may("gesture", Type::Name(&GESTURE)).from(2),
     ];
     /// What the pane lays out itself. The one that is there says what it
     /// is; for one the receiver does not know it shows the text that is
@@ -1092,16 +1119,16 @@ calls! {
 
     // The settings, which the host lends when the plugin registers.
 
-    /// The value of a setting; none for one nobody declared, and for one
-    /// that is no text.
+    /// The value of a setting, a text or a number; none for one nobody
+    /// declared, and for one that is neither.
     SETTINGS_GET = Call {
         name: "settings.get",
         since: 2,
         takes: &[need("extension", Type::Text).from(2), need("key", Type::Text).from(2)],
-        gives: &[may("text", Type::Text).from(2)],
+        gives: &[may("text", Type::Text).from(2), may("number", Type::Int).from(2)],
         ..IMMEDIATE
     };
-    /// Stores a value and writes the extension's file.
+    /// Stores a text and writes the extension's file.
     SETTINGS_SET = Call {
         name: "settings.set",
         kind: Kind::Blocking,
@@ -1282,11 +1309,18 @@ calls! {
         ],
         ..IMMEDIATE
     };
-    /// Sets a control: a toggle to `on`.
+    /// Sets a control: a toggle to `on`, a drag or the wheel by what it
+    /// moved in points, `x` rightwards and `y` downwards. With none of them
+    /// it was pressed.
     DOCUMENT_SET_CONTROL = Call {
         name: "document.set_control",
         since: 2,
-        takes: &[need("id", Type::Text).from(2), may("on", Type::Bool).from(2)],
+        takes: &[
+            need("id", Type::Text).from(2),
+            may("on", Type::Bool).from(2),
+            may("x", Type::Float).from(2),
+            may("y", Type::Float).from(2),
+        ],
         gives: &[need("facts", Type::Record(&FACTS)).from(2)],
         ..IMMEDIATE
     };

@@ -27,8 +27,9 @@ impl Object for Settings {
         if call.name == SETTINGS_GET.name {
             match self.0.get(ext, key) {
                 Some(Value::Text(text)) => answer.text("text", text),
+                Some(Value::Integer(number)) => answer.int("number", number),
                 None => {}
-                Some(_) => tracing::warn!(extension = ext.0, key, "a setting that is no text"),
+                Some(_) => tracing::warn!(extension = ext.0, key, "a setting not carried yet"),
             }
             return Ok(());
         }

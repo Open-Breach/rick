@@ -101,9 +101,22 @@ impl Document {
         let (doc, told) = &mut *held;
         // Also one the document no longer lists: it may have been clicked
         // while a frame was drawn. The document says whether it takes it.
-        let toggle = told.toggles.iter().find(|toggle| toggle.0 == id);
-        let toggle = toggle.ok_or_else(|| bad("no such control"))?;
-        doc.set_control(*toggle, ControlValue::Bool(args.bool("on")))?;
+        let control = told.controls.iter().find(|control| control.0 == id);
+        let control = control.ok_or_else(|| bad("no such control"))?;
+        // Half of a double is what Rick had.
+        #[allow(clippy::cast_possible_truncation)]
+        let points = |name| args.float(name).unwrap_or(0.0) as f32;
+        let value = if args.given("on") {
+            ControlValue::Bool(args.bool("on"))
+        } else if args.given("x") || args.given("y") {
+            ControlValue::Delta {
+                x: points("x"),
+                y: points("y"),
+            }
+        } else {
+            ControlValue::Pressed
+        };
+        doc.set_control(*control, value)?;
         answer.record("facts", |facts| told.tell(&**doc, facts));
         Ok(())
     }
@@ -137,8 +150,8 @@ impl Object for Rows {
 #[derive(Default)]
 struct Told {
     facts: Option<Facts>,
-    /// Every toggle it has been told of.
-    toggles: Vec<ControlId>,
+    /// Every control it has been told of.
+    controls: Vec<ControlId>,
 }
 
 struct Facts {
@@ -191,30 +204,39 @@ impl Told {
             facts.texts("status", now.status.iter().cloned());
         }
         if was.is_none_or(|was| was.controls != now.controls) {
-            let known = &mut self.toggles;
-            let toggles = now.controls.iter().filter_map(|control| match control {
+            let known = &mut self.controls;
+            let carried = now.controls.iter().filter(|control| match control {
+                PreviewControl::Toggle { id, .. } | PreviewControl::Pointer { id, .. } => {
+                    if !known.contains(id) {
+                        known.push(*id);
+                    }
+                    true
+                }
+                other => {
+                    tracing::warn!(control = ?other, "not carried to Rick yet");
+                    false
+                }
+            });
+            facts.records("controls", carried, |record, control| match control {
                 PreviewControl::Toggle {
                     id,
                     icon,
                     label,
                     on,
                 } => {
-                    if !known.contains(id) {
-                        known.push(*id);
-                    }
-                    Some((id, icon, label, on))
+                    record.text("id", id.0);
+                    record.name("kind", "toggle");
+                    record.text("label", *label);
+                    record.named("icon", *icon);
+                    record.bool("on", *on);
                 }
-                other => {
-                    tracing::warn!(control = ?other, "not carried to Rick yet");
-                    None
+                PreviewControl::Pointer { id, gesture, label } => {
+                    record.text("id", id.0);
+                    record.name("kind", "pointer");
+                    record.text("label", *label);
+                    record.named("gesture", *gesture);
                 }
-            });
-            facts.records("controls", toggles, |control, (id, icon, label, on)| {
-                control.text("id", id.0);
-                control.name("kind", "toggle");
-                control.text("label", *label);
-                control.named("icon", *icon);
-                control.bool("on", *on);
+                _ => {}
             });
         }
         if was.is_none_or(|was| !same(was.content.as_ref(), now.content.as_ref())) {

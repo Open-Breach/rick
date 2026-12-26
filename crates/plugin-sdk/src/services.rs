@@ -31,21 +31,24 @@ impl Host for Folders {
     }
 }
 
-/// Rick's settings; those that are text.
+/// Rick's settings: reads texts and numbers, stores texts.
 struct Settings(Remote);
 
 impl SettingsStore for Settings {
     fn get(&self, ext: ExtId, key: &str) -> Option<Value> {
-        let text = self.0.call(
+        let value = self.0.call(
             &SETTINGS_GET,
             |args| {
                 args.text("extension", ext.0);
                 args.text("key", key);
             },
-            |answer| Ok(answer.text("text").map(str::to_owned)),
+            |answer| {
+                let text = answer.text("text").map(|text| Value::Text(text.to_owned()));
+                Ok(text.or_else(|| answer.int("number").map(Value::Integer)))
+            },
         );
-        match text {
-            Ok(text) => text.map(Value::Text),
+        match value {
+            Ok(value) => value,
             Err(fault) => {
                 tracing::warn!(extension = ext.0, key, %fault, "a setting was not read");
                 None

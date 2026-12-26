@@ -29,10 +29,12 @@ What differs for the plugin:
   while the plugin waits; it holds no lock that Rick may need meanwhile.
 - Its jobs run on a runtime of its own with one thread, `rick-plugin`. Long
   computing belongs on the compute pool, as before.
-- Of the services (`ext::Host`) it has the config folder, and of the
-  settings those that are text; the others answer *not supported*.
-- Of a preview's controls the toggles cross; another one is left out, and
-  logged.
+- Of the services (`ext::Host`) it has the config folder. The settings it
+  declares and reads are texts and whole numbers, and those it stores are
+  texts; the others answer *not supported*, and a declared one is refused
+  when the plugin registers.
+- Of a preview's controls the toggles and the pointer gestures cross;
+  another one is left out, and logged.
 - It is built with the features that it and the plugins built with it ask
   for, not with those the rest of the workspace turns on in a library both
   use, so it names every feature it needs.

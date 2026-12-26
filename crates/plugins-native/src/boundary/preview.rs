@@ -4,9 +4,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ext::{
-    Content, ControlId, ControlValue, DialogFilter, Frame, Grid, Icon, InfoSection, Listing,
-    MissingLibrary, PreviewControl, PreviewDoc, Previewer, Provider, Reads, RenderRequest, Text,
-    TextLayer, Transport, async_trait,
+    Content, ControlId, ControlValue, DialogFilter, Frame, Gesture, Grid, Icon, InfoSection,
+    Listing, MissingLibrary, PreviewControl, PreviewDoc, Previewer, Provider, Reads, RenderRequest,
+    Text, TextLayer, Transport, async_trait,
 };
 use plugin_abi::args::{Args, Fault, bad};
 use plugin_abi::contract::{
@@ -141,23 +141,10 @@ impl Facts {
         if facts.mentions("controls") {
             let link = Arc::clone(facts.link());
             let controls = facts.records("controls");
-            let known = controls
-                .iter()
-                .filter_map(|c| c.text("kind").map(|kind| (kind, c)))
-                .filter(|(kind, _)| *kind == "toggle");
+            let known = controls.iter().map(|c| control(&link, c));
+            // One that this Rick does not know is left out.
             self.controls = known
-                .map(|(_, control)| {
-                    Ok(PreviewControl::Toggle {
-                        id: ControlId(name(&link, control.some_text("id")?)?),
-                        // One that is missing is read like an unknown one.
-                        icon: control
-                            .text("icon")
-                            .and_then(<Icon as Named>::named)
-                            .unwrap_or(Icon::Info),
-                        label: name(&link, control.some_text("label")?)?,
-                        on: control.bool("on"),
-                    })
-                })
+                .filter_map(Result::transpose)
                 .collect::<Result<_, Fault>>()?;
         }
         if facts.mentions("content") {
@@ -168,6 +155,34 @@ impl Facts {
         }
         Ok(())
     }
+}
+
+/// A control of the toolbar or over the content; `None` for a kind or a
+/// gesture this Rick does not know.
+fn control(link: &link::Link, record: &Args<'_>) -> Result<Option<PreviewControl>, Fault> {
+    let id = || Ok::<_, Fault>(ControlId(name(link, record.some_text("id")?)?));
+    let label = || name(link, record.some_text("label")?);
+    Ok(match record.text("kind") {
+        Some("toggle") => Some(PreviewControl::Toggle {
+            id: id()?,
+            // One that is missing is read like an unknown one.
+            icon: record
+                .text("icon")
+                .and_then(<Icon as Named>::named)
+                .unwrap_or(Icon::Info),
+            label: label()?,
+            on: record.bool("on"),
+        }),
+        Some("pointer") => match record.text("gesture").and_then(<Gesture as Named>::named) {
+            Some(gesture) => Some(PreviewControl::Pointer {
+                id: id()?,
+                gesture,
+                label: label()?,
+            }),
+            None => None,
+        },
+        _ => None,
+    })
 }
 
 /// What the pane lays out itself; `None` for what this Rick does not know,
@@ -306,15 +321,22 @@ impl PreviewDoc for Document {
     }
 
     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error> {
-        let ControlValue::Bool(on) = value else {
-            return Err(Error::Unsupported("the document has toggles only"));
-        };
+        if let ControlValue::Choice { .. } = value {
+            return Err(Error::Unsupported("the document has no parts to choose"));
+        }
         let facts = &mut self.facts;
         let set = self.remote.call(
             &DOCUMENT_SET_CONTROL,
             |args| {
                 args.text("id", id.0);
-                args.bool("on", on);
+                match value {
+                    ControlValue::Bool(on) => args.bool("on", on),
+                    ControlValue::Delta { x, y } => {
+                        args.float("x", x.into());
+                        args.float("y", y.into());
+                    }
+                    ControlValue::Pressed | ControlValue::Choice { .. } => {}
+                }
             },
             |mut answer| facts.hear(answer.record("facts")?),
         );
