@@ -2,15 +2,17 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ext::{
     Content, ControlId, ControlValue, DialogFilter, Frame, Gesture, Grid, Icon, InfoSection,
     Listing, MissingLibrary, PreviewControl, PreviewDoc, Previewer, Provider, Reads, RenderRequest,
-    Text, TextLayer, async_trait,
+    Text, TextLayer, Transport, async_trait,
 };
-use plugin_abi::args::{Args, Fault, bad};
+use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PREVIEWER_OPEN, PREVIEWER_SCORE,
+    DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE, PLAYBACK_STEP,
+    PREVIEWER_OPEN, PREVIEWER_SCORE,
 };
 use plugin_abi::convert::Named;
 use plugin_abi::link;
@@ -99,6 +101,7 @@ struct Facts {
     status: Vec<String>,
     controls: Vec<PreviewControl>,
     content: Option<Content>,
+    playback: Option<Arc<Playback>>,
 }
 
 impl Facts {
@@ -152,6 +155,11 @@ impl Facts {
                 Ok(record) => content(record)?,
                 Err(_) => None,
             };
+        }
+        if facts.mentions("playback") {
+            let given = facts.given("playback");
+            let playback = given.then(|| facts.object("playback")).transpose()?;
+            self.playback = playback.map(|remote| Arc::new(Playback(remote)));
         }
         Ok(())
     }
@@ -270,6 +278,107 @@ impl Grid for Table {
     }
 }
 
+/// The playback of a plugin's document.
+struct Playback(link::Remote);
+
+/// Where it stood when it was asked.
+struct State {
+    playing: bool,
+    position: Duration,
+    duration: Option<Duration>,
+    volume: f32,
+    speed: f32,
+    looping: bool,
+}
+
+impl Playback {
+    /// `None` when the plugin does not answer: it then neither plays nor
+    /// moves.
+    fn state(&self) -> Option<State> {
+        let state = self.0.call(
+            &PLAYBACK_STATE,
+            |_| {},
+            |answer| {
+                // Half of a double is what the plugin had.
+                #[allow(clippy::cast_possible_truncation)]
+                let factor = |name| answer.float(name).unwrap_or(1.0) as f32;
+                Ok(State {
+                    playing: answer.bool("playing"),
+                    position: Duration::from_nanos(answer.uint("position").unwrap_or(0)),
+                    duration: answer.uint("duration").map(Duration::from_nanos),
+                    volume: factor("volume"),
+                    speed: factor("speed"),
+                    looping: answer.bool("looping"),
+                })
+            },
+        );
+        let state = state.inspect_err(|fault| tracing::warn!(%fault, "a playback does not answer"));
+        state.ok()
+    }
+
+    fn set(&self, pack: impl FnOnce(&mut Pack<'_>)) {
+        let set = self.0.call(&PLAYBACK_SET, pack, |_| Ok(()));
+        if let Err(fault) = set {
+            tracing::warn!(%fault, "a playback was not changed");
+        }
+    }
+}
+
+impl Transport for Playback {
+    fn play(&self) {
+        self.set(|args| args.bool("playing", true));
+    }
+
+    fn pause(&self) {
+        self.set(|args| args.bool("playing", false));
+    }
+
+    fn seek(&self, to: Duration) {
+        let to = u64::try_from(to.as_nanos()).unwrap_or(u64::MAX);
+        self.set(|args| args.uint("position", to));
+    }
+
+    fn position(&self) -> Duration {
+        self.state().map_or_default(|state| state.position)
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        self.state()?.duration
+    }
+
+    fn playing(&self) -> bool {
+        self.state().is_some_and(|state| state.playing)
+    }
+
+    fn volume(&self) -> f32 {
+        self.state().map_or(1.0, |state| state.volume)
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.set(|args| args.float("volume", volume.into()));
+    }
+
+    fn speed(&self) -> f32 {
+        self.state().map_or(1.0, |state| state.speed)
+    }
+
+    fn set_speed(&self, speed: f32) {
+        self.set(|args| args.float("speed", speed.into()));
+    }
+
+    fn step(&self) {
+        let _ = self.0.call(&PLAYBACK_STEP, |_| {}, |_| Ok(()));
+    }
+
+    fn looping(&self) -> bool {
+        self.state().is_some_and(|state| state.looping)
+    }
+
+    fn set_looping(&self, on: bool) {
+        self.set(|args| args.bool("looping", on));
+    }
+}
+
 fn owned(texts: Vec<&str>) -> Vec<String> {
     texts.into_iter().map(str::to_owned).collect()
 }
@@ -345,5 +454,10 @@ impl PreviewDoc for Document {
 
     fn content(&self) -> Option<Content> {
         self.facts.content.clone()
+    }
+
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        let playback = Arc::clone(self.facts.playback.as_ref()?);
+        Some(playback)
     }
 }

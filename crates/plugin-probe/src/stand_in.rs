@@ -7,8 +7,8 @@
 //! costs that crosses nothing.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use ext::i18n::FluentValue;
 use ext::{
@@ -17,8 +17,8 @@ use ext::{
     ConsoleWaker, ControlId, ControlValue, CopyOptions, DecorateCtx, Decoration, Decorator,
     EntryStream, Form, Frame, InfoSection, JobRunner, Level, LinkKind, ListOptions, PanelSection,
     PreviewControl, PreviewDoc, Previewer, ProgressSink, Provider, ReadHandle, Registry,
-    RemoveMode, RenderRequest, Screen, Shortcut, TermColor, Text, TextLayer, UiHost, View,
-    WriteHandle, WriteOptions, async_trait,
+    RemoveMode, RenderRequest, Screen, Shortcut, TermColor, Text, TextLayer, Transport, UiHost,
+    View, WriteHandle, WriteOptions, async_trait,
 };
 use futures::StreamExt as _;
 use types::{
@@ -578,13 +578,113 @@ impl Previewer for Films {
         _: Arc<dyn Provider>,
         _: CancelToken,
     ) -> Result<Box<dyn PreviewDoc>, Error> {
-        Ok(Box::new(Film(None)))
+        Ok(Box::new(Film::default()))
     }
 }
 
 /// The document of [`Films`].
 #[derive(Debug, Default)]
-pub struct Film(Option<(u32, u32, Buffer)>);
+pub struct Film {
+    picture: Option<(u32, u32, Buffer)>,
+    reel: Arc<Reel>,
+}
+
+/// The playback of a [`Film`]: a minute long, moved by nothing but a jump
+/// and a step of a second. A jump past the end tears it, and the film has no
+/// playback from then on. At speed 0 a frame is drawn only once it plays.
+#[derive(Debug)]
+pub struct Reel(Mutex<Turning>);
+
+#[derive(Debug)]
+struct Turning {
+    playing: bool,
+    position: Duration,
+    volume: f32,
+    speed: f32,
+    looping: bool,
+}
+
+const MINUTE: Duration = Duration::from_mins(1);
+
+impl Default for Reel {
+    fn default() -> Self {
+        Self(Mutex::new(Turning {
+            playing: false,
+            position: Duration::ZERO,
+            volume: 1.0,
+            speed: 1.0,
+            looping: false,
+        }))
+    }
+}
+
+impl Reel {
+    fn now(&self) -> MutexGuard<'_, Turning> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a frame waits for it.
+    fn stands(&self) -> bool {
+        let now = self.now();
+        now.speed <= 0.0 && !now.playing
+    }
+}
+
+impl Transport for Reel {
+    fn play(&self) {
+        self.now().playing = true;
+    }
+
+    fn pause(&self) {
+        self.now().playing = false;
+    }
+
+    fn seek(&self, to: Duration) {
+        self.now().position = to;
+    }
+
+    fn position(&self) -> Duration {
+        self.now().position
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        Some(MINUTE)
+    }
+
+    fn playing(&self) -> bool {
+        self.now().playing
+    }
+
+    fn volume(&self) -> f32 {
+        self.now().volume
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.now().volume = volume;
+    }
+
+    fn speed(&self) -> f32 {
+        self.now().speed
+    }
+
+    fn set_speed(&self, speed: f32) {
+        self.now().speed = speed;
+    }
+
+    fn step(&self) {
+        let mut now = self.now();
+        now.playing = false;
+        now.position += Duration::from_secs(1);
+    }
+
+    fn looping(&self) -> bool {
+        self.now().looping
+    }
+
+    fn set_looping(&self, on: bool) {
+        self.now().looping = on;
+    }
+}
 
 impl PreviewDoc for Film {
     fn pages(&self) -> Option<usize> {
@@ -596,16 +696,24 @@ impl PreviewDoc for Film {
         if page > 0 {
             return Err(Error::NotFound);
         }
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.reel.stands() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         if self
-            .0
+            .picture
             .as_ref()
             .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
         {
             let bytes = u64::from(width) * u64::from(height) * 4;
             let bytes = usize::try_from(bytes).map_err(|_| READ_ONLY)?;
-            self.0 = Some((width, height, vec![127_u8; bytes].into()));
+            self.picture = Some((width, height, vec![127_u8; bytes].into()));
         }
-        let data = self.0.as_ref().map(|f| f.2.clone()).unwrap_or_default();
+        let data = self
+            .picture
+            .as_ref()
+            .map(|f| f.2.clone())
+            .unwrap_or_default();
         Ok(Frame::Rgba {
             width,
             height,
@@ -631,6 +739,11 @@ impl PreviewDoc for Film {
 
     fn set_control(&mut self, _: ControlId, _: ControlValue) -> Result<(), Error> {
         Err(READ_ONLY)
+    }
+
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        let reel = Arc::clone(&self.reel);
+        (reel.position() <= MINUTE).then_some(reel as _)
     }
 }
 
@@ -690,6 +803,6 @@ impl Previewer for Slow {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        Ok(Box::new(Film(None)))
+        Ok(Box::new(Film::default()))
     }
 }

@@ -1024,6 +1024,7 @@ records! {
         may("status", TEXTS),
         may("controls", Type::List(&Type::Record(&CONTROL))).from(2),
         may("content", Type::Record(&CONTENT)).from(2),
+        may("playback", Type::Handle).from(2),
     ];
     /// A control of a document in the pane's toolbar. One of a kind the
     /// receiver does not know is left out.
@@ -1330,6 +1331,43 @@ calls! {
         since: 2,
         takes: &[need("start", Type::Uint).from(2), need("end", Type::Uint).from(2)],
         gives: &[need("rows", Type::Structures(&RickTableRow::SHAPE)).from(2)],
+        ..IMMEDIATE
+    };
+    // The playback of a document, which may be used while a frame is drawn.
+
+    /// Where it stands: the position and the length, where it is known, in
+    /// nanoseconds, the volume from 0 to 1 and the speed as a factor.
+    PLAYBACK_STATE = Call {
+        name: "playback.state",
+        since: 2,
+        gives: &[
+            need("playing", Type::Bool).from(2),
+            need("position", Type::Uint).from(2),
+            may("duration", Type::Uint).from(2),
+            need("volume", Type::Float).from(2),
+            need("speed", Type::Float).from(2),
+            need("looping", Type::Bool).from(2),
+        ],
+        ..IMMEDIATE
+    };
+    /// Changes what is given: plays or pauses, goes to a position, sets the
+    /// volume, the speed and whether it starts over at the end.
+    PLAYBACK_SET = Call {
+        name: "playback.set",
+        since: 2,
+        takes: &[
+            may("playing", Type::Bool).from(2),
+            may("position", Type::Uint).from(2),
+            may("volume", Type::Float).from(2),
+            may("speed", Type::Float).from(2),
+            may("looping", Type::Bool).from(2),
+        ],
+        ..IMMEDIATE
+    };
+    /// Pauses and goes on by one frame.
+    PLAYBACK_STEP = Call {
+        name: "playback.step",
+        since: 2,
         ..IMMEDIATE
     };
 

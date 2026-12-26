@@ -588,6 +588,55 @@ fn a_picture_of_a_plugin_arrives_whole() {
     assert_eq!(data[64 * 32 * 4 - 1], 127);
 }
 
+/// The playback of a plugin's document says and does what it is told, also
+/// while a frame is drawn, and is gone once the document has none.
+#[test]
+fn a_film_of_a_plugin_plays_while_a_frame_is_drawn() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let previewer = &registry.previewers()[1];
+    let mut doc = runtime::block_on(preview(&**previewer, Path::new("/x.film")))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let film = doc.transport().unwrap_or_else(|| panic!("no playback"));
+    let factor = |at: f32, wanted: f32| (at - wanted).abs() < f32::EPSILON;
+    assert!(!film.playing() && !film.looping());
+    assert_eq!(film.position(), Duration::ZERO);
+    assert_eq!(film.duration(), Some(Duration::from_mins(1)));
+    assert!(factor(film.volume(), 1.0) && factor(film.speed(), 1.0));
+
+    let there = Duration::new(12, 345_678_901);
+    film.seek(there);
+    film.play();
+    film.set_volume(0.25);
+    film.set_looping(true);
+    assert!(film.playing() && film.looping());
+    assert_eq!(film.position(), there);
+    assert!(factor(film.volume(), 0.25) && factor(film.speed(), 1.0));
+    film.step();
+    assert!(!film.playing());
+    assert_eq!(film.position(), there + Duration::from_secs(1));
+
+    // The frame is drawn once the film plays, which it is told meanwhile.
+    film.set_speed(0.0);
+    let began = Instant::now();
+    std::thread::scope(|scope| {
+        let frame = scope.spawn(|| doc.render(0, REQUEST));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!frame.is_finished());
+        film.play();
+        let frame = frame.join().unwrap_or_else(|_| panic!("no frame"));
+        assert!(matches!(frame, Ok(Frame::Rgba { .. })));
+    });
+    assert!(began.elapsed() < Duration::from_secs(5));
+
+    // The same one after a frame, and none after it broke.
+    let after = doc.transport().unwrap_or_else(|| panic!("no playback"));
+    assert!(Arc::ptr_eq(&film, &after));
+    film.seek(Duration::from_mins(2));
+    doc.render(0, REQUEST).unwrap_or_else(|e| panic!("{e}"));
+    assert!(doc.transport().is_none());
+}
+
 #[test]
 fn a_cancelled_preview_has_ended_when_it_says_so() {
     let (_dir, host) = host();

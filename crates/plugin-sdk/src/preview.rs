@@ -1,14 +1,16 @@
 //! The plugin's previewers and their documents.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use ext::{
     Content, ControlId, ControlValue, Grid, InfoSection, PreviewControl, PreviewDoc, Previewer,
-    RenderRequest,
+    RenderRequest, Transport,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    Call, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PREVIEWER_OPEN, PREVIEWER_SCORE,
+    Call, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE,
+    PLAYBACK_STEP, PREVIEWER_OPEN, PREVIEWER_SCORE,
 };
 use plugin_abi::link::{Object, Started};
 use plugin_abi::provider::Proxy;
@@ -146,6 +148,59 @@ impl Object for Rows {
     }
 }
 
+/// The playback of a document, which Rick uses while a frame is drawn, too.
+struct Playback(Arc<dyn Transport>);
+
+impl Object for Playback {
+    fn call(
+        &self,
+        call: &'static Call,
+        args: Args<'_>,
+        answer: &mut Pack<'_>,
+    ) -> Result<(), Fault> {
+        let playback = &*self.0;
+        if call.name == PLAYBACK_STATE.name {
+            let nanos = |time: Duration| u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+            answer.bool("playing", playback.playing());
+            answer.uint("position", nanos(playback.position()));
+            if let Some(duration) = playback.duration() {
+                answer.uint("duration", nanos(duration));
+            }
+            answer.float("volume", playback.volume().into());
+            answer.float("speed", playback.speed().into());
+            answer.bool("looping", playback.looping());
+        } else if call.name == PLAYBACK_SET.name {
+            // Half of a double is what Rick had.
+            #[allow(clippy::cast_possible_truncation)]
+            let factor = |name| args.float(name).map(|number| number as f32);
+            if let Some(volume) = factor("volume") {
+                playback.set_volume(volume);
+            }
+            if let Some(speed) = factor("speed") {
+                playback.set_speed(speed);
+            }
+            if args.given("looping") {
+                playback.set_looping(args.bool("looping"));
+            }
+            if let Some(position) = args.uint("position") {
+                playback.seek(Duration::from_nanos(position));
+            }
+            if args.given("playing") {
+                if args.bool("playing") {
+                    playback.play();
+                } else {
+                    playback.pause();
+                }
+            }
+        } else if call.name == PLAYBACK_STEP.name {
+            playback.step();
+        } else {
+            return Err(Fault::UnknownCall);
+        }
+        Ok(())
+    }
+}
+
 /// What Rick knows of a document, so that only what changed is sent.
 #[derive(Default)]
 struct Told {
@@ -163,6 +218,7 @@ struct Facts {
     status: Vec<String>,
     controls: Vec<PreviewControl>,
     content: Option<Content>,
+    playback: Option<Arc<dyn Transport>>,
 }
 
 impl Told {
@@ -175,6 +231,7 @@ impl Told {
             status: doc.status(),
             controls: doc.controls(),
             content: doc.content(),
+            playback: doc.transport(),
         };
         let was = self.facts.as_ref();
         if was.is_none_or(|was| was.pages != now.pages) {
@@ -243,6 +300,19 @@ impl Told {
             match now.content.clone() {
                 Some(content) => facts.record("content", |record| describe(record, content)),
                 None => facts.nothing("content"),
+            }
+        }
+        let kept = |was: &Facts| match (&was.playback, &now.playback) {
+            (None, None) => true,
+            (Some(was), Some(now)) => Arc::ptr_eq(was, now),
+            _ => false,
+        };
+        if was.is_none_or(|was| !kept(was)) {
+            match &now.playback {
+                Some(playback) => {
+                    facts.object("playback", Arc::new(Playback(Arc::clone(playback))));
+                }
+                None => facts.nothing("playback"),
             }
         }
         self.facts = Some(now);

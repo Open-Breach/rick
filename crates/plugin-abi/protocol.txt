@@ -628,6 +628,7 @@ protocol 2
   record setting has max: int, optional
   record facts has controls: list of record control, optional
   record facts has content: record content, optional
+  record facts has playback: handle, optional
   record control has id: text
   record control has kind: text of control-kind, optional
   record control has label: text
@@ -675,3 +676,17 @@ protocol 2
   call grid.cells takes start: uint
   call grid.cells takes end: uint
   call grid.cells gives rows: structures RickTableRow
+  call playback.state answers at once
+  call playback.state gives playing: bool
+  call playback.state gives position: uint
+  call playback.state gives duration: uint, optional
+  call playback.state gives volume: float
+  call playback.state gives speed: float
+  call playback.state gives looping: bool
+  call playback.set answers at once
+  call playback.set takes playing: bool, optional
+  call playback.set takes position: uint, optional
+  call playback.set takes volume: float, optional
+  call playback.set takes speed: float, optional
+  call playback.set takes looping: bool, optional
+  call playback.step answers at once
