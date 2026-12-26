@@ -322,8 +322,12 @@ fn the_actions_of_a_plugin_answer_together_and_ask_the_user() {
     assert!(matches!(later, Err(Error::Cancelled)), "{later:?}");
 }
 
+/// One of its jobs panics, and the process keeps that the plugin failed.
 #[test]
 fn a_job_of_a_plugin_is_a_job_of_rick() {
+    if !tests::alone("boundary::a_job_of_a_plugin_is_a_job_of_rick") {
+        return;
+    }
     let (_dir, host) = host();
     let registry = registry(&host, "probe");
     let (jobs, mut events) = JobRunner::with_events();
