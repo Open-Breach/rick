@@ -243,8 +243,9 @@ fn archives_show_what_they_show_without_the_interface() {
     // A disk image is read with the 7-Zip library, which the setting of
     // the other plugin names. This is none, so the search goes on, and what
     // it finds is stored.
-    let image = ext_vfs_archive::fixtures::vhdx(&ext_vfs_archive::fixtures::fat12_image());
-    let image = write(dir, "disk.vhdx", &image);
+    // A plain one, which every 7-Zip library reads: that of a Mac may be one
+    // from before VHDX.
+    let image = write(dir, "disk.img", &ext_vfs_archive::fixtures::fat12_image());
     let named = dir.join("no-library").display().to_string();
     let setting = (ext_vfs_archive::ID, ext_vfs_archive::LIBRARY_SETTING);
     let set = || settings.set(setting.0, setting.1, Value::Text(named.clone()));
