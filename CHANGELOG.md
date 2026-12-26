@@ -182,6 +182,9 @@ the pull request that brought the change.
   no longer always in English (#429).
 - The number of running jobs in the title row no longer touches the spinner
   beside it (#428).
+- An old 7-Zip library (p7zip, or 7-Zip before 23) that Rick found on Linux
+  or a Mac no longer crashes it when you select a disk image. Rick leaves
+  it alone and says which library it needs.
 - The settings file of a plugin that you edit by hand takes effect while
   Rick runs, as `rick.toml` does.
 - Pasting into the folder the items are already in no longer destroys
