@@ -23,12 +23,13 @@
 //! Nothing here asks for width: the pane is as wide as the dock makes it,
 //! labels truncate, rows clip, and the content is fitted or scrolled.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use app::{App, Command};
+use app::{App, Command, PreviewTable};
 use egui::{Align, Align2, FontId, Rect, pos2, vec2};
 use ext::t;
-use ext::{Content, ControlValue, Invocation, PreviewControl};
+use ext::{Content, ControlValue, Grid, Invocation, PreviewControl};
 use model::{PaneId, SettingsChange, TextPreview};
 use types::{Entry, EntryId, ExtId};
 
@@ -700,7 +701,12 @@ fn apply_acts(
                 }
             }
             (Act::Copy, Some(pane)) => {
-                requests.push(Request::Command(Command::PreviewCopy(pane)));
+                requests.push(Request::Command(
+                    match previews.get(pane).and_then(copied_table) {
+                        Some(grid) => Command::PreviewCopyTable(pane, PreviewTable(grid)),
+                        None => Command::PreviewCopy(pane),
+                    },
+                ));
             }
             (Act::DesktopBackground(ctx), _) => requests.push(Request::RunAction {
                 action: DESKTOP_BACKGROUND,
@@ -769,9 +775,10 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
     // centred in the content there is nothing for them to act on.
     let shown = slot.filter(|_| previewer.is_some());
     let copy = shown.is_some_and(|s| {
-        s.text_layer().is_some()
-            && s.pages().is_none()
-            && !matches!(s.content(), Some(Content::Listing(_)))
+        copied_table(s).is_some()
+            || s.text_layer().is_some()
+                && s.pages().is_none()
+                && !matches!(s.content(), Some(Content::Listing(_)))
     });
     let mut view = View {
         pane,
@@ -815,6 +822,15 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
             volume: t.volume(),
         });
     view
+}
+
+/// The table *Copy* copies: the one shown, where the file has no text of
+/// its own to copy instead.
+fn copied_table(slot: &Slot) -> Option<Arc<dyn Grid>> {
+    match slot.content() {
+        Some(Content::Grid(grid)) if slot.text_layer().is_none() => Some(Arc::clone(grid)),
+        _ => None,
+    }
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour on.

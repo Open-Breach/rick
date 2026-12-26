@@ -82,6 +82,8 @@ ext-action-rename = { workspace = true }
 ext-preview-3d = { workspace = true }
 # The icon container previewer plugin of issue 84, the same way.
 ext-preview-icons = { workspace = true }
+# The spreadsheet previewer plugin of issue 402, the same way.
+ext-preview-sheet = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
 plugin-abi = { workspace = true }

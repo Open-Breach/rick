@@ -10,6 +10,7 @@
 //! scrolls its code sideways, and a picture is scaled down to fit, never
 //! up.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use egui::{Align, Rect, RichText, TextureHandle, TextureOptions, pos2, vec2};
@@ -18,6 +19,10 @@ use types::EntryKind;
 
 use crate::table::Column;
 use crate::{format, icons};
+
+/// How many characters of a grid's cell are laid out: more than a line of a
+/// screen has, and a cell can hold a megabyte.
+const CELL_CHARS: usize = 1000;
 
 /// How far a nested row or block is indented, in points.
 const INDENT: f32 = 18.0;
@@ -390,9 +395,9 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
     let shown = header.len().clamp(1, MAX_COLUMNS);
     let mut columns: Vec<Column> = (0..shown)
         .map(|i| match header.get(i).filter(|title| !title.is_empty()) {
-            Some(title) => Column::new(title.clone()),
+            Some(title) => Column::new(title.clone()).plain(),
             // A column without a title is named by its number.
-            None => Column::new((i + 1).to_string()),
+            None => Column::new((i + 1).to_string()).plain(),
         })
         .collect();
     if header.len() > shown {
@@ -409,7 +414,7 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
     // first of them is drawn.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let in_view = (ui.available_height().max(0.0) / crate::views::row_height(ui)).ceil() as usize;
-    let parsed = std::cell::RefCell::new((0, Vec::new()));
+    let parsed = RefCell::new((0, Vec::new()));
     let cell_text = |row: usize, col: usize| {
         let mut parsed = parsed.borrow_mut();
         if !(parsed.0..parsed.0 + parsed.1.len()).contains(&row) {
@@ -417,7 +422,8 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
             *parsed = (row, grid.cells(row..end));
         }
         let (first, cells) = &*parsed;
-        cells.get(row - first)?.get(col).cloned()
+        let text = cells.get(row - first)?.get(col)?;
+        Some(text.chars().take(CELL_CHARS).collect::<String>())
     };
     let drawn = crate::table::show(
         ui,
