@@ -9,23 +9,18 @@
 
 use std::io::{BufRead, BufReader, Cursor, Read};
 
-use quick_xml::XmlVersion;
-use quick_xml::events::{BytesStart, Event};
 use types::CancelToken;
 
 use crate::error::{SheetError, Watch};
 use crate::table::{Builder, MAX_COLUMNS, MAX_MEMORY, MAX_ROWS, Table};
+use crate::xml::{Piece, Tag, Xml, append};
 use crate::{Facts, MAX_SHEETS, SheetName, value};
 
 /// What the stored `mimetype` entry of the zip starts with.
 pub(crate) const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 
-/// The longest piece of XML, a tag or a run of text, that is read: nothing
-/// in a workbook comes near it.
-const MAX_PIECE: usize = 16 * 1024 * 1024;
-
-/// The longest text of a cell that is kept. A cell holds 32,767 characters.
-const MAX_CELL: usize = 1024 * 1024;
+/// How long the names of all sheets are at most, together.
+const MAX_NAMES: usize = 1024 * 1024;
 
 /// The largest `META-INF/manifest.xml` and `meta.xml` that are read.
 const MAX_PART: u64 = 4 * 1024 * 1024;
@@ -96,25 +91,40 @@ pub(crate) fn read(
     // The styles of hidden sheets, which come before the sheets.
     let mut hidden: Vec<String> = Vec::new();
     let mut style = None;
+    let mut names = 0usize;
     loop {
         match xml.next()? {
             Piece::Start(tag) => match tag.name.as_str() {
                 "style:style" => style = tag.attribute("style:name"),
+                // The cells of another file that formulas refer to, kept
+                // for when it is not there. LibreOffice names such a table
+                // after the file, `'file:///a.ods'#Sheet`.
+                "table:table"
+                    if tag
+                        .attribute("table:name")
+                        .is_some_and(|name| is_link(&name)) =>
+                {
+                    xml.skip()?;
+                }
                 "style:table-properties"
                     if tag.attribute("table:display").as_deref() == Some("false") =>
                 {
-                    hidden.extend(style.take());
+                    let style = style.take().unwrap_or_default();
+                    names += style.len();
+                    hidden.push(style);
                 }
                 "table:table" => {
                     let index = found.names.len();
-                    if index >= MAX_SHEETS || hidden.len() > MAX_SHEETS {
+                    let name = tag.attribute("table:name").unwrap_or_default();
+                    names += name.len();
+                    if index >= MAX_SHEETS || hidden.len() > MAX_SHEETS || names > MAX_NAMES {
                         return Err(SheetError::TooLarge("more than 10,000 sheets"));
                     }
                     let is_hidden = tag
                         .attribute("table:style-name")
                         .is_some_and(|style| hidden.contains(&style));
                     found.names.push(SheetName {
-                        name: tag.attribute("table:name").unwrap_or_default(),
+                        name,
                         hidden: is_hidden,
                     });
                     let read = match wanted {
@@ -135,7 +145,7 @@ pub(crate) fn read(
                     }
                 }
                 // Not sheets, though they hold tables: the old values of
-                // changed cells, and the cached ones of linked files.
+                // changed cells, and those of links to other programs.
                 "table:tracked-changes" | "table:dde-links" => xml.skip()?,
                 _ => {}
             },
@@ -143,6 +153,11 @@ pub(crate) fn read(
             Piece::End | Piece::Text(_) => {}
         }
     }
+}
+
+/// Whether a table of this name keeps the cells of another file.
+fn is_link(name: &str) -> bool {
+    name.starts_with('\'') && name.contains("'#")
 }
 
 /// What `meta.xml` says: title, author, dates.
@@ -178,129 +193,8 @@ pub(crate) fn facts(bytes: &[u8]) -> Facts {
     facts
 }
 
-/// A tag that opens: its name and its attributes.
-struct Tag {
-    name: String,
-    attributes: Vec<(String, String)>,
-}
-
-impl Tag {
-    fn attribute(&self, name: &str) -> Option<String> {
-        self.attributes
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-    }
-
-    /// The count an attribute holds: 1 where it has none, at most `most`.
-    fn count(&self, name: &str, most: u32) -> u32 {
-        let Some(text) = self.attribute(name) else {
-            return 1;
-        };
-        text.trim()
-            .parse::<u64>()
-            .map_or(1, |count| u32::try_from(count).unwrap_or(most).min(most))
-    }
-}
-
-/// The next piece of the document.
-enum Piece {
-    /// A tag opens; every one that opens also closes.
-    Start(Tag),
-    /// The last tag that opened closes.
-    End,
-    Text(String),
-    Eof,
-}
-
-/// The document as a stream of [`Piece`]s.
-struct Xml<'a, R> {
-    reader: quick_xml::Reader<Metered<R>>,
-    buffer: Vec<u8>,
-    watch: Watch<'a>,
-}
-
-impl<'a, R: BufRead> Xml<'a, R> {
-    fn new(reader: R, cancel: &'a CancelToken) -> Self {
-        let mut reader = quick_xml::Reader::from_reader(Metered { reader, left: 0 });
-        reader.config_mut().expand_empty_elements = true;
-        Self {
-            reader,
-            buffer: Vec::new(),
-            watch: Watch::new(cancel),
-        }
-    }
-
-    fn next(&mut self) -> Result<Piece, SheetError> {
-        loop {
-            self.watch.step()?;
-            self.buffer.clear();
-            self.reader.get_mut().left = MAX_PIECE;
-            let event = self
-                .reader
-                .read_event_into(&mut self.buffer)
-                .map_err(SheetError::damaged)?;
-            return Ok(match event {
-                Event::Start(tag) => Piece::Start(read_tag(&tag)?),
-                Event::End(_) => Piece::End,
-                Event::Text(text) => Piece::Text(text.xml10_content().into_owned()),
-                Event::CData(text) => Piece::Text(text.xml10_content().into_owned()),
-                Event::GeneralRef(entity) => {
-                    let known = quick_xml::escape::resolve_predefined_entity(&entity);
-                    Piece::Text(match known {
-                        Some(text) => text.to_owned(),
-                        None => entity
-                            .resolve_char_ref()
-                            .map_err(SheetError::damaged)?
-                            .map_or_else(String::new, String::from),
-                    })
-                }
-                Event::Eof => Piece::Eof,
-                Event::Empty(_)
-                | Event::Comment(_)
-                | Event::Decl(_)
-                | Event::PI(_)
-                | Event::DocType(_) => continue,
-            });
-        }
-    }
-
-    /// As [`next`](Self::next), inside a tag: the document may not end.
-    fn inside(&mut self) -> Result<Piece, SheetError> {
-        match self.next()? {
-            Piece::Eof => Err(SheetError::damaged("it ends too early")),
-            piece => Ok(piece),
-        }
-    }
-
-    /// Passes everything up to the end of the tag that opened last.
-    fn skip(&mut self) -> Result<(), SheetError> {
-        let mut depth = 1usize;
-        while depth > 0 {
-            match self.inside()? {
-                Piece::Start(_) => depth += 1,
-                Piece::End => depth -= 1,
-                Piece::Text(_) | Piece::Eof => {}
-            }
-        }
-        Ok(())
-    }
-
-    /// The text up to the end of the tag that opened last.
-    fn text(&mut self) -> Result<String, SheetError> {
-        let mut text = String::new();
-        let mut depth = 1usize;
-        while depth > 0 {
-            match self.inside()? {
-                Piece::Start(_) => depth += 1,
-                Piece::End => depth -= 1,
-                Piece::Text(more) => append(&mut text, &more),
-                Piece::Eof => {}
-            }
-        }
-        Ok(text)
-    }
-
+/// Reading the tables of the document.
+impl<R: BufRead> Xml<'_, R> {
     /// The sheet whose tag opened last, and how many of its tags are still
     /// open: none, unless the sheet is cut, whose rest is not read.
     fn table(&mut self) -> Result<(Table, usize), SheetError> {
@@ -311,7 +205,7 @@ impl<'a, R: BufRead> Xml<'a, R> {
             match self.inside()? {
                 Piece::Start(tag) => match tag.name.as_str() {
                     "table:table-row" => {
-                        let count = tag.count("table:number-rows-repeated", MAX_ROWS);
+                        let count = tag.count("table:number-rows-repeated", MAX_ROWS).max(1);
                         let cells = self.row()?;
                         if !cells.is_empty() {
                             for row in row..row.saturating_add(count) {
@@ -350,7 +244,9 @@ impl<'a, R: BufRead> Xml<'a, R> {
                         "table:table-cell" | "table:covered-table-cell"
                     ) =>
                 {
-                    let count = tag.count("table:number-columns-repeated", MAX_COLUMNS);
+                    let count = tag
+                        .count("table:number-columns-repeated", MAX_COLUMNS)
+                        .max(1);
                     let text = self.cell(&tag)?;
                     if !text.is_empty() && !full {
                         size += text.len();
@@ -466,63 +362,11 @@ fn fill(
             if !builder.push(row, column, &run.text) {
                 return Ok(false);
             }
+            if column >= MAX_COLUMNS {
+                // The sheet is cut there, however far it goes on.
+                break;
+            }
         }
     }
     Ok(true)
-}
-
-/// Adds to a cell's text, up to [`MAX_CELL`].
-fn append(text: &mut String, more: &str) {
-    if text.len() + more.len() <= MAX_CELL {
-        text.push_str(more);
-    }
-}
-
-fn read_tag(tag: &BytesStart<'_>) -> Result<Tag, SheetError> {
-    let mut attributes = Vec::new();
-    for attribute in tag.attributes().with_checks(false) {
-        let attribute = attribute.map_err(SheetError::damaged)?;
-        let value = attribute
-            .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(SheetError::damaged)?;
-        attributes.push((attribute.key.as_ref().to_owned(), value.into_owned()));
-    }
-    Ok(Tag {
-        name: tag.name().as_ref().to_owned(),
-        attributes,
-    })
-}
-
-/// A reader that gives no more than `left` bytes for one piece of XML, so
-/// that one endless tag or text cannot fill the memory.
-struct Metered<R> {
-    reader: R,
-    left: usize,
-}
-
-impl<R: BufRead> Read for Metered<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let available = self.fill_buf()?;
-        let count = available.len().min(buffer.len());
-        buffer[..count].copy_from_slice(&available[..count]);
-        self.consume(count);
-        Ok(count)
-    }
-}
-
-impl<R: BufRead> BufRead for Metered<R> {
-    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-        if self.left == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "a piece of its XML is far too long",
-            ));
-        }
-        self.reader.fill_buf()
-    }
-
-    fn consume(&mut self, count: usize) {
-        self.left = self.left.saturating_sub(count);
-        self.reader.consume(count);
-    }
 }

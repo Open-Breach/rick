@@ -125,12 +125,13 @@ csv = "1"
 memchr = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 html-escape = "0.3"
-# The spreadsheet previewer (issue 402): XLSX and XLS through `calamine`,
-# ODS through the XML reader `calamine` has, and `cfb`, its reader of
-# compound files, to look at an XLS before it does.
+# The spreadsheet previewer (issue 402): XLSX through `calamine`; ODS and
+# XLS in readers of its own, through the crates `calamine` itself reads them
+# with.
 calamine = "0.41"
 quick-xml = "0.42"
 cfb = "0.17"
+codepage = "0.1"
 # The subdirectory search plugin's parallel walker (issue 22).
 ignore = "0.4"
 # The 3D previewer (issue 19): STL through `stl_io`, OBJ through `tobj`, 3MF

@@ -9,9 +9,9 @@
 //! marked. It opens on the first sheet that is not hidden.
 //!
 //! Every format is told from its content, not its name, so an XLSX saved as
-//! `.xls` opens too. XLSX and XLS are read with `calamine`. An ODS is read
-//! here, as a stream, because `calamine` unfolds all of its sheets in
-//! memory. Files from anywhere are looked at by selecting them, so all three
+//! `.xls` opens too. An XLSX is read with `calamine`. An ODS and an XLS are
+//! read here, a sheet at a time, because `calamine` unfolds all of their
+//! sheets in memory. Files from anywhere are looked at by selecting them, so all three
 //! have limits: a sheet shows at most [`table::MAX_ROWS`] rows and
 //! [`table::MAX_MEMORY`] of cells and says when there is more, and a file
 //! made to unpack to gigabytes is refused.
@@ -35,6 +35,7 @@ pub mod table;
 pub mod value;
 mod xls;
 mod xlsx;
+mod xml;
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -197,7 +198,12 @@ impl Previewer for SheetPreviewer {
         if bytes.len() > MAX_BYTES {
             return Err(Error::Unsupported("workbook larger than 128 MiB"));
         }
-        let doc = ext::blocking(move || SheetDoc::open(bytes, &cancel)).await?;
+        let mut doc = ext::blocking(move || SheetDoc::open(bytes, &cancel)).await?;
+        // The same format; the name says that it may have macros.
+        let name = loc.path.to_string_lossy();
+        if doc.format == "XLSX" && name.to_ascii_lowercase().ends_with(".xlsm") {
+            doc.format = "XLSM";
+        }
         tracing::debug!(
             path = %loc.path.to_string_lossy(),
             format = doc.format,
@@ -275,8 +281,7 @@ fn short_date(text: &str) -> String {
 /// The opened workbook, for reading another sheet.
 enum Book {
     Xlsx(Box<xlsx::Workbook>),
-    /// All of its sheets, which were read together.
-    Xls(Vec<Arc<Table>>),
+    Xls(Box<xls::Workbook>),
     /// The file.
     Ods(Vec<u8>),
 }
@@ -328,18 +333,23 @@ impl SheetDoc {
                 let table = Arc::new(table);
                 (Book::Ods(bytes), "ODS", found.names, current, table, facts)
             }
-            // `calamine` cannot tell a compound file that is an encrypted
-            // XLSX from an XLS; the XLS reader here can.
             Some(Container::Compound) => {
-                let book = xls::Workbook::open(&bytes, cancel)?;
-                let tables: Vec<_> = book.tables.into_iter().map(Arc::new).collect();
+                let mut book = xls::Workbook::open(&bytes, cancel)?;
                 let current = first_shown(&book.names);
-                let table = tables.get(current).cloned().ok_or(SheetError::NoSheets)?;
-                let book_kept = Book::Xls(tables);
-                (book_kept, "XLS", book.names, current, table, book.facts)
+                let table = Arc::new(book.sheet(current, cancel)?);
+                let facts = std::mem::take(&mut book.facts);
+                let names = book.names.clone();
+                (
+                    Book::Xls(Box::new(book)),
+                    "XLS",
+                    names,
+                    current,
+                    table,
+                    facts,
+                )
             }
             Some(Container::Zip) => {
-                let mut book = xlsx::Workbook::open(bytes)?;
+                let mut book = xlsx::Workbook::open(bytes, cancel)?;
                 let current = first_shown(&book.names);
                 let table = Arc::new(book.sheet(current, cancel)?);
                 let facts = book.facts();
@@ -381,7 +391,7 @@ impl SheetDoc {
     fn sheet(&mut self, index: usize, cancel: &CancelToken) -> Result<Arc<Table>, SheetError> {
         match &mut self.book {
             Book::Xlsx(book) => book.sheet(index, cancel).map(Arc::new),
-            Book::Xls(tables) => tables.get(index).cloned().ok_or(SheetError::NoSheets),
+            Book::Xls(book) => book.sheet(index, cancel).map(Arc::new),
             Book::Ods(bytes) => ods::read(bytes, ods::Wanted::At(index), cancel)?
                 .table
                 .map(|(_, table)| Arc::new(table))

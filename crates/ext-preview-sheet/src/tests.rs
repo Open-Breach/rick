@@ -90,11 +90,16 @@ fn ods_with(sheets: &str, manifest: &str) -> Vec<u8> {
     ])
 }
 
-/// An XLSX with one sheet of these rows, or with several of them.
+/// An XLSX with a sheet of these rows, or with several of them.
 fn xlsx(sheets: &[&str]) -> Vec<u8> {
+    xlsx_with(sheets, &[])
+}
+
+/// The same with more parts, which take the place of those of their name.
+fn xlsx_with(sheets: &[&str], more: &[(&str, &str)]) -> Vec<u8> {
     use std::fmt::Write as _;
     let (mut list, mut links) = (String::new(), String::new());
-    let mut parts = Vec::new();
+    let mut parts: Vec<(String, String)> = Vec::new();
     for (index, rows) in sheets.iter().enumerate() {
         let n = index + 1;
         let _ = write!(list, "<sheet name=\"S{n}\" sheetId=\"{n}\" r:id=\"r{n}\"/>");
@@ -108,27 +113,33 @@ fn xlsx(sheets: &[&str]) -> Vec<u8> {
             format!("<worksheet><sheetData>{rows}</sheetData></worksheet>"),
         ));
     }
-    parts.push((
-        "xl/workbook.xml".to_owned(),
-        format!("<workbook><sheets>{list}</sheets></workbook>"),
-    ));
-    parts.push((
-        "xl/_rels/workbook.xml.rels".to_owned(),
-        format!("<Relationships>{links}</Relationships>"),
-    ));
-    parts.push((
-        "_rels/.rels".to_owned(),
-        "<Relationships><Relationship Id=\"r\" \
-         Type=\"http://x/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>\
-         </Relationships>"
-            .to_owned(),
-    ));
+    for (name, data) in [
+        (
+            "xl/workbook.xml",
+            format!("<workbook><sheets>{list}</sheets></workbook>"),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!("<Relationships>{links}</Relationships>"),
+        ),
+        (
+            "_rels/.rels",
+            "<Relationships><Relationship Id=\"r\" \
+             Type=\"http://x/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>\
+             </Relationships>"
+                .to_owned(),
+        ),
+    ] {
+        parts.push((name.to_owned(), data));
+    }
+    parts.retain(|(name, _)| more.iter().all(|(other, _)| name != other));
     let mut all: Vec<(&str, &[u8])> = vec![("[Content_Types].xml", b"<Types/>")];
     all.extend(
         parts
             .iter()
             .map(|(name, data)| (name.as_str(), data.as_bytes())),
     );
+    all.extend(more.iter().map(|(name, data)| (*name, data.as_bytes())));
     zipped(&all)
 }
 
@@ -153,11 +164,34 @@ fn record(number: u16, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// What begins a part of a workbook of Excel 97, and of one of Excel 5.
 const BOF: &[u8] = &[0, 6, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const BOF_5: &[u8] = &[0, 5, 5, 0, 0, 0, 0, 0];
 
-/// An XLS whose one table of texts is `texts`, with `count` sheets that all
-/// begin at the same place and have these records.
-fn xls(texts: &[&str], count: usize, sheet: &[u8]) -> Vec<u8> {
+/// An XLS of one sheet with the records `shared` before it and `cells` in
+/// it.
+fn xls(shared: &[Vec<u8>], cells: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = record(0x0809, BOF);
+    let shared = shared.concat();
+    let start = data.len() + shared.len() + 4 + 6 + 2 + 5 + 4;
+    let mut sheet = u32::try_from(start)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .to_le_bytes()
+        .to_vec();
+    sheet.extend([0, 0, 5, 0]);
+    sheet.extend(b"Sheet");
+    data.extend(record(0x0085, &sheet));
+    data.extend(shared);
+    data.extend(record(0x000A, &[]));
+    assert_eq!(data.len(), start);
+    data.extend(record(0x0809, BOF));
+    data.extend(cells.concat());
+    data.extend(record(0x000A, &[]));
+    compound(&[("Workbook", &data)])
+}
+
+/// A table of texts, each in one byte per character.
+fn text_table(texts: &[&str]) -> Vec<u8> {
     let mut table = [0u8; 8].to_vec();
     for text in texts {
         let length = u16::try_from(text.len()).unwrap_or_else(|e| panic!("{e}"));
@@ -165,33 +199,27 @@ fn xls(texts: &[&str], count: usize, sheet: &[u8]) -> Vec<u8> {
         table.push(0);
         table.extend(text.bytes());
     }
-    let mut globals = record(0x0809, BOF);
-    let bound = 4 + 6 + 2 + 5;
-    let table = record(0x00FC, &table);
-    let start = globals.len() + count * bound + table.len() + 4;
-    for index in 0..count {
-        let mut body = u32::try_from(start)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .to_le_bytes()
-            .to_vec();
-        body.extend([0, 0, 5, 0]);
-        body.extend(format!("S{index:04}").bytes());
-        globals.extend(record(0x0085, &body));
-    }
-    globals.extend(table);
-    globals.extend(record(0x000A, &[]));
-    assert_eq!(globals.len(), start);
-    globals.extend(record(0x0809, BOF));
-    globals.extend(sheet);
-    globals.extend(record(0x000A, &[]));
-    compound(&[("Workbook", &globals)])
+    record(0x00FC, &table)
+}
+
+/// The beginning of a cell: its row, its column and its format.
+fn cell_at(row: u16, column: u16, format: u16) -> Vec<u8> {
+    [row, column, format]
+        .iter()
+        .flat_map(|n| n.to_le_bytes())
+        .collect()
+}
+
+/// A cell with a number.
+fn number_cell(row: u16, column: u16, format: u16, number: f64) -> Vec<u8> {
+    let mut body = cell_at(row, column, format);
+    body.extend(number.to_le_bytes());
+    record(0x0203, &body)
 }
 
 /// A cell with the text at `text` of the table of texts.
 fn text_cell(row: u16, column: u16, text: u32) -> Vec<u8> {
-    let mut body = row.to_le_bytes().to_vec();
-    body.extend(column.to_le_bytes());
-    body.extend([0, 0]);
+    let mut body = cell_at(row, column, 0);
     body.extend(text.to_le_bytes());
     record(0x00FD, &body)
 }
@@ -513,27 +541,346 @@ fn a_cell_of_an_ods_shows_its_own_text_only() {
 }
 
 #[test]
-fn a_workbook_made_to_fill_the_memory_is_refused() {
+fn an_ods_made_to_fill_the_memory_or_never_to_end_is_read_within_the_limits() {
+    let table = |rows: &str| {
+        ods(&format!(
+            "<table:table table:name=\"S\">{rows}</table:table>"
+        ))
+    };
     // One XML tag without an end, which packs a thousand to one.
     let endless = " ".repeat(17 * 1024 * 1024);
     let message = refused(&ods(&format!("<table:table {endless}/>")));
     assert!(message.contains("far too long"), "{message}");
-
-    // A text of 8,000 characters shown by 60,000 cells: 480 MB from 850 KB.
-    let long = "x".repeat(8000);
-    let sheet: Vec<u8> = (0..60_000).flat_map(|row| text_cell(row, 0, 0)).collect();
-    let message = refused(&xls(&[&long], 1, &sheet));
+    // A tag in a tag in a tag.
+    let message = refused(&table(&"<table:table-row-group>".repeat(2000)));
+    assert!(message.contains("too deep"), "{message}");
+    let message = refused(&ods(&format!("<table:table {}/>", "a='' ".repeat(2000))));
+    assert!(message.contains("too many attributes"), "{message}");
+    // The names of the sheets alone.
+    let long = "n".repeat(600 * 1024);
+    let message = refused(&ods(
+        &format!("<table:table table:name=\"{long}\"/>").repeat(2)
+    ));
     assert!(message.contains("too large"), "{message}");
+    // A million rows of cells to the right of the last column, or of cells
+    // that say they are none.
+    let doc = opened(&table(
+        "<table:table-row table:number-rows-repeated=\"1048576\">\
+         <table:table-cell table:number-columns-repeated=\"16384\"/>\
+         <table:table-cell office:value=\"1\" table:number-columns-repeated=\"16384\"/>\
+         </table:table-row>",
+    ));
+    assert!(doc.table().is_cut());
+    let none = "<table:table-cell office:value=\"1\" table:number-columns-repeated=\"0\"/>";
+    let doc = opened(&table(&format!(
+        "<table:table-row table:number-rows-repeated=\"3\">{}</table:table-row>",
+        none.repeat(4)
+    )));
+    assert_eq!(cells(&doc), vec![vec!["1"; 4]; 3]);
+}
 
-    // A thousand sheets that are one and the same.
-    let sheet: Vec<u8> = (0..1000).flat_map(|row| text_cell(row, 0, 0)).collect();
-    let message = refused(&xls(&["x"], 1000, &sheet));
-    assert!(message.contains("overlap"), "{message}");
+#[test]
+fn an_xlsx_made_to_fill_the_memory_is_refused() {
+    let row = "<row><c><v>1</v></c></row>";
+    let long = "0".repeat(100_000);
+    let format = format!(
+        "<styleSheet><numFmts><numFmt numFmtId=\"200\" formatCode=\"{long}\"/></numFmts>\
+         <cellXfs><xf numFmtId=\"200\"/></cellXfs></styleSheet>"
+    );
+    let formats = format!(
+        "<styleSheet><cellXfs>{}</cellXfs></styleSheet>",
+        "<xf/>".repeat(65_537)
+    );
+    let link = format!(
+        "<Relationships><Relationship Id=\"r1\" Type=\"/worksheet\" Target=\"{long}\"/>\
+         </Relationships>"
+    );
+    let sheets = format!(
+        "<workbook><sheets>{}</sheets></workbook>",
+        "<sheet name=\"S\" sheetId=\"1\" r:id=\"r1\"/>".repeat(10_001)
+    );
+    for (name, data, says) in [
+        ("xl/styles.xml", &format, "endless"),
+        ("xl/styles.xml", &formats, "cell formats"),
+        ("XL\\STYLES.XML", &formats, "cell formats"),
+        ("xl/_rels/workbook.xml.rels", &link, "endless"),
+        ("xl/workbook.xml", &sheets, "10,000 sheets"),
+    ] {
+        let message = refused(&xlsx_with(&[row], &[(name, data)]));
+        assert!(
+            message.contains("too large") && message.contains(says),
+            "{name}: {message}"
+        );
+    }
+    // The list of the sheets under a name that looks like a sheet's.
+    let root = "<Relationships><Relationship Id=\"r\" Type=\"/relationships/officeDocument\" \
+                Target=\"/xl/worksheets/sheet9.xml\"/></Relationships>";
+    let message = refused(&xlsx_with(
+        &[row],
+        &[("_rels/.rels", root), ("xl/worksheets/sheet9.xml", &sheets)],
+    ));
+    assert!(message.contains("10,000 sheets"), "{message}");
+}
 
-    // Two cells in opposite corners of many sheets.
-    let corners = [text_cell(0, 0, 0), text_cell(u16::MAX, 255, 0)].concat();
-    let message = refused(&xls(&["x"], 1, &corners));
-    assert!(message.contains("12 million"), "{message}");
+/// A text of 70 MiB in a file of 70 KiB, as a sheet would never have it, and
+/// one of 2 MiB, of which the cell shows the beginning.
+#[test]
+fn an_endless_text_in_a_cell_is_refused_or_cut() {
+    let cell = |length: usize| {
+        let text = "x".repeat(length);
+        xlsx(&[&format!(
+            "<row><c t=\"inlineStr\"><is><t>{text}</t></is></c></row>"
+        )])
+    };
+    let message = refused(&cell(70 * 1024 * 1024));
+    assert!(message.contains("endless"), "{message}");
+    let doc = opened(&cell(2 * 1024 * 1024));
+    assert!(doc.table().is_cut());
+    assert_eq!(cells(&doc)[0][0].len(), table::MAX_CELL);
+}
+
+/// A sheet that finds no cell for `calamine` to give still sees that it is
+/// cancelled.
+#[test]
+fn an_xlsx_without_a_cell_can_be_cancelled() {
+    let cancel = CancelToken::new();
+    let row = "<row><c><v>1</v></c></row>";
+    let mut doc = opened(&xlsx(&[row, &"<row/>".repeat(2_000_000)]));
+    let other = cancel.clone();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        other.cancel();
+    });
+    let answer = doc.set_control(SHEET, ControlValue::Choice { index: 1, cancel });
+    assert!(matches!(answer, Err(Error::Cancelled)), "{answer:?}");
+    thread.join().unwrap_or_else(|_| panic!("the thread"));
+    // The next read has a token of its own.
+    choose(&mut doc, 0);
+    assert_eq!(cells(&doc), vec![vec!["1"]]);
+}
+
+/// A cell that shows the time only has a sum of hours in every format, not a
+/// date of the year 1900, and the time of a real date with its date.
+#[test]
+fn hours_over_a_day_are_hours_in_the_three_formats() {
+    let values = [0.5, 1.0, 30.25 / 24.0, 46_381.5];
+    let shown = vec![vec![
+        "12:00:00",
+        "24:00:00",
+        "30:15:00",
+        "2026-12-25 12:00:00",
+        "1900-01-01",
+    ]];
+    let styles = "<styleSheet><numFmts><numFmt numFmtId=\"164\" formatCode=\"hh:mm\"/>\
+                  <numFmt numFmtId=\"165\" formatCode=\"yyyy\\-mm\\-dd\"/></numFmts><cellXfs>\
+                  <xf numFmtId=\"0\"/><xf numFmtId=\"164\"/><xf numFmtId=\"165\"/>\
+                  </cellXfs></styleSheet>";
+    let row = values.map(|value| format!("<c s=\"1\"><v>{value}</v></c>"));
+    let row = row.concat();
+    let row = format!("<row>{row}<c s=\"2\"><v>1</v></c></row>");
+    let doc = opened(&xlsx_with(&[&row], &[("xl/styles.xml", styles)]));
+    assert_eq!(cells(&doc), shown);
+
+    let format = |id: u16, code: &str| {
+        let mut body = id.to_le_bytes().to_vec();
+        body.extend([u8::try_from(code.len()).unwrap_or(0), 0, 0]);
+        body.extend(code.bytes());
+        record(0x041E, &body)
+    };
+    let style = |id: u16| record(0x00E0, &[[0, 0], id.to_le_bytes(), [0, 0]].concat());
+    let shared = [
+        format(164, "hh:mm"),
+        format(165, "yyyy\\-mm\\-dd"),
+        style(0),
+        style(164),
+        style(165),
+    ];
+    let mut row: Vec<_> = (0..)
+        .zip(values)
+        .map(|(column, value)| number_cell(0, column, 1, value))
+        .collect();
+    row.push(number_cell(0, 4, 2, 1.0));
+    assert_eq!(cells(&opened(&xls(&shared, &row))), shown);
+
+    let row = [
+        "PT12H00M00S",
+        "PT24H00M00S",
+        "PT30H15M00S",
+        "PT1113156H00M00S",
+    ]
+    .map(|time| format!("<table:table-cell office:time-value=\"{time}\"/>"))
+    .concat();
+    let doc = opened(&ods(&format!(
+        "<table:table><table:table-row>{row}<table:table-cell office:date-value=\"1900-01-01\"/>\
+         </table:table-row></table:table>"
+    )));
+    assert_eq!(cells(&doc), shown);
+}
+
+/// The cells of another file that formulas refer to are kept in an ODS as
+/// one more table. A sheet that shows another file is a sheet.
+#[test]
+fn an_ods_does_not_list_the_kept_cells_of_other_files() {
+    let row = "<table:table-row><table:table-cell office:value=\"1\"/></table:table-row>";
+    let doc = opened(&ods(&format!(
+        "<table:table table:name=\"'file:///home/a.ods'#Prices\">{row}</table:table>\
+         <table:table table:name=\"Linked\"><table:table-source/>{row}</table:table>\
+         <table:table table:name=\"It's #1\">{row}</table:table>"
+    )));
+    assert_eq!(doc.names(), ["Linked", "It's #1"]);
+}
+
+/// Texts of an XLS that go on in another record: whole characters there or
+/// not, a pair of units split in two, a formula's result.
+#[test]
+fn a_text_of_an_xls_goes_on_in_the_next_record() {
+    // "a" and half of U+1F600, the other half and "b", then "cd" in single
+    // bytes; and after it a second text.
+    let mut table = vec![0u8; 8];
+    table.extend([6, 0, 1]);
+    table.extend([0x61, 0, 0x3D, 0xD8]);
+    let more = [&[1u8][..], &[0x00, 0xDE, 0x62, 0]].concat();
+    let last = [&[0u8][..], b"cd", &[2, 0, 0], b"ok"].concat();
+    let shared = [
+        record(0x00FC, &table),
+        record(0x003C, &more),
+        record(0x003C, &[]),
+        record(0x003C, &last),
+    ];
+    let mut formula = cell_at(0, 2, 0);
+    formula.extend([0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let mut result = 9000u16.to_le_bytes().to_vec();
+    result.push(0);
+    result.extend([b'x'; 8000]);
+    let sheet = [
+        text_cell(0, 0, 0),
+        text_cell(0, 1, 1),
+        record(0x0006, &formula),
+        record(0x04BC, &[0; 12]),
+        record(0x0207, &result),
+        record(0x003C, &[&[0u8][..], &[b'x'; 1000]].concat()),
+        number_cell(0, 3, 0, 1.5),
+    ];
+    let doc = opened(&xls(&shared, &sheet));
+    let row = cells(&doc).remove(0);
+    assert_eq!(row[0], "a\u{1F600}bcd");
+    assert_eq!(row[1], "ok");
+    assert_eq!(row[2], "x".repeat(9000));
+    assert_eq!(row[3], "1.5");
+}
+
+/// The values an XLS has in ways of their own: numbers in four bytes, alone
+/// and in rows, results of formulas, truth values and errors.
+#[test]
+fn an_xls_has_its_values_in_many_ways() {
+    let whole = |number: i32| (number << 2 | 2).to_le_bytes();
+    let hundredth = |number: i32| (number << 2 | 3).to_le_bytes();
+    let mut row = cell_at(0, 0, 0);
+    row.extend(whole(-7));
+    row.extend([0, 0]);
+    row.extend(hundredth(12_345));
+    row.extend([1, 0]);
+    let mut single = cell_at(0, 2, 0);
+    let upper = u32::try_from(0.5f64.to_bits() >> 32).unwrap_or_else(|e| panic!("{e}"));
+    single.extend(upper.to_le_bytes());
+    let formula = |column: u16, result: [u8; 8]| {
+        let mut body = cell_at(0, column, 0);
+        body.extend(result);
+        body.extend([0; 8]);
+        record(0x0006, &body)
+    };
+    let truth = |column: u16, value: u8, is_error: u8| {
+        let mut body = cell_at(0, column, 0);
+        body.extend([value, is_error]);
+        record(0x0205, &body)
+    };
+    let sheet = [
+        record(0x00BD, &row),
+        record(0x027E, &single),
+        formula(3, 2401f64.to_le_bytes()),
+        formula(4, [1, 0, 1, 0, 0, 0, 0xFF, 0xFF]),
+        formula(5, [2, 0, 0x07, 0, 0, 0, 0xFF, 0xFF]),
+        formula(6, [3, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
+        truth(7, 0, 0),
+        truth(8, 0x2A, 1),
+        // A chart in the sheet has cells of its own.
+        record(0x0809, BOF),
+        number_cell(9, 9, 0, 9.0),
+        record(0x000A, &[]),
+        number_cell(1, 0, 0, 2.0),
+    ];
+    assert_eq!(
+        cells(&opened(&xls(&[], &sheet))),
+        vec![
+            vec![
+                "-7", "123.45", "0.5", "2401", "TRUE", "#DIV/0!", "", "FALSE", "#N/A"
+            ],
+            vec!["2"]
+        ]
+    );
+}
+
+/// Before Excel 97 texts were in the character set of the computer.
+#[test]
+fn an_xls_of_excel_5_has_its_own_characters() {
+    let mut data = record(0x0809, BOF_5);
+    data.extend(record(0x0042, &1251u16.to_le_bytes()));
+    let start = data.len() + 4 + 11 + 4;
+    let mut sheet = u32::try_from(start)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .to_le_bytes()
+        .to_vec();
+    sheet.extend([0, 0, 4, 0xCB, 0xE8, 0xF1, 0xF2]);
+    data.extend(record(0x0085, &sheet));
+    data.extend(record(0x000A, &[]));
+    assert_eq!(data.len(), start);
+    data.extend(record(0x0809, BOF_5));
+    let mut text = cell_at(0, 0, 0);
+    text.extend([2, 0, 0xC4, 0xE0]);
+    data.extend(record(0x0204, &text));
+    data.extend(record(0x000A, &[]));
+    let doc = opened(&compound(&[("Book", &data)]));
+    assert_eq!(doc.names(), ["Лист"]);
+    assert_eq!(cells(&doc), vec![vec!["Да"]]);
+}
+
+/// A few KiB of XLS whose cells need far more: they are read as far as there
+/// is room, and the empty cells between them take none.
+#[test]
+fn an_xls_that_would_fill_the_memory_is_cut_and_a_far_cell_is_shown() {
+    let long = "x".repeat(8000);
+    let sheet: Vec<_> = (0..60_000).map(|row| text_cell(row, 0, 0)).collect();
+    let doc = opened(&xls(&[text_table(&[&long])], &sheet));
+    assert!(doc.table().is_cut());
+    assert!(doc.table().memory() <= table::MAX_MEMORY);
+    assert!(doc.table().rows() > 30_000);
+
+    let corners = [text_cell(0, 0, 0), text_cell(u16::MAX, 255, 0)];
+    let doc = opened(&xls(&[text_table(&["x"])], &corners));
+    assert_eq!(doc.status()[2], "65,536 × 256");
+    assert!(!doc.table().is_cut());
+
+    // A text that the table does not have.
+    let message = refused(&xls(&[text_table(&["x"])], &[text_cell(0, 0, 1)]));
+    assert!(message.contains("damaged"), "{message}");
+}
+
+/// The name says what the content does not: that the workbook may have
+/// macros.
+#[test]
+fn a_workbook_with_macros_is_named_so() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = platform::Fake::new().unwrap_or_else(|e| panic!("{e}"));
+    let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(Arc::new(fake)));
+    for (name, format) in [("a.XLSM", "XLSM"), ("a.xlsx", "XLSX")] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, XLSX).unwrap_or_else(|e| panic!("{e}"));
+        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let doc =
+            runtime::block_on(SheetPreviewer.open(&loc, Arc::clone(&provider), CancelToken::new()))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(doc.status()[0], format);
+    }
 }
 
 #[test]

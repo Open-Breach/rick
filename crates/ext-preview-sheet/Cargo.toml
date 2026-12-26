@@ -14,17 +14,20 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 types = { workspace = true }
 ext = { workspace = true }
-# XLSX, XLSM and XLS. The containers it reads are opened here first, so
-# that a hostile file is refused before it takes the memory: `zip` for the
-# sizes of an XLSX's parts, `cfb` for an XLS's stream.
+# XLSX and XLSM. `zip` looks at the parts first, so that a hostile file is
+# refused before it takes the memory.
 calamine = { workspace = true }
-cfb = { workspace = true }
 zip = { workspace = true }
 # `zip` decodes DEFLATE through flate2, whose backend a direct dependent has
 # to pick, so the crate builds on its own as it does in the workspace.
 flate2 = { workspace = true }
 # ODS, read as a stream, one sheet at a time.
 quick-xml = { workspace = true }
+# XLS: the compound file it is in, and the character sets of the versions
+# before Unicode.
+cfb = { workspace = true }
+codepage = { workspace = true }
+encoding_rs = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

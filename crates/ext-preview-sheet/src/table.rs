@@ -17,6 +17,10 @@ pub const MAX_COLUMNS: u32 = 16_384;
 /// more shows the rows that fit.
 pub const MAX_MEMORY: usize = 256 * 1024 * 1024;
 
+/// The longest text of a cell that is kept, in bytes: a cell holds 32,767
+/// characters.
+pub const MAX_CELL: usize = 1024 * 1024;
+
 /// One cell with a value: where it stands and where its text is.
 #[derive(Debug, Clone, Copy)]
 struct Cell {
@@ -156,6 +160,12 @@ impl Builder {
             self.table.cut = true;
             return true;
         }
+        let text = if text.len() > MAX_CELL {
+            self.table.cut = true;
+            &text[..text.floor_char_boundary(MAX_CELL)]
+        } else {
+            text
+        };
         let room = self.limit.saturating_sub(self.table.memory());
         let (Ok(start), Ok(len)) = (
             u32::try_from(self.table.text.len()),
@@ -288,5 +298,17 @@ mod tests {
         let table = builder.finish();
         assert!(table.is_cut());
         assert_eq!((table.rows(), table.columns()), (1, 1));
+    }
+
+    #[test]
+    fn an_endless_text_is_cut_between_two_characters() {
+        let mut builder = Builder::default();
+        assert!(builder.push(0, 0, &"東".repeat(MAX_CELL)));
+        assert!(builder.push(0, 1, "next"));
+        let table = builder.finish();
+        assert!(table.is_cut());
+        let row = table.cells(0..1).remove(0);
+        assert_eq!(row[0].len(), MAX_CELL - MAX_CELL % 3);
+        assert_eq!(row[1], "next");
     }
 }
