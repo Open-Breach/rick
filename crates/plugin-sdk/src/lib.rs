@@ -37,15 +37,16 @@
 //! - `runtime::blocking` and `runtime::compute` use Rick's threads. The
 //!   plugin's own runtime has one, started when it is first needed;
 //! - a panic in a call ends that call and is reported, no more;
-//! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
-//!   writes Rick's settings, those that are text, and
+//! - [`Registry::settings_store`](ext::Registry::settings_store) reads
+//!   Rick's settings that are a text or a whole number and writes texts, and
 //!   [`Registry::host`](ext::Registry::host) knows Rick's folder. The other
 //!   services answer *not supported*.
 //!
 //! The protocol carries previewers, actions, decorators, providers that are
-//! read, and views. An extension that registers anything else is refused
-//! when it loads, and the message says what it was. Of a document's controls
-//! it carries the toggles.
+//! read, views, and the plugin's own settings that are a text or a whole
+//! number. An extension that registers anything else is refused when it
+//! loads, and the message says what it was. Of a document's controls it
+//! carries the toggles and the pointer gestures.
 
 #![deny(unsafe_code)]
 
