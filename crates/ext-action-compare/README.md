@@ -13,5 +13,8 @@ UI draws it. Two files that are not text, or larger than 64 MiB, are
 compared byte for byte and reported as identical or different; folders
 are compared one level deep, a subfolder present on both sides counting as
 the same. Local files and folders only. It is a plugin
-(`plugins/action-compare/`) that depends on `ext`, `types` and `sys` only; `rick`
-(behind `action-compare`) and `tests` link it, and the plugin host loads it.
+(`plugins/action-compare/`) that ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the
+feature `boundary`. It may depend on `ext`, `types` and `sys`, and with
+`boundary` on `plugin-sdk`; `rick` (behind `action-compare`) and `tests`
+link it, and the plugin host loads it.

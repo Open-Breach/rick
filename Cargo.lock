@@ -2274,6 +2274,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "platform",
+ "plugin-sdk",
  "runtime",
  "similar",
  "sys",

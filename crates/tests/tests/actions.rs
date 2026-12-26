@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use app::{App, Command, Config, Event};
+use app::{App, Command, Config, Event, ExtSettings};
 use ext::{
     ActionId, Diff, Form, HunkKind, Invocation, Level, RowStatus, UiHost, Value, Values, View,
 };
@@ -24,6 +24,8 @@ use platform::{ConfigDir, Fake};
 use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
 use tests::local;
 use types::{ConflictAnswer, EntryKind, Resolution};
+
+use crate::boundary::{install_library, library};
 
 /// A UI whose form answers the script sets in advance.
 #[derive(Default)]
@@ -60,6 +62,40 @@ impl UiHost for Scripted {
     }
 }
 
+/// The action plugins that have moved behind the C interface
+/// (specs/plugin-boundary.md).
+const BEHIND: [&str; 1] = ["ext_action_compare"];
+
+/// How the tests get the action plugins.
+#[derive(Clone, Copy)]
+enum Plugins {
+    /// Linked into this process.
+    Linked,
+    /// As they are shipped: loaded, those in [`BEHIND`] behind the C
+    /// interface.
+    Shipped,
+}
+
+/// Each acceptance test with the plugins of either kind.
+macro_rules! with_both_kinds {
+    ($($name:ident),+ $(,)?) => {
+        mod linked {
+            $(#[test] fn $name() { super::$name(super::Plugins::Linked); })+
+        }
+        mod shipped {
+            $(#[test] fn $name() { super::$name(super::Plugins::Shipped); })+
+        }
+    };
+}
+
+with_both_kinds!(
+    compress_and_extract_round_trip_through_the_app_with_the_conflict_dialogue,
+    two_files_diff_and_two_panes_folders_diff,
+    bulk_rename_of_a_thousand_files_is_one_undo,
+    the_console_opens_at_the_location_and_runs_pwd,
+    the_console_is_the_users_terminal_when_the_setting_says_so,
+);
+
 struct Driver {
     app: App,
     fake: Arc<Fake>,
@@ -80,19 +116,59 @@ fn plugins() -> Vec<Arc<dyn ext::Extension>> {
     ]
 }
 
+/// [`plugins`], with those in [`BEHIND`] from their libraries.
+fn shipped(fake: &Arc<Fake>, settings: &Arc<ExtSettings>) -> Vec<Arc<dyn ext::Extension>> {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for stem in BEHIND {
+        install_library(dir.path(), library(stem));
+    }
+    let host = Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: Some(Arc::clone(fake) as _),
+        settings: Some(Arc::clone(settings) as _),
+        ..Options::default()
+    });
+    let mut all = plugins();
+    let loaded = host.extensions();
+    assert_eq!(loaded.len(), BEHIND.len(), "{:?}", host.plugins());
+    all.retain(|one| loaded.iter().all(|l| l.manifest().id != one.manifest().id));
+    all.extend(loaded);
+    assert_eq!(all.len(), plugins().len());
+    // As in the binary: the libraries stay as long as the process.
+    Box::leak(Box::new(host));
+    all
+}
+
 impl Driver {
     fn new(start: &Path) -> Self {
+        Self::with(start, Plugins::Linked)
+    }
+
+    fn with(start: &Path, kind: Plugins) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        Self::on(fake, start, kind)
+    }
+
+    /// On a machine whose config folder may hold something already.
+    fn on(fake: Arc<Fake>, start: &Path, kind: Plugins) -> Self {
+        // One store of settings for the plugins and the app, as in the
+        // binary.
+        let settings = Arc::new(ExtSettings::new(&fake.config_dir()));
+        let extensions = match kind {
+            Plugins::Linked => plugins(),
+            Plugins::Shipped => shipped(&fake, &settings),
+        };
         let ui = Arc::new(Scripted {
             form: Mutex::new(Some(Vec::new())),
         });
-        let app = App::new(Config {
+        let config = Config {
             platform: fake.clone(),
             ui: ui.clone(),
-            extensions: plugins(),
+            extensions,
             config_dir: Some(fake.config_dir()),
             start: Some(local(start)),
-        });
+        };
+        let app = App::with_services(config, ext::Prompts::new(), settings, Vec::new());
         let pane = app.model().focused;
         let mut driver = Self {
             app,
@@ -201,12 +277,11 @@ fn tree(root: &Path) {
     fs::write(root.join("note.md"), "# note").unwrap_or_else(|e| panic!("{e}"));
 }
 
-#[test]
-fn compress_and_extract_round_trip_through_the_app_with_the_conflict_dialogue() {
+fn compress_and_extract_round_trip_through_the_app_with_the_conflict_dialogue(kind: Plugins) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let root = dir.path().join("work");
     tree(&root);
-    let mut d = Driver::new(&root);
+    let mut d = Driver::with(&root, kind);
     d.select(&["docs", "note.md"]);
     let events = d.run("compress.compress");
     assert!(
@@ -286,14 +361,13 @@ fn compress_and_extract_round_trip_through_the_app_with_the_conflict_dialogue() 
 
 // Two files, then two panes, in one story.
 #[allow(clippy::too_many_lines)]
-#[test]
-fn two_files_diff_and_two_panes_folders_diff() {
+fn two_files_diff_and_two_panes_folders_diff(kind: Plugins) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let root = dir.path().join("work");
     fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
     fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap_or_else(|e| panic!("{e}"));
     fs::write(root.join("b.txt"), "one\n2\nthree\nfour\n").unwrap_or_else(|e| panic!("{e}"));
-    let mut d = Driver::new(&root);
+    let mut d = Driver::with(&root, kind);
     d.select(&["a.txt", "b.txt"]);
     let events = d.run("compare.compare");
     let (tab, view) = Driver::opened_view(&events).unwrap_or_else(|| panic!("no view: {events:?}"));
@@ -397,8 +471,7 @@ fn two_files_diff_and_two_panes_folders_diff() {
     );
 }
 
-#[test]
-fn bulk_rename_of_a_thousand_files_is_one_undo() {
+fn bulk_rename_of_a_thousand_files_is_one_undo(kind: Plugins) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let root = dir.path().join("shots");
     fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
@@ -406,7 +479,7 @@ fn bulk_rename_of_a_thousand_files_is_one_undo() {
         fs::write(root.join(format!("img {i}.jpg")), i.to_string())
             .unwrap_or_else(|e| panic!("{e}"));
     }
-    let mut d = Driver::new(&root);
+    let mut d = Driver::with(&root, kind);
     let before = d.names();
     assert_eq!(before.len(), 1000);
     d.step(Command::Select {
@@ -550,11 +623,10 @@ fn select_by_pattern_selects_the_expected_set() {
     assert_eq!(names, ["draft.txt", "notes.TXT", "report.pdf"]);
 }
 
-#[test]
-fn the_console_opens_at_the_location_and_runs_pwd() {
+fn the_console_opens_at_the_location_and_runs_pwd(kind: Plugins) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let root = fs::canonicalize(dir.path()).unwrap_or_else(|e| panic!("{e}"));
-    let mut d = Driver::new(&root);
+    let mut d = Driver::with(&root, kind);
     let events = d.run("terminal.console");
     let (tab, view) = Driver::opened_view(&events).unwrap_or_else(|| panic!("no view: {events:?}"));
     // The event was this test's copy; the UI would hold the view.
@@ -606,6 +678,18 @@ fn the_console_opens_at_the_location_and_runs_pwd() {
     drop(console);
     d.step(Command::CloseTab(tab));
     assert!(weak.upgrade().is_none(), "the session is gone with its tab");
+}
+
+fn the_console_is_the_users_terminal_when_the_setting_says_so(kind: Plugins) {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let file = fake.config_dir().join("action-terminal.toml");
+    fs::create_dir_all(fake.config_dir()).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(file, "console = \"system\"\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut d = Driver::on(fake, dir.path(), kind);
+    let events = d.run("terminal.console");
+    assert!(Driver::opened_view(&events).is_none(), "{events:?}");
+    assert_eq!(d.fake.terminals(), [(dir.path().to_path_buf(), None)]);
 }
 
 /// The directory the test binary runs from, where cargo puts every

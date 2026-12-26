@@ -89,6 +89,7 @@ The host offers two more, because they are called too often or too early for a n
 | Frame, document state | Pixels or text of a page, and what else changed with it |
 | Terminal screen, table rows, archive rows, document nodes | What the preview and a console show |
 | Rows of a form's preview | One per selected entry, on every key |
+| Hunks and rows of a comparison | The differences of two texts, the entries of two folders |
 | Buffer | Bytes of a file, pixels, pictures: memory with an owner |
 | Error, progress, change of a folder | As in `types` |
 
