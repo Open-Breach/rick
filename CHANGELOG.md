@@ -173,7 +173,7 @@ the pull request that brought the change.
 ### Fixed
 
 - *Move* and *Copy* in the question after a drop with Alt are in the
-  language you chose, no longer always in English (#NEW).
+  language you chose, no longer always in English (#431).
 - The number of running jobs in the title row is in the language you chose,
   no longer always in English (#429).
 - The number of running jobs in the title row no longer touches the spinner
