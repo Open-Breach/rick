@@ -147,7 +147,9 @@ fn the_sheet_plugin_loads_through_the_host_and_opens_the_three_formats() {
         let previewer = picked(&with, &entry, &bytes).unwrap_or_else(|| panic!("{name}: none"));
         assert_eq!(previewer.id().0, ID, "{name}");
         let before = picked(&without, &entry, &bytes).map(|p| p.id().0);
-        assert_eq!(before, Some("preview-office"), "{name}");
+        // The Office previewer never had the old format.
+        let office = (name != "budget.xls").then_some("preview-office");
+        assert_eq!(before, office, "{name}");
         let doc = runtime::block_on(previewer.open(
             &local(&path),
             Arc::clone(&provider),
