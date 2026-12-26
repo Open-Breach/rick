@@ -735,7 +735,7 @@ impl Slot {
                 self.choosing = None;
                 self.wanted = None;
                 self.transport = None;
-                self.error = Some("the task ended without the part".to_owned());
+                self.error = Some(t!("preview-part-lost"));
             }
         }
     }
@@ -894,7 +894,7 @@ impl Slot {
                         self.error = None;
                     }
                     Ok(Frame::External(_)) => {
-                        self.error = Some("external textures are not supported".to_owned());
+                        self.error = Some(t!("preview-external-textures"));
                     }
                     Err(error) => self.error = Some(error.to_string()),
                 }
@@ -910,7 +910,7 @@ impl Slot {
             Err(oneshot::error::TryRecvError::Closed) => {
                 self.pending = None;
                 self.transport = None;
-                self.error = Some("the render task ended without a frame".to_owned());
+                self.error = Some(t!("preview-frame-lost"));
             }
         }
     }
@@ -1892,12 +1892,12 @@ pub fn prefix_bar(ui: &mut egui::Ui, served: u64, total: Option<u64>) -> Option<
     );
     foot.add_space(6.0);
     foot.weak(match total {
-        Some(total) => format!(
-            "Showing the first {} of {}",
-            crate::format::size(Some(served)),
-            crate::format::size(Some(total))
+        Some(total) => t!(
+            "preview-showing-first-of",
+            shown = format::size(Some(served)),
+            total = format::size(Some(total))
         ),
-        None => format!("Showing the first {}", crate::format::size(Some(served))),
+        None => t!("preview-showing-first", shown = format::size(Some(served))),
     });
     let act = foot
         .button(t!("preview-load-more"))
@@ -1911,7 +1911,7 @@ pub fn prefix_bar(ui: &mut egui::Ui, served: u64, total: Option<u64>) -> Option<
 fn limit_text(cap: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if cap >= MIB && cap.is_multiple_of(MIB) {
-        format!("{} MiB", cap / MIB)
+        format!("{} MiB", cap / MIB) // i18n: ok
     } else {
         format::size(Some(cap))
     }

@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use ext::Points;
+use ext::{Points, t};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -48,13 +48,13 @@ const MANIFEST_FILE: &str = "plugin.toml";
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
     /// The package could not be read as a zip archive.
-    #[error("{0} is not a plugin package: {1}")]
+    #[error("{}", t!("plugins-not-a-package", path = .0.display().to_string(), error = .1.as_str()))]
     Package(PathBuf, String),
     /// Neither the archive nor the file's name gives the folder a name.
-    #[error("{0} names no plugin folder")]
+    #[error("{}", t!("plugins-no-folder-name", path = .0.display().to_string()))]
     Unnamed(PathBuf),
     /// The folder is not one of the per-user plugins folder.
-    #[error("{0} is not in the plugins folder")]
+    #[error("{}", t!("plugins-not-in-the-folder", path = .0.display().to_string()))]
     Outside(PathBuf),
     /// Reading or writing failed.
     #[error("{0}: {1}")]

@@ -670,8 +670,8 @@ pub const PREVIEW_ALWAYS: &str = "preview_always";
 /// The kernel's English messages, `locales/en.ftl` of the repository:
 /// every key of the shell, the dialogues, the menus and the core actions.
 pub const LOCALE_EN: &str = include_str!("../../../locales/en.ftl");
-/// The kernel's German messages, `locales/de.ftl`: the Settings screen and
-/// the context menus at least, the rest falling back to English.
+/// The kernel's German messages, `locales/de.ftl`; a key it lacks falls
+/// back to English.
 pub const LOCALE_DE: &str = include_str!("../../../locales/de.ftl");
 
 /// The pinned list as the pin actions see it. The list itself lives in the
@@ -1122,6 +1122,8 @@ impl App {
         // Keyboard shortcuts dialogue files a plugin's actions under the
         // plugin.
         let mut action_owners = BTreeMap::new();
+        // Told below, in the language the settings name.
+        let mut refused = Vec::new();
         // And what its providers serve, for the Extensions dialogue.
         let mut provider_schemes: BTreeMap<ExtId, Vec<String>> = BTreeMap::new();
         let plugins = extensions.iter().map(|e| (&**e, true));
@@ -1133,7 +1135,7 @@ impl App {
                     since.own(&registry, id, &mut action_owners, &mut provider_schemes);
                 }
                 Ok(()) => {}
-                Err(error) => pending.push(late::refused(id, &error)),
+                Err(error) => refused.push((id, error)),
             }
         }
         // The virtual locations go on top of every provider, since the
@@ -1186,6 +1188,7 @@ impl App {
         ext::i18n::add_bundled("de", LOCALE_DE);
         ext::i18n::load_overrides(&config_dir);
         ext::i18n::set_language(settings.language.as_deref());
+        pending.extend(refused.iter().map(|(id, error)| late::refused(*id, error)));
         let unread: BTreeMap<PathBuf, String> = unread
             .into_iter()
             .map(|(path, error)| {
@@ -1213,7 +1216,7 @@ impl App {
                 warn!(%error, path = %session_path.display(), "session not read");
                 pending.push(Event::Notify {
                     level: Level::Warning,
-                    text: format!("Session file not read: {error}"),
+                    text: ext::t!("notice-session-not-read", error = error.to_string()),
                 });
                 None
             }
@@ -1225,7 +1228,11 @@ impl App {
                     warn!(%error, name, "start layout not read");
                     pending.push(Event::Notify {
                         level: Level::Warning,
-                        text: format!("Start layout {name} not read: {error}"),
+                        text: ext::t!(
+                            "notice-start-layout-not-read",
+                            name = name,
+                            error = error.to_string()
+                        ),
                     });
                     None
                 }
@@ -1750,7 +1757,11 @@ impl App {
             Err(error) => {
                 events.push(Event::Notify {
                     level: Level::Error,
-                    text: format!("Layout {name}: {error}"),
+                    text: ext::t!(
+                        "notice-layout-failed",
+                        name = name,
+                        error = error.to_string()
+                    ),
                 });
                 None
             }
@@ -1768,7 +1779,7 @@ impl App {
         if name.is_empty() || name == model::LAST_SESSION {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("\"{name}\" cannot name a layout"),
+                text: ext::t!("notice-layout-name", name = name),
             });
             return;
         }
@@ -1776,11 +1787,15 @@ impl App {
         match session::save(&path, &self.model.session()) {
             Ok(()) => events.push(Event::Notify {
                 level: Level::Info,
-                text: format!("Layout {name} saved"),
+                text: ext::t!("notice-layout-saved", name = name),
             }),
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Layout {name} not saved: {error}"),
+                text: ext::t!(
+                    "notice-layout-not-saved",
+                    name = name,
+                    error = error.to_string()
+                ),
             }),
         }
         self.layouts = session::layouts(&self.layouts_dir);
@@ -1791,7 +1806,11 @@ impl App {
         if let Err(error) = std::fs::remove_file(&path) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Layout {name} not deleted: {error}"),
+                text: ext::t!(
+                    "notice-layout-not-deleted",
+                    name = name,
+                    error = error.to_string()
+                ),
             });
         }
         if self.model.settings.session.start_layout() == Some(name) {
@@ -1805,7 +1824,7 @@ impl App {
         if to.is_empty() || to == model::LAST_SESSION {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("\"{to}\" cannot name a layout"),
+                text: ext::t!("notice-layout-name", name = to),
             });
             return;
         }
@@ -1817,7 +1836,11 @@ impl App {
         if let Err(error) = std::fs::rename(&source, &target) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Layout {from} not renamed: {error}"),
+                text: ext::t!(
+                    "notice-layout-not-renamed",
+                    name = from,
+                    error = error.to_string()
+                ),
             });
         } else if self.model.settings.session.start_layout() == Some(from) {
             self.change_settings(SettingsChange::StartLayout(Some(to.to_owned())));
@@ -2314,7 +2337,7 @@ impl App {
                 if let Err(error) = ops::hash::remember(&*self.platform, format) {
                     events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Hash format: {error}"),
+                        text: ext::t!("notice-hash-format", error = error.to_string()),
                     });
                 }
             }
@@ -2329,7 +2352,11 @@ impl App {
                 if let Err(error) = self.ext_settings.set(&ext, &key, value) {
                     events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Settings of {ext} not saved: {error}"),
+                        text: ext::t!(
+                            "notice-ext-settings-not-saved",
+                            name = ext.as_str(),
+                            error = error.to_string()
+                        ),
                     });
                 }
             }
@@ -2432,7 +2459,10 @@ impl App {
                             Err(error) => {
                                 events.push(Event::Notify {
                                     level: Level::Warning,
-                                    text: format!("No last session: {error}"),
+                                    text: ext::t!(
+                                        "notice-no-last-session",
+                                        error = error.to_string()
+                                    ),
                                 });
                                 None
                             }
@@ -2519,7 +2549,11 @@ impl App {
                 Err(error) if ops::did_nothing(&error) => continue,
                 Err(error) => events.push(Event::Notify {
                     level: Level::Error,
-                    text: format!("Undo {}: {}", command.label(), ops::said(&error)),
+                    text: ext::t!(
+                        "notice-undo-failed",
+                        step = command.label(),
+                        error = ops::said(&error)
+                    ),
                 }),
             }
             break;
@@ -2539,7 +2573,11 @@ impl App {
                 Err(error) if ops::did_nothing(&error) => continue,
                 Err(error) => events.push(Event::Notify {
                     level: Level::Error,
-                    text: format!("Redo {}: {}", command.label(), ops::said(&error)),
+                    text: ext::t!(
+                        "notice-redo-failed",
+                        step = command.label(),
+                        error = ops::said(&error)
+                    ),
                 }),
             }
             break;
@@ -2729,7 +2767,10 @@ impl App {
         else {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("{} is not mounted", mount_point.display()),
+                text: ext::t!(
+                    "notice-not-mounted",
+                    path = mount_point.display().to_string()
+                ),
             });
             return;
         };
@@ -2745,7 +2786,11 @@ impl App {
         if let Err(error) = self.platform.open_format_tool(&volume) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Format {}: {error}", volume.name),
+                text: ext::t!(
+                    "notice-format-failed",
+                    name = volume.name,
+                    error = error.to_string()
+                ),
             });
         }
     }
@@ -2762,7 +2807,10 @@ impl App {
         else {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("{} is not mounted", mount_point.display()),
+                text: ext::t!(
+                    "notice-not-mounted",
+                    path = mount_point.display().to_string()
+                ),
             });
             return;
         };
@@ -2784,7 +2832,10 @@ impl App {
                 ext::t!("job-disconnecting-share", name = name),
             )
         } else {
-            (format!("Eject {name}"), format!("Ejecting {name}"))
+            (
+                ext::t!("panel-eject", name = name.clone()),
+                ext::t!("job-ejecting-drive", name = name),
+            )
         };
         let handle = self.jobs.spawn_named(title, move |job| async move {
             job.progress.report(Progress::Message(doing));
@@ -2892,7 +2943,7 @@ impl App {
         let Some(connector) = self.registry.connector_of(provider).cloned() else {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("No connections for provider {provider}"),
+                text: ext::t!("notice-no-connections", provider = provider.0),
             });
             return;
         };
@@ -2900,7 +2951,7 @@ impl App {
         if name.is_empty() || name.contains(['/', '\\']) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: "A connection needs a name without slashes".to_owned(),
+                text: ext::t!("notice-connection-name"),
             });
             return;
         }
@@ -2911,9 +2962,13 @@ impl App {
             events.push(Event::Notify {
                 level: Level::Error,
                 text: if editing {
-                    format!("No {} connection called {name} to edit", provider.0)
+                    ext::t!("notice-connection-gone", provider = provider.0, name = name)
                 } else {
-                    format!("A {} connection called {name} exists already", provider.0)
+                    ext::t!(
+                        "notice-connection-exists",
+                        provider = provider.0,
+                        name = name
+                    )
                 },
             });
             return;
@@ -2958,28 +3013,29 @@ impl App {
         {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{} needs a value", missing.label),
+                text: ext::t!("notice-field-required", field = missing.label.get()),
             });
             return;
         }
         let platform = Arc::clone(&self.platform);
         let tx = self.mailbox.clone();
-        let handle =
-            self.jobs
-                .spawn_named(format!("Add connection {name}"), move |_job| async move {
-                    let stored = runtime::handle()
-                        .spawn_blocking(move || {
-                            for (key, value) in &secrets {
-                                platform.store_secret(key, value)?;
-                            }
-                            Ok::<(), Error>(())
-                        })
-                        .await
-                        .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-                    stored?;
-                    tx.send(Msg::ConnectionSaved(entry));
-                    Ok(())
-                });
+        let handle = self.jobs.spawn_named(
+            ext::t!("job-add-connection", name = name),
+            move |_job| async move {
+                let stored = runtime::handle()
+                    .spawn_blocking(move || {
+                        for (key, value) in &secrets {
+                            platform.store_secret(key, value)?;
+                        }
+                        Ok::<(), Error>(())
+                    })
+                    .await
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                stored?;
+                tx.send(Msg::ConnectionSaved(entry));
+                Ok(())
+            },
+        );
         self.pane_jobs.insert(handle.id, self.model.focused);
     }
 
@@ -3071,7 +3127,7 @@ impl App {
         let Some(connector) = self.registry.connector_of(provider).cloned() else {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("No connections for provider {provider}"),
+                text: ext::t!("notice-no-connections", provider = provider.0),
             });
             return;
         };
@@ -3079,15 +3135,18 @@ impl App {
             ConnectionOp::Connect => {
                 let name = name.to_owned();
                 let tx = self.mailbox.clone();
-                let handle =
-                    self.jobs
-                        .spawn_named(format!("Connect {name}"), move |job| async move {
-                            job.progress
-                                .report(Progress::Message(format!("Connecting to {name}")));
-                            let result = connector.connect(&name).await;
-                            tx.send(Msg::ConnectionChanged(provider));
-                            result
-                        });
+                let handle = self.jobs.spawn_named(
+                    ext::t!("job-connect-share", name = name.as_str()),
+                    move |job| async move {
+                        job.progress.report(Progress::Message(ext::t!(
+                            "job-connecting-share",
+                            name = name.as_str()
+                        )));
+                        let result = connector.connect(&name).await;
+                        tx.send(Msg::ConnectionChanged(provider));
+                        result
+                    },
+                );
                 self.pane_jobs.insert(handle.id, self.model.focused);
             }
             ConnectionOp::Disconnect => {
@@ -3106,9 +3165,8 @@ impl App {
                 self.save_connections(connections);
                 self.push_connections(provider);
                 let platform = Arc::clone(&self.platform);
-                let label = name.to_owned();
                 let handle = self.jobs.spawn_named(
-                    format!("Remove connection {label}"),
+                    ext::t!("job-remove-connection", name = name),
                     move |_job| async move {
                         runtime::handle()
                             .spawn_blocking(move || {
@@ -3817,7 +3875,7 @@ impl App {
             TransferMode::Ask => {
                 events.push(Event::Notify {
                     level: Level::Warning,
-                    text: "Move or copy? The drop was not answered; nothing was done.".to_owned(),
+                    text: ext::t!("notice-drop-unanswered"),
                 });
                 return;
             }
@@ -3885,16 +3943,19 @@ impl App {
             }
             Ok(ActionOutcome::Started(id)) => {
                 self.pane_jobs.insert(id, pane);
-                let what = match sources {
-                    [one] => one.path.file_name().map_or_else(
-                        || one.path.to_string(),
-                        |n| String::from_utf8_lossy(n).into_owned(),
-                    ),
-                    many => format!("{} items", many.len()),
+                let text = match sources {
+                    [one] => {
+                        let name = one.path.file_name().map_or_else(
+                            || one.path.to_string(),
+                            |n| String::from_utf8_lossy(n).into_owned(),
+                        );
+                        ext::t!("notice-copying", name = name)
+                    }
+                    many => ext::t!("notice-copying-items", count = many.len()),
                 };
                 events.push(Event::Notify {
                     level: Level::Info,
-                    text: format!("Copying {what}; a copy cannot be undone"),
+                    text,
                 });
             }
             // A transfer moves or copies; it selects, opens and navigates
@@ -3909,7 +3970,7 @@ impl App {
             ) => {}
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Transfer: {}", ops::said(&error)),
+                text: ext::t!("notice-transfer-failed", error = ops::said(&error)),
             }),
         }
         self.attribute(pane, events);
@@ -4087,8 +4148,8 @@ impl App {
             .collect();
         let label = match folders.as_slice() {
             [] => return,
-            [(_, name, _)] => format!("Calculate size of {name}"),
-            many => format!("Calculate size of {} folders", many.len()),
+            [(_, name, _)] => ext::t!("job-calculate-size", name = name.as_str()),
+            many => ext::t!("job-calculate-sizes", count = many.len()),
         };
         let ids: Vec<EntryId> = folders.iter().map(|(id, ..)| *id).collect();
         let tx = self.mailbox.clone();
@@ -4150,7 +4211,7 @@ impl App {
         let Some(provider) = self.mounts.provider(location.provider) else {
             events.push(Event::Notify {
                 level: Level::Info,
-                text: "Select an entry to inspect".to_owned(),
+                text: ext::t!("notice-select-to-inspect"),
             });
             return;
         };
@@ -4195,7 +4256,7 @@ impl App {
         if let Err(error) = self.platform.show(&path) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Properties: {error}"),
+                text: format!("{}: {error}", ext::t!("properties")),
             });
         }
     }
@@ -4244,17 +4305,19 @@ impl App {
                         || path.display().to_string(),
                         |n| n.to_string_lossy().into_owned(),
                     );
-                    let text = if applied.failed.len() == 1 {
-                        format!("{label}: {name} was not changed: {why}")
+                    let said = if applied.failed.len() == 1 {
+                        ext::t!("notice-not-changed", name = name, error = why.as_str())
                     } else {
-                        format!(
-                            "{label}: {} entries were not changed; {name}: {why}",
-                            applied.failed.len()
+                        ext::t!(
+                            "notice-entries-not-changed",
+                            count = applied.failed.len(),
+                            name = name,
+                            error = why.as_str()
                         )
                     };
                     events.push(Event::Notify {
                         level: Level::Warning,
-                        text,
+                        text: format!("{label}: {said}"),
                     });
                 }
                 let command =
@@ -4357,7 +4420,7 @@ impl App {
         else {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("No action {}", action.0),
+                text: ext::t!("notice-no-action", action = action.0),
             });
             return;
         };
@@ -4912,7 +4975,7 @@ impl App {
             filters,
         };
         let handle = self.jobs.spawn_named(
-            format!("Search {text} in {location}"),
+            ext::t!("job-search", text = text, location = location.to_string()),
             move |job| async move {
                 let mut stream = index.query(&query, job.cancel.clone());
                 let mut count = 0u64;
@@ -4999,7 +5062,7 @@ impl App {
         };
         let root = location.path.clone();
         let handle = self.jobs.spawn_named(
-            format!("Search {text} in {location}"),
+            ext::t!("job-search", text = text, location = location.to_string()),
             move |job| async move {
                 let mut stream = provider.list(&location, opts, job.cancel.clone());
                 let mut count = 0u64;
@@ -5554,7 +5617,7 @@ impl App {
                     }),
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Copy failed: {error}"),
+                        text: ext::t!("notice-copy-failed", error = error.to_string()),
                     }),
                 }
             }
@@ -5743,7 +5806,7 @@ impl App {
                     (_, Err(error)) => {
                         events.push(Event::Notify {
                             level: Level::Warning,
-                            text: format!("Listing folder: {error}"),
+                            text: ext::t!("notice-folder-not-listed", error = error.to_string()),
                         });
                         self.model.tree_done(pane, folder);
                     }
@@ -5843,7 +5906,7 @@ impl App {
                     }
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Properties: {error}"),
+                        text: format!("{}: {error}", ext::t!("properties")),
                     }),
                 }
             }
@@ -6444,11 +6507,13 @@ impl App {
                 self.model.connection_lost(pane, None);
                 self.model.listing_failed(
                     pane,
-                    result
-                        .as_ref()
-                        .err()
-                        .filter(|_| !cancelled)
-                        .map(|error| format!("{location} could not be listed: {error}")),
+                    result.as_ref().err().filter(|_| !cancelled).map(|error| {
+                        ext::t!(
+                            "list-failed",
+                            location = location.to_string(),
+                            error = error.to_string()
+                        )
+                    }),
                 );
             }
         }
@@ -7182,10 +7247,10 @@ fn repair_tab(mounts: &Mounts, awaited: &[Awaited], home: &Location, tab: &mut T
     let mut ancestor = path.parent();
     while let Some(dir) = ancestor {
         if dir.is_dir() {
-            tab.note = Some(format!(
-                "{} no longer exists; opened {}",
-                tab.location.path,
-                dir.display()
+            tab.note = Some(ext::t!(
+                "note-gone",
+                path = tab.location.path.to_string(),
+                folder = dir.display().to_string()
             ));
             tab.location = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(dir));
             break;
@@ -7193,9 +7258,9 @@ fn repair_tab(mounts: &Mounts, awaited: &[Awaited], home: &Location, tab: &mut T
         ancestor = dir.parent();
     }
     if ancestor.is_none() {
-        tab.note = Some(format!(
-            "{} no longer exists; opened Home",
-            tab.location.path
+        tab.note = Some(ext::t!(
+            "note-gone-home",
+            path = tab.location.path.to_string()
         ));
         tab.location = home.clone();
     }

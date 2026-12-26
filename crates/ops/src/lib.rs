@@ -368,7 +368,7 @@ fn local_path(loc: &Location) -> Result<PathBuf, Error> {
 fn describe(entries: &[Entry]) -> String {
     match entries {
         [one] => one.name.clone(),
-        many => format!("{} items", many.len()),
+        many => t!("job-items", count = many.len()),
     }
 }
 

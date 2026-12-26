@@ -8,6 +8,7 @@
 //! not, as for Cut and Copy with Paste. Items that are in the folder
 //! already, and a folder that holds it, are left out first ([`to_bring`]).
 
+use ext::t;
 use std::sync::Arc;
 
 use ext::ActionOutcome;
@@ -38,7 +39,7 @@ fn describe(items: &[Location]) -> String {
             || one.path.to_string(),
             |n| String::from_utf8_lossy(n).into_owned(),
         ),
-        many => format!("{} items", many.len()),
+        many => t!("job-items", count = many.len()),
     }
 }
 
@@ -111,7 +112,7 @@ pub fn transfer(
                 conflicts,
                 scheduler,
                 pairs,
-                format!("Move {what} to {folder}"),
+                t!("job-move-to", what = what, folder = folder),
             );
             ext::UndoCommand::redo(&command, jobs)?;
             Ok(ActionOutcome::Undoable(Box::new(command)))
@@ -122,7 +123,7 @@ pub fn transfer(
                 mounts,
                 conflicts,
                 scheduler,
-                format!("Copy {what} to {folder}"),
+                t!("job-copy-to", what = what, folder = folder),
                 JobKind::Copy,
                 pairs,
             );

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ext::t;
 use serde::{Deserialize, Serialize};
 use types::{Location, ProviderId};
 
@@ -683,11 +684,11 @@ impl Section {
 
     /// The section's title.
     #[must_use]
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> String {
         match self {
-            Self::Machine => "This machine",
-            Self::Network => "Network",
-            Self::Cloud => "Cloud",
+            Self::Machine => t!("panel-section-machine"),
+            Self::Network => t!("panel-section-network"),
+            Self::Cloud => t!("panel-section-cloud"),
         }
     }
 

@@ -141,19 +141,25 @@ pub struct TabUi {
     pub marquee: Option<crate::marquee::Marquee>,
     /// The last plain click on a row and when, for the slow second click.
     pub last_click: Option<(EntryId, f64)>,
-    /// The breadcrumbs of the location drawn last, so the filesystem is
-    /// asked where an archive begins once per location, not per frame.
-    pub crumbs: Option<(Location, Vec<paths::Crumb>)>,
+    /// The breadcrumbs of the location drawn last and the language they are
+    /// in, so the filesystem is asked where an archive begins once per
+    /// location, not per frame.
+    pub crumbs: Option<(Location, String, Vec<paths::Crumb>)>,
 }
 
 impl TabUi {
     /// The breadcrumbs of `location`, computed when it is not the one
     /// cached.
     pub fn crumbs_of(&mut self, location: &Location) -> &[paths::Crumb] {
-        if self.crumbs.as_ref().is_none_or(|(l, _)| l != location) {
-            self.crumbs = Some((location.clone(), paths::crumbs(location)));
+        let language = ext::i18n::language();
+        if self
+            .crumbs
+            .as_ref()
+            .is_none_or(|(l, said, _)| l != location || *said != language)
+        {
+            self.crumbs = Some((location.clone(), language, paths::crumbs(location)));
         }
-        self.crumbs.as_ref().map_or(&[], |(_, c)| c.as_slice())
+        self.crumbs.as_ref().map_or(&[], |(_, _, c)| c.as_slice())
     }
 
     /// The view state of a tab the model holds: a restored scroll offset
@@ -3232,8 +3238,9 @@ impl RickUi {
                 Some(entry) => entry.name.clone(),
                 None => return,
             },
-            EditKind::NewFile => "New file.txt".to_owned(),
-            EditKind::NewFolder => "New folder".to_owned(),
+            // Names on the disk, the same in every language.
+            EditKind::NewFile => "New file.txt".to_owned(), // i18n: ok
+            EditKind::NewFolder => "New folder".to_owned(), // i18n: ok
         };
         let tab_ui = self.tabs.entry(tab_id).or_default();
         tab_ui.edit = Some(RowEdit::new(kind, text));
@@ -5358,7 +5365,7 @@ impl RickUi {
         }
         let decided = crate::dialog::show(
             ctx,
-            egui::Id::new(t!("shell-ask")),
+            egui::Id::new("ask"),
             &dialog.ask,
             crate::dialog::State {
                 values: &mut dialog.values,
@@ -5444,10 +5451,11 @@ impl RickUi {
         };
         let mut outcome: Option<bool> = None;
         let title = match &prompt.what {
-            NameFor::SaveLayout => "Save layout as".to_owned(),
-            NameFor::RenameLayout(name) => format!("Rename layout {name}"),
+            NameFor::SaveLayout => t!("shell-save-layout-as"),
+            NameFor::RenameLayout(name) => t!("shell-rename-layout", name = name.as_str()),
         };
-        let modal = egui::Modal::new(egui::Id::new(t!("shell-layout-name"))).show(ctx, |ui| {
+        let id = egui::Id::new("layout-name");
+        let modal = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.heading(title);
             let output = egui::TextEdit::singleline(&mut prompt.input)

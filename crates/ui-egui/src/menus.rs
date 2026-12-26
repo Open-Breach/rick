@@ -1191,7 +1191,7 @@ fn layouts_menu(
         .iter()
         .map(|name| {
             if start == Some(name.as_str()) {
-                format!("{name} (start layout)")
+                t!("menu-start-layout", name = name.as_str())
             } else {
                 name.clone()
             }

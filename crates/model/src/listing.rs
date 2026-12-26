@@ -482,14 +482,18 @@ pub const FOLDER_TYPE: &str = "Folder";
 /// The type text of a file without an extension, as [`type_of`] names it.
 /// An extension is written in capitals, so no other type reads like it.
 pub const FILE_TYPE: &str = "File";
+/// The type text of a symbolic link, as [`type_of`] names it.
+pub const LINK_TYPE: &str = "Link";
+/// The type text of a socket, a pipe or a device, as [`type_of`] names it.
+pub const SPECIAL_TYPE: &str = "Special";
 
 /// The type text of an entry, as the Type column shows it.
 #[must_use]
 pub fn type_of(entry: &Entry) -> String {
     match &entry.kind {
         EntryKind::Dir => FOLDER_TYPE.to_owned(),
-        EntryKind::Symlink { .. } => "Link".to_owned(),
-        EntryKind::Other => "Special".to_owned(),
+        EntryKind::Symlink { .. } => LINK_TYPE.to_owned(),
+        EntryKind::Other => SPECIAL_TYPE.to_owned(),
         EntryKind::File => entry
             .name
             .rsplit_once('.')

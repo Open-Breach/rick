@@ -52,7 +52,7 @@ use crate::share_dialog::{self, ShareDialog};
 use crate::shell::Request;
 use crate::suggestion::Answer;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{dialog, format, icons, menus, widgets};
+use crate::{dialog, format, icons, menus, paths, widgets};
 
 /// How far a row sits in from the panel's edges (SPEC.md *Rows*).
 const INSET: f32 = 6.0;
@@ -406,6 +406,8 @@ pub struct PlaceEdit {
     pub index: usize,
     /// The title as typed.
     pub title: String,
+    /// The title the dialogue opened with.
+    shown: String,
     /// The Phosphor icon name picked.
     pub icon: String,
     focus: bool,
@@ -1171,9 +1173,9 @@ fn connection_dialog(
     let cloud = app.model().cloud_providers.contains(&dialog.provider);
     // The section as the side panel titles it.
     let (glyph, section) = if cloud {
-        (icons::CLOUD, Virtual::Cloud.title())
+        (icons::CLOUD, paths::virtual_title(Virtual::Cloud))
     } else {
-        (icons::NETWORK, Virtual::Network.title())
+        (icons::NETWORK, paths::virtual_title(Virtual::Network))
     };
     let (title, subtitle) = if dialog.editing {
         (
@@ -1183,7 +1185,7 @@ fn connection_dialog(
     } else {
         (
             t!("connection-add-title", provider = dialog.title.as_str()),
-            section.to_owned(),
+            section,
         )
     };
     let modal = dialog::modal(
@@ -1892,9 +1894,9 @@ fn provider_row(
     );
     if let Some((connector, name)) = &connection {
         let state_text = if connector.is_connected(name) {
-            "connected"
+            t!("panel-connected")
         } else {
-            "not connected"
+            t!("panel-not-connected")
         };
         response.on_hover_text(format!("{} · {state_text}", entry.id.provider));
     }
@@ -2052,7 +2054,7 @@ fn places(
         let response = ui.interact(outer, ui.id().with(id), egui::Sense::click_and_drag());
         let content = RowContent {
             glyph: icons::named(&place.icon),
-            label: &place.title,
+            label: &paths::place_title(place),
             right: trash_pill(app, place, theme::scheme(ui)),
             tone: Tone::of(here == Some(&Current::Place(place.location.clone()))),
         };
@@ -2143,7 +2145,10 @@ fn places(
         crate::drag::announce(
             ui,
             ui.id().with("place-drag-status"),
-            &t!("panel-dragging-place", title = rows[from].title.as_str()),
+            &t!(
+                "panel-dragging-place",
+                title = paths::place_title(&rows[from])
+            ),
         );
         if ui.input(|i| i.pointer.any_released() || !i.pointer.any_down()) {
             state.lifted = None;
@@ -2267,7 +2272,7 @@ fn trash_tint(scheme: &Scheme, share: Option<f32>) -> (egui::Color32, egui::Colo
 fn state_edit_start(requests: &mut Vec<Request>, index: usize, place: &Place) {
     requests.push(Request::EditPlace {
         index,
-        title: place.title.clone(),
+        title: paths::place_title(place),
         icon: place.icon.clone(),
     });
 }
@@ -2276,6 +2281,7 @@ fn state_edit_start(requests: &mut Vec<Request>, index: usize, place: &Place) {
 pub fn begin_edit(state: &mut SidePanelState, index: usize, title: String, icon: String) {
     state.edit = Some(PlaceEdit {
         index,
+        shown: title.clone(),
         title,
         icon,
         focus: true,
@@ -2348,9 +2354,16 @@ fn edit_dialog(
     }
     if let Some(ok) = done {
         if ok {
+            // An empty title keeps the old one: the title shown may be the
+            // translation of the one that is kept.
+            let title = if edit.title == edit.shown {
+                String::new()
+            } else {
+                edit.title.clone()
+            };
             requests.push(Request::Command(Command::PlaceEdit {
                 index: edit.index,
-                title: edit.title.clone(),
+                title,
                 icon: edit.icon.clone(),
             }));
         }
@@ -2505,7 +2518,7 @@ fn section_header(
     let text_x = rect.left() + metrics.space_row_x;
     let text = truncated(
         ui,
-        section.title(),
+        &section.title(),
         TEXT_SECONDARY,
         colour,
         title_rect.right() - text_x,
@@ -2952,11 +2965,14 @@ fn volume_hint(volume: &Volume) -> String {
         return format!("{}\n{}", volume.mount_point.display(), volume.fs_type);
     }
     format!(
-        "{}\n{} · {} free of {}",
+        "{}\n{} · {}",
         volume.mount_point.display(),
         volume.fs_type,
-        format::size(volume.free),
-        format::size(volume.total)
+        t!(
+            "panel-free-of",
+            free = format::size(volume.free),
+            total = format::size(volume.total)
+        )
     )
 }
 

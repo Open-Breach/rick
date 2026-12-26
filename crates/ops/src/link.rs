@@ -40,9 +40,9 @@ fn kinds_for(caps: Capabilities) -> Vec<LinkKind> {
 
 /// The question which kind of link to make, of the `kinds` on offer.
 fn kind_form(kinds: &[LinkKind], title: &str) -> Form {
-    Form::new(title, "Create").field(Field::choice(
+    Form::new(title, t!("link-create")).field(Field::choice(
         "kind",
-        "Kind of link",
+        t!("link-kind"),
         kinds.iter().map(|k| k.label()).collect(),
         0,
     ))
@@ -129,7 +129,7 @@ impl UndoCommand for LinkCommand {
             return Err(nothing());
         }
         let (mounts, made) = (Arc::clone(&self.mounts), self.made.clone());
-        jobs.spawn_named(format!("Undo {}", self.label), move |job| {
+        jobs.spawn_named(t!("job-undo", step = self.label.as_str()), move |job| {
             whole(async move {
                 let _turn = made.turn().await;
                 let links = made.state().clone();
@@ -207,7 +207,7 @@ fn link_items(
     let links = plan(&state.mounts, items, folder, kind)?;
     let command = LinkCommand {
         mounts: Arc::clone(&state.mounts),
-        label: format!("Link {} into {}", describe(items), name_of(folder)),
+        label: t!("job-link", what = describe(items), folder = name_of(folder)),
         links,
         kind,
         made: Track::default(),
@@ -264,9 +264,9 @@ impl Action for PasteAsLink {
         }
         // Asked as a form of its own, not by running the action again with
         // the answer: the clipboard was read for this run.
-        let title = "Paste as link";
+        let title = t!("action-paste-as-link");
         let (sender, later) = FormLater::channel();
-        let form = kind_form(&kinds, title);
+        let form = kind_form(&kinds, &title);
         let (state, jobs) = (Arc::clone(&self.0), jobs.clone());
         let then = Continuation::new(title, move |values| {
             let kind = values.and_then(|values| kinds.get(values.choice("kind")).copied());
@@ -318,14 +318,14 @@ impl Action for CreateLink {
         let kinds = kinds_for(self.0.capabilities(&ctx.location));
         let current = crate::local_path(&ctx.location).map_or_default(|p| p.display().to_string());
         let mut form = Form::new(
-            format!("Create link to {}", describe(&ctx.selection)),
-            "Create",
+            t!("link-create-title", what = describe(&ctx.selection)),
+            t!("link-create"),
         )
-        .field(Field::folder("folder", "Create the link in", current));
+        .field(Field::folder("folder", t!("link-create-in"), current));
         if kinds.len() > 1 {
             form = form.field(Field::choice(
                 "kind",
-                "Kind of link",
+                t!("link-kind"),
                 kinds.iter().map(|k| k.label()).collect(),
                 0,
             ));
@@ -352,10 +352,10 @@ impl Action for CreateLink {
         let links = plan(&self.0.mounts, &ctx.selection, &folder, kind)?;
         let command = LinkCommand {
             mounts: Arc::clone(&self.0.mounts),
-            label: format!(
-                "Link {} into {}",
-                describe(&ctx.selection),
-                name_of(&folder)
+            label: t!(
+                "job-link",
+                what = describe(&ctx.selection),
+                folder = name_of(&folder),
             ),
             links,
             kind,

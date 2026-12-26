@@ -110,6 +110,136 @@ fn the_string_literal_check_passes_over_the_egui_ui() {
     );
 }
 
+/// A text put together in code is found too, and what only developers read
+/// is not.
+#[test]
+fn the_string_literal_check_finds_a_text_put_together_in_code() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let source = r#"
+fn found(n: usize) -> String { format!("{n} items selected") }
+fn also() -> Option<String> { Some("not on this machine".to_owned()) }
+// "a comment with words"
+fn quiet(n: usize) { tracing::warn!(n, "a line of the log"); }
+fn id(n: usize) -> String { format!("preview-page-{n}") }
+fn looked_up() -> String { t!("items-selected") }
+"#;
+    fs::write(dir.path().join("sample.rs"), source).unwrap_or_else(|e| panic!("{e}"));
+    let output = Command::new("python3")
+        .arg(repo().join(".github/scripts/check-strings.py"))
+        .arg("--root")
+        .arg(dir.path())
+        .arg("sample.rs")
+        .output();
+    let Ok(output) = output else {
+        eprintln!("python3 is not available; the check is not run here");
+        return;
+    };
+    let found = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = found
+        .lines()
+        .filter_map(|line| line.split(':').nth(1))
+        .collect();
+    assert_eq!(lines, ["2", "3"], "{found}");
+    assert!(!output.status.success());
+}
+
+/// The places Rick starts with, its own locations and the names of the
+/// commands follow the language, back and forth.
+#[test]
+fn places_locations_and_commands_follow_the_language() {
+    use egui_kittest::kittest::Queryable as _;
+
+    if !tests::alone("locales::places_locations_and_commands_follow_the_language") {
+        return;
+    }
+
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Arc::new(ui_egui::EguiHost::new());
+    let app = App::new(Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions: Vec::new(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(vfs_rick::Virtual::Trash.location()),
+    });
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(0.05)
+        .build_eframe(move |cc| ui_egui::RickUi::new(app, host, &cc.egui_ctx));
+    let mut file = None;
+    for (language, places, trash, command, edit) in [
+        (
+            "en",
+            ["Documents", "Recent"],
+            "Trash",
+            "Invert selection",
+            "Edit…",
+        ),
+        (
+            "de",
+            ["Dokumente", "Zuletzt verwendet"],
+            "Papierkorb",
+            "Auswahl umkehren",
+            "Bearbeiten…",
+        ),
+        (
+            "en",
+            ["Documents", "Recent"],
+            "Trash",
+            "Invert selection",
+            "Edit…",
+        ),
+    ] {
+        harness.state_mut().app_mut().handle(
+            app::Command::Settings(SettingsChange::Language(Some(language.to_owned()))),
+            &mut Vec::new(),
+        );
+        harness.run_steps(3);
+        for place in places {
+            assert!(harness.query_by_label(place).is_some(), "{place}");
+        }
+        // The place, the tab and the path bar, all three.
+        let painted = texts(&harness);
+        let named = painted.iter().filter(|(text, _)| text == trash).count();
+        assert_eq!(named, 3, "{trash}: {painted:?}");
+        let rows = ui_egui::keys::rows(harness.state().app().registry(), &|_| None);
+        assert!(rows.iter().any(|row| row.label == command), "{command}");
+        // The file of the places keeps the names it was written with.
+        let titles: Vec<String> = harness
+            .state()
+            .app()
+            .model()
+            .places
+            .rows()
+            .iter()
+            .map(|place| place.title.clone())
+            .collect();
+        assert!(titles.contains(&"Documents".to_owned()), "{titles:?}");
+        assert_eq!(*file.get_or_insert_with(|| titles.clone()), titles);
+        // Nor does the place's own dialogue write the name it shows.
+        let row = harness.get_by_label(places[0]).rect().center();
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerMoved(row));
+            harness.event(egui::Event::PointerButton {
+                pos: row,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+        }
+        harness.run_steps(3);
+        harness.get_by_label_contains(edit).click();
+        harness.run_steps(3);
+        harness.get_by_label("OK").click();
+        harness.run_steps(3);
+        assert!(
+            harness.query_by_label("OK").is_none(),
+            "the dialogue closed"
+        );
+    }
+}
+
 #[test]
 fn switching_the_language_relabels_the_settings_screen_and_the_menus_live() {
     use egui_kittest::kittest::Queryable as _;

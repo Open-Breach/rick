@@ -1485,19 +1485,20 @@ fn field(
     output.response.response
 }
 
-/// The icon of a preview row, by what it describes.
+/// The icon of a preview row, by what it describes. The labels are the
+/// installer plugin's, which writes them in English in every language.
 fn row_icon(label: &str) -> Option<&'static str> {
     Some(match label {
-        "App files" => icons::FOLDER,
-        "Launcher" | "Desktop entry" => icons::MACHINE,
+        "App files" => icons::FOLDER,                   // i18n: ok
+        "Launcher" | "Desktop entry" => icons::MACHINE, // i18n: ok
         "Command" | "PATH" | "Variable" => icons::TERMINAL,
-        "Previous version" | "Mode" => icons::RECENT,
+        "Previous version" | "Mode" => icons::RECENT, // i18n: ok
         "Archive" => icons::ARCHIVE,
         "Checksum" => icons::HASH,
         "Icon" => icons::PREVIEW,
-        "Main executable" => icons::FILE,
+        "Main executable" => icons::FILE, // i18n: ok
         "Scope" => icons::HOME,
-        "Hint" | "Not run" => icons::INFO,
+        "Hint" | "Not run" => icons::INFO, // i18n: ok
         _ => return None,
     })
 }

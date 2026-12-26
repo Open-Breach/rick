@@ -220,7 +220,7 @@ impl SearchBox {
     ) -> Option<Pick> {
         let id = egui::Id::new(("title-search", salt));
         let band = crate::theme::band(ui);
-        let hint = format!("{}  Search, or > for commands", crate::icons::SEARCH);
+        let hint = format!("{}  {}", crate::icons::SEARCH, t!("search-hint"));
         let edit = egui::TextEdit::singleline(&mut self.text)
             .id(id)
             .hint_text(egui::RichText::new(hint).color(band.search_placeholder))
@@ -378,7 +378,6 @@ impl SearchBox {
         // more, and a scroll area takes what it is offered: left to them,
         // the list would keep the height of the rows it first opened with
         // and scroll the hits that the index sends a moment later.
-        let nowhere = t!("search-contents-none");
         #[allow(clippy::cast_precision_loss)]
         let wanted = (rows.len() as f32 * ROW_HEIGHT).min(DROPDOWN_HEIGHT);
         let mut drawn = Drawn {
@@ -409,13 +408,13 @@ impl SearchBox {
                         ui.set_width(ui.available_width());
                         if rows.is_empty() {
                             ui.weak(if self.command_mode() {
-                                "No matching command"
+                                t!("search-no-command")
                             } else if self.contents {
-                                &nowhere
+                                t!("search-contents-none")
                             } else if self.searching_indexes {
-                                "Nothing by that name here or in the index"
+                                t!("search-names-none-in-the-index")
                             } else {
-                                "Nothing by that name here"
+                                t!("search-names-none")
                             });
                         }
                         for (i, entry) in rows.iter().enumerate() {
@@ -541,7 +540,7 @@ impl SearchBox {
             if !search.done {
                 rows.push(Row {
                     icon: None,
-                    label: "Searching the index…".to_owned(),
+                    label: t!("search-searching-the-index"),
                     hint: None,
                     disabled: Some(t!("search-hits-appear-as-the-index-answers")),
                     pick: None,
@@ -552,7 +551,7 @@ impl SearchBox {
             rows.truncate(MAX_ROWS);
             rows.push(Row {
                 icon: None,
-                label: "More matches: keep typing".to_owned(),
+                label: t!("search-more-matches"),
                 hint: None,
                 disabled: Some(t!("search-narrow-the-search")),
                 pick: None,

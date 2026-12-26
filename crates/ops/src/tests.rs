@@ -105,7 +105,20 @@ struct Harness {
     ui: Scripted,
 }
 
+/// Loads the English of what the jobs are called, once, for a test that
+/// reads a job's name. The rest stays away: the tests read a message by its
+/// key.
+pub(crate) fn job_names() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let english = include_str!("../../../locales/en.ftl").lines();
+        let names: Vec<&str> = english.filter(|line| line.starts_with("job-")).collect();
+        ext::i18n::add_bundled("en", &names.join("\n"));
+    });
+}
+
 fn harness() -> Harness {
+    job_names();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let mounts = Arc::new(Mounts::new());

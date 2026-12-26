@@ -378,6 +378,8 @@ pub fn type_label(type_name: String) -> String {
     match type_name.as_str() {
         model::FOLDER_TYPE => t!("type-folder"),
         model::FILE_TYPE => t!("type-file"),
+        model::LINK_TYPE => t!("preview-type-link"),
+        model::SPECIAL_TYPE => t!("preview-type-special"),
         _ => type_name,
     }
 }

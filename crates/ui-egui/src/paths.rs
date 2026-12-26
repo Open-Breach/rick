@@ -1,6 +1,8 @@
 //! Path arithmetic for the path bar: segments, parent and root of a `VPath`,
 //! and the breadcrumbs of a [`Location`] on any provider.
 
+use ext::t;
+use model::Place;
 use types::{Location, ProviderId, VPath};
 use vfs_rick::{SCHEME, Virtual};
 
@@ -168,7 +170,7 @@ pub fn crumbs(location: &Location) -> Vec<Crumb> {
                 }
                 title
             },
-            |which| which.title().to_owned(),
+            virtual_title,
         );
         let mut out: Vec<Crumb> = Vec::new();
         for (label, prefix) in segments(&location.path) {
@@ -230,6 +232,43 @@ pub fn root_of(crumbs: &[Crumb]) -> Option<Location> {
         .iter()
         .find(|c| c.location.provider == last.location.provider)
         .map(|c| c.location.clone())
+}
+
+/// The name of one of Rick's own locations, in the chosen language.
+#[must_use]
+pub fn virtual_title(which: Virtual) -> String {
+    match which {
+        Virtual::Favorites => t!("place-favorites"),
+        Virtual::Recent => t!("place-recent"),
+        Virtual::Trash => t!("place-trash"),
+        Virtual::Machine => t!("place-machine"),
+        Virtual::Network => t!("panel-section-network"),
+        Virtual::Cloud => t!("panel-section-cloud"),
+    }
+}
+
+/// A place's title as the side panel shows it. The places Rick starts with
+/// are kept in `places.toml` under their English names and shown in the
+/// chosen language as long as they have them. A folder the user added has
+/// its own name, whatever it is: its icon is the plain folder.
+#[must_use]
+pub fn place_title(place: &Place) -> String {
+    if place.icon == model::DEFAULT_PLACE_ICON {
+        return place.title.clone();
+    }
+    match place.title.as_str() {
+        "Home" => t!("place-home"),
+        "Documents" => t!("place-documents"),
+        "Pictures" => t!("place-pictures"),
+        "Music" => t!("place-music"),
+        "Video" => t!("place-video"),
+        "Downloads" => t!("place-downloads"),
+        "Desktop" => t!("place-desktop"),
+        "Favorites" => t!("place-favorites"),
+        "Recent" => t!("place-recent"),
+        "Trash" => t!("place-trash"),
+        title => title.to_owned(),
+    }
 }
 
 /// The text a location shows in a tab's title: its last crumb's label.
