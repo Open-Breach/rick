@@ -184,6 +184,13 @@ the pull request that brought the change.
 
 ### Fixed
 
+- An Azure Blob connection works with the address Azure shows for the
+  account, such as `https://account.blob.core.windows.net`, as its
+  endpoint. Rick took it for an emulator's and every request failed with
+  `InvalidUri`. The addresses of Azure's other clouds work too (#434).
+- The connection test for Azure Blob no longer says that the credentials
+  are accepted when the service refused the request without a word on the
+  key, as it does for a wrong address (#434).
 - *Move* and *Copy* in the question after a drop with Alt are in the
   language you chose, no longer always in English (#431).
 - The number of running jobs in the title row is in the language you chose,
