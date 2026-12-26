@@ -1315,17 +1315,10 @@ fn button(
     .clicked()
 }
 
-/// A frameless icon button; a toggle is drawn in the fill weight and
-/// highlighted when on.
+/// A frameless icon button; a toggle is highlighted when on.
 fn icon_button(ui: &mut egui::Ui, glyph: &str, label: &str, on: Option<bool>) -> egui::Response {
-    let text = match on {
-        Some(true) => egui::RichText::new(glyph)
-            .family(egui::FontFamily::Name(icons::FILL_FAMILY.into()))
-            .size(15.0),
-        _ => egui::RichText::new(glyph).size(15.0),
-    };
     ui.add(
-        egui::Button::new(text)
+        egui::Button::new(egui::RichText::new(glyph).size(15.0))
             .frame(false)
             .selected(on == Some(true))
             .min_size(vec2(24.0, 24.0)),

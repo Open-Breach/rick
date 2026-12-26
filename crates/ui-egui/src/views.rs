@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use egui::{Align, Sense};
 use egui_extras::{Column as TableColumn, TableBuilder};
 use ext::{ActionId, Badge, CellValue, ColumnDef, t};
-use model::{Column, IconSize, Line, SelectionChange, Tab, ViewMode};
+use model::{IconSize, Line, SelectionChange, Tab, ViewMode};
 use types::{Entry, EntryId, EntryKind};
 
 use crate::dnd::{self, Spring, Target, Zone};
@@ -19,7 +19,7 @@ use crate::marquee::{self, Arrangement, Order};
 use crate::menus::MenuAt;
 use crate::shell::{PaneCx, Request};
 use crate::theme::{self, COLUMN_HEADER, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{columns, format, menus, portal};
+use crate::{columns, format, menus, portal, widgets};
 
 /// The inset of a row's background from the pane's edges (SPEC.md *Row
 /// states*).
@@ -28,19 +28,14 @@ const ROW_INSET: f32 = 6.0;
 /// row background, which is itself `ROW_INSET` from the pane's edge.
 pub(crate) const NAME_INSET: f32 = ROW_INSET + 6.0;
 
-/// The columns' default widths in points; Name's default is what the
-/// others leave, and the last column takes what is left.
-const SIZE_WIDTH: f32 = 80.0;
-const TYPE_WIDTH: f32 = 110.0;
-const DATE_WIDTH: f32 = 130.0;
+/// The room between the text of one column and that of the next: 14 px,
+/// and one more because a text is placed on whole pixels.
+const TEXT_GAP: f32 = 15.0;
+/// The width of the text of a plugin's column, whose usual content Rick
+/// does not know.
 const EXTRA_WIDTH: f32 = 90.0;
 /// No column gets narrower than this (SPEC.md *File list*).
 pub const COLUMN_MIN: f32 = 48.0;
-/// The Name column keeps at least this much unless the user made it
-/// narrower: the default columns give way first.
-pub const NAME_MIN: f32 = 160.0;
-/// The columns that give way to the names, the first to go first.
-const GIVE_WAY: [Column; 3] = [Column::Type, Column::Modified, Column::Size];
 /// The hit zone of the boundary between two headers.
 const BOUNDARY_HIT: f32 = 6.0;
 
@@ -732,17 +727,19 @@ fn icon_cell_ui(
         crate::thumbs::Thumb::Pending | crate::thumbs::Thumb::Unavailable => false,
     };
     if !drawn {
-        let color = if selected && cx.focused {
+        let colour = if selected && cx.focused {
             scheme.text_on_selected
         } else {
-            scheme.text_primary
+            scheme.icon_default
         };
+        let glyph = icon(entry);
+        let (font, colour) = crate::icons::content(glyph, thumb * 0.6, scheme, colour);
         ui.painter().text(
             image_rect.center(),
             egui::Align2::CENTER_CENTER,
-            icon(entry),
-            egui::FontId::proportional(thumb * 0.6),
-            color,
+            glyph,
+            font,
+            colour,
         );
     }
     let decoration = cx.tab.decorations.get(&entry.id);
@@ -840,15 +837,11 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     ui.visuals_mut().widgets.hovered.weak_bg_fill = egui::Color32::TRANSPARENT;
     let scheme = theme::scheme(ui);
     let radius = theme::metrics(ui.ctx()).corner_radius();
-    // The header band: `bg/subtle` between two hairlines, the width of the
-    // list (SPEC.md *File list*).
+    // The header band, the width of the list, on the pane's own surface
+    // (SPEC.md *File list*).
     let outer = ui.available_rect_before_wrap();
     let band = egui::Rect::from_min_size(outer.min, egui::vec2(outer.width(), COLUMN_HEADER));
     cx.tab_ui.header_band = Some(band);
-    ui.painter().rect_filled(band, 0.0, scheme.bg_subtle);
-    for y in [band.top() + 0.5, band.bottom() - 0.5] {
-        ui.painter().hline(band.x_range(), y, scheme.hairline());
-    }
     // Behind the titles, for a right-click beside them.
     let band_response = ui.interact(
         band,
@@ -858,14 +851,12 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let row_x = egui::Rangef::new(outer.left() + ROW_INSET, outer.right() - ROW_INSET);
     let clip = ui.clip_rect();
     // The columns' widths are the tab's (SPEC.md *File list*): the ones the
-    // user gave, or the defaults, Name's being what the others leave; the
-    // last column takes what is left. The table lays them out as given and
-    // the header's boundaries below do the resizing.
-    let spacing_x = ui.spacing().item_spacing.x;
-    let wanted = columns::wanted(cx.tab, &extra);
-    let ids = shown_columns(cx.tab, wanted, outer.width(), spacing_x);
+    // user gave, or those of their usual content, Name's being what the
+    // others leave; the last column takes what is left. The table lays them
+    // out as given and the header's boundaries below do the resizing.
+    let ids = columns::wanted(cx.tab, &extra);
     cx.tab_ui.columns.clone_from(&ids);
-    let widths = column_widths(cx.tab, &ids, outer.width(), spacing_x);
+    let (widths, last_least) = column_widths(ui, cx, &ids, &extra, outer.width());
     let mut builder = TableBuilder::new(ui)
         .id_salt(("details", cx.tab_id))
         .striped(false)
@@ -877,7 +868,7 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let last = widths.len() - 1;
     for (i, width) in widths.iter().enumerate() {
         builder = builder.column(if i == last {
-            TableColumn::remainder().at_least(COLUMN_MIN).clip(true)
+            TableColumn::remainder().at_least(last_least).clip(true)
         } else {
             TableColumn::exact(*width).clip(true)
         });
@@ -893,7 +884,10 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let mut header = columns::Header::default();
     let mut table = builder.header(COLUMN_HEADER, |mut row| {
         for (i, id) in ids.iter().enumerate() {
-            row.col(|ui| header.cell(ui, id, i == last, cx, &extra));
+            row.col(|ui| {
+                let insets = text_insets(ui, i, ids.len());
+                header.cell(ui, id, insets, cx, &extra);
+            });
         }
     });
     // Half the room between two rows' backgrounds above the first one too.
@@ -1272,16 +1266,15 @@ fn new_row_ui(
     let mut outcome = EditOutcome::Editing;
     for (i, id) in ids.iter().enumerate() {
         row.col(|ui| {
-            if i == 0 {
-                ui.add_space(NAME_INSET);
-            }
+            let ui = &mut text_ui(ui, i, ids.len());
             match *id {
                 "name" => {
                     let glyph = match edit.kind {
                         EditKind::NewFolder => crate::icons::FOLDER,
                         _ => crate::icons::by_extension(&edit.text),
                     };
-                    cell(ui, glyph);
+                    let outline = theme::scheme(ui).icon_default;
+                    glyph_cell(ui, glyph, outline);
                     let rect = egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max)
                         .shrink2(egui::vec2(0.0, inset + 1.0));
                     outcome = editor(ui, edit, rect, false, &|name| name_taken(tab, name));
@@ -1314,7 +1307,6 @@ fn details_row(
     let mut output = RowOutput::default();
     let selected = tab.selection.contains(&entry.id);
     let mut selection_text: Option<egui::Color32> = None;
-    let last = look.ids.len() - 1;
     for (i, id) in look.ids.iter().enumerate() {
         row.col(|ui| {
             // The first cell carries the row: the widget that is the whole
@@ -1322,8 +1314,8 @@ fn details_row(
             if i == 0 {
                 output.response = Some(look.row(ui));
                 selection_text = look.paint_background(ui, selected, entry.id);
-                ui.add_space(NAME_INSET);
             }
+            let ui = &mut text_ui(ui, i, look.ids.len());
             // Every column but Name in `text/secondary` (SPEC.md *File
             // list*).
             let secondary = look.secondary(selection_text);
@@ -1332,26 +1324,27 @@ fn details_row(
                     if let Some(colour) = selection_text {
                         ui.visuals_mut().override_text_color = Some(colour);
                     }
-                    name_cell(ui, tab, edit, entry, look, &mut output);
+                    let outline = selection_text.unwrap_or(look.scheme.icon_default);
+                    name_cell(ui, tab, edit, entry, look, outline, &mut output);
                 }
                 "size" => {
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        // The last column's text ends where the first one's
-                        // begins: as far from the pane's edge.
-                        if i == last {
-                            ui.add_space(NAME_INSET);
-                        }
                         let text = size_text(tab, entry);
-                        cell(ui, egui::RichText::new(text).color(secondary));
+                        text_cell(ui, egui::RichText::new(text).color(secondary));
                     });
                 }
                 "type" => {
                     let text = format::type_text(entry);
-                    cell(ui, egui::RichText::new(text).color(secondary));
+                    text_cell(ui, egui::RichText::new(text).color(secondary));
                 }
                 "modified" | "created" | "accessed" => {
                     let (written, exact) = look.dates.write(date_of(entry, id));
-                    cell(ui, egui::RichText::new(written).color(secondary)).on_hover_text(exact);
+                    // The exact date is the tooltip, not the one that was cut.
+                    let label = egui::Label::new(egui::RichText::new(written).color(secondary))
+                        .selectable(false)
+                        .truncate()
+                        .show_tooltip_when_elided(false);
+                    ui.add(label).on_hover_text(exact);
                 }
                 id => {
                     if let Some(colour) = selection_text {
@@ -1374,14 +1367,15 @@ fn date_of(entry: &Entry, id: &str) -> Option<std::time::SystemTime> {
     }
 }
 
-/// The Name cell: chevron and indent in Tree view, the icon, the badge and
-/// the name, or its editor.
+/// The Name cell: chevron and indent in Tree view, the icon, its `outline`
+/// colour a file's, the badge and the name, or its editor.
 fn name_cell(
     ui: &mut egui::Ui,
     tab: &Tab,
     edit: &mut Option<RowEdit>,
     entry: &Entry,
     look: RowLook<'_>,
+    outline: egui::Color32,
     output: &mut RowOutput,
 ) {
     let decoration = tab.decorations.get(&entry.id);
@@ -1407,7 +1401,7 @@ fn name_cell(
             ui.add_space(CHEVRON + ui.spacing().item_spacing.x);
         }
     }
-    cell(ui, icon(entry));
+    glyph_cell(ui, icon(entry), outline);
     if let Some(badge) = decoration.and_then(|d| d.badge) {
         cell(ui, badge_text(badge));
     }
@@ -1422,11 +1416,25 @@ fn name_cell(
         }));
         return;
     }
-    let mut name = egui::RichText::new(shown_name(tab, entry, look.show_extensions));
-    if let Some(tint) = decoration.and_then(|d| d.tint) {
-        name = name.color(color(tint));
+    let name = shown_name(tab, entry, look.show_extensions);
+    let colour = decoration
+        .and_then(|d| d.tint)
+        .map_or_else(|| ui.visuals().text_color(), color);
+    let (galley, cut) = widgets::elided_in_middle(
+        ui,
+        &name,
+        has_extension(entry, look.show_extensions),
+        &egui::TextStyle::Body.resolve(ui.style()),
+        colour,
+        ui.available_width(),
+    );
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, colour);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name.as_str()));
+    if cut {
+        response.on_hover_text(name);
     }
-    cell(ui, name);
     if look.is_tree && tab.tree.is_loading(entry.id) {
         cell(ui, egui::RichText::new("…").weak());
     }
@@ -1440,11 +1448,11 @@ fn decorated_cell(ui: &mut egui::Ui, tab: &Tab, entry: &Entry, id: &str) {
         .and_then(|d| d.cells.iter().find(|(c, _)| c.0 == id));
     match value.map(|(_, value)| value) {
         Some(CellValue::Text(text)) => {
-            cell(ui, text);
+            text_cell(ui, text);
         }
         Some(CellValue::Number(n)) => {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                cell(ui, n.to_string());
+                text_cell(ui, n.to_string());
             });
         }
         Some(CellValue::Pending) => {
@@ -1458,6 +1466,43 @@ fn decorated_cell(ui: &mut egui::Ui, tab: &Tab, entry: &Entry, id: &str) {
 /// selects and a right-click opens the menu.
 fn cell(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     ui.add(egui::Label::new(text).selectable(false))
+}
+
+/// A [`cell`] whose text ends in an ellipsis where its column does and is
+/// whole in the tooltip then.
+fn text_cell(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(false).truncate())
+}
+
+/// The icon of an entry in a row, `outline` being the colour of one that
+/// is not a folder.
+fn glyph_cell(ui: &mut egui::Ui, glyph: &str, outline: egui::Color32) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let (font, colour) = crate::icons::content(glyph, size, theme::scheme(ui), outline);
+    cell(ui, egui::RichText::new(glyph).font(font).color(colour));
+}
+
+/// Whether the name as the list shows it can end in an extension.
+fn has_extension(entry: &Entry, show_extensions: bool) -> bool {
+    show_extensions && entry.kind != EntryKind::Dir
+}
+
+/// How far the text of the column at `index` of `count` stays from its
+/// cell's edges: [`TEXT_GAP`] between two columns, the cells' own spacing
+/// included, and [`NAME_INSET`] at the pane's edges.
+fn text_insets(ui: &egui::Ui, index: usize, count: usize) -> (f32, f32) {
+    let between = ((TEXT_GAP - ui.spacing().item_spacing.x) / 2.0).max(0.0);
+    let at_edge = |edge: bool| if edge { NAME_INSET } else { between };
+    (at_edge(index == 0), at_edge(index + 1 == count))
+}
+
+/// The part of a row's cell its text is laid out in ([`text_insets`]).
+fn text_ui(ui: &mut egui::Ui, index: usize, count: usize) -> egui::Ui {
+    let (left, right) = text_insets(ui, index, count);
+    let mut rect = ui.max_rect();
+    rect.min.x += left;
+    rect.max.x = (rect.max.x - right).max(rect.min.x);
+    ui.new_child(egui::UiBuilder::new().max_rect(rect))
 }
 
 /// The columns the decorators that apply to the tab's location add.
@@ -1485,85 +1530,125 @@ pub fn badge_text(badge: Badge) -> egui::RichText {
         .strong()
 }
 
-/// The columns `available` has room for, `ids` being all there are: while
-/// they do not fit beside a readable Name, the default ones give way in
-/// the order of [`GIVE_WAY`], and they are back as soon as they fit. A
-/// column the user gave a width or ticked in the header's menu stays, and
-/// Name with a width keeps it.
-fn shown_columns<'a>(
-    tab: &Tab,
-    mut ids: Vec<&'a str>,
+/// The widths the table lays the columns out with, none under
+/// [`COLUMN_MIN`]: the tab's where the user set one, else that of the
+/// column's usual content, and Name takes what the others leave of
+/// `available`. No column leaves (SPEC.md *Narrow panes*). Also the least
+/// width of the last column, which takes the rest: once Name can give no
+/// more it keeps its own and is cut by the pane's edge.
+fn column_widths(
+    ui: &egui::Ui,
+    cx: &mut PaneCx<'_>,
+    ids: &[&str],
+    extra: &[ColumnDef],
     available: f32,
-    spacing: f32,
-) -> Vec<&'a str> {
-    let sized = |id: &str| tab.columns.get(id).copied();
-    let needed = |ids: &[&str]| -> f32 {
-        let last = ids.len() - 1;
-        let columns: f32 = ids
-            .iter()
-            .enumerate()
-            .map(|(i, id)| match (sized(id), *id) {
-                (Some(width), _) => width.max(COLUMN_MIN),
-                (None, "name") => NAME_MIN,
-                // Once the user sized the others the last column takes
-                // what they leave, down to the least a column gets.
-                (None, _) if i == last && sized("name").is_some() => COLUMN_MIN,
-                (None, id) => default_width(tab, id, ids, available, spacing),
-            })
-            .sum();
-        columns + ids.len() as f32 * spacing
+) -> (Vec<f32>, f32) {
+    let spacing = ui.spacing().item_spacing.x;
+    let mut widths: Vec<f32> = Vec::with_capacity(ids.len());
+    for (index, id) in ids.iter().enumerate() {
+        let width = match cx.tab.columns.get(*id) {
+            Some(width) => *width,
+            None if *id == "name" => 0.0,
+            None => {
+                let (left, right) = text_insets(ui, index, ids.len());
+                (left + usual_width(ui, cx, id, extra) + right).ceil()
+            }
+        };
+        widths.push(width.max(COLUMN_MIN));
+    }
+    let name = ids.iter().position(|id| *id == "name");
+    let Some(name) = name.filter(|_| !cx.tab.columns.contains_key("name")) else {
+        return (widths, COLUMN_MIN);
     };
-    for column in GIVE_WAY {
-        let id = columns::key(column);
-        if needed(&ids) <= available {
-            break;
-        }
-        if sized(id).is_none() && !columns::chosen(tab, id) {
-            ids.retain(|other| *other != id);
-        }
-    }
-    ids
+    let others: f32 = widths.iter().sum::<f32>() - widths[name];
+    widths[name] = (available - others - ids.len() as f32 * spacing).max(COLUMN_MIN);
+    let last = widths.last().copied().unwrap_or(COLUMN_MIN);
+    (
+        widths,
+        if name + 1 == ids.len() {
+            COLUMN_MIN
+        } else {
+            last
+        },
+    )
 }
 
-/// The default width of a column: Name's is what the others leave of
-/// `available`, never under [`COLUMN_MIN`].
-fn default_width(tab: &Tab, id: &str, ids: &[&str], available: f32, spacing: f32) -> f32 {
-    match id {
-        "name" => {
-            let others: f32 = ids
-                .iter()
-                .filter(|other| **other != "name")
-                .map(|other| match tab.columns.get(*other) {
-                    Some(width) => width.max(COLUMN_MIN),
-                    None => default_width(tab, other, ids, available, spacing),
-                })
-                .sum();
-            (available - others - ids.len() as f32 * spacing).max(COLUMN_MIN)
-        }
-        "size" => SIZE_WIDTH,
-        "type" => TYPE_WIDTH,
-        "modified" | "created" | "accessed" => DATE_WIDTH,
-        _ => EXTRA_WIDTH,
-    }
+/// The width of the longest date, and what it was measured for: a date
+/// format writes a date in many forms, which are measured again when the
+/// format, the language or the font size changes, not every frame.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DateWidth {
+    format: model::DateFormat,
+    language: String,
+    font_size: f32,
+    width: f32,
 }
 
-/// The widths the table lays the columns out with: the tab's where the
-/// user set one, the default otherwise, none under [`COLUMN_MIN`].
-fn column_widths(tab: &Tab, ids: &[&str], available: f32, spacing: f32) -> Vec<f32> {
-    ids.iter()
-        .map(|id| {
-            tab.columns
-                .get(*id)
-                .copied()
-                .unwrap_or_else(|| default_width(tab, id, ids, available, spacing))
-                .max(COLUMN_MIN)
+/// How wide the text of the column `id` usually is (SPEC.md *Widths*): the
+/// longest size Rick writes, *Folder*, the longest date of the format in
+/// use, and never less than the column's title with the sort glyph.
+fn usual_width(ui: &egui::Ui, cx: &mut PaneCx<'_>, id: &str, extra: &[ColumnDef]) -> f32 {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    // A digit is as wide as the widest one: no value is wider than its
+    // form.
+    let digit = ('0'..='9')
+        .max_by(|a, b| {
+            let width = |c: &char| ui.fonts_mut(|f| f.glyph_width(&body, *c));
+            width(a).total_cmp(&width(b))
         })
-        .collect()
+        .unwrap_or('0');
+    let form = |text: String| -> f32 {
+        let text = text.replace(|c: char| c.is_ascii_digit(), digit.encode_utf8(&mut [0; 4]));
+        text_width(ui, &text, &body)
+    };
+    let content = match id {
+        "size" => format::longest_sizes().map(form).fold(0.0, f32::max),
+        "type" => form(format::type_label(model::FOLDER_TYPE.to_owned())),
+        "modified" | "created" | "accessed" => {
+            let format = cx.app.model().settings.date_format;
+            let language = ext::i18n::language();
+            let known = cx.tab_ui.date_width.as_ref().filter(|known| {
+                known.format == format
+                    && known.language == language
+                    && known.font_size.total_cmp(&body.size).is_eq()
+            });
+            if let Some(known) = known {
+                known.width
+            } else {
+                let forms = format::date_forms(cx.now, format);
+                let width = forms.into_iter().map(form).fold(0.0, f32::max);
+                cx.tab_ui.date_width = Some(DateWidth {
+                    format,
+                    language,
+                    font_size: body.size,
+                    width,
+                });
+                width
+            }
+        }
+        _ => EXTRA_WIDTH,
+    };
+    content.max(title_width(ui, id, extra))
+}
+
+/// The width of `text` on one line.
+fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+    let layout = |f: &mut egui::epaint::text::FontsView<'_>| {
+        f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+    };
+    ui.fonts_mut(layout).size().x
+}
+
+/// The width of a column's title with the sort glyph after it.
+fn title_width(ui: &egui::Ui, id: &str, extra: &[ColumnDef]) -> f32 {
+    let title = format!("{} {}", columns::title(id, extra), crate::icons::SORT_ASC);
+    text_width(ui, &title, &egui::FontId::proportional(TEXT_SECONDARY))
 }
 
 /// The boundaries between the columns (SPEC.md *File list*): a 1 px
-/// divider across the header band that always shows, in `border/default`,
-/// so that the place to grab is seen; its hit zone is about 6 px wide, and
+/// divider in `border/default` across the header band while the pointer is
+/// over it, so that the place to grab is seen; its hit zone is about 6 px
+/// wide, and
 /// under the pointer or dragged the divider is `border/strong` with the
 /// column-resize cursor. Dragging it resizes the column before it, a
 /// double-click fits that column to its content, and no column gets
@@ -1586,7 +1671,7 @@ fn column_boundaries(
     let half_gap = ui.spacing().item_spacing.x / 2.0;
     let scheme = theme::scheme(ui);
     cx.tab_ui.column_boundaries.clear();
-    // What the last column can still give, with the room `shown_columns`
+    // What the last column can still give, with the room `column_widths`
     // counts after it.
     let last_left = edges
         .iter()
@@ -1596,6 +1681,8 @@ fn column_boundaries(
     let slack = (band.right() - last_left - 2.0 * half_gap - COLUMN_MIN).max(0.0);
     let mut changed: Option<BTreeMap<String, f32>> = None;
     let mut all: Option<egui::Response> = None;
+    let over = ui.rect_contains_pointer(band);
+    let mut dividers = Vec::new();
     for (i, right) in edges.iter().enumerate().take(edges.len().saturating_sub(1)) {
         let x = right + half_gap;
         cx.tab_ui.column_boundaries.push(x);
@@ -1616,18 +1703,9 @@ fn column_boundaries(
         if grabbed {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
         }
-        let colour = if grabbed {
-            scheme.border_strong
-        } else {
-            scheme.border_default
-        };
-        ui.painter().vline(
-            x.round() + 0.5,
-            band.y_range(),
-            egui::Stroke::new(1.0, colour),
-        );
+        dividers.push((x, grabbed));
         let new_width = if response.double_clicked() {
-            Some(fit_width(ui, cx, ids[i], extra))
+            Some(fit_width(ui, cx, ids, i, extra))
         } else if response.dragged() {
             // The way to where a drag is told from a click counts too, so
             // that the boundary stays under the pointer.
@@ -1654,6 +1732,17 @@ fn column_boundaries(
             );
         }
     }
+    if over || dividers.iter().any(|(_, grabbed)| *grabbed) {
+        for (x, grabbed) in dividers {
+            let colour = if grabbed {
+                scheme.border_strong
+            } else {
+                scheme.border_default
+            };
+            let stroke = egui::Stroke::new(1.0, colour);
+            ui.painter().vline(x.round() + 0.5, band.y_range(), stroke);
+        }
+    }
     if let Some(columns) = changed {
         cx.requests
             .push(Request::Command(app::Command::ColumnWidths {
@@ -1675,68 +1764,62 @@ fn size_text(tab: &model::Tab, entry: &Entry) -> String {
     }
 }
 
-/// The width that fits the column `id` to its content: the widest of its
-/// title and the cells of the rows in view, with the cells' padding, the
-/// Name column's icon and inset included.
-fn fit_width(ui: &egui::Ui, cx: &PaneCx<'_>, id: &str, extra: &[ColumnDef]) -> f32 {
+/// The width that fits the column at `index` of `ids` to its content: the
+/// widest of its title and the cells of the rows in view, with the room
+/// beside the text, and the indent, the icon and the badge before a name.
+fn fit_width(
+    ui: &egui::Ui,
+    cx: &PaneCx<'_>,
+    ids: &[&str],
+    index: usize,
+    extra: &[ColumnDef],
+) -> f32 {
+    let id = ids[index];
     let body = egui::TextStyle::Body.resolve(ui.style());
-    let small = egui::FontId::proportional(TEXT_SECONDARY);
     let spacing = ui.spacing().item_spacing.x;
-    let pad = 2.0 * ui.spacing().button_padding.x;
-    let measure = |text: &str, font: &egui::FontId| {
-        ui.fonts_mut(|f| {
-            f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        })
-    };
-    let title = columns::title(id, extra);
-    let mut widest =
-        measure(&title, &small) + pad + spacing + measure(crate::icons::SORT_ASC, &small);
-    let show_extensions = cx.app.model().settings.show_extensions;
+    let measure = |text: &str| text_width(ui, text, &body);
+    let mut widest = title_width(ui, id, extra);
+    let settings = &cx.app.model().settings;
     let first = (cx.tab_ui.scroll_offset / theme::metrics(ui.ctx()).row_height) as usize;
     let first = cx
         .tab
         .grouping()
         .map_or(first, |g| g.rows_on(0..first.min(g.lines())).end);
-    for entry in cx
-        .tab
-        .rows()
-        .skip(first)
-        .take(cx.tab_ui.visible_rows.max(1))
-    {
+    let shown = cx.tab.rows().enumerate().skip(first);
+    for (row, entry) in shown.take(cx.tab_ui.visible_rows.max(1)) {
+        let decoration = cx.tab.decorations.get(&entry.id);
         let width = match id {
             "name" => {
-                NAME_INSET
-                    + measure(icon(entry), &body)
-                    + spacing
-                    + measure(&shown_name(cx.tab, entry, show_extensions), &body)
+                let indent = if cx.tab.view == ViewMode::Tree {
+                    f32::from(cx.tab.depth(row)) * TREE_INDENT + CHEVRON + spacing
+                } else {
+                    0.0
+                };
+                let badge = decoration
+                    .and_then(|d| d.badge)
+                    .map_or(0.0, |badge| measure(badge.glyph) + spacing);
+                let name = shown_name(cx.tab, entry, settings.show_extensions);
+                indent + measure(icon(entry)) + spacing + badge + measure(&name)
             }
-            "size" => measure(&size_text(cx.tab, entry), &body),
-            "type" => measure(&format::type_text(entry), &body),
-            "modified" | "created" | "accessed" => measure(
-                &format::date(
-                    date_of(entry, id),
-                    cx.now,
-                    cx.app.model().settings.date_format,
-                )
-                .0,
-                &body,
-            ),
-            _ => cx
-                .tab
-                .decorations
-                .get(&entry.id)
+            "size" => measure(&size_text(cx.tab, entry)),
+            "type" => measure(&format::type_text(entry)),
+            "modified" | "created" | "accessed" => {
+                let time = date_of(entry, id);
+                measure(&format::date(time, cx.now, settings.date_format).0)
+            }
+            _ => decoration
                 .and_then(|d| d.cells.iter().find(|(c, _)| c.0 == id))
                 .map_or(0.0, |(_, value)| match value {
-                    CellValue::Text(text) => measure(text, &body),
-                    CellValue::Number(n) => measure(&n.to_string(), &body),
+                    CellValue::Text(text) => measure(text),
+                    CellValue::Number(n) => measure(&n.to_string()),
                     CellValue::Pending => 0.0,
                 }),
         };
-        widest = widest.max(width + pad);
+        widest = widest.max(width);
     }
-    widest.max(COLUMN_MIN)
+    let (left, right) = text_insets(ui, index, ids.len());
+    // A point to spare, so that rounding cuts nothing.
+    (left + widest + right).ceil().max(COLUMN_MIN) + 1.0
 }
 
 /// The List view's grid in a frame: how the entries, one sequence in the
@@ -1852,7 +1935,7 @@ fn average_name_width(ui: &egui::Ui, cx: &mut PaneCx<'_>, font: &egui::FontId) -
 /// filled top to bottom and then continued in the next column to the
 /// right. Every column has the one width [`list_column_width`] gives, the
 /// pane scrolls sideways and never up or down, and a name longer than its
-/// column ends in an ellipsis and is shown whole on hover.
+/// column loses its middle and is shown whole on hover.
 #[allow(clippy::too_many_lines)]
 pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     let scheme = theme::scheme(ui);
@@ -1951,13 +2034,16 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                 },
             );
             let colour = selection_text.unwrap_or(text_colour);
+            let glyph = icon(entry);
+            let outline = selection_text.unwrap_or(scheme.icon_default);
+            let (icon_font, icon_colour) = crate::icons::content(glyph, LIST_ICON, scheme, outline);
             let mut x = rect.left() + LIST_ROW_LEFT;
             painter.text(
                 egui::pos2(x + LIST_ICON / 2.0, rect.center().y),
                 egui::Align2::CENTER_CENTER,
-                icon(entry),
-                egui::FontId::proportional(LIST_ICON),
-                colour,
+                glyph,
+                icon_font,
+                icon_colour,
             );
             x += LIST_ICON + LIST_GAP;
             if let Some(badge) = decoration.and_then(|d| d.badge) {
@@ -1988,22 +2074,17 @@ pub fn list(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
                     .as_mut()
                     .map(|edit| editor(ui, edit, field, true, &|name| name_taken(tab, name)));
             } else {
-                // The name on one line, cut with an ellipsis where the
-                // column ends, and whole in the tooltip then.
+                // The name on one line, its middle cut where it is longer
+                // than the column, and whole in the tooltip then.
                 let tint = decoration.and_then(|d| d.tint).map(color);
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    name.clone(),
-                    font.clone(),
+                let (galley, cut) = widgets::elided_in_middle(
+                    ui,
+                    &name,
+                    has_extension(entry, show_extensions),
+                    &font,
                     selection_text.or(tint).unwrap_or(colour),
+                    name_rect.width(),
                 );
-                job.wrap = egui::text::TextWrapping {
-                    max_width: name_rect.width(),
-                    max_rows: 1,
-                    break_anywhere: true,
-                    overflow_character: Some('…'),
-                };
-                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                let cut = galley.elided;
                 ui.painter().galley(
                     egui::pos2(
                         name_rect.left(),

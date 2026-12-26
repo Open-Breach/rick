@@ -97,6 +97,9 @@ pub struct TabUi {
     /// the one width of its columns, for Left and Right and for tests.
     /// `None` before the List view was drawn.
     pub list: Option<crate::views::ListGrid>,
+    /// The width of the longest date, which the date columns are sized by,
+    /// with what it was measured for.
+    pub(crate) date_width: Option<crate::views::DateWidth>,
     /// The average width of the names the List view's columns are sized
     /// by, with what it was measured for.
     pub list_names: Option<crate::views::NameWidths>,
@@ -935,12 +938,19 @@ fn workspace_tab(
         (band.icon, band.title, band.hover)
     };
     let icon_font = egui::FontId::proportional(ICON);
+    // The folder the active tab shows is content; on the other tabs it is
+    // a place.
+    let (label_font, label_colour) = if active {
+        icons::content(label.icon, ICON, scheme, icon)
+    } else {
+        (icon_font.clone(), icon)
+    };
     painter.text(
         egui::pos2(rect.left() + TAB_INSET, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label.icon,
-        icon_font.clone(),
-        icon,
+        label_font,
+        label_colour,
     );
     let title_left = rect.left() + 38.0;
     // Up to the close button; without one, up to the inset the icon has
@@ -1198,8 +1208,8 @@ const WINDOW_GROUP_GAP: f32 = 25.0;
 /// 16 px icon in a step of the icon and its 12 px gap, as tall as a tool
 /// button, which answers over the whole of it — so the controls are
 /// neither crowded nor small to hit. It is drawn on the band, in the
-/// band's colours; `on` makes it a toggle, whose filled glyph and — on a
-/// band that agrees with the scheme — `accent/focus` tint mark it active.
+/// band's colours; `on` makes it a toggle, which on a band that agrees with
+/// the scheme is `accent/focus` while it is active.
 /// `name` is its accessible name and its tooltip.
 fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) -> egui::Response {
     use crate::theme::ICON;
@@ -1220,16 +1230,11 @@ fn window_control(ui: &mut egui::Ui, glyph: &str, name: &str, on: Option<bool>) 
     } else {
         band.icon
     };
-    let family = if active {
-        egui::FontFamily::Name(icons::FILL_FAMILY.into())
-    } else {
-        egui::FontFamily::Proportional
-    };
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         glyph,
-        egui::FontId::new(ICON, family),
+        egui::FontId::proportional(ICON),
         colour,
     );
     response.widget_info(|| match on {

@@ -250,9 +250,9 @@ fn the_view_options_menu_switches_views_flips_switches_and_filters_types() {
 
 /// Issue 79 item 1: the toolbar row sits on the pane's `bg/pane`, the
 /// colour of the active workspace tab, so the tab reads as attached to its
-/// pane; only the column header band is tinted.
+/// pane, and the column header is on it too, without a tint.
 #[test]
-fn the_toolbar_shares_the_panes_background_and_only_the_header_band_is_tinted() {
+fn the_toolbar_and_the_column_header_share_the_panes_background() {
     let dir = tree();
     let mut harness = harness(dir.path(), egui::vec2(1200.0, 700.0));
     harness.state_mut().app_mut().handle(
@@ -282,7 +282,7 @@ fn the_toolbar_shares_the_panes_background_and_only_the_header_band_is_tinted() 
     );
     assert_eq!(
         fill_under(&harness, band.center()),
-        Some(scheme.bg_subtle),
+        Some(scheme.bg_pane),
         "the header band at {:?}",
         band.center()
     );

@@ -190,6 +190,9 @@ blake3 = "1"
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 sys-locale = "0.3"
+# Where a name can be cut without cutting inside a character; egui itself
+# lays text out with it.
+unicode-segmentation = "1.13"
 hex = "0.4"
 base64 = "0.22"
 percent-encoding = "2"

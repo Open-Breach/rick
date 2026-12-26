@@ -335,6 +335,24 @@ pub fn for_entry(entry: &Entry) -> &'static str {
     }
 }
 
+/// How the icon `glyph` of an entry that is content is drawn at `size`
+/// (specs/gui-look.md *Icons*): a folder filled and in `accent/usage`,
+/// wherever it stands, and everything else as an outline in `other`.
+#[must_use]
+pub fn content(
+    glyph: &str,
+    size: f32,
+    scheme: &crate::theme::Scheme,
+    other: egui::Color32,
+) -> (egui::FontId, egui::Color32) {
+    if glyph == FOLDER {
+        let filled = egui::FontFamily::Name(FILL_FAMILY.into());
+        (egui::FontId::new(size, filled), scheme.accent_usage)
+    } else {
+        (egui::FontId::proportional(size), other)
+    }
+}
+
 /// The icon for a file name's extension.
 #[must_use]
 pub fn by_extension(name: &str) -> &'static str {

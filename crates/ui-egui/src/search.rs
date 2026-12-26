@@ -626,12 +626,13 @@ fn row(ui: &mut egui::Ui, row: &Row, selected: bool, drawn: &mut Vec<DrawnRow>) 
     let mut left = rect.left() + ROW_PAD;
     let right = rect.right() - ROW_PAD;
     if let Some(icon) = row.icon {
+        let (font, colour) = crate::icons::content(icon, ICON, scheme, icon_colour);
         ui.painter().text(
             egui::pos2(left + ICON / 2.0, middle),
             egui::Align2::CENTER_CENTER,
             icon,
-            egui::FontId::proportional(ICON),
-            icon_colour,
+            font,
+            colour,
         );
         left += ICON + ICON_GAP;
     }
