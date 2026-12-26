@@ -5222,6 +5222,8 @@ impl RickUi {
             .count();
         if running > 0 {
             right.spinner();
+            // Nothing else here has a space of its own to keep them apart.
+            right.add_space(WINDOW_ICON_GAP / 2.0);
             right.weak(format!("{running} running"));
         }
     }
