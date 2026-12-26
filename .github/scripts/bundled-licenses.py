@@ -112,6 +112,9 @@ def main() -> int:
             "",
         ]
     out.append(ARTWORK)
+    # The file is UTF-8 on every platform. Windows gives a redirected output
+    # the code page of the system, which lacks letters of the names in it.
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.stdout.write("\n".join(out))
     return 0
 

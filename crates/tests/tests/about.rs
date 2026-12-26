@@ -498,6 +498,9 @@ fn the_licence_file_names_the_bundled_components_with_their_texts() {
     let output = std::process::Command::new("python3")
         .arg(root.join(".github/scripts/bundled-licenses.py"))
         .arg(root.join("about/bundled.toml"))
+        // What Windows gives a redirected output, on every platform: the
+        // file is UTF-8 all the same.
+        .env("PYTHONIOENCODING", "cp1252")
         .output();
     let output = match output {
         Ok(output) => output,
@@ -513,7 +516,9 @@ fn the_licence_file_names_the_bundled_components_with_their_texts() {
     );
     // Python ends the lines of what it prints as the platform does, with
     // `\r\n` on Windows; what is checked is the text.
-    let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let text = String::from_utf8(output.stdout)
+        .unwrap_or_else(|e| panic!("not UTF-8: {e}"))
+        .replace("\r\n", "\n");
     assert!(text.contains("\n## Bundled components\n"), "no section");
 
     let bundled = about::bundled();
