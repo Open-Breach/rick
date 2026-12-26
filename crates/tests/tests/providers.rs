@@ -802,7 +802,7 @@ fn the_archive_plugin_the_host_loaded_opens_a_7z_an_iso_and_a_disk_image() {
 /// `RICK_SEVENZIP_DIR` (test infrastructure; the plugins read no
 /// environment variable), else the platform's usual locations; `None` with
 /// a note otherwise, a failure where CI requires it.
-fn sevenzip_library() -> Option<PathBuf> {
+pub(crate) fn sevenzip_library() -> Option<PathBuf> {
     let found = std::env::var_os("RICK_SEVENZIP_DIR")
         .map(|dir| PathBuf::from(dir).join(platform::sevenzip::LIBRARY_FILE))
         .into_iter()
