@@ -386,11 +386,13 @@ impl fmt::Display for Platforms {
 pub struct Manifest {
     /// Unique id, also the name of the extension's settings file.
     pub id: ExtId,
-    /// Human-readable name.
+    /// Human-readable name, in English. In another language the extension's
+    /// message `plugin-<id>-name` stands for it.
     pub name: &'static str,
     /// What the extension does, in a sentence or two of plain English:
     /// the text under its name in the Extensions dialogue, and
-    /// `description` in `plugin.toml`. Empty for one that says nothing.
+    /// `description` in `plugin.toml`. Empty for one that says nothing. In
+    /// another language the message `plugin-<id>-description` stands for it.
     pub description: &'static str,
     /// The icon Rick shows beside the extension's name, by the name the
     /// Phosphor icon set gives it (`"GIT_BRANCH"`), as `places.toml` stores

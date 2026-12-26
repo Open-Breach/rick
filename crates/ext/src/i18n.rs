@@ -36,10 +36,10 @@
 //!
 //! [`Registry::translations`]: crate::Registry::translations
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
@@ -411,6 +411,23 @@ macro_rules! t {
             &[$((stringify!($name), $crate::i18n::FluentValue::from($value))),+],
         )
     };
+}
+
+/// `text` for a label that lives as long as the program, as a
+/// [`PreviewControl`](crate::PreviewControl)'s does: each wording is kept
+/// once, so what is kept is one string per label and language.
+#[must_use]
+pub fn label(text: String) -> &'static str {
+    static KEPT: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = kept.get(text.as_str()) {
+        return known;
+    }
+    let text: &'static str = text.leak();
+    kept.insert(text);
+    text
 }
 
 /// Re-exported for the [`t!`](crate::t) macro's arguments.
