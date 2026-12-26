@@ -881,14 +881,15 @@ fn scrolling(ui: &mut egui::Ui, entries: impl FnOnce(&mut egui::Ui)) {
 /// available with that release's version. Every entry has an icon, and
 /// its hint is the chord the keymap binds to it, nothing when it is
 /// unbound. The button carries the attention dot while the update is
-/// there.
-pub fn burger(
+/// there. `about` is what the open menu is about, kept between frames.
+pub(crate) fn burger(
     ui: &mut egui::Ui,
     requests: &mut Vec<Request>,
     pane: model::PaneId,
     app: &App,
     keys: &KeyMap,
     version: &str,
+    about: &mut Option<MenuContext>,
 ) {
     let scheme = theme::scheme(ui);
     // The button sits on the title row's band and is drawn in its colours.
@@ -901,6 +902,9 @@ pub fn burger(
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    if !open {
+        *about = None;
+    }
     // A tool button: no frame at rest, `bg/subtle` under the pointer,
     // `bg/active` while pressed and while its menu is open. On a band
     // that does not agree with the scheme both are the band's own hover,
@@ -961,7 +965,7 @@ pub fn burger(
         scrolling(ui, |ui| {
             let least = APP_MENU_WIDTH - 2.0 * (APP_MENU_PAD + 1.0);
             as_wide_as_needed(ui, least, |ui| {
-                app_menu(ui, requests, pane, app, keys, version);
+                app_menu(ui, requests, pane, app, keys, version, about);
             });
         });
     });
@@ -972,7 +976,7 @@ pub fn burger(
 type AppMenuGroup = (Option<(Text, &'static str)>, Vec<Arc<dyn Action>>);
 /// The extension actions of the application menu with the context they
 /// run on, as [`app_menu_actions`] gives them.
-type AppMenuActions = (ActionCtx, Vec<AppMenuGroup>);
+type AppMenuActions = (Arc<ActionCtx>, Vec<AppMenuGroup>);
 
 /// The card of the application menu: its three groups.
 fn app_menu(
@@ -982,8 +986,9 @@ fn app_menu(
     app: &App,
     keys: &KeyMap,
     version: &str,
+    about: &mut Option<MenuContext>,
 ) {
-    let extensions = app_menu_actions(app, pane);
+    let extensions = app_menu_actions(app, pane, about);
     let update = app.rick_update();
 
     // Window and tools.
@@ -1108,8 +1113,12 @@ fn intent_item(
 /// focused pane, with the context they run on: the core ones first, then
 /// one group per extension, by name. `None` when the pane shows no
 /// entries (a console, a comparison) or nothing applies.
-fn app_menu_actions(app: &App, pane: model::PaneId) -> Option<AppMenuActions> {
-    let ctx = app.action_ctx(pane, Invocation::Menu)?;
+fn app_menu_actions(
+    app: &App,
+    pane: model::PaneId,
+    open: &mut Option<MenuContext>,
+) -> Option<AppMenuActions> {
+    let open = MenuContext::of_pane(open, app, pane, Invocation::Menu)?;
     let mut groups: Vec<AppMenuGroup> = Vec::new();
     let asked: Vec<_> = app
         .registry()
@@ -1118,8 +1127,9 @@ fn app_menu_actions(app: &App, pane: model::PaneId) -> Option<AppMenuActions> {
         .filter(|action| action.app_menu())
         .cloned()
         .collect();
-    for (action, answer) in asked.iter().zip(ext::availabilities(&asked, &ctx)) {
-        if answer != Availability::Enabled {
+    let answers = open.answers(&asked);
+    for action in &asked {
+        if !answers.enabled(&**action) {
             continue;
         }
         let group = match action.group() {
@@ -1136,7 +1146,7 @@ fn app_menu_actions(app: &App, pane: model::PaneId) -> Option<AppMenuActions> {
         }
     }
     groups.sort_by_key(|(group, _)| group.map(|(label, _)| label.key()));
-    (!groups.is_empty()).then_some((ctx, groups))
+    (!groups.is_empty()).then(|| (Arc::clone(&open.ctx), groups))
 }
 
 /// One action as a menu item, run on `ctx` from the application menu.
@@ -1252,49 +1262,109 @@ pub fn context_for(cx: &PaneCx<'_>, selection: Vec<Entry>) -> ActionCtx {
     }
 }
 
-/// The action context of the menu open on a row, kept while it is open: it
-/// holds every selected entry, and a menu is drawn in every frame.
+/// What an open menu is about, kept while it is open: the context holds
+/// every selected entry, and a menu is drawn in every frame. With it goes
+/// what the plugins behind the C interface answered, since each question
+/// takes them the whole selection.
 #[derive(Debug, Clone)]
-pub(crate) struct RowContext {
-    /// The row.
-    id: types::EntryId,
-    /// The selected rows it was built from; `None` for a row outside the
-    /// selection, which the menu is about alone.
+pub(crate) struct MenuContext {
+    /// The row the menu is on; `None` for one that is not on a row.
+    row: Option<EntryId>,
+    /// The selected rows it was built from; `None` where the menu is not
+    /// about the selection.
     from: Option<Arc<model::SelectedRows>>,
     ctx: Arc<ActionCtx>,
+    /// The answers of the actions that are answered
+    /// [together](Action::together).
+    kept: HashMap<ActionId, Availability>,
 }
 
-/// The action context of the menu on `entry`: the selection when the entry
-/// is in it, the entry alone otherwise. Built when the menu opens, and
-/// again when the selection or the rows change under it.
-pub(crate) fn row_context(cx: &mut PaneCx<'_>, entry: &Entry) -> Arc<ActionCtx> {
-    let from = cx
-        .tab
-        .selection
-        .contains(&entry.id)
-        .then(|| cx.tab.selected_rows());
-    if let Some(kept) = &cx.tab_ui.menu_ctx
-        && kept.id == entry.id
-        && match (&kept.from, &from) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
-    {
-        return Arc::clone(&kept.ctx);
+impl MenuContext {
+    /// Whether a menu on `row` of `tab` with the selected rows `from` is
+    /// about the same as this one.
+    fn holds(
+        &self,
+        row: Option<EntryId>,
+        from: Option<&Arc<model::SelectedRows>>,
+        app: &App,
+        pane: model::PaneId,
+        tab: &model::Tab,
+    ) -> bool {
+        self.row == row
+            && match (&self.from, from) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.ctx.pane == pane
+            && self.ctx.location == tab.location
+            && self.ctx.other == app.other_location(pane)
     }
-    let selection = if from.is_some() {
-        cx.tab.selected().cloned().collect()
-    } else {
-        vec![entry.clone()]
-    };
-    let ctx = Arc::new(context_for(cx, selection));
-    cx.tab_ui.menu_ctx = Some(RowContext {
-        id: entry.id,
-        from,
-        ctx: Arc::clone(&ctx),
+
+    /// What a menu that is about the selection of `pane` is about, as
+    /// [`App::action_ctx`] gives it: what `open` holds, built when the menu
+    /// opens and again when the selection, the rows or the folder change
+    /// under it.
+    pub(crate) fn of_pane<'a>(
+        open: &'a mut Option<Self>,
+        app: &App,
+        pane: model::PaneId,
+        invoked_from: Invocation,
+    ) -> Option<&'a mut Self> {
+        let (_, tab) = app.model().active_tab(pane)?;
+        let from = tab.selected_rows();
+        if !open
+            .as_ref()
+            .is_some_and(|open| open.holds(None, Some(&from), app, pane, tab))
+        {
+            *open = None;
+        }
+        if open.is_none() {
+            *open = Some(Self {
+                row: None,
+                from: Some(from),
+                ctx: Arc::new(app.action_ctx(pane, invoked_from)?),
+                kept: HashMap::new(),
+            });
+        }
+        open.as_mut()
+    }
+
+    /// Whether each of `actions` applies to what the menu is about.
+    pub(crate) fn answers(&mut self, actions: &[Arc<dyn Action>]) -> Answers {
+        Answers::keeping(actions, &self.ctx, &mut self.kept)
+    }
+}
+
+/// What the context menu on `entry` is about and whether the actions apply:
+/// the selection when the entry is in it, the entry alone otherwise, and
+/// nothing selected on the empty area, which is `None`. Built when the menu
+/// opens, and again when the folder changes under it or, for a menu about
+/// the selection, the selection or the rows.
+fn menu_context(cx: &mut PaneCx<'_>, entry: Option<&Entry>) -> (Arc<ActionCtx>, Answers) {
+    let row = entry.map(|entry| entry.id);
+    let from = row
+        .is_some_and(|id| cx.tab.selection.contains(&id))
+        .then(|| cx.tab.selected_rows());
+    let kept = cx.tab_ui.menu_ctx.take();
+    let kept = kept.filter(|open| open.holds(row, from.as_ref(), cx.app, cx.pane, cx.tab));
+    let mut open = kept.unwrap_or_else(|| {
+        let selection = if from.is_some() {
+            cx.tab.selected().cloned().collect()
+        } else {
+            entry.cloned().into_iter().collect()
+        };
+        MenuContext {
+            row,
+            from,
+            ctx: Arc::new(context_for(cx, selection)),
+            kept: HashMap::new(),
+        }
     });
-    ctx
+    let answers = open.answers(cx.app.registry().actions());
+    let ctx = Arc::clone(&open.ctx);
+    cx.tab_ui.menu_ctx = Some(open);
+    (ctx, answers)
 }
 
 /// The context menu's least width (SPEC.md *Context menu*); the card grows
@@ -1965,8 +2035,30 @@ impl Answers {
         Self(actions.iter().map(|a| a.id()).zip(answers).collect())
     }
 
+    /// Asks `actions` about `ctx`, but for those `kept` has the answer of.
+    /// The answers of the actions that are answered
+    /// [together](Action::together) go there, for the next frame of the
+    /// same menu; Rick's own cost nothing to ask and stay as they are now.
+    fn keeping(
+        actions: &[Arc<dyn Action>],
+        ctx: &ActionCtx,
+        kept: &mut HashMap<ActionId, Availability>,
+    ) -> Self {
+        let (once, always): (Vec<_>, Vec<_>) = actions
+            .iter()
+            .filter(|action| !kept.contains_key(&action.id()))
+            .cloned()
+            .partition(|action| action.together().is_some());
+        kept.extend(Self::to(&once, ctx).0);
+        let mut answers = Self::to(&always, ctx);
+        answers
+            .0
+            .extend(kept.iter().map(|(id, a)| (*id, a.clone())));
+        answers
+    }
+
     /// The answer of the action `id`.
-    fn of(&self, id: ActionId) -> &Availability {
+    pub(crate) fn of(&self, id: ActionId) -> &Availability {
         self.0.get(&id).unwrap_or(&Availability::Hidden)
     }
 
@@ -2084,25 +2176,16 @@ pub fn extension_groups<'a>(
 /// tooltip instead: *Paste* while the clipboard is empty — on a folder it
 /// pastes into that folder — and an entry the location's capabilities rule
 /// out (New folder, New file and Download…).
-pub fn context_menu(
-    ui: &mut egui::Ui,
-    cx: &mut PaneCx<'_>,
-    action_ctx: &ActionCtx,
-    entry_of: Option<&Entry>,
-) {
-    card_contents(ui, |ui| context_entries(ui, cx, action_ctx, entry_of));
+pub fn context_menu(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entry_of: Option<&Entry>) {
+    card_contents(ui, |ui| context_entries(ui, cx, entry_of));
 }
 
 /// The entries of [`context_menu`].
 #[allow(clippy::too_many_lines)]
-fn context_entries(
-    ui: &mut egui::Ui,
-    cx: &mut PaneCx<'_>,
-    action_ctx: &ActionCtx,
-    entry_of: Option<&Entry>,
-) {
+fn context_entries(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entry_of: Option<&Entry>) {
     let actions = cx.app.registry().actions();
-    let answers = Answers::to(actions, action_ctx);
+    let (action_ctx, answers) = menu_context(cx, entry_of);
+    let action_ctx = &*action_ctx;
     let mut any = false;
     let group_start = |ui: &mut egui::Ui, any: &mut bool, shown: &mut bool| {
         if !*shown && *any {

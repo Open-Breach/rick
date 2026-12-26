@@ -71,8 +71,8 @@ pub struct TabUi {
     pub scroll_to: Option<usize>,
     /// The context menu the keyboard asked for, until it is open.
     pub(crate) menu: Option<crate::menus::MenuAt>,
-    /// What the context menu open on a row acts on.
-    pub(crate) menu_ctx: Option<crate::menus::RowContext>,
+    /// What the context menu open on a row or on the empty area acts on.
+    pub(crate) menu_ctx: Option<crate::menus::MenuContext>,
     /// The list has the keyboard, no control beside it.
     pub(crate) keyboard: bool,
     /// The toolbar's widget rectangles of the last frame by group ("left",
@@ -427,6 +427,8 @@ pub struct WindowUi {
     /// The dock tree of the shown workspace.
     dock: DockSync,
     search: SearchBox,
+    /// What the open application menu is about; `None` while it is closed.
+    app_menu: Option<menus::MenuContext>,
     /// Where the Preview tab's content was in the last frame, when the
     /// window showed it.
     preview_rect: Option<egui::Rect>,
@@ -495,6 +497,7 @@ impl WindowUi {
         Self {
             dock: DockSync::new(model, window),
             search: SearchBox::default(),
+            app_menu: None,
             preview_rect: None,
             hovered_tab: None,
             tab_headers: HashMap::new(),
@@ -4163,14 +4166,17 @@ impl RickUi {
                 if chrome.native_controls && chrome.controls == ControlsSide::Left {
                     left.add_space(chrome.native_controls_width);
                 }
-                menus::burger(
-                    &mut left,
-                    &mut self.requests,
-                    focused,
-                    &self.app,
-                    &self.keys,
-                    &self.about.build().version,
-                );
+                if let Some(w) = self.windows.get_mut(&window) {
+                    menus::burger(
+                        &mut left,
+                        &mut self.requests,
+                        focused,
+                        &self.app,
+                        &self.keys,
+                        &self.about.build().version,
+                        &mut w.app_menu,
+                    );
+                }
                 let side = self
                     .app
                     .model()

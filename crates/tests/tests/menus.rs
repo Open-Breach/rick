@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -222,8 +222,45 @@ struct Declared {
 }
 
 /// Answers for all actions of a plugin at once, and counts how often.
+/// The switch is that of [`Now`].
 #[derive(Default)]
-struct Questions(AtomicUsize);
+struct Questions(AtomicUsize, AtomicBool);
+
+/// An action that applies while its switch is on, and answers for itself.
+struct Now(Arc<Questions>);
+
+impl ext::Action for Now {
+    fn id(&self) -> ext::ActionId {
+        ext::ActionId("s.now")
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text("Now and then")
+    }
+    fn group(&self) -> ext::ActionGroup {
+        ext::ActionGroup::Core
+    }
+    fn menu_place(&self) -> Option<ext::MenuPlace> {
+        Some(ext::MenuPlace::Change)
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _: &ext::ActionCtx) -> ext::Availability {
+        if self.0.1.load(Ordering::Relaxed) {
+            ext::Availability::Enabled
+        } else {
+            ext::Availability::Hidden
+        }
+    }
+    fn run(
+        &self,
+        _: ext::ActionCtx,
+        _: &ext::JobRunner,
+        _: &dyn ext::UiHost,
+    ) -> Result<ext::ActionOutcome, types::Error> {
+        Ok(ext::ActionOutcome::Done)
+    }
+}
 
 impl ext::Together for Questions {
     fn availabilities(
@@ -251,6 +288,10 @@ impl ext::Action for Declared {
     }
     fn menu_place(&self) -> Option<ext::MenuPlace> {
         self.place
+    }
+    /// In the application menu, too, where the questions are counted.
+    fn app_menu(&self) -> bool {
+        self.together.is_some()
     }
     fn role(&self) -> Option<ext::ActionRole> {
         self.role
@@ -361,6 +402,9 @@ impl ext::Extension for Stranger {
                 ran: Arc::clone(&self.1),
                 together: self.3.clone(),
             }));
+        }
+        if let Some(questions) = &self.3 {
+            reg.action(Arc::new(Now(Arc::clone(questions))));
         }
         Ok(())
     }
@@ -575,25 +619,152 @@ fn a_plugin_nobody_knows_has_its_entries_where_it_asks_for_them() {
     }
 }
 
-/// A plugin that answers for its actions together is asked once for a frame
-/// of the menu, however many it has, and never about one of them: behind
-/// the C interface each question brings the whole selection along (issue
-/// 392).
-#[test]
-fn a_menu_asks_a_plugin_about_all_its_actions_at_once() {
-    let dir = tree();
+/// A shell on `start` with a plugin that answers for its actions together,
+/// and what counts its questions.
+fn asked_harness(start: &Path) -> (Harness<'static, RickUi>, Arc<Questions>) {
     let questions = Arc::new(Questions::default());
     let mut plugin = Stranger::new(&Ran::default());
     plugin.3 = Some(Arc::clone(&questions));
-    let mut harness = harness_with(dir.path(), vec![Arc::new(plugin)]);
+    (harness_with(start, vec![Arc::new(plugin)]), questions)
+}
+
+/// More frames than a menu has reasons to ask again: the folder's watch may
+/// still report the files the test has just written, a few times at most.
+const FRAMES: usize = 30;
+const FEW: usize = 6;
+
+fn some_frames(harness: &mut Harness<'_, RickUi>) {
+    for _ in 0..FRAMES {
+        harness.step();
+    }
+}
+
+/// How often `counter` counts while `steps` go on.
+fn asked_during(
+    harness: &mut Harness<'_, RickUi>,
+    counter: &AtomicUsize,
+    steps: impl FnOnce(&mut Harness<'_, RickUi>),
+) -> usize {
+    let before = counter.load(Ordering::Relaxed);
+    steps(harness);
+    counter.load(Ordering::Relaxed) - before
+}
+
+/// The plugin is asked while `steps` go on, but not in each of their
+/// frames.
+fn asked_a_few_times(
+    harness: &mut Harness<'_, RickUi>,
+    questions: &Questions,
+    steps: impl FnOnce(&mut Harness<'_, RickUi>),
+) {
+    let asked = asked_during(harness, &questions.0, steps);
+    assert!((1..=FEW).contains(&asked), "asked {asked} times");
+}
+
+/// A plugin that answers for its actions together is asked once about what
+/// a context menu is for, however many actions it has and however long the
+/// menu is open, and never about one of them: behind the C interface each
+/// question brings the whole selection along (issues 392 and 393). A menu
+/// that is opened again asks again.
+#[test]
+fn a_context_menu_asks_a_plugin_when_it_opens_and_not_in_every_frame() {
+    let dir = tree();
+    let (mut harness, questions) = asked_harness(dir.path());
     let row = harness.get_by_label("notes.md").rect().center();
-    click_at(&mut harness, row, egui::PointerButton::Secondary);
+    click_at(&mut harness, row, egui::PointerButton::Primary);
+    some_frames(&mut harness);
+
+    let secondary = egui::PointerButton::Secondary;
+    let open = |h: &mut Harness<'_, RickUi>| {
+        click_at(h, row, secondary);
+        some_frames(h);
+    };
+    asked_a_few_times(&mut harness, &questions, open);
     for label in ["Go in", "Look at", "Shuffle", "Lift off", "Tools ⏵"] {
         harness.get_by_label(label);
     }
-    let asked = questions.0.load(Ordering::Relaxed);
+    let asked = asked_during(&mut harness, &questions.0, some_frames);
+    assert!(asked <= FEW, "asked {asked} times by an open menu");
+
+    // Under the open menu the selection becomes another one: the answers
+    // were about the one before.
+    let pane = harness.state().app().model().focused;
+    let select_all = |h: &mut Harness<'_, RickUi>| {
+        let all = app::Command::Select {
+            pane,
+            change: model::SelectionChange::All,
+        };
+        h.state_mut().app_mut().handle(all, &mut Vec::new());
+        some_frames(h);
+        h.get_by_label("Look at");
+    };
+    asked_a_few_times(&mut harness, &questions, select_all);
+
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    assert!(harness.query_by_label("Look at").is_none(), "closed");
+    asked_a_few_times(&mut harness, &questions, open);
+
+    // The menu of the empty area is about the folder alone.
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    let below = harness.get_by_label("notes.md").rect().center() + egui::vec2(0.0, 250.0);
+    let open = |h: &mut Harness<'_, RickUi>| {
+        click_at(h, below, secondary);
+        some_frames(h);
+        h.get_by_label("Tools ⏵");
+    };
+    asked_a_few_times(&mut harness, &questions, open);
+}
+
+/// An action of Rick's own process costs nothing to ask: it is asked in
+/// every frame, so what it says while the menu is open is what it shows.
+#[test]
+fn an_open_menu_follows_what_an_action_without_a_boundary_says() {
+    let dir = tree();
+    let (mut harness, questions) = asked_harness(dir.path());
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Secondary);
+    some_frames(&mut harness);
+    assert!(harness.query_by_label("Now and then").is_none());
+    questions.1.store(true, Ordering::Relaxed);
     harness.step();
-    assert_eq!(questions.0.load(Ordering::Relaxed), asked + 1);
+    harness.step();
+    harness.get_by_label("Now and then");
+}
+
+/// The application menu and the command list ask as a context menu does.
+#[test]
+fn the_application_menu_and_the_command_list_ask_a_plugin_when_they_open() {
+    let dir = tree();
+    let (mut harness, questions) = asked_harness(dir.path());
+    let burger = harness.get_by_label("Menu").rect().center();
+    let open = |h: &mut Harness<'_, RickUi>| {
+        click_at(h, burger, egui::PointerButton::Primary);
+        some_frames(h);
+        h.get_by_label("Unplaced");
+    };
+    asked_a_few_times(&mut harness, &questions, open);
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    asked_a_few_times(&mut harness, &questions, open);
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+
+    let commands = |h: &mut Harness<'_, RickUi>| {
+        h.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::P,
+        );
+        some_frames(h);
+        h.event(egui::Event::Text("shuf".to_owned()));
+        some_frames(h);
+        assert_eq!(h.state().search_text(), ">shuf");
+    };
+    asked_a_few_times(&mut harness, &questions, commands);
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    asked_a_few_times(&mut harness, &questions, commands);
 }
 
 /// A shell with the Git extension on `start`, in a window of `size`.

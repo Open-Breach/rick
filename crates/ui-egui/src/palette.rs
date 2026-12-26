@@ -1,14 +1,13 @@
 //! The command list behind the search box's command mode: every action and
 //! UI intent, fuzzy-matched, recently used first.
 
-use std::sync::Arc;
-
 use app::App;
 use ext::t;
-use ext::{Action, Availability, Invocation};
+use ext::{Availability, Invocation};
 use model::{PaneId, TimelineState};
 
 use crate::keys::{Intent, KeyMap, UI_INTENTS};
+use crate::menus::MenuContext;
 
 /// One row of the palette.
 #[derive(Debug, Clone)]
@@ -28,18 +27,29 @@ pub struct Item {
 /// Everything the command mode offers for `pane`, unsorted.
 #[must_use]
 pub fn items(app: &App, keys: &KeyMap, pane: PaneId, recents: &[Intent]) -> Vec<Item> {
-    let ctx = app.action_ctx(pane, Invocation::Palette);
+    items_about(app, keys, pane, recents, &mut None)
+}
+
+/// [`items`], for a list that is drawn in every frame: `about` is what it
+/// is about, kept between them.
+pub(crate) fn items_about(
+    app: &App,
+    keys: &KeyMap,
+    pane: PaneId,
+    recents: &[Intent],
+    about: &mut Option<MenuContext>,
+) -> Vec<Item> {
     let recency = |intent: Intent| recents.iter().position(|r| *r == intent);
     let actions = app.registry().actions();
-    let answers = ctx.map(|ctx| ext::availabilities(actions, &ctx));
+    let answers = MenuContext::of_pane(about, app, pane, Invocation::Palette)
+        .map(|about| about.answers(actions));
     let mut items: Vec<Item> = actions
         .iter()
-        .zip(answers.unwrap_or_default())
-        .filter_map(|(action, answer): (&Arc<dyn Action>, _)| {
+        .filter_map(|action| {
             let intent = Intent::Action(action.id());
-            let disabled = match answer {
+            let disabled = match answers.as_ref()?.of(action.id()) {
                 Availability::Enabled => None,
-                Availability::Disabled(why) => Some(why),
+                Availability::Disabled(why) => Some(why.clone()),
                 Availability::Hidden => return None,
             };
             Some(Item {
