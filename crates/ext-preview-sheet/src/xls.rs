@@ -20,6 +20,9 @@ use crate::{Facts, MAX_SHEETS, SheetName, value};
 /// The records that are read, by their number in \[MS-XLS\] 2.3.
 mod record {
     pub const FORMULA: u16 = 0x0006;
+    /// The numbers it had in Excel 3 and 4, which some programs still use.
+    pub const FORMULA_3: u16 = 0x0206;
+    pub const FORMULA_4: u16 = 0x0406;
     pub const EOF: u16 = 0x000A;
     pub const DATE_1904: u16 = 0x0022;
     pub const FILE_PASS: u16 = 0x002F;
@@ -226,6 +229,8 @@ impl Workbook {
         let is_cell = matches!(
             number,
             record::FORMULA
+                | record::FORMULA_3
+                | record::FORMULA_4
                 | record::MUL_RK
                 | record::RSTRING
                 | record::LABEL_SST
@@ -266,7 +271,7 @@ impl Workbook {
                 let value = record.byte()?;
                 plain(value, record.byte()? != 0)
             }
-            record::FORMULA => {
+            record::FORMULA | record::FORMULA_3 | record::FORMULA_4 => {
                 *formula = None;
                 let result = record.f64()?.to_le_bytes();
                 match result {
@@ -546,12 +551,16 @@ fn summary(data: &[u8]) -> Option<Facts> {
     let time = |id: u32| {
         let value = values.get(&id)?;
         let ticks = u64::from(u32_at(value, 4)?) | u64::from(u32_at(value, 8)?) << 32;
-        if u16_at(value, 0)? != 0x40 || ticks == 0 {
+        if u16_at(value, 0)? != 0x40 {
             return None;
         }
         // 1601 is 109,205 days before the first one a workbook knows.
         #[allow(clippy::cast_precision_loss)]
         let days = ticks as f64 / 864e9 - 109_205.0;
+        // One that was never set may be off by the time zone.
+        if !(1.0..value::LAST_DAY).contains(&days) {
+            return None;
+        }
         let text = value::excel_date(days, false);
         Some(text.get(..16).unwrap_or(&text).to_owned())
     };

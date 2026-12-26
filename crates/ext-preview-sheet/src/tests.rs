@@ -313,6 +313,31 @@ fn file_info_names_the_author_and_the_dates() {
     }
 }
 
+/// A time no program meant, as the beginning of 1601 in the time zone of the
+/// computer, is no date to show.
+#[test]
+fn file_info_leaves_out_a_time_that_was_never_set() {
+    const HOUR: u64 = 36_000_000_000;
+    let time = |ticks: u64| [&0x40u32.to_le_bytes()[..], &ticks.to_le_bytes()].concat();
+    let mut facts = vec![0; 44];
+    facts.extend(48u32.to_le_bytes());
+    // The section: its length, and where its two properties are.
+    for number in [48u32, 2, 12, 24, 13, 36] {
+        facts.extend(number.to_le_bytes());
+    }
+    facts.extend(time(424 * 365 * 24 * HOUR));
+    facts.extend(time(5 * HOUR));
+    let sheet = xls(&[], &[number_cell(0, 0, 0, 1.0)]);
+    let mut file = cfb::CompoundFile::open(Cursor::new(sheet)).unwrap_or_else(|e| panic!("{e}"));
+    file.create_stream("\u{5}SummaryInformation")
+        .and_then(|mut stream| stream.write_all(&facts))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let sections = opened(&file.into_inner().into_inner()).sections();
+    let has = |key: &str| sections[0].rows.iter().any(|(name, _)| name == key);
+    assert!(has("Created"));
+    assert!(!has("Modified"));
+}
+
 #[test]
 fn a_workbook_is_claimed_by_content_and_name() {
     let score = |name: &str, bytes: &[u8]| {
@@ -660,7 +685,8 @@ fn an_xlsx_may_be_written_in_many_ways() {
                 <x:sheet name=\"Chart\" y:id=\"c\"/>\
                 <x:sheet name=\"A &amp; B\" state=\"veryHidden\" y:id=\"a\"/>\
                 <x:sheet name=\"Lost\" y:id=\"none\"/><x:sheet name=\"C\" y:id=\"b\"/>\
-                </x:sheets></x:workbook>";
+                </x:sheets><x:extLst><x:ext><x15:workbookPr chartTrackingRefBase=\"1\"/>\
+                </x:ext></x:extLst></x:workbook>";
     let links = "<Relationships>\
                  <Relationship Id=\"c\" Type=\"/chartsheet\" Target=\"chart.xml\"/>\
                  <Relationship Id=\"b\" Type=\"/worksheet\" Target=\"/xl/Data/B.xml\"/>\
@@ -682,7 +708,8 @@ fn an_xlsx_may_be_written_in_many_ways() {
                  <x:row><x:c s=\"1\"><x:f>1+1</x:f><x:v>1</x:v></x:c><x:c s=\"2\"><x:v>12000</x:v>\
                  </x:c><x:c/><x:c t=\"b\"><x:v>1</x:v></x:c><x:c t=\"e\"><x:v>#N/A</x:v></x:c>\
                  <x:c t=\"str\"><x:v> as it is </x:v></x:c>\
-                 <x:c t=\"d\"><x:v>2026-12-25T00:00:00</x:v></x:c></x:row>\
+                 <x:c t=\"d\"><x:v>2026-12-25T00:00:00</x:v></x:c>\
+                 <x:c t=\"d\"><x:v>4294967295-12-31T23:59:59.9999</x:v></x:c></x:row>\
                  <x:row r=\"5\"><x:c r=\"C5\"><x:v>-0.5</x:v></x:c>\
                  <x:c><x:is><x:t>beside</x:t></x:is></x:c></x:row>\
                  <x:row><x:c><x:v>1e3</x:v></x:c></x:row></x:sheetData>\
@@ -712,7 +739,8 @@ fn an_xlsx_may_be_written_in_many_ways() {
                 "TRUE",
                 "#N/A",
                 " as it is ",
-                "2026-12-25"
+                "2026-12-25",
+                "4294967295-12-31T23:59:59.9999"
             ],
             vec![],
             vec![],
@@ -916,11 +944,12 @@ fn an_xls_has_its_values_in_many_ways() {
     let mut single = cell_at(0, 2, 0);
     let upper = u32::try_from(0.5f64.to_bits() >> 32).unwrap_or_else(|e| panic!("{e}"));
     single.extend(upper.to_le_bytes());
-    let formula = |column: u16, result: [u8; 8]| {
+    // Some programs number it as the versions before did.
+    let formula = |number: u16, column: u16, result: [u8; 8]| {
         let mut body = cell_at(0, column, 0);
         body.extend(result);
         body.extend([0; 8]);
-        record(0x0006, &body)
+        record(number, &body)
     };
     let truth = |column: u16, value: u8, is_error: u8| {
         let mut body = cell_at(0, column, 0);
@@ -930,10 +959,10 @@ fn an_xls_has_its_values_in_many_ways() {
     let sheet = [
         record(0x00BD, &row),
         record(0x027E, &single),
-        formula(3, 2401f64.to_le_bytes()),
-        formula(4, [1, 0, 1, 0, 0, 0, 0xFF, 0xFF]),
-        formula(5, [2, 0, 0x07, 0, 0, 0, 0xFF, 0xFF]),
-        formula(6, [3, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
+        formula(0x0406, 3, 2401f64.to_le_bytes()),
+        formula(0x0206, 4, [1, 0, 1, 0, 0, 0, 0xFF, 0xFF]),
+        formula(0x0006, 5, [2, 0, 0x07, 0, 0, 0, 0xFF, 0xFF]),
+        formula(0x0006, 6, [3, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
         truth(7, 0, 0),
         truth(8, 0x2A, 1),
         // A chart in the sheet has cells of its own.

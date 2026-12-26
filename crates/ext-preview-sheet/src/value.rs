@@ -3,7 +3,7 @@
 //! as `14:30:00`.
 
 /// The first day number after 9999-12-31, the last date a workbook knows.
-const LAST_DAY: f64 = 2_958_466.0;
+pub(crate) const LAST_DAY: f64 = 2_958_466.0;
 
 const MS_PER_DAY: f64 = 86_400_000.0;
 
@@ -240,8 +240,8 @@ fn next_day(date: &str) -> Option<String> {
         _ => 31,
     };
     let (year, month, day) = match (month, day) {
-        (12, 31) => (year + 1, 1, 1),
-        (month, day) if day >= length => (year, month + 1, 1),
+        (12, 31) => (year.checked_add(1)?, 1, 1),
+        (month, day) if day >= length => (year, month.checked_add(1)?, 1),
         (month, day) => (year, month, day + 1),
     };
     Some(format!("{year:04}-{month:02}-{day:02}"))

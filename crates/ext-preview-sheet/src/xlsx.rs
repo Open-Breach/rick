@@ -8,7 +8,7 @@
 //! limits, because a file of a few KiB can be made that unpacks to
 //! gigabytes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Cursor, Read as _};
 use std::ops::Range;
 
@@ -71,12 +71,8 @@ impl Workbook {
             .unwrap_or("xl/workbook.xml")
             .to_owned();
         let listed = book.list(&main, cancel)?;
-        let links = links(
-            &mut book.archive,
-            &main,
-            |id| listed.iter().any(|(wanted, _)| wanted == id),
-            cancel,
-        )?;
+        let ids: HashSet<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
+        let links = links(&mut book.archive, &main, |id| ids.contains(id), cancel)?;
         for (id, name) in listed {
             // A chart is one picture, and a dialogue has no cells.
             if let Some((kind, part)) = links.by_id.get(&id)
@@ -123,7 +119,12 @@ impl Workbook {
         loop {
             match xml.next()? {
                 Piece::Start(tag) => match tag.local_name() {
-                    "workbookPr" => self.is_1904 = tag.attribute("date1904").is_some_and(is_true),
+                    // Excel adds a second one, of an extension, without it.
+                    "workbookPr" => {
+                        if let Some(value) = tag.attribute("date1904") {
+                            self.is_1904 = is_true(value);
+                        }
+                    }
                     "sheet" => {
                         // The link is in a namespace whose prefix is up to
                         // the program.
