@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Gesture, Icon,
@@ -155,7 +156,7 @@ fn gpu_or_skip(what: &str) -> bool {
     }
 }
 
-/// The four fixtures of the issue in `dir`: name and what the status bar
+/// The four fixtures of the issue, and a STEP assembly, in `dir`: name and what the status bar
 /// must say.
 fn fixtures(dir: &Path) -> Vec<(&'static str, Vec<&'static str>)> {
     fs::write(dir.join("cube.stl"), fixtures::cube_stl_ascii(10.0))
@@ -166,6 +167,8 @@ fn fixtures(dir: &Path) -> Vec<(&'static str, Vec<&'static str>)> {
     fs::write(dir.join("cubes.obj"), obj).unwrap_or_else(|e| panic!("{e}"));
     fs::write(dir.join(fixtures::OBJ_MATERIALS), mtl).unwrap_or_else(|e| panic!("{e}"));
     fs::write(dir.join("cube.3mf"), fixtures::cube_3mf(10.0, "millimeter"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.join("assembly.stp"), fixtures::step::assembly())
         .unwrap_or_else(|e| panic!("{e}"));
     vec![
         (
@@ -178,6 +181,7 @@ fn fixtures(dir: &Path) -> Vec<(&'static str, Vec<&'static str>)> {
             vec!["OBJ", "36 triangles", "40 × 10 × 10 mm", "3 objects"],
         ),
         ("cube.3mf", vec!["3MF", "12 triangles", "10 × 10 × 10 mm"]),
+        ("assembly.stp", vec!["STEP", "18 faces", "100 × 60 × 25 mm"]),
     ]
 }
 
@@ -731,6 +735,66 @@ fn the_3d_preview_keeps_its_frame_while_it_orbits() {
         .get(pane)
         .unwrap_or_else(|| panic!("slot"));
     assert!(slot.has_frame() && slot.error().is_none(), "{slot:?}");
+}
+
+/// Clicks the *Rendered* toggle of the pane's toolbar.
+fn toggle_rendered(harness: &mut Harness<'_, RickUi>) {
+    let pane_rect = harness
+        .state()
+        .inspector_rect()
+        .unwrap_or_else(|| panic!("no inspector"));
+    harness
+        .get_all_by_label(ui_egui::icons::RENDERED)
+        .find(|node| pane_rect.contains(node.rect().center()))
+        .unwrap_or_else(|| panic!("no Rendered toggle in the pane"))
+        .click();
+    harness.step();
+    wait_idle(harness);
+    wait_frame(harness, "after the toggle");
+}
+
+#[test]
+fn a_step_file_turns_into_its_source_and_back_in_the_pane() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let bytes = fixtures::step::assembly();
+    fs::write(dir.path().join("assembly.stp"), &bytes).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("cut.stp"), &bytes[..bytes.len() / 2])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = built_ins();
+    extensions.push(Arc::new(ext_preview_3d::Preview3d::new()));
+    let mut harness = window(&fake, dir.path(), extensions);
+    let is_text = |harness: &Harness<'_, RickUi>| {
+        let pane = harness.state().app().model().focused;
+        harness
+            .state()
+            .previews()
+            .get(pane)
+            .is_some_and(|slot| slot.text_view().is_some())
+    };
+    let drawn = gpu_or_skip("the model in the pane");
+    select(&mut harness, "assembly.stp");
+    if drawn {
+        assert!(!is_text(&harness), "the model first");
+    }
+    toggle_rendered(&mut harness);
+    assert!(is_text(&harness), "the source");
+    toggle_rendered(&mut harness);
+    if drawn {
+        assert!(!is_text(&harness), "the model again");
+    }
+    select(&mut harness, "cut.stp");
+    assert!(is_text(&harness), "the source of a file that is not drawn");
+    let pane = harness.state().app().model().focused;
+    let status = harness
+        .state()
+        .previews()
+        .get(pane)
+        .map_or_default(|s| s.status().to_vec());
+    assert_eq!(
+        status,
+        ["STEP", "not rendered: the file is damaged or cut short"]
+    );
 }
 
 #[test]
