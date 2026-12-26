@@ -941,7 +941,7 @@ preview-library-choose = Datei für { $name } auswählen
 preview-browse = Durchsuchen…
 preview-retry = Erneut versuchen
 preview-copied = { $count } Zeichen kopiert
-preview-copy-too-large = Die Datei ist größer als { $limit }; es wurde nichts kopiert
+preview-copy-too-large = Der Text ist größer als { $limit }; es wurde nichts kopiert
 preview-more-columns = { $count ->
     [one] +1 weitere Spalte
    *[other] +{ $count } weitere Spalten
