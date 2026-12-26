@@ -230,6 +230,25 @@ fn the_operations_summary_collapses_to_its_line_and_expands_again() {
     assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
         h.state().app().model().jobs.len() == 2 && detail_lines(h) == 2
     }));
+    // The count in the title row stands clear of the spinner after it.
+    let texts: Vec<egui::Rect> = harness
+        .query_all_by_label("2 running")
+        .map(|node| node.rect())
+        .collect();
+    let clear = harness
+        .query_all_by_role(egui::accesskit::Role::ProgressIndicator)
+        .map(|node| node.rect())
+        .find_map(|spinner| {
+            let text = texts
+                .iter()
+                .find(|text| (text.center().y - spinner.center().y).abs() < 4.0)?;
+            Some(spinner.left() - text.right())
+        });
+    assert!(
+        clear.is_some_and(|gap| (4.0..12.0).contains(&gap)),
+        "{clear:?} between {texts:?} and the spinner"
+    );
+
     // The summary (the title row has a job chip of the same words, so the
     // panel's one), then collapsed: the blocks go, the summary stays.
     let summary = panel_rect(&harness, "2 running").center();
