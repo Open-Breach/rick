@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use ext::{Text, t};
+
 pub mod aac;
 pub mod flac;
 pub mod matroska;
@@ -55,7 +57,7 @@ impl Kind {
         Self::Aac,
     ];
 
-    /// The name shown in the status bar and File info.
+    /// The format's name in English; [`Self::label`] is the one shown.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -70,6 +72,25 @@ impl Kind {
             Self::Opus => "Opus audio",
             Self::OggVideo => "Ogg video",
             Self::Aac => "AAC audio",
+        }
+    }
+
+    /// The name shown in the status bar and File info, in the user's
+    /// language.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Mp3 => t!("preview-media-mp3"),
+            Self::Wav => t!("preview-media-wav"),
+            Self::Mp4 => t!("preview-media-mp4"),
+            Self::Avi => t!("preview-media-avi"),
+            Self::Mkv => t!("preview-media-mkv"),
+            Self::WebM => t!("preview-media-webm"),
+            Self::Flac => t!("preview-media-flac"),
+            Self::Ogg => t!("preview-media-ogg"),
+            Self::Opus => t!("preview-media-opus"),
+            Self::OggVideo => t!("preview-media-ogg-video"),
+            Self::Aac => t!("preview-media-aac"),
         }
     }
 
@@ -201,8 +222,9 @@ pub struct Probe {
     pub channels: Option<u16>,
     /// Bit rate in bits per second.
     pub bit_rate: Option<u32>,
-    /// Tags: title, artist, album, …, as key and value rows.
-    pub tags: Vec<(String, String)>,
+    /// Tags: title, artist, album, …, as key and value rows. The key is
+    /// the same in every language, so tags of two sources merge.
+    pub tags: Vec<(Text, String)>,
     /// Embedded cover art, encoded (JPEG or PNG).
     pub cover: Option<Vec<u8>>,
 }
@@ -281,6 +303,8 @@ pub fn format_duration(d: Duration) -> String {
 pub mod mp3 {
     use std::io::Cursor;
     use std::time::Duration;
+
+    use ext::{Text, t};
 
     use super::{Probe, be32};
 
@@ -414,30 +438,50 @@ pub mod mp3 {
         let mut probe = Probe::default();
         if let Ok(tag) = id3::v1v2::read_from(Cursor::new(bytes)) {
             use id3::TagLike as _;
-            let mut push = |key: &str, value: Option<String>| {
+            let mut push = |key: Text, value: Option<String>| {
                 if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
-                    probe.tags.push((key.to_owned(), value));
+                    probe.tags.push((key, value));
                 }
             };
-            push("Title", tag.title().map(str::to_owned));
-            push("Artist", tag.artist().map(str::to_owned));
-            push("Album", tag.album().map(str::to_owned));
-            push("Album artist", tag.album_artist().map(str::to_owned));
             push(
-                "Year",
+                Text("preview-media-tag-title"),
+                tag.title().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-artist"),
+                tag.artist().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-album"),
+                tag.album().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-album-artist"),
+                tag.album_artist().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-year"),
                 tag.year()
                     .map(|y| y.to_string())
                     .or_else(|| tag.date_recorded().map(|d| d.year.to_string())),
             );
             push(
-                "Track",
+                Text("preview-media-tag-track"),
                 tag.track().map(|t| match tag.total_tracks() {
-                    Some(total) => format!("{t} of {total}"),
+                    Some(total) => {
+                        t!("preview-media-tag-track-of", track = t, total = total)
+                    }
                     None => t.to_string(),
                 }),
             );
-            push("Genre", tag.genre().map(str::to_owned));
-            push("Comment", tag.comments().next().map(|c| c.text.clone()));
+            push(
+                Text("preview-media-tag-genre"),
+                tag.genre().map(str::to_owned),
+            );
+            push(
+                Text("preview-media-tag-comment"),
+                tag.comments().next().map(|c| c.text.clone()),
+            );
             if let Some(ms) = tag.duration() {
                 probe.duration = Some(Duration::from_millis(u64::from(ms)));
             }
@@ -479,6 +523,8 @@ pub mod mp3 {
 pub mod riff {
     use std::time::Duration;
 
+    use ext::{Text, t};
+
     use super::{Probe, le16, le32};
 
     /// Walks the chunks of a RIFF `LIST` or file body, calling `f` with
@@ -499,17 +545,17 @@ pub mod riff {
     }
 
     /// The `INFO` list's tags as rows.
-    fn info_tags(body: &[u8], tags: &mut Vec<(String, String)>) {
+    fn info_tags(body: &[u8], tags: &mut Vec<(Text, String)>) {
         chunks(body, |id, value| {
             let key = match id {
-                b"INAM" => "Title",
-                b"IART" => "Artist",
-                b"IPRD" => "Album",
-                b"ICRD" => "Date",
-                b"IGNR" => "Genre",
-                b"ICMT" => "Comment",
-                b"ISFT" => "Software",
-                b"ICOP" => "Copyright",
+                b"INAM" => Text("preview-media-tag-title"),
+                b"IART" => Text("preview-media-tag-artist"),
+                b"IPRD" => Text("preview-media-tag-album"),
+                b"ICRD" => Text("preview-media-tag-date"),
+                b"IGNR" => Text("preview-media-tag-genre"),
+                b"ICMT" => Text("preview-media-tag-comment"),
+                b"ISFT" => Text("preview-media-tag-software"),
+                b"ICOP" => Text("preview-media-tag-copyright"),
                 _ => return,
             };
             let text = String::from_utf8_lossy(value)
@@ -517,7 +563,7 @@ pub mod riff {
                 .trim()
                 .to_owned();
             if !text.is_empty() {
-                tags.push((key.to_owned(), text));
+                tags.push((key, text));
             }
         });
     }
@@ -615,7 +661,7 @@ pub mod riff {
             "VP80" => "VP8".to_owned(),
             "VP90" => "VP9".to_owned(),
             "AV01" => "AV1".to_owned(),
-            "" | "DIB" | "RGB" => "Uncompressed".to_owned(),
+            "" | "DIB" | "RGB" => t!("preview-media-uncompressed"),
             other => other.to_owned(),
         }
     }
@@ -705,6 +751,8 @@ pub mod riff {
 /// ISO base media files: the `moov` box and what it holds.
 pub mod mp4 {
     use std::time::Duration;
+
+    use ext::Text;
 
     use super::{Probe, be32};
 
@@ -900,16 +948,17 @@ pub mod mp4 {
 
     fn items(body: &[u8], probe: &mut Probe) {
         boxes(body, |kind, body| {
+            // The cover has no row, and so no key.
             let key = match kind {
-                b"\xA9nam" => "Title",
-                b"\xA9ART" => "Artist",
-                b"\xA9alb" => "Album",
-                b"aART" => "Album artist",
-                b"\xA9day" => "Year",
-                b"\xA9gen" | b"gnre" => "Genre",
-                b"\xA9cmt" => "Comment",
-                b"\xA9too" => "Encoder",
-                b"covr" => "",
+                b"\xA9nam" => Some(Text("preview-media-tag-title")),
+                b"\xA9ART" => Some(Text("preview-media-tag-artist")),
+                b"\xA9alb" => Some(Text("preview-media-tag-album")),
+                b"aART" => Some(Text("preview-media-tag-album-artist")),
+                b"\xA9day" => Some(Text("preview-media-tag-year")),
+                b"\xA9gen" | b"gnre" => Some(Text("preview-media-tag-genre")),
+                b"\xA9cmt" => Some(Text("preview-media-tag-comment")),
+                b"\xA9too" => Some(Text("preview-media-tag-encoder")),
+                b"covr" => None,
                 _ => return,
             };
             boxes(body, |kind, data| {
@@ -917,15 +966,13 @@ pub mod mp4 {
                     return;
                 }
                 let value = &data[8..];
-                if key.is_empty() {
-                    if probe.cover.is_none() {
-                        probe.cover = Some(value.to_vec());
-                    }
-                } else {
+                if let Some(key) = key {
                     let text = String::from_utf8_lossy(value).trim().to_owned();
                     if !text.is_empty() {
-                        probe.tags.push((key.to_owned(), text));
+                        probe.tags.push((key, text));
                     }
+                } else if probe.cover.is_none() {
+                    probe.cover = Some(value.to_vec());
                 }
             });
         });

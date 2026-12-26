@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::Transport;
+use ext::{Text, Transport, t};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -43,6 +43,12 @@ pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long decoding the audio for the waveform may take.
 pub const WAVEFORM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The name of a video stream's row in Stream details.
+pub const VIDEO: Text = Text("preview-media-video");
+
+/// The name of an audio stream's row in Stream details.
+pub const AUDIO: Text = Text("preview-media-audio");
 
 /// The mono sample rate the waveform is computed at.
 const WAVEFORM_RATE: u32 = 11_025;
@@ -106,17 +112,16 @@ pub enum GstError {
 
 impl std::fmt::Display for GstError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingPlugin(what) => write!(
-                f,
-                "GStreamer is missing a plug-in for this file: {what}. Install the GStreamer \
-                 package that provides it (on Linux gstreamer1.0-plugins-good, -bad, -ugly or \
-                 gstreamer1.0-libav)."
-            ),
-            Self::Pipeline(message) => write!(f, "GStreamer could not play this file: {message}"),
-            Self::Timeout => write!(f, "GStreamer did not answer in time"),
-            Self::Cancelled => write!(f, "cancelled"),
-        }
+        f.write_str(&match self {
+            Self::MissingPlugin(what) => {
+                t!("preview-media-missing-plug-in", what = what.as_str())
+            }
+            Self::Pipeline(message) => {
+                t!("preview-media-not-played", reason = message.as_str())
+            }
+            Self::Timeout => t!("preview-media-timed-out"),
+            Self::Cancelled => t!("preview-media-cancelled"),
+        })
     }
 }
 
@@ -614,11 +619,11 @@ pub struct Discovered {
     pub dimensions: Option<(u32, u32)>,
     /// Frames per second.
     pub frame_rate: Option<f64>,
-    /// The container's and streams' descriptions: `("Container", "MP4")`,
-    /// `("Video", "H.264 320×240 30 fps")`, `("Audio", "MPEG-1 Layer 3 …")`.
-    pub streams: Vec<(String, String)>,
+    /// The container's and streams' descriptions: *Container* `MP4`,
+    /// [`VIDEO`] `H.264 320×240 30 fps`, [`AUDIO`] `MPEG-1 Layer 3 …`.
+    pub streams: Vec<(Text, String)>,
     /// Tags as key and value rows.
-    pub tags: Vec<(String, String)>,
+    pub tags: Vec<(Text, String)>,
     /// Embedded cover art.
     pub cover: Option<Vec<u8>>,
     /// Plug-ins GStreamer says are missing to play the file.
@@ -643,22 +648,22 @@ fn tag_text(value: &gst::glib::SendValue) -> Option<String> {
 }
 
 /// The display name of a tag.
-fn tag_label(name: &str) -> Option<&'static str> {
+fn tag_label(name: &str) -> Option<Text> {
     Some(match name {
-        "title" => "Title",
-        "artist" => "Artist",
-        "album" => "Album",
-        "album-artist" => "Album artist",
-        "date" | "datetime" => "Date",
-        "genre" => "Genre",
-        "track-number" => "Track",
-        "track-count" => "Tracks",
-        "comment" => "Comment",
-        "composer" => "Composer",
-        "copyright" => "Copyright",
-        "encoder" => "Encoder",
-        "description" => "Description",
-        "language-code" => "Language",
+        "title" => Text("preview-media-tag-title"),
+        "artist" => Text("preview-media-tag-artist"),
+        "album" => Text("preview-media-tag-album"),
+        "album-artist" => Text("preview-media-tag-album-artist"),
+        "date" | "datetime" => Text("preview-media-tag-date"),
+        "genre" => Text("preview-media-tag-genre"),
+        "track-number" => Text("preview-media-tag-track"),
+        "track-count" => Text("preview-media-tag-tracks"),
+        "comment" => Text("preview-media-tag-comment"),
+        "composer" => Text("preview-media-tag-composer"),
+        "copyright" => Text("preview-media-tag-copyright"),
+        "encoder" => Text("preview-media-tag-encoder"),
+        "description" => Text("preview-media-tag-description"),
+        "language-code" => Text("preview-media-tag-language"),
         _ => return None,
     })
 }
@@ -673,7 +678,8 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
             && !caps.to_string().starts_with("video/x-raw")
             && !caps.to_string().starts_with("audio/x-raw")
         {
-            out.streams.push(("Container".to_owned(), description));
+            out.streams
+                .push((Text("preview-media-container"), description));
         }
     }
     for video in info.video_streams() {
@@ -711,10 +717,9 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
             let _ = write!(text, " {} kb/s", video.bitrate() / 1000);
         }
         if video.is_interlaced() {
-            text.push_str(" interlaced");
+            let _ = write!(text, " {}", t!("preview-media-interlaced"));
         }
-        out.streams
-            .push(("Video".to_owned(), text.trim().to_owned()));
+        out.streams.push((VIDEO, text.trim().to_owned()));
     }
     for audio in info.audio_streams() {
         let codec = audio
@@ -724,9 +729,9 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
             "{codec} {} Hz {}",
             audio.sample_rate(),
             match audio.channels() {
-                1 => "mono".to_owned(),
-                2 => "stereo".to_owned(),
-                n => format!("{n} channels"),
+                1 => t!("preview-media-mono"),
+                2 => t!("preview-media-stereo"),
+                n => t!("preview-media-channel-count", count = n),
             }
         );
         if audio.bitrate() > 0 {
@@ -735,8 +740,7 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
         if let Some(language) = audio.language() {
             let _ = write!(text, " ({language})");
         }
-        out.streams
-            .push(("Audio".to_owned(), text.trim().to_owned()));
+        out.streams.push((AUDIO, text.trim().to_owned()));
     }
 }
 
@@ -761,9 +765,9 @@ fn collect_tags(tags: &gst::TagList, out: &mut Discovered) {
         };
         if let Some(text) = tag_text(value)
             && !text.trim().is_empty()
-            && !out.tags.iter().any(|(k, _)| k == label)
+            && !out.tags.iter().any(|(k, _)| *k == label)
         {
-            out.tags.push((label.to_owned(), text));
+            out.tags.push((label, text));
         }
     }
 }

@@ -14,10 +14,11 @@ use std::sync::Arc;
 
 use ext::platform::ImageFormat;
 use ext::platform::sevenzip::{Archive, SevenZip, SevenZipError, Stream, prop};
+use ext::t;
 use types::{EntryKind, Error, VPath};
 
 use crate::index::{Item, normalize};
-use crate::library::Resolver;
+use crate::library::{Resolver, register_texts};
 use crate::{ID, ext_error_text};
 
 /// The handler of each container; a raw image has none.
@@ -242,13 +243,15 @@ pub fn visit(
     format: ImageFormat,
     visit: &mut dyn FnMut(Found<'_>) -> Result<bool, Error>,
 ) -> Result<Facts, Error> {
+    register_texts();
     let library = resolver.library()?;
     let mut facts = Facts::default();
     if let Some(handler) = container_handler(format) {
         let container = library.format(handler).ok_or_else(|| {
-            ext_error_text(format!(
-                "the 7-Zip library at {} has no {handler} handler",
-                library.path().display()
+            ext_error_text(t!(
+                "vfs-archive-no-handler",
+                path = library.path().display().to_string(),
+                handler = handler
             ))
         })?;
         let archive = library.open_file(path, container).map_err(library_error)?;
@@ -256,9 +259,7 @@ pub fn visit(
     } else {
         let stream = Stream::file(path).map_err(library_error)?;
         if open_inside(&library, &stream, ON_A_DISK, b"", 0, &mut facts, visit)?.is_none() {
-            return Err(ext_error_text(
-                "no partition table or file system the 7-Zip library knows".to_owned(),
-            ));
+            return Err(ext_error_text(t!("vfs-archive-no-file-system")));
         }
     }
     Ok(facts)

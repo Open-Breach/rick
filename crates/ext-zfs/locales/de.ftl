@@ -1,4 +1,4 @@
-# ext-zfs — Deutsch.
+# ext-zfs — Deutsch. Anrede: du.
 
 zfs-name-empty = einen Namen eingeben
 zfs-name-character = „{ $character }“ ist in einem Snapshot-Namen nicht erlaubt
@@ -17,13 +17,13 @@ zfs-restore = Wiederherstellen
 zfs-select-items-to-restore = zuerst auswählen, was wiederhergestellt werden soll
 zfs-restore-confirm = Aus Snapshot { $snapshots } wiederherstellen nach:
     { $items }
-zfs-restore-replaces = Diese aktuellen Einträge werden in den Papierkorb verschoben und durch ihre Snapshot-Version ersetzt:
+zfs-restore-replaces = Diese aktuellen Elemente werden in den Papierkorb verschoben und durch ihre Snapshot-Version ersetzt:
     { $items }
 zfs-restoring = { $count ->
-    [one] Einen Eintrag
-   *[other] { $count } Einträge
+    [one] Ein Element
+   *[other] { $count } Elemente
 } aus einem Snapshot wiederherstellen
-zfs-not-restored = Nicht wiederhergestellt, der aktuelle Eintrag ließ sich nicht in den Papierkorb verschieben oder kopieren:
+zfs-not-restored = Nicht wiederhergestellt, das aktuelle Element ließ sich nicht in den Papierkorb verschieben oder kopieren:
     { $items }
 zfs-create-snapshot = Snapshot erstellen
 zfs-create-snapshot-of = Snapshot von { $dataset } erstellen
@@ -35,7 +35,7 @@ zfs-snapshot-exists = Ein Snapshot namens { $name } existiert bereits; nichts wu
 zfs-rename-snapshot = Snapshot umbenennen
 zfs-rename = Umbenennen
 zfs-renaming = Snapshot { $name } umbenennen
-zfs-select-one-snapshot = zuerst einen Snapshot auswählen
+zfs-select-one-snapshot = zuerst genau einen Snapshot auswählen
 zfs-destroy-snapshot = Snapshot löschen
 zfs-select-snapshots = zuerst Snapshots auswählen
 zfs-destroy-confirm = Diese Snapshots löschen? Das lässt sich nicht rückgängig machen.
@@ -63,15 +63,23 @@ zfs-source-default = Standard
 zfs-source-received = empfangen
 zfs-edit-properties = ZFS-Eigenschaften bearbeiten…
 zfs-edit-title = Eigenschaften von { $dataset }
-zfs-edit-apply = Übernehmen
+zfs-edit-apply = Anwenden
 zfs-edit-changes = Änderungen
 zfs-edit-inherit = Erben ({ $value })
 zfs-edit-default = Standard
 zfs-edit-size-hint = none, eine Größe wie 50G, oder leer: { $inherit }
-zfs-edit-not-a-size = { $value } ist keine Größe: none oder eine Zahl mit K, M, G, T oder P
+zfs-edit-not-a-size = { $value } ist keine Größe; erlaubt sind none oder eine Zahl mit K, M, G, T oder P
 zfs-edit-below-used = { $property } liegt unter dem bereits belegten Platz ({ $used })
 zfs-edit-nothing-changed = Nichts geändert
 zfs-edit-written-from-now-on = Neue Werte für Komprimierung, Kopien und Blockgröße gelten für Daten, die ab jetzt geschrieben werden.
 zfs-edit-reading = Eigenschaften von { $dataset } lesen
 zfs-edit-applying = Eigenschaften von { $dataset } ändern
 zfs-property-failed = { $properties }: { $reason }
+zfs-menu = ZFS
+zfs-restored-copy-at = { $error }; die wiederhergestellte Kopie liegt unter { $path }
+zfs-exited = zfs wurde mit Code { $code } beendet
+zfs-stopped = zfs wurde durch ein Signal beendet
+
+# Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
+plugin-zfs-name = ZFS
+plugin-zfs-description = Zeigt die Snapshots von OpenZFS-Datasets als schreibgeschützte Ordner, listet die Versionen einer Datei auf, stellt aus einem Snapshot wieder her, verwaltet Snapshots und ändert die ungefährlichen Eigenschaften eines Datasets.

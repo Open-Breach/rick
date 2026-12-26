@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ext::t;
 use image::{Rgba, RgbaImage, imageops};
 
 use crate::Orientation;
@@ -44,7 +45,9 @@ const MAX_ENTRIES: usize = 1 << 18;
 const ALPHA: &[u8] = b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
 
 /// What a file that does not hold together says.
-const DAMAGED: &str = "the AVIF is damaged or cut short";
+fn damaged() -> String {
+    t!("preview-image-avif-damaged")
+}
 
 /// Whether the first bytes are those of an AVIF, still or animated: its
 /// brand, or the general one of the container with it among the compatible.
@@ -80,11 +83,13 @@ impl Header {
     ///
     /// A message when the container is damaged or has no still picture.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
-        let container = Container::read(bytes).ok_or(DAMAGED)?;
-        let id = container.primary.ok_or("the AVIF has no still picture")?;
+        let container = Container::read(bytes).ok_or_else(damaged)?;
+        let id = container
+            .primary
+            .ok_or_else(|| t!("preview-image-avif-no-still"))?;
         Ok(Self {
             stored: {
-                let size = container.size(id).ok_or(DAMAGED)?;
+                let size = container.size(id).ok_or_else(damaged)?;
                 container
                     .crop(id, size)
                     .map_or(size, |c| (c.width, c.height))
@@ -101,9 +106,11 @@ impl Header {
 /// A message when the file is damaged, too large or of a kind the decoder
 /// does not know.
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
-    let container = Container::read(bytes).ok_or(DAMAGED)?;
-    let id = container.primary.ok_or("the AVIF has no still picture")?;
-    let (width, height) = container.size(id).ok_or(DAMAGED)?;
+    let container = Container::read(bytes).ok_or_else(damaged)?;
+    let id = container
+        .primary
+        .ok_or_else(|| t!("preview-image-avif-no-still"))?;
+    let (width, height) = container.size(id).ok_or_else(damaged)?;
     check_size(width, height)?;
     let mut picture = if container.kind(id) == Some(*b"grid") {
         decode_grid(&container, id)?
@@ -121,13 +128,13 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
 fn decode_grid(container: &Container, id: u32) -> Result<RgbaImage, String> {
     let alpha = container.alpha_of(id);
     let premultiplied = container.is_premultiplied(id, alpha);
-    let grid = container.grid(id).ok_or(DAMAGED)?;
+    let grid = container.grid(id).ok_or_else(damaged)?;
     // The transparency of a grid is a grid of the same tiles.
     let alphas = match alpha {
         Some(alpha) => {
-            let alphas = container.grid(alpha).ok_or(DAMAGED)?;
+            let alphas = container.grid(alpha).ok_or_else(damaged)?;
             if (alphas.columns, alphas.tiles.len()) != (grid.columns, grid.tiles.len()) {
-                return Err(DAMAGED.to_owned());
+                return Err(damaged());
             }
             Some(alphas.tiles)
         }
@@ -135,7 +142,7 @@ fn decode_grid(container: &Container, id: u32) -> Result<RgbaImage, String> {
     };
     check_size(grid.width, grid.height)?;
     if grid.tiles.len() > MAX_TILES {
-        return Err(format!("the AVIF has too many tiles: {}", grid.tiles.len()));
+        return Err(t!("preview-image-avif-tiles", count = grid.tiles.len()));
     }
     let mut picture = RgbaImage::new(grid.width, grid.height);
     let mut tile_size = None;
@@ -146,14 +153,14 @@ fn decode_grid(container: &Container, id: u32) -> Result<RgbaImage, String> {
             None => container.alpha_of(*tile),
         };
         let held = container.length(*tile) + alpha.map_or(0, |a| container.length(a));
-        left = left.checked_sub(held).ok_or(DAMAGED)?;
+        left = left.checked_sub(held).ok_or_else(damaged)?;
         let premultiplied = premultiplied || container.is_premultiplied(*tile, alpha);
         let decoded = container.decode_item(*tile, alpha, premultiplied)?;
         let (w, h) = *tile_size.get_or_insert(decoded.dimensions());
         let (column, row) = (index % grid.columns, index / grid.columns);
         let place = |at: usize, size: u32| i64::try_from(at).ok().map(|at| at * i64::from(size));
         let (Some(x), Some(y)) = (place(column, w), place(row, h)) else {
-            return Err(DAMAGED.to_owned());
+            return Err(damaged());
         };
         // Tiles are of one size and none lies outside the picture.
         if decoded.dimensions() != (w, h)
@@ -161,7 +168,7 @@ fn decode_grid(container: &Container, id: u32) -> Result<RgbaImage, String> {
             || x >= i64::from(grid.width)
             || y >= i64::from(grid.height)
         {
-            return Err(DAMAGED.to_owned());
+            return Err(damaged());
         }
         imageops::replace(&mut picture, &decoded, x, y);
     }
@@ -171,10 +178,12 @@ fn decode_grid(container: &Container, id: u32) -> Result<RgbaImage, String> {
 /// Refuses a picture above [`MAX_PIXELS`], or without a pixel.
 fn check_size(width: u32, height: u32) -> Result<(), String> {
     match u64::from(width) * u64::from(height) {
-        0 => Err(DAMAGED.to_owned()),
-        pixels if pixels > MAX_PIXELS => {
-            Err(format!("the AVIF is too large: {width} × {height} pixels"))
-        }
+        0 => Err(damaged()),
+        pixels if pixels > MAX_PIXELS => Err(t!(
+            "preview-image-avif-too-large",
+            width = width,
+            height = height
+        )),
         _ => Ok(()),
     }
 }
@@ -637,26 +646,26 @@ impl<'a> Container<'a> {
         premultiplied: bool,
     ) -> Result<RgbaImage, String> {
         if self.kind(id) != Some(*b"av01") {
-            return Err("the AVIF holds a kind of picture that is not supported".to_owned());
+            return Err(t!("preview-image-avif-unsupported"));
         }
-        let colour = self.data(id).ok_or(DAMAGED)?;
+        let colour = self.data(id).ok_or_else(damaged)?;
         let transparency = match alpha {
-            Some(alpha) => Some(self.data(alpha).ok_or(DAMAGED)?),
+            Some(alpha) => Some(self.data(alpha).ok_or_else(damaged)?),
             None => None,
         };
         // The size the coded picture has, whatever the container says of it.
         for coded in [Some(&colour), transparency.as_ref()].into_iter().flatten() {
-            let (width, height) = coded_size(coded).ok_or(DAMAGED)?;
+            let (width, height) = coded_size(coded).ok_or_else(damaged)?;
             check_size(width, height)?;
         }
-        let file = single(&colour, transparency.as_deref(), premultiplied).ok_or(DAMAGED)?;
+        let file = single(&colour, transparency.as_deref(), premultiplied).ok_or_else(damaged)?;
         let picture = avif_decode::Decoder::from_avif(&file)
             .and_then(avif_decode::Decoder::to_image)
             .map_err(|e| match e {
-                avif_decode::Error::Rav1d(_) => DAMAGED.to_owned(),
+                avif_decode::Error::Rav1d(_) => damaged(),
                 e => e.to_string(),
             })?;
-        rgba(picture).ok_or_else(|| DAMAGED.to_owned())
+        rgba(picture).ok_or_else(damaged)
     }
 }
 
@@ -1124,6 +1133,7 @@ mod tests {
     /// read thousands of times.
     #[test]
     fn a_large_tile_is_not_read_again_and_again() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         // A tile and after it padding, of 1 MiB less the grid's 8 bytes.
         let tile = &coded(include_bytes!("../tests/fixtures/grid.avif"))[0];
         let padding = 1024 * 1024 - 8 - tile.len() - 4;
@@ -1149,6 +1159,7 @@ mod tests {
         };
         let decoded = container.decode_item(2, None, false);
         assert_eq!(decoded.map(|d| d.dimensions()), Ok((64, 64)));
-        assert_eq!(decode_grid(&container, 1).err().as_deref(), Some(DAMAGED));
+        let error = decode_grid(&container, 1).err();
+        assert_eq!(error, Some(damaged()));
     }
 }

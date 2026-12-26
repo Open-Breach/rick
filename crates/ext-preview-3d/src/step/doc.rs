@@ -2,7 +2,7 @@
 
 use ext::{
     ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc, RenderRequest,
-    Text, TextBlock, TextLayer, Transport,
+    Text, TextBlock, TextLayer, Transport, t,
 };
 use types::Error;
 
@@ -54,6 +54,11 @@ impl StepDoc {
     fn drawn(&self) -> bool {
         self.rendered && self.model.is_ok()
     }
+}
+
+/// Why the pane shows the source and no model.
+fn not_rendered(error: &StepError) -> String {
+    t!("preview-3d-not-rendered", reason = error.to_string())
 }
 
 /// The start of a STEP file as text.
@@ -130,11 +135,11 @@ impl PreviewDoc for StepDoc {
         match &self.model {
             Ok(model) => model.sections(),
             Err(error) => {
-                let mut rows = vec![("Format".to_owned(), "STEP".to_owned())];
+                let mut rows = vec![(t!("preview-3d-format"), "STEP".to_owned())];
                 if let Some(size) = self.size {
-                    rows.push(("Size".to_owned(), crate::format_size(size)));
+                    rows.push((t!("preview-3d-size"), crate::format_size(size)));
                 }
-                rows.push(("Rendering".to_owned(), format!("not rendered: {error}")));
+                rows.push((t!("preview-3d-rendering"), not_rendered(error)));
                 vec![InfoSection {
                     id: "file",
                     title: Text("preview-3d-file-info"),
@@ -148,10 +153,13 @@ impl PreviewDoc for StepDoc {
     fn status(&self) -> Vec<String> {
         let mut facts = match &self.model {
             Ok(model) => model.status(),
-            Err(error) => vec!["STEP".to_owned(), format!("not rendered: {error}")],
+            Err(error) => vec!["STEP".to_owned(), not_rendered(error)],
         };
         if self.cut && !self.drawn() {
-            facts.push(format!("first {} shown", crate::format_size(WINDOW as u64)));
+            facts.push(t!(
+                "preview-3d-first-shown",
+                size = crate::format_size(WINDOW as u64)
+            ));
         }
         facts
     }
@@ -162,7 +170,7 @@ impl PreviewDoc for StepDoc {
         let mut controls = vec![PreviewControl::Toggle {
             id: RENDERED,
             icon: Icon::Rendered,
-            label: "Rendered",
+            label: ext::i18n::label(t!("preview-3d-rendered")),
             on: self.rendered,
         }];
         if self.drawn()

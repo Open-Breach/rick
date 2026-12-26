@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ext::Color;
+use ext::{Color, t};
 use gix::bstr::ByteSlice as _;
 use types::Error;
 
@@ -48,16 +48,16 @@ impl FileStatus {
 
     /// The column text.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Modified => "Modified",
-            Self::Added => "Added",
-            Self::Deleted => "Deleted",
-            Self::Renamed => "Renamed",
-            Self::TypeChange => "Type changed",
-            Self::Untracked => "Untracked",
-            Self::Conflict => "Conflict",
-            Self::Contains => "Changes inside",
+            Self::Modified => t!("git-status-modified"),
+            Self::Added => t!("git-status-added"),
+            Self::Deleted => t!("git-status-deleted"),
+            Self::Renamed => t!("git-status-renamed"),
+            Self::TypeChange => t!("git-status-type-changed"),
+            Self::Untracked => t!("git-status-untracked"),
+            Self::Conflict => t!("git-status-conflict"),
+            Self::Contains => t!("git-status-contains"),
         }
     }
 
@@ -112,7 +112,7 @@ pub struct Snapshot {
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     /// The location is not inside a work tree.
-    #[error("not inside a Git work tree")]
+    #[error("{}", t!("git-not-a-work-tree"))]
     NotARepository,
     /// gix refused.
     #[error("{0}")]
@@ -126,7 +126,7 @@ pub enum GitError {
         stderr: String,
     },
     /// The `git` command could not be run.
-    #[error("git could not be run: {0}")]
+    #[error("{}", t!("git-not-run", error = .0.to_string()))]
     Io(#[from] std::io::Error),
 }
 
@@ -304,11 +304,15 @@ impl Snapshot {
     #[must_use]
     pub fn upstream_text(&self) -> String {
         match (&self.upstream, self.ahead, self.behind) {
-            (None, _, _) => "no upstream".to_owned(),
-            (Some(_), 0, 0) => "up to date".to_owned(),
-            (Some(_), ahead, 0) => format!("{ahead} ahead"),
-            (Some(_), 0, behind) => format!("{behind} behind"),
-            (Some(_), ahead, behind) => format!("{ahead} ahead, {behind} behind"),
+            (None, _, _) => t!("git-no-upstream"),
+            (Some(_), 0, 0) => t!("git-up-to-date"),
+            (Some(_), ahead, 0) => t!("git-ahead", count = ahead),
+            (Some(_), 0, behind) => t!("git-behind", count = behind),
+            (Some(_), ahead, behind) => format!(
+                "{}, {}",
+                t!("git-ahead", count = ahead),
+                t!("git-behind", count = behind)
+            ),
         }
     }
 }

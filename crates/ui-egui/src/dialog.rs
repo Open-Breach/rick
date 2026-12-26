@@ -1485,8 +1485,29 @@ fn field(
     output.response.response
 }
 
-/// The icon of a preview row, by what it describes. The labels are the
-/// installer plugin's, which writes them in English in every language.
+/// The label of a row of the summary card in the language in use. The
+/// installer plugin writes these in English in every language, which is what
+/// [`row_icon`] goes by; any other label stands as it is.
+fn row_label(label: &str) -> String {
+    match label {
+        "App files" => t!("dialog-row-app-files"), // i18n: ok
+        "Archive" => t!("dialog-row-archive"),
+        "Checksum" => t!("dialog-row-checksum"),
+        "Command" => t!("dialog-row-command"),
+        "Desktop entry" => t!("dialog-row-desktop-entry"), // i18n: ok
+        "Hint" => t!("dialog-row-hint"),
+        "Icon" => t!("dialog-row-icon"),
+        "Main executable" => t!("dialog-row-main-executable"), // i18n: ok
+        "Mode" => t!("dialog-row-mode"),
+        "Not run" => t!("dialog-row-not-run"), // i18n: ok
+        "Scope" => t!("dialog-row-scope"),
+        "Variable" => t!("dialog-row-variable"),
+        "Warning" => t!("dialog-row-warning"),
+        other => other.to_owned(),
+    }
+}
+
+/// The icon of a preview row, by what it describes.
 fn row_icon(label: &str) -> Option<&'static str> {
     Some(match label {
         "App files" => icons::FOLDER,                   // i18n: ok
@@ -1626,10 +1647,11 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
                     );
                 }
                 x += ICON + 12.0;
+                let label = row_label(&row.from);
                 ui.painter().text(
                     pos2(x, rect.center().y),
                     Align2::LEFT_CENTER,
-                    &row.from,
+                    &label,
                     FontId::proportional(TEXT_BODY),
                     scheme.text_primary,
                 );
@@ -1639,7 +1661,7 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
                     ui,
                     rect,
                     index,
-                    &t!("dialog-copy-row", row = row.from.as_str()),
+                    &t!("dialog-copy-row", row = label.as_str()),
                     &detail,
                     copy,
                 );
@@ -1658,7 +1680,7 @@ fn preview_ui(ui: &mut egui::Ui, form: &Form, rows: &[PreviewRow], copy: &mut Op
                     Rect::from_min_max(rect.min, pos2(text_right, rect.bottom())),
                     ui.id().with(("preview-row", index)),
                     &detail,
-                    &format!("{} · {detail}", row.from),
+                    &format!("{label} · {detail}"),
                     cut,
                     copy,
                 );

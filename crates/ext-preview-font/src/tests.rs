@@ -29,7 +29,13 @@ const CONTOURS: &[u8] = include_bytes!("../tests/fixtures/contours.woff");
 const CFF: &[u8] = include_bytes!("../tests/fixtures/cff.otf");
 const CFF2: &[u8] = include_bytes!("../tests/fixtures/cff2.otf");
 
+/// Without its messages a lookup answers with the key.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
+
 fn open(bytes: &[u8]) -> FontDoc {
+    english();
     FontDoc::new(bytes.to_vec()).unwrap_or_else(|e| panic!("{e}"))
 }
 

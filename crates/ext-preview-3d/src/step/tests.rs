@@ -15,7 +15,13 @@ use crate::mesh::pack;
 mod colours;
 mod missing;
 
+/// The English messages, for the tests that read a text.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../../locales/en.ftl"));
+}
+
 fn read_all(bytes: &[u8]) -> Result<Step, StepError> {
+    english();
     parse(bytes.to_vec(), &CancelToken::new())
 }
 
@@ -476,6 +482,7 @@ fn the_source_is_one_toggle_away() {
 
 #[test]
 fn a_file_that_is_not_drawn_shows_its_source_and_why() {
+    english();
     let bytes = with_broken_faces(4);
     let model = read_all(&bytes).map(|step| Doc3d::new(step.into(), 10, None));
     let mut doc = StepDoc::new(model, Source::of(&bytes), None);
@@ -515,6 +522,7 @@ fn a_source_cut_within_a_character_is_still_utf_8() {
 
 #[test]
 fn a_long_source_is_cut_at_a_line() {
+    english();
     let line = "#1=CARTESIAN_POINT('',(0.,0.,0.));\n";
     let long = line.repeat(WINDOW / line.len() + 100);
     let doc = StepDoc::new(Err(StepError::Damaged), Source::of(long.as_bytes()), None);

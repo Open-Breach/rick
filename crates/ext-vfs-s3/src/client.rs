@@ -405,10 +405,18 @@ impl S3Client {
         } else {
             format!("https://{endpoint}")
         };
-        let endpoint =
-            Url::parse(&endpoint).map_err(|e| message(format!("endpoint {endpoint}: {e}")))?;
+        let endpoint = Url::parse(&endpoint).map_err(|e| {
+            message(t!(
+                "s3-endpoint-invalid",
+                endpoint = endpoint.as_str(),
+                error = e.to_string()
+            ))
+        })?;
         if endpoint.host_str().is_none() {
-            return Err(message(format!("endpoint {endpoint} has no host")));
+            return Err(message(t!(
+                "s3-endpoint-no-host",
+                endpoint = endpoint.as_str()
+            )));
         }
         install_crypto();
         let http = reqwest::Client::builder().build().map_err(transport)?;
@@ -437,7 +445,13 @@ impl S3Client {
             (Some(bucket), false) => {
                 let host = url.host_str().unwrap_or_default().to_owned();
                 url.set_host(Some(&format!("{bucket}.{host}")))
-                    .map_err(|e| message(format!("bucket {bucket} as a host name: {e}")))?;
+                    .map_err(|e| {
+                        message(t!(
+                            "s3-bucket-as-host",
+                            bucket = bucket,
+                            error = e.to_string()
+                        ))
+                    })?;
                 format!("/{encoded_key}")
             }
         };

@@ -204,7 +204,7 @@ impl Action for CompareAction {
         };
         let compare = Compare::pending(title.clone(), left, right);
         let target = Arc::clone(&compare);
-        jobs.spawn_named(format!("Compare {title}"), move |job| async move {
+        jobs.spawn_named(t!("compare-job", title = title), move |job| async move {
             let cancel = job.cancel.clone();
             let result = ext::blocking(move || match sides {
                 Sides::Files(a, b) => compare_files(&a, &b, &cancel),

@@ -152,7 +152,7 @@ impl Previewer for FontPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return guarded(|| Err(FontError::TooLarge("the file is larger than 128 MiB")));
+            return guarded(|| Err(FontError::TooLarge("preview-font-reason-file-too-large")));
         }
         let doc = ext::blocking(move || guarded(|| FontDoc::new(bytes))).await?;
         tracing::debug!(
@@ -221,7 +221,7 @@ impl FontDoc {
 /// damaged font fails the preview, not Rick.
 fn guarded<T>(work: impl FnOnce() -> Result<T, FontError>) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-        .unwrap_or(Err(FontError::Damaged("reading it failed")))
+        .unwrap_or(Err(FontError::Damaged("preview-font-reason-unread")))
         .map_err(|error| Error::Extension {
             ext: ID,
             source: Box::new(error),
@@ -325,30 +325,37 @@ impl PreviewDoc for FontDoc {
     fn sections(&self) -> Vec<InfoSection> {
         let outlines = self.facts.as_ref().and_then(|facts| facts.outlines);
         let format = match outlines {
-            Some(Curves::TrueType) => format!("{}, TrueType outlines", self.format()),
-            Some(Curves::PostScript) => format!("{}, PostScript outlines", self.format()),
+            Some(Curves::TrueType) => t!("preview-font-truetype", format = self.format()),
+            Some(Curves::PostScript) => t!("preview-font-postscript", format = self.format()),
             None => self.format().to_owned(),
         };
-        let mut rows = vec![("Format", format)];
+        let mut rows = vec![(t!("preview-font-format"), format)];
         if self.file.fonts() > 1 {
             rows.push((
-                "Font",
-                format!("{} of {}", self.shown + 1, self.file.fonts()),
+                t!("preview-font-font"),
+                t!(
+                    "preview-font-one-of",
+                    number = self.shown + 1,
+                    count = self.file.fonts()
+                ),
             ));
         }
         let facts = self.facts.clone().unwrap_or_default();
         let axes = (!facts.axes.is_empty()).then(|| facts.axes.join(", "));
         let glyphs = self.facts.as_ref().map(|facts| facts.glyphs);
         let said = [
-            ("Family", facts.family),
-            ("Style", facts.style),
-            ("Version", facts.version),
-            ("Glyphs", glyphs.map(|glyphs| grouped(usize::from(glyphs)))),
-            ("Variable axes", axes),
-            ("Designer", facts.designer),
-            ("Licence", facts.licence),
-            ("Embedding", facts.embedding.map(str::to_owned)),
-            ("Size", Some(format_size(self.file_size))),
+            (t!("preview-font-family"), facts.family),
+            (t!("preview-font-style"), facts.style),
+            (t!("preview-font-version"), facts.version),
+            (
+                t!("preview-font-glyphs"),
+                glyphs.map(|glyphs| grouped(usize::from(glyphs))),
+            ),
+            (t!("preview-font-variable-axes"), axes),
+            (t!("preview-font-designer"), facts.designer),
+            (t!("preview-font-licence"), facts.licence),
+            (t!("preview-font-embedding"), facts.embedding),
+            (t!("preview-font-size"), Some(format_size(self.file_size))),
         ];
         rows.extend(
             said.into_iter()
@@ -358,10 +365,7 @@ impl PreviewDoc for FontDoc {
             id: "file",
             title: Text("preview-font-file-info"),
             icon: Icon::Info,
-            rows: rows
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
+            rows,
         }]
     }
 
@@ -370,9 +374,12 @@ impl PreviewDoc for FontDoc {
         let mut said = vec![self.format().to_owned()];
         if let Some(facts) = &self.facts {
             let glyphs = usize::from(facts.glyphs);
-            let plural = if glyphs == 1 { "" } else { "s" };
             said.push(facts.name());
-            said.push(format!("{} glyph{plural}", grouped(glyphs)));
+            said.push(t!(
+                "preview-font-count",
+                count = glyphs,
+                shown = grouped(glyphs)
+            ));
         }
         said.push(format_size(self.file_size));
         said

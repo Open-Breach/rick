@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use ext::ProgressSink;
 use ext::platform::{Platform, fs as pfs};
+use ext::t;
 use types::{CancelToken, Error, Progress};
 
 use crate::appimage;
@@ -114,19 +115,19 @@ pub struct Plan {
 #[must_use]
 pub fn in_the_way(path: &Path) -> String {
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return "something Rick cannot read".to_owned();
+        return t!("installer-way-unreadable");
     };
     if meta.file_type().is_symlink() {
         let target =
             fs::read_link(path).map_or_else(|_| "?".to_owned(), |t| t.display().to_string());
         return if path.exists() {
-            format!("a link to {target}")
+            t!("installer-way-link", target = target)
         } else {
-            format!("a link to {target}, which no longer exists")
+            t!("installer-way-dangling-link", target = target)
         };
     }
     if meta.is_dir() {
-        return "a folder".to_owned();
+        return t!("installer-way-folder");
     }
     let size = bytes(meta.len());
     let executable = ext::platform::fs::unix_mode(path)
@@ -134,9 +135,9 @@ pub fn in_the_way(path: &Path) -> String {
         .flatten()
         .is_some_and(|mode| mode & 0o111 != 0);
     if executable {
-        format!("a program or script ({size})")
+        t!("installer-way-program", size = size)
     } else {
-        format!("a file ({size})")
+        t!("installer-way-file", size = size)
     }
 }
 
@@ -358,25 +359,25 @@ impl Report {
     #[must_use]
     pub fn summary(&self, name: &str, version: &str, updated: bool) -> String {
         let mut out = if updated {
-            format!("{name} updated to {version}.")
+            t!("installer-done-updated", name = name, version = version)
         } else {
-            format!("{name} {version} installed.")
+            t!("installer-done-installed", name = name, version = version)
         };
         if let Some(script) = &self.install_script {
-            let _ = write!(
-                out,
-                " The archive's {script} was not run; run it by hand if the app needs it."
-            );
+            out.push(' ');
+            out.push_str(&t!("installer-done-script", script = script.as_str()));
         }
         for lib in &self.unresolved {
-            let _ = write!(out, " This app needs {lib}, which is not installed.");
+            out.push(' ');
+            out.push_str(&t!("installer-done-library", library = lib.as_str()));
         }
         if self.fuse2_missing {
             out.push(' ');
-            out.push_str(appimage::FUSE2_WARNING);
+            out.push_str(&appimage::fuse2_warning());
         }
         if !self.skipped.is_empty() {
-            let _ = write!(out, " {} entries were left out:", self.skipped.len());
+            out.push(' ');
+            out.push_str(&t!("installer-done-left-out", count = self.skipped.len()));
             for (path, why) in self.skipped.iter().take(5) {
                 let _ = write!(out, " {path} ({why});");
             }
@@ -491,19 +492,19 @@ pub fn install(
         return Err(err(InstallError::SystemUnavailable));
     }
     if !detect::valid_id(&plan.id) {
-        return Err(err(InstallError::Invalid(format!(
-            "the app id {:?} must be lowercase letters, digits and hyphens",
-            plan.id
+        return Err(err(InstallError::Invalid(t!(
+            "installer-app-id-invalid",
+            id = plan.id.as_str()
         ))));
     }
     if !detect::valid_version(&plan.version) {
-        return Err(err(InstallError::Invalid(format!(
-            "the version {:?} cannot name a folder",
-            plan.version
+        return Err(err(InstallError::Invalid(t!(
+            "installer-version-invalid",
+            version = plan.version.as_str()
         ))));
     }
     if plan.name.trim().is_empty() {
-        return Err(err(InstallError::Invalid("the name is empty".to_owned())));
+        return Err(err(InstallError::Invalid(t!("installer-name-empty"))));
     }
     if !plan.overwrite
         && let Some(path) = plan.collisions(scan).first()
@@ -511,9 +512,9 @@ pub fn install(
         return Err(err(InstallError::Collision {
             what: path.display().to_string(),
             holder: in_the_way(path),
-            fix: format!(
-                "Tick “{}” in the dialog to replace it.",
-                ext::t!("installer-overwrite-command-links-and-desktop-entries")
+            fix: t!(
+                "installer-tick-in-the-dialog",
+                option = t!("installer-overwrite-command-links-and-desktop-entries")
             ),
         }));
     }
@@ -542,9 +543,9 @@ pub fn install(
         .map(|e| e.trim().to_ascii_lowercase())
         .filter(|e| !e.is_empty())
     {
-        progress.report(Progress::Message(format!(
-            "Checking {}",
-            plan.archive_name()
+        progress.report(Progress::Message(t!(
+            "installer-checking",
+            name = plan.archive_name()
         )));
         let total = fs::metadata(&plan.archive).map(|m| m.len()).ok();
         let actual = archive::sha256(&plan.archive, cancel, &mut |done| {
@@ -575,9 +576,7 @@ pub fn install(
         armed: true,
     };
     if resumed {
-        report
-            .notes
-            .push("The files extracted last time were used.".to_owned());
+        report.notes.push(t!("installer-done-resumed"));
     } else {
         if staging.exists() {
             fs::remove_dir_all(&staging).map_err(io_write)?;
@@ -586,9 +585,9 @@ pub fn install(
         let total = Some(plan.index.total_size);
         if plan.format == Format::AppImage {
             // The one file, as it is, under its fixed name.
-            progress.report(Progress::Message(format!(
-                "Copying {}",
-                plan.archive_name()
+            progress.report(Progress::Message(t!(
+                "installer-copying",
+                name = plan.archive_name()
             )));
             copy_file(
                 &plan.archive,
@@ -597,9 +596,9 @@ pub fn install(
                 &mut |done| progress.report(Progress::Bytes { done, total }),
             )?;
         } else {
-            progress.report(Progress::Message(format!(
-                "Extracting {}",
-                plan.archive_name()
+            progress.report(Progress::Message(t!(
+                "installer-extracting",
+                name = plan.archive_name()
             )));
             let skipped = archive::extract(
                 &plan.archive,
@@ -648,9 +647,10 @@ pub fn install(
     }
 
     // Step 3: the staging folder becomes the version folder.
-    progress.report(Progress::Message(format!(
-        "Installing {} {}",
-        plan.name, plan.version
+    progress.report(Progress::Message(t!(
+        "installer-installing",
+        name = plan.name.as_str(),
+        version = plan.version.as_str()
     )));
     let version_dir = plan.layout.version_dir(&plan.id, &plan.version);
     if version_dir.exists() {
@@ -766,9 +766,7 @@ pub fn install(
                 .collect();
             records.push(record.clone());
             write_path_file(&plan.layout, &records)?;
-            report
-                .notes
-                .push("The PATH change applies to new shells.".to_owned());
+            report.notes.push(t!("installer-done-new-shells"));
         }
     }
     if wrote_desktop {
@@ -809,7 +807,13 @@ pub fn install(
         &plan.version,
         plan.is_update(),
     )));
-    tracing::info!(summary = %report.summary(&plan.name, &plan.version, plan.is_update()), "done");
+    tracing::info!(
+        updated = plan.is_update(),
+        skipped = report.skipped.len(),
+        unresolved = ?report.unresolved,
+        fuse2_missing = report.fuse2_missing,
+        "done"
+    );
     Ok(report)
 }
 
@@ -1329,7 +1333,7 @@ pub fn uninstall(
 /// with what is there now.
 #[must_use]
 pub fn left_text(layout: &Layout, left: &[PathBuf]) -> String {
-    let mut text = "Left in place, as Rick did not create what is there now:".to_owned();
+    let mut text = t!("installer-left-in-place");
     for path in left {
         let _ = write!(text, "\n  {}: {}", layout.tilde(path), in_the_way(path));
     }
@@ -1423,11 +1427,14 @@ pub fn repair(installed: &Installed) -> Result<Vec<String>, Error> {
             record.previous_version = None;
             version_dir = installed.dir.join(&record.version);
             record.write(&installed.record_path())?;
-            done.push(format!("switched to the kept version {}", record.version));
+            done.push(t!(
+                "installer-repaired-version",
+                version = record.version.as_str()
+            ));
         } else {
-            return Err(err(InstallError::Invalid(format!(
-                "no version folder of {} remains; Forget removes the record",
-                record.name
+            return Err(err(InstallError::Invalid(t!(
+                "installer-no-version-left",
+                name = record.name.as_str()
             ))));
         }
     }
@@ -1436,7 +1443,7 @@ pub fn repair(installed: &Installed) -> Result<Vec<String>, Error> {
         || !current.exists()
     {
         flip_symlink(&current, Path::new(&record.version))?;
-        done.push("current symlink".to_owned());
+        done.push(t!("installer-repaired-current"));
     }
     let mut wrote_desktop = false;
     let mut written: Vec<PathBuf> = Vec::new();
@@ -1461,12 +1468,12 @@ pub fn repair(installed: &Installed) -> Result<Vec<String>, Error> {
                 fs::write(&path, entry.text()).map_err(io_write)?;
                 wrote_desktop = true;
                 written.push(path);
-                done.push("desktop entry".to_owned());
+                done.push(t!("installer-repaired-entry"));
             }
             FileKind::Icon if !path.is_file() => {
                 if repair_icon(&record, &version_dir, &path)? {
                     written.push(path);
-                    done.push("icon".to_owned());
+                    done.push(t!("installer-repaired-icon"));
                 }
             }
             FileKind::Symlink if fs::read_link(&path).is_err() || !path.exists() => {
@@ -1482,7 +1489,7 @@ pub fn repair(installed: &Installed) -> Result<Vec<String>, Error> {
                     fs::create_dir_all(parent).map_err(io_write)?;
                 }
                 flip_symlink(&path, &current.join(target))?;
-                done.push(format!("symlink {name}"));
+                done.push(t!("installer-repaired-symlink", name = name));
             }
             _ => {}
         }
@@ -1687,12 +1694,14 @@ pub fn repair_text(problems: &[Problem]) -> String {
     problems
         .iter()
         .map(|p| match p {
-            Problem::VersionMissing => "switch to the kept version".to_owned(),
-            Problem::CurrentDangling => "rewrite the current symlink".to_owned(),
-            Problem::MainMissing => "the main executable is gone; a reinstall is needed".to_owned(),
-            Problem::DesktopMissing => "rewrite the desktop entry".to_owned(),
-            Problem::IconMissing => "copy the icon again".to_owned(),
-            Problem::SymlinkBroken(name) => format!("rewrite the symlink {name}"),
+            Problem::VersionMissing => t!("installer-repair-version"),
+            Problem::CurrentDangling => t!("installer-repair-current"),
+            Problem::MainMissing => t!("installer-repair-main-executable"),
+            Problem::DesktopMissing => t!("installer-repair-entry"),
+            Problem::IconMissing => t!("installer-repair-icon"),
+            Problem::SymlinkBroken(name) => {
+                t!("installer-repair-symlink", name = name.as_str())
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")

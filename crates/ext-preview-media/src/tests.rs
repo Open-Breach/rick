@@ -4,6 +4,11 @@ use types::{Attrs, EntryId, ProviderId};
 
 mod containers;
 
+/// The English messages, for the tests that read a text.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
+
 fn entry(name: &str) -> Entry {
     Entry {
         id: EntryId::new(ProviderId("t"), 1),
@@ -142,6 +147,7 @@ fn mp3_headers_parse() {
 
 #[test]
 fn wav_headers_and_info_tags_parse() {
+    english();
     let wav = sample_wav(2.0, 8000, 440.0);
     let p = probe::read(Kind::Wav, &wav[..1024], wav.len() as u64);
     assert_eq!(p.audio_codec.as_deref(), Some("PCM 16-bit"));
@@ -150,7 +156,7 @@ fn wav_headers_and_info_tags_parse() {
     assert_eq!(p.bit_rate, Some(128_000));
     assert_eq!(p.duration, Some(Duration::from_secs(2)));
     assert_eq!(
-        p.tags,
+        labelled(&p.tags),
         vec![
             ("Title".to_owned(), "Test tone".to_owned()),
             ("Artist".to_owned(), "Rick fixtures".to_owned())
@@ -207,13 +213,17 @@ fn fake_mp4() -> Vec<u8> {
 
 #[test]
 fn mp4_boxes_parse() {
+    english();
     let bytes = fake_mp4();
     assert_eq!(detect("x.bin", &bytes), Some((Kind::Mp4, 200)));
     let p = probe::read(Kind::Mp4, &bytes, bytes.len() as u64);
     assert_eq!(p.duration, Some(Duration::from_secs(10)));
     assert_eq!(p.dimensions, Some((320, 240)));
     assert_eq!(p.video_codec.as_deref(), Some("H.264"));
-    assert_eq!(p.tags, vec![("Title".to_owned(), "A title".to_owned())]);
+    assert_eq!(
+        labelled(&p.tags),
+        vec![("Title".to_owned(), "A title".to_owned())]
+    );
 }
 
 /// Issue 220, the size named for a turned video: the dimensions the
@@ -324,14 +334,11 @@ fn cover_art_decodes_and_fits() {
 
 #[test]
 fn without_playback_the_document_shows_the_facts_and_the_reason() {
+    english();
     let wav = sample_wav(1.5, 8000, 440.0);
     let probe = probe::read(Kind::Wav, &wav, wav.len() as u64);
-    let mut doc = MediaDoc::without_playback(
-        Kind::Wav,
-        probe,
-        Some(wav.len() as u64),
-        NOT_BUILT.to_owned(),
-    );
+    let mut doc =
+        MediaDoc::without_playback(Kind::Wav, probe, Some(wav.len() as u64), NOT_BUILT.get());
     assert_eq!(doc.pages(), None);
     assert!(doc.transport().is_none());
     assert!(doc.text_layer().is_none());
@@ -404,6 +411,7 @@ mod with_gstreamer {
     use crate::gst::{GstError, Player, Runtime};
 
     fn gstreamer_or_skip() -> bool {
+        english();
         match Runtime::get() {
             Ok(runtime) => {
                 eprintln!("GStreamer {}", runtime.version);
@@ -956,7 +964,8 @@ mod with_gstreamer {
             if kind != Kind::Aac {
                 for row in [("Title", "Test tone"), ("Artist", "Rick fixtures")] {
                     let row = (row.0.to_owned(), row.1.to_owned());
-                    assert!(probe.tags.contains(&row), "{kind:?}: {:?}", probe.tags);
+                    let tags = labelled(&probe.tags);
+                    assert!(tags.contains(&row), "{kind:?}: {tags:?}");
                 }
             }
             let (waveform, played) = crate::gst::waveform(&path, &CancelToken::new())

@@ -16,11 +16,11 @@
 //! *Retry*.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, PoisonError};
 
 use ext::platform::DialogFilter;
 use ext::platform::sevenzip::{self, SevenZip, SevenZipError};
-use ext::{Field, SettingsSchema, SettingsStore, Text, Value};
+use ext::{Field, SettingsSchema, SettingsStore, Text, Value, t};
 use types::Error;
 
 use crate::ID;
@@ -28,7 +28,8 @@ use crate::ID;
 /// The setting's key in `vfs-archive.toml`: the path of the library.
 pub const LIBRARY_SETTING: &str = "sevenzip_library";
 
-/// The library's name, as the pane's message calls it.
+/// The library's name, as the file dialogue's filter calls it; the pane's
+/// message has it in the user's language.
 pub const LIBRARY_NAME: &str = "7-Zip library";
 
 /// The settings the plugin declares: the library path, a text field.
@@ -45,17 +46,47 @@ pub fn settings_schema() -> SettingsSchema {
     }
 }
 
+/// Registers this crate's texts, once: the archive previewer links the
+/// disk images and their missing library into a plugin of its own, which
+/// runs without the archive plugin too.
+pub(crate) fn register_texts() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        for (language, source) in crate::TRANSLATIONS {
+            ext::i18n::add_bundled(language, source);
+        }
+    });
+}
+
+/// How the library is installed on this system:
+/// [`sevenzip::install_hint`] in the user's language.
+fn install_hint() -> String {
+    match std::env::consts::OS {
+        "macos" => t!("vfs-archive-install-macos"),
+        "windows" => t!("vfs-archive-install-windows"),
+        _ => t!("vfs-archive-install-linux"),
+    }
+}
+
 /// The library was not found: what the pane shows in place of a disk
 /// image's listing. `Display` is the whole message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "The 7-Zip library ({file}) is not installed or not where Rick looks. It reads disk images (VHD, VHDX, VMDK, VDI, QCOW2, DMG, raw) and the file systems inside them; to install it, {hint}; or set `{setting}` in {settings_file} to its path. Looked in: {looked}{errors}"
+    "{}{errors}",
+    t!(
+        "vfs-archive-library-missing",
+        file = *.file,
+        hint = .hint.as_str(),
+        setting = *.setting,
+        settings = .settings_file.as_str(),
+        looked = .looked.as_str()
+    )
 )]
 pub struct MissingLibrary {
     /// The library's file name on this platform.
     pub file: &'static str,
     /// How it is installed here.
-    pub hint: &'static str,
+    pub hint: String,
     /// The setting that names it.
     pub setting: &'static str,
     /// The settings file the setting lives in.
@@ -83,18 +114,18 @@ impl MissingLibrary {
     #[must_use]
     pub fn for_pane(&self) -> ext::MissingLibrary {
         ext::MissingLibrary {
-            name: LIBRARY_NAME.to_owned(),
-            install: self.hint.to_owned(),
+            name: t!("vfs-archive-library-name"),
+            install: self.hint.clone(),
             setting: (ID, LIBRARY_SETTING),
             filters: vec![DialogFilter {
                 name: LIBRARY_NAME,
                 extensions: &["so", "dylib", "dll"],
             }],
-            detail: format!(
-                "It reads disk images (VHD, VHDX, VMDK, VDI, QCOW2, DMG, raw) and the file \
-                 systems inside them. Looked for {}: {}{}",
-                self.file, self.looked, self.errors
-            ),
+            detail: t!(
+                "vfs-archive-library-detail",
+                file = self.file,
+                looked = self.looked.as_str()
+            ) + &self.errors,
         }
     }
 
@@ -279,6 +310,7 @@ impl Resolver {
 
     /// The error for a search that found nothing.
     fn missing(&self, looked: &[PathBuf], errors: &[String]) -> MissingLibrary {
+        register_texts();
         let mut seen = std::collections::BTreeSet::new();
         let looked: Vec<String> = looked
             .iter()
@@ -287,14 +319,17 @@ impl Resolver {
             .collect();
         MissingLibrary {
             file: sevenzip::LIBRARY_FILE,
-            hint: sevenzip::install_hint(),
+            hint: install_hint(),
             setting: LIBRARY_SETTING,
             settings_file: self.settings_file(),
             looked: looked.join(", "),
             errors: if errors.is_empty() {
                 String::new()
             } else {
-                format!(". Found but not loaded: {}", errors.join("; "))
+                format!(
+                    ". {}",
+                    t!("vfs-archive-library-not-loaded", errors = errors.join("; "))
+                )
             },
         }
     }

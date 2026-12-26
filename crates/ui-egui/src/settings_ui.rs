@@ -595,7 +595,7 @@ fn page_icon(page: &Page, app: &App) -> &'static str {
     }
 }
 
-/// A page's title: Rick's own pages' names, a plugin's manifest name.
+/// A page's title: Rick's own pages' names, a plugin's own.
 fn page_name(page: &Page, app: &App) -> String {
     match page {
         Page::General => t!("settings-general"),
@@ -603,7 +603,8 @@ fn page_name(page: &Page, app: &App) -> String {
         Page::Appearance => t!("settings-appearance"),
         Page::Behaviour => t!("settings-behaviour"),
         Page::Integration => t!("settings-integration"),
-        Page::Plugin(id) => manifest_of(id, app).map_or_else(|| id.clone(), |m| m.name.to_owned()),
+        Page::Plugin(id) => manifest_of(id, app)
+            .map_or_else(|| id.clone(), |m| crate::plugin_text::name(id, m.name)),
     }
 }
 

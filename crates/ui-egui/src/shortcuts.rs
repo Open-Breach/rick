@@ -537,8 +537,7 @@ fn category_icon(category: Category) -> &'static str {
     }
 }
 
-/// A category's name: Rick's own, or the plugin's as its manifest gives
-/// it.
+/// A category's name: Rick's own, or the plugin's.
 fn category_name(category: Category) -> String {
     match category {
         Category::Navigation => t!("shortcuts-navigation"),
@@ -548,7 +547,7 @@ fn category_name(category: Category) -> String {
         Category::Panes | Category::List => t!("shortcuts-panes"),
         Category::Search => t!("shortcuts-search"),
         Category::Preview => t!("shortcuts-preview"),
-        Category::Plugin { name, .. } => name.to_owned(),
+        Category::Plugin { id, name, .. } => crate::plugin_text::name(id.0, name),
     }
 }
 
@@ -556,7 +555,7 @@ fn category_name(category: Category) -> String {
 /// is one.
 fn heading_text(category: Category) -> String {
     match category {
-        Category::Plugin { name, .. } => t!("shortcuts-plugin", name = name),
+        Category::Plugin { .. } => t!("shortcuts-plugin", name = category_name(category)),
         other => category_name(other),
     }
 }

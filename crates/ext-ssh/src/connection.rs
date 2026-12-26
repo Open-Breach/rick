@@ -17,7 +17,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use ext::platform::Platform;
-use ext::{Connection, ConnectionSchema, Connector, Prompts, Text, async_trait, secret_key};
+use ext::{Connection, ConnectionSchema, Connector, Prompts, Text, async_trait, secret_key, t};
 use futures::future::BoxFuture;
 use russh::client::{self, KeyboardInteractiveAuthResponse, Msg};
 use russh::keys::agent::AgentIdentity;
@@ -83,9 +83,10 @@ impl Handler {
         let verdict = match known_hosts::check(&self.known_hosts, &self.host, self.port, key) {
             Ok(verdict) => verdict,
             Err(error) => {
-                self.refuse(format!(
-                    "{} could not be read: {error}",
-                    self.known_hosts.display()
+                self.refuse(t!(
+                    "ssh-known-hosts-unread",
+                    file = self.known_hosts.display().to_string(),
+                    error = error.to_string()
                 ));
                 return false;
             }
@@ -94,11 +95,13 @@ impl Handler {
         match verdict {
             Verdict::Known => true,
             Verdict::Revoked { line } => {
-                self.refuse(format!(
-                    "the {} host key {} of {where_} is revoked at line {line} of {}",
-                    key.algorithm(),
-                    known_hosts::fingerprint(key),
-                    self.known_hosts.display()
+                self.refuse(t!(
+                    "ssh-host-key-revoked",
+                    kind = key.algorithm().to_string(),
+                    fingerprint = known_hosts::fingerprint(key),
+                    host = where_,
+                    line = line,
+                    file = self.known_hosts.display().to_string()
                 ));
                 false
             }
@@ -117,26 +120,28 @@ impl Handler {
     async fn verify_unknown(&self, key: &PublicKey, where_: &str) -> bool {
         let fingerprint = known_hosts::fingerprint(key);
         let Some(prompts) = &self.prompts else {
-            self.refuse(format!(
-                "the host key of {where_} is not in {} and nobody can be asked",
-                self.known_hosts.display()
+            self.refuse(t!(
+                "ssh-host-key-unknown-unasked",
+                host = where_,
+                file = self.known_hosts.display().to_string()
             ));
             return false;
         };
-        let text = format!(
-            "{where_} is not in {}.\n\nKey type: {}\nSHA256 fingerprint: {fingerprint}\n\n\
-             Trust and save adds the key to known_hosts; Trust once connects without saving it.",
-            self.known_hosts.display(),
-            key.algorithm()
+        let text = t!(
+            "ssh-host-key-unknown-text",
+            host = where_,
+            file = self.known_hosts.display().to_string(),
+            kind = key.algorithm().to_string(),
+            fingerprint = fingerprint.as_str()
         );
         let choice = prompts
             .choose(
-                "Unknown host key",
+                t!("ssh-host-key-unknown"),
                 text,
                 vec![
-                    "Trust and save".to_owned(),
-                    "Trust once".to_owned(),
-                    "Cancel".to_owned(),
+                    t!("ssh-trust-and-save"),
+                    t!("ssh-trust-once"),
+                    t!("ssh-cancel"),
                 ],
                 0,
                 false,
@@ -158,7 +163,7 @@ impl Handler {
                 true
             }
             _ => {
-                self.refuse(format!("the host key of {where_} was not trusted"));
+                self.refuse(t!("ssh-host-key-not-trusted", host = where_));
                 false
             }
         }
@@ -176,28 +181,31 @@ impl Handler {
         let fingerprint = known_hosts::fingerprint(key);
         let key_type = key.algorithm().to_string();
         let Some(prompts) = &self.prompts else {
-            self.refuse(format!(
-                "the host key of {where_} changed (line {line} of {} holds another) and nobody can be asked",
-                self.known_hosts.display()
+            self.refuse(t!(
+                "ssh-host-key-changed-unasked",
+                host = where_,
+                line = line,
+                file = self.known_hosts.display().to_string()
             ));
             return false;
         };
-        let text = format!(
-            "WARNING: the host key of {where_} has changed.\n\n\
-             Saved key (line {line} of {}): {key_type} {old_fingerprint}\n\
-             Offered key: {key_type} {fingerprint}\n\n\
-             Someone could be eavesdropping, or the host's key was replaced. \
-             Cancel unless you know the key changed.",
-            self.known_hosts.display()
+        let text = t!(
+            "ssh-host-key-changed-text",
+            host = where_,
+            line = line,
+            file = self.known_hosts.display().to_string(),
+            kind = key_type.as_str(),
+            saved = old_fingerprint,
+            offered = fingerprint.as_str()
         );
         let choice = prompts
             .choose(
-                "Host key changed",
+                t!("ssh-host-key-changed"),
                 text,
                 vec![
-                    "Cancel".to_owned(),
-                    "Connect once".to_owned(),
-                    "Replace saved key…".to_owned(),
+                    t!("ssh-cancel"),
+                    t!("ssh-connect-once"),
+                    t!("ssh-replace-saved-key"),
                 ],
                 0,
                 true,
@@ -211,18 +219,21 @@ impl Handler {
             Some(2) => {
                 let confirm = prompts
                     .choose(
-                        "Replace the saved host key?",
-                        format!(
-                            "Line {line} of {} will be replaced with the {key_type} key {fingerprint}.",
-                            self.known_hosts.display()
+                        t!("ssh-replace-question"),
+                        t!(
+                            "ssh-replace-text",
+                            line = line,
+                            file = self.known_hosts.display().to_string(),
+                            kind = key_type.as_str(),
+                            fingerprint = fingerprint.as_str()
                         ),
-                        vec!["Cancel".to_owned(), "Replace".to_owned()],
+                        vec![t!("ssh-cancel"), t!("ssh-replace")],
                         0,
                         true,
                     )
                     .await;
                 if confirm != Some(1) {
-                    self.refuse(format!("the changed host key of {where_} was not accepted"));
+                    self.refuse(t!("ssh-changed-key-not-accepted", host = where_));
                     return false;
                 }
                 if let Err(error) =
@@ -235,7 +246,7 @@ impl Handler {
                 true
             }
             _ => {
-                self.refuse(format!("the changed host key of {where_} was not accepted"));
+                self.refuse(t!("ssh-changed-key-not-accepted", host = where_));
                 false
             }
         }
@@ -312,7 +323,15 @@ impl Live {
             .handle
             .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
             .await
-            .map_err(|e| message(format!("{}: no tunnel to {host}:{port}: {e}", self.alias)))?;
+            .map_err(|e| {
+                message(t!(
+                    "ssh-no-tunnel",
+                    alias = self.alias.as_str(),
+                    host = host,
+                    port = port,
+                    error = e.to_string()
+                ))
+            })?;
         Ok(Tunnel {
             stream: channel.into_stream(),
             _token: token,
@@ -442,7 +461,7 @@ impl Output {
         } else if lower.contains("permission denied") || lower.contains("operation not permitted") {
             Error::PermissionDenied
         } else if text.is_empty() {
-            message(format!("the command exited with status {}", self.status))
+            message(t!("ssh-command-failed", status = self.status))
         } else {
             message(text)
         }
@@ -484,6 +503,12 @@ impl Pool {
     /// The idle sweeper runs on the runtime for as long as the pool lives.
     #[must_use]
     pub fn new(hosts: Arc<Hosts>, prompts: Option<Arc<Prompts>>) -> Arc<Self> {
+        // The pool asks the user by itself, so its questions have their
+        // words where no `SshExtension` registered them: a test's own
+        // extension over the pool.
+        for (language, source) in crate::TRANSLATIONS {
+            ext::i18n::add_bundled(language, source);
+        }
         let pool = Arc::new(Self {
             hosts,
             prompts,
@@ -576,10 +601,10 @@ impl Pool {
         let host = host.clone();
         Box::pin(async move {
             if chain.contains(&host.alias) {
-                return Err(message(format!(
-                    "ProxyJump loops back to {}: {}",
-                    host.alias,
-                    chain.join(" → ")
+                return Err(message(t!(
+                    "ssh-jump-loop",
+                    host = host.alias.as_str(),
+                    chain = chain.join(" → ")
                 )));
             }
             let slot = self.slot(&host.alias);
@@ -598,10 +623,10 @@ impl Pool {
     async fn connect(&self, host: &Host, mut chain: Vec<String>) -> Result<Live, Error> {
         chain.push(host.alias.clone());
         let label = if chain.len() > 1 {
-            format!(
-                "{} (reached through {})",
-                host.alias,
-                chain[..chain.len() - 1].join(", ")
+            t!(
+                "ssh-reached-through",
+                host = host.alias.as_str(),
+                hops = chain[..chain.len() - 1].join(", ")
             )
         } else {
             host.alias.clone()
@@ -631,9 +656,11 @@ impl Pool {
                     // connection, not a missing folder: the pane keeps its
                     // place and tries again.
                     .map_err(|_| {
-                        Error::unreachable(format!(
-                            "{label}: {}:{} did not answer in time",
-                            host.host, host.port
+                        Error::unreachable(t!(
+                            "ssh-no-answer",
+                            label = label.as_str(),
+                            host = host.host.as_str(),
+                            port = host.port
                         ))
                     })?
                     .map_err(|e| {
@@ -654,7 +681,13 @@ impl Pool {
                 let live = self
                     .live_for(&effective, chain.clone())
                     .await
-                    .map_err(|e| message(format!("jump host {}: {e}", hop.alias)))?;
+                    .map_err(|e| {
+                        message(t!(
+                            "ssh-jump-host-failed",
+                            host = hop.alias.as_str(),
+                            error = e.to_string()
+                        ))
+                    })?;
                 bastion = Some(live);
             }
             let bastion = bastion.ok_or_else(|| message("no jump host"))?;
@@ -723,33 +756,32 @@ impl Pool {
     ) -> Result<(), Error> {
         let user = host.user.clone().unwrap_or_else(|| self.hosts.env().user);
         if user.is_empty() {
-            return Err(message(format!(
-                "{}: no user name; set User in ~/.ssh/config or the host editor",
-                host.alias
-            )));
+            return Err(message(t!("ssh-no-user", host = host.alias.as_str())));
         }
-        let mut refused: Vec<&str> = Vec::new();
+        let mut refused: Vec<String> = Vec::new();
         if self.agent_auth(handle, host, &user).await? {
             return Ok(());
         }
-        refused.push("agent");
+        refused.push(t!("ssh-method-agent"));
         if self.identity_auth(handle, host, &user).await? {
             return Ok(());
         }
-        refused.push("identity files");
+        refused.push(t!("ssh-method-identity-files"));
         if self.keyboard_interactive_auth(handle, host, &user).await? {
             return Ok(());
         }
-        refused.push("keyboard-interactive");
+        // The protocol's own name of the method.
+        refused.push("keyboard-interactive".to_owned());
         if self.password_auth(handle, host, &user).await? {
             return Ok(());
         }
-        refused.push("password");
-        Err(message(format!(
-            "{}:{} refused every authentication of {user}: {}",
-            host.host,
-            host.port,
-            refused.join(", ")
+        refused.push(t!("ssh-method-password"));
+        Err(message(t!(
+            "ssh-refused",
+            host = host.host.as_str(),
+            port = host.port,
+            user = user.as_str(),
+            methods = refused.join(", ")
         )))
     }
 
@@ -877,11 +909,8 @@ impl Pool {
                 let prompts = self.prompts.as_ref()?;
                 prompts
                     .secret(
-                        format!("Passphrase for {}", file.display()),
-                        format!(
-                            "The identity file for {} is encrypted. Enter its passphrase.",
-                            host.alias
-                        ),
+                        t!("ssh-passphrase-title", file = file.display().to_string()),
+                        t!("ssh-passphrase-text", host = host.alias.as_str()),
                         Some(host.remember_password),
                     )
                     .await?
@@ -951,7 +980,7 @@ impl Pool {
                             return Ok(false);
                         };
                         let title = if name.trim().is_empty() {
-                            format!("{} asks", host.alias)
+                            t!("ssh-host-asks", host = host.alias.as_str())
                         } else {
                             name.clone()
                         };
@@ -998,10 +1027,13 @@ impl Pool {
                 };
                 let Some(typed) = prompts
                     .secret(
-                        format!("Password for {user}@{}", host.host),
-                        format!(
-                            "{} ({}:{}) asks for the password of {user}.",
-                            host.alias, host.host, host.port
+                        t!("ssh-password-title", user = user, host = host.host.as_str()),
+                        t!(
+                            "ssh-password-text",
+                            alias = host.alias.as_str(),
+                            host = host.host.as_str(),
+                            port = host.port,
+                            user = user
                         ),
                         Some(host.remember_password),
                     )
@@ -1249,16 +1281,10 @@ impl Connector for SshConnector {
     fn react(&self, _form: &ext::ConnectionForm<'_>) -> ext::ConnectionReaction {
         ext::ConnectionReaction {
             notes: vec![
-                (
-                    field::REMEMBER_PASSWORD,
-                    ext::t!("ssh-remember-password-note"),
-                ),
-                (field::PREVIEW_CAP, ext::t!("ssh-preview-size-cap-note")),
-                (field::PREVIEW_ALWAYS, ext::t!("ssh-always-preview-note")),
-                (
-                    field::PASSPHRASE,
-                    ext::t!("ssh-identity-file-passphrase-note"),
-                ),
+                (field::REMEMBER_PASSWORD, t!("ssh-remember-password-note")),
+                (field::PREVIEW_CAP, t!("ssh-preview-size-cap-note")),
+                (field::PREVIEW_ALWAYS, t!("ssh-always-preview-note")),
+                (field::PASSPHRASE, t!("ssh-identity-file-passphrase-note")),
             ],
             ..ext::ConnectionReaction::default()
         }

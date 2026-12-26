@@ -248,11 +248,15 @@ fn whole(kind: Kind, bytes: &[u8]) -> Probe {
     read(kind, bytes, bytes.len() as u64)
 }
 
-fn rows(probe: &Probe) -> Vec<(&str, &str)> {
-    probe
-        .tags
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
+fn rows(probe: &Probe) -> Vec<(String, String)> {
+    english();
+    labelled(&probe.tags)
+}
+
+/// Rows as the tests write them.
+fn expected(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect()
 }
 
@@ -317,6 +321,7 @@ fn an_id3_tag_in_front_does_not_make_flac_or_aac_an_mp3() {
 
 #[test]
 fn flac_blocks_parse() {
+    english();
     let probe = whole(Kind::Flac, &sample_flac());
     assert_eq!(probe.duration, Some(Duration::from_secs(3)));
     assert_eq!(probe.audio_codec.as_deref(), Some("FLAC 16-bit"));
@@ -324,11 +329,11 @@ fn flac_blocks_parse() {
     assert_eq!(probe.channels, Some(2));
     assert_eq!(
         rows(&probe),
-        [
+        expected(&[
             ("Title", "Test tone"),
             ("Artist", "One, Two"),
             ("Track", "3 of 12"),
-        ]
+        ])
     );
     assert_eq!(probe.cover.as_deref(), Some(&b"the front"[..]));
     let linked = flac(&[(0, stream_info()), (6, picture(3, "-->", b"http://x"))]);
@@ -343,7 +348,7 @@ fn ogg_streams_parse() {
     assert_eq!((opus.sample_rate, opus.channels), (Some(48_000), Some(2)));
     assert_eq!(
         rows(&opus).last(),
-        Some(&("Title", "After the page break")),
+        expected(&[("Title", "After the page break")]).last(),
         "a packet goes on over a page"
     );
 
@@ -354,7 +359,10 @@ fn ogg_streams_parse() {
         (vorbis.sample_rate, vorbis.channels, vorbis.bit_rate),
         (Some(22_050), Some(1), Some(96_000))
     );
-    assert_eq!(rows(&vorbis), [("Title", "Tone"), ("Date", "2024")]);
+    assert_eq!(
+        rows(&vorbis),
+        expected(&[("Title", "Tone"), ("Date", "2024")])
+    );
 
     let video = whole(Kind::OggVideo, &sample_ogg_video());
     assert_eq!(video.duration, Some(Duration::from_secs(4)));
@@ -374,7 +382,7 @@ fn ogg_streams_parse() {
     let probe = whole(Kind::Ogg, &file);
     assert_eq!(probe.audio_codec.as_deref(), Some("FLAC 16-bit"));
     assert_eq!(probe.duration, Some(Duration::from_secs(1)));
-    assert_eq!(rows(&probe), [("Title", "Tone")]);
+    assert_eq!(rows(&probe), expected(&[("Title", "Tone")]));
 }
 
 #[test]
@@ -423,12 +431,13 @@ fn matroska_elements_parse() {
         assert_eq!(probe.dimensions, Some((1920, 1080)));
         assert_eq!(probe.frame_rate, Some(23.976));
         assert_eq!((probe.sample_rate, probe.channels), (Some(48_000), Some(6)));
-        assert_eq!(rows(&probe), [("Title", "A title")]);
+        assert_eq!(rows(&probe), expected(&[("Title", "A title")]));
     }
 }
 
 #[test]
 fn a_file_cut_or_damaged_anywhere_is_read_as_far_as_it_goes() {
+    english();
     let mut noise = 0x9E37_79B9_7F4A_7C15u64;
     for (kind, bytes) in samples() {
         let size = bytes.len() as u64;
@@ -436,8 +445,8 @@ fn a_file_cut_or_damaged_anywhere_is_read_as_far_as_it_goes() {
             let _ = detect("x.bin", bytes);
             for size in [bytes.len() as u64, size, u64::MAX] {
                 let probe = read(kind, bytes, size);
-                let doc = MediaDoc::without_playback(kind, probe, Some(size), NOT_BUILT.to_owned());
-                assert!(doc.status().contains(&NOT_BUILT.to_owned()));
+                let doc = MediaDoc::without_playback(kind, probe, Some(size), NOT_BUILT.get());
+                assert!(doc.status().contains(&NOT_BUILT.get()));
             }
             let _ = ogg::duration(bytes, bytes);
         };

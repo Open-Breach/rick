@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ext::platform::ImageFormat;
+use ext::t;
 use ext::{
     Content, ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc,
     RenderRequest, Text, TextBlock, TextLayer, Transport,
@@ -49,9 +50,9 @@ pub(crate) fn list(
         });
         Ok(false)
     })?;
-    let mut rows = vec![("Layout".to_owned(), facts.layout.join(" → "))];
+    let mut rows = vec![(t!("preview-archive-layout"), facts.layout.join(" → "))];
     if !facts.labels.is_empty() {
-        rows.push(("Volume label".to_owned(), facts.labels.join(", ")));
+        rows.push((t!("preview-archive-volume-label"), facts.labels.join(", ")));
     }
     Ok(Listed {
         entries,
@@ -103,6 +104,14 @@ impl MissingDoc {
     pub fn missing(&self) -> &Arc<ext::MissingLibrary> {
         &self.missing
     }
+
+    /// What is missing, in a few words.
+    fn not_found(&self) -> String {
+        t!(
+            "preview-archive-library-not-found",
+            name = self.missing.name.as_str()
+        )
+    }
 }
 
 impl PreviewDoc for MissingDoc {
@@ -131,16 +140,13 @@ impl PreviewDoc for MissingDoc {
 
     fn sections(&self) -> Vec<InfoSection> {
         let mut rows = vec![
-            ("Name".to_owned(), self.name.clone()),
-            ("Format".to_owned(), self.format.name().to_owned()),
+            (t!("preview-archive-name"), self.name.clone()),
+            (t!("preview-archive-format"), self.format.name()),
         ];
         if let Some(size) = self.size {
-            rows.push(("Size".to_owned(), format_size(size)));
+            rows.push((t!("preview-archive-size"), format_size(size)));
         }
-        rows.push((
-            "Preview".to_owned(),
-            format!("{} not found", self.missing.name),
-        ));
+        rows.push((t!("preview-archive-preview"), self.not_found()));
         vec![InfoSection {
             id: "file",
             title: Text("preview-archive-file-info"),
@@ -150,11 +156,11 @@ impl PreviewDoc for MissingDoc {
     }
 
     fn status(&self) -> Vec<String> {
-        let mut status = vec![self.format.name().to_owned()];
+        let mut status = vec![self.format.name()];
         if let Some(size) = self.size {
             status.push(format_size(size));
         }
-        status.push(format!("{} not found", self.missing.name));
+        status.push(self.not_found());
         status
     }
 

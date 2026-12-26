@@ -75,6 +75,12 @@ use rewrite::{Edit, Plan};
 /// The extension id.
 pub const ID: ExtId = ExtId("vfs-archive");
 
+/// The plugin's texts, by language.
+pub(crate) const TRANSLATIONS: &[(&str, &str)] = &[
+    ("en", include_str!("../locales/en.ftl")),
+    ("de", include_str!("../locales/de.ftl")),
+];
+
 /// The provider id every archive location carries.
 pub const PROVIDER_ID: ProviderId = ProviderId::ARCHIVE;
 
@@ -469,7 +475,7 @@ impl ArchiveProvider {
 fn already_exists() -> Error {
     Error::Io(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "an entry with that name is in the archive",
+        ext::t!("vfs-archive-name-taken"),
     ))
 }
 
@@ -829,7 +835,7 @@ impl Extension for ArchiveExtension {
     /// in the store the host lends and the bundle under the host's config
     /// directory, and the setting that names the library.
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(TRANSLATIONS);
         let resolver = Arc::new(Resolver::new(
             reg.settings_store().cloned(),
             reg.platform().map(|p| p.config_dir()),

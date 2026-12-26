@@ -297,7 +297,13 @@ impl GcsClient {
         } else {
             format!("https://{}/", endpoint.trim_end_matches('/'))
         };
-        let base = Url::parse(&base).map_err(|e| message(format!("endpoint {base}: {e}")))?;
+        let base = Url::parse(&base).map_err(|e| {
+            message(ext::t!(
+                "gcs-endpoint-invalid",
+                endpoint = base.as_str(),
+                error = e.to_string()
+            ))
+        })?;
         install_crypto();
         let http = reqwest::Client::builder().build().map_err(transport)?;
         Ok(Self {

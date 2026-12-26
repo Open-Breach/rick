@@ -532,7 +532,7 @@ impl Decorator for TrashDecorator {
         Some(PanelSection {
             title: t!("trash-trash"),
             rows: vec![(
-                "Original location".to_owned(),
+                t!("trash-original-location"),
                 original.display().to_string(),
             )],
         })

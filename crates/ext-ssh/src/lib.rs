@@ -59,6 +59,12 @@ pub const ID: ExtId = ExtId("ssh");
 /// The provider id; `vfs-rick` lists it under Network.
 pub const PROVIDER_ID: ProviderId = ProviderId("ssh");
 
+/// The plugin's texts, by language.
+pub(crate) const TRANSLATIONS: &[(&str, &str)] = &[
+    ("en", include_str!("../locales/en.ftl")),
+    ("de", include_str!("../locales/de.ftl")),
+];
+
 /// An error with a message of this plugin's own.
 pub(crate) fn message(text: impl Into<String>) -> Error {
     Error::Extension {
@@ -208,10 +214,7 @@ impl Extension for SshExtension {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[
-            ("en", include_str!("../locales/en.ftl")),
-            ("de", include_str!("../locales/de.ftl")),
-        ]);
+        reg.translations(TRANSLATIONS);
         let platform = reg
             .platform()
             .ok_or(Error::Unsupported(

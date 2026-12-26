@@ -7,6 +7,7 @@
 //! sixteen thousand cells; the counts are only followed as far as there is
 //! room.
 
+use ext::t;
 use std::io::{BufRead, BufReader, Cursor, Read};
 
 use types::CancelToken;
@@ -115,7 +116,9 @@ pub(crate) fn read(
                     names += style.len();
                     hidden.push(style);
                     if hidden.len() > MAX_SHEETS || names > MAX_NAMES {
-                        return Err(SheetError::TooLarge("more than 10,000 hidden sheets"));
+                        return Err(SheetError::TooLarge(t!(
+                            "preview-sheet-reason-too-many-hidden"
+                        )));
                     }
                 }
                 "table:table" => {
@@ -123,7 +126,9 @@ pub(crate) fn read(
                     let name = tag.attribute("table:name").unwrap_or_default().to_owned();
                     names += name.len();
                     if index >= MAX_SHEETS || names > MAX_NAMES {
-                        return Err(SheetError::TooLarge("more than 10,000 sheets"));
+                        return Err(SheetError::TooLarge(t!(
+                            "preview-sheet-reason-too-many-sheets"
+                        )));
                     }
                     let is_hidden = tag
                         .attribute("table:style-name")

@@ -22,11 +22,10 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
-    RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -86,7 +85,10 @@ impl Extension for HexPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.previewer(Arc::new(HexPreviewer));
         Ok(())
     }
@@ -194,7 +196,8 @@ pub fn dump(bytes: &[u8]) -> String {
         out.push_str("|\n");
     }
     if bytes.is_empty() {
-        out.push_str("(empty file)\n");
+        out.push_str(&t!("preview-hex-empty-file"));
+        out.push('\n');
     }
     out
 }
@@ -236,11 +239,11 @@ impl PreviewDoc for HexDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut rows = vec![("Size".to_owned(), format_size(self.total))];
+        let mut rows = vec![(t!("preview-hex-size"), format_size(self.total))];
         if self.truncated {
-            rows.push(("Shown".to_owned(), format_size(self.shown as u64)));
+            rows.push((t!("preview-hex-shown"), format_size(self.shown as u64)));
         }
-        rows.push(("Rows".to_owned(), self.shown.div_ceil(ROW).to_string()));
+        rows.push((t!("preview-hex-rows"), self.shown.div_ceil(ROW).to_string()));
         vec![InfoSection {
             id: "file",
             title: Text("preview-hex-file-info"),
@@ -252,7 +255,10 @@ impl PreviewDoc for HexDoc {
     fn status(&self) -> Vec<String> {
         let mut facts = vec!["Hex".to_owned(), format_size(self.total)];
         if self.truncated {
-            facts.push(format!("first {} shown", format_size(self.shown as u64)));
+            facts.push(t!(
+                "preview-hex-first-shown",
+                size = format_size(self.shown as u64)
+            ));
         }
         facts
     }
@@ -274,8 +280,14 @@ impl PreviewDoc for HexDoc {
 mod tests {
     use super::*;
 
+    /// Without its messages a lookup answers with the key.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
+
     #[test]
     fn the_dump_has_offsets_hex_and_an_ascii_column() {
+        english();
         let text = dump(b"Hello, world! \x00\x01\x02ABC");
         let mut lines = text.lines();
         assert_eq!(

@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ext::Text;
 use ext::platform::DialogFilter;
+use ext::t;
 
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
@@ -99,7 +100,10 @@ impl Extension for PdfPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.settings(settings_schema());
         let library = Library::new(
             reg.settings_store().cloned(),
@@ -309,7 +313,10 @@ impl Library {
         let setting = self.setting();
         for path in self.candidates() {
             if !path.is_file() {
-                tried.push(format!("{}: not there", path.display()));
+                tried.push(t!(
+                    "preview-pdf-not-there",
+                    path = path.display().to_string()
+                ));
                 continue;
             }
             match pdfium_from(Pdfium::bind_to_library(&path)) {
@@ -340,7 +347,9 @@ impl Library {
                     tracing::info!("pdfium bound from the system loader");
                     return Ok(pdfium);
                 }
-                Err(error) => tried.push(format!("the system loader: {error}")),
+                Err(error) => {
+                    tried.push(t!("preview-pdf-system-loader", error = error.to_string()));
+                }
             }
         }
         Err(Box::new(self.missing(&tried.join("\n"))))
@@ -366,10 +375,15 @@ impl Library {
                 extensions: &["so", "dylib", "dll"],
             }],
             detail: format!(
-                "Download {} from the address above, unpack it and put {} beside the rick \
-                 binary, or browse to it.\nLooked in:\n{detail}",
-                download_asset(),
-                Pdfium::pdfium_platform_library_name().to_string_lossy()
+                "{}\n{}\n{detail}",
+                t!(
+                    "preview-pdf-how-to-install",
+                    archive = download_asset(),
+                    library = Pdfium::pdfium_platform_library_name()
+                        .to_string_lossy()
+                        .into_owned()
+                ),
+                t!("preview-pdf-looked-in")
             ),
         }
     }
@@ -442,6 +456,14 @@ impl MissingDoc {
             size,
         }
     }
+
+    /// What is missing, in a few words.
+    fn not_found(&self) -> String {
+        t!(
+            "preview-pdf-library-not-found",
+            name = self.missing.name.as_str()
+        )
+    }
 }
 
 impl PreviewDoc for MissingDoc {
@@ -455,11 +477,13 @@ impl PreviewDoc for MissingDoc {
         }
         Ok(Frame::Text(TextBlock {
             text: format!(
-                "{} is needed to show this file and was not found.
-{}
-
-{}",
-                self.missing.name, self.missing.install, self.missing.detail
+                "{}\n{}\n\n{}",
+                t!(
+                    "preview-pdf-library-needed",
+                    name = self.missing.name.as_str()
+                ),
+                self.missing.install,
+                self.missing.detail
             ),
             language: None,
             spans: Vec::new(),
@@ -475,14 +499,11 @@ impl PreviewDoc for MissingDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut rows = vec![("Name".to_owned(), self.name.clone())];
+        let mut rows = vec![(t!("preview-pdf-name"), self.name.clone())];
         if let Some(size) = self.size {
-            rows.push(("Size".to_owned(), format_size(size)));
+            rows.push((t!("preview-pdf-size"), format_size(size)));
         }
-        rows.push((
-            "Preview".to_owned(),
-            format!("{} not found", self.missing.name),
-        ));
+        rows.push((t!("preview-pdf-preview"), self.not_found()));
         vec![InfoSection {
             id: "file",
             title: Text("preview-pdf-file-info"),
@@ -496,7 +517,7 @@ impl PreviewDoc for MissingDoc {
         if let Some(size) = self.size {
             status.push(format_size(size));
         }
-        status.push(format!("{} not found", self.missing.name));
+        status.push(self.not_found());
         status
     }
 
@@ -561,22 +582,22 @@ impl PdfDoc {
         let pages = usize::try_from(document.pages().len()).unwrap_or(0);
         let mut info = Vec::new();
         for (label, tag) in [
-            ("Title", PdfDocumentMetadataTagType::Title),
-            ("Author", PdfDocumentMetadataTagType::Author),
-            ("Subject", PdfDocumentMetadataTagType::Subject),
-            ("Producer", PdfDocumentMetadataTagType::Producer),
+            ("preview-pdf-title", PdfDocumentMetadataTagType::Title),
+            ("preview-pdf-author", PdfDocumentMetadataTagType::Author),
+            ("preview-pdf-subject", PdfDocumentMetadataTagType::Subject),
+            ("preview-pdf-producer", PdfDocumentMetadataTagType::Producer),
         ] {
             if let Some(value) = document.metadata().get(tag) {
                 let value = value.value().trim().to_owned();
                 if !value.is_empty() {
-                    info.push((label.to_owned(), value));
+                    info.push((t!(label), value));
                 }
             }
         }
-        info.push(("Pages".to_owned(), pages.to_string()));
+        info.push((t!("preview-pdf-page-count"), pages.to_string()));
         if let Ok(first) = document.pages().first() {
             info.push((
-                "Page size".to_owned(),
+                t!("preview-pdf-page-size"),
                 format!(
                     "{:.0} × {:.0} pt",
                     first.width().value,
@@ -584,7 +605,7 @@ impl PdfDoc {
                 ),
             ));
         }
-        info.push(("Size".to_owned(), format_size(bytes.len() as u64)));
+        info.push((t!("preview-pdf-size"), format_size(bytes.len() as u64)));
         drop(document);
         Ok(Self {
             pdfium,
@@ -658,11 +679,7 @@ impl PreviewDoc for PdfDoc {
 
     fn status(&self) -> Vec<String> {
         vec![
-            format!(
-                "{} page{}",
-                self.pages,
-                if self.pages == 1 { "" } else { "s" }
-            ),
+            t!("preview-pdf-pages", count = self.pages),
             format_size(self.bytes.len() as u64),
         ]
     }
@@ -814,6 +831,11 @@ mod tests {
     use super::*;
     use types::{Attrs, EntryId, EntryKind, ProviderId};
 
+    /// The English messages, for the tests that read a text.
+    fn english() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
+
     fn entry(name: &str) -> Entry {
         Entry {
             id: EntryId::new(ProviderId("t"), 1),
@@ -873,6 +895,7 @@ mod tests {
 
     #[test]
     fn the_setting_comes_first_then_the_binary_and_plugin_directories() {
+        english();
         let store = Arc::new(Memory::default());
         store
             .set(ID, LIBRARY_SETTING, Value::Text("/opt/pdf/libx.so".into()))
@@ -930,6 +953,7 @@ mod tests {
     /// CI has it beside the binary and writes the setting back.
     #[test]
     fn pages_render_and_carry_their_text_and_the_hit_is_written_to_the_setting() {
+        english();
         let store = Arc::new(Memory::default());
         let library = Library::new(Some(Arc::clone(&store) as Arc<dyn SettingsStore>), None);
         let Ok(pdfium) = library.bind() else {

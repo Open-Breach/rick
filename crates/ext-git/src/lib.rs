@@ -132,6 +132,22 @@ ext::plugin!(|| Arc::new(GitExtension::new()) as Arc<dyn Extension>);
 /// publish them through.
 type Waiting = Vec<(Vec<Entry>, DecorateCtx)>;
 
+/// The column's texts for one batch, each looked up once: the entries of a
+/// large folder share a handful of them.
+#[derive(Debug, Default)]
+struct Labels(Vec<(FileStatus, String)>);
+
+impl Labels {
+    fn of(&mut self, status: FileStatus) -> String {
+        if let Some((_, label)) = self.0.iter().find(|(known, _)| *known == status) {
+            return label.clone();
+        }
+        let label = status.label();
+        self.0.push((status, label.clone()));
+        label
+    }
+}
+
 /// Status badges, the Git column and the panel section.
 #[derive(Debug)]
 pub struct GitDecorator {
@@ -152,7 +168,12 @@ impl GitDecorator {
     }
 
     /// The decoration of one entry under `root` from `snapshot`.
-    fn decoration(root: &Path, snapshot: &Snapshot, entry: &Entry) -> Decoration {
+    fn decoration(
+        root: &Path,
+        snapshot: &Snapshot,
+        entry: &Entry,
+        labels: &mut Labels,
+    ) -> Decoration {
         let path = local_path(&Location::new(
             types::ProviderId("local"),
             entry.path.clone(),
@@ -174,7 +195,7 @@ impl GitDecorator {
                 }
                 decoration
                     .cells
-                    .push((STATUS_COLUMN, CellValue::Text(status.label().to_owned())));
+                    .push((STATUS_COLUMN, CellValue::Text(labels.of(status))));
             }
             None => decoration
                 .cells
@@ -188,9 +209,13 @@ impl GitDecorator {
         snapshot: &Snapshot,
         entries: &[Entry],
     ) -> Vec<(EntryId, Decoration)> {
+        let mut labels = Labels::default();
         entries
             .iter()
-            .map(|entry| (entry.id, Self::decoration(root, snapshot, entry)))
+            .map(|entry| {
+                let decoration = Self::decoration(root, snapshot, entry, &mut labels);
+                (entry.id, decoration)
+            })
             .collect()
     }
 }
@@ -239,7 +264,7 @@ impl Decorator for GitDecorator {
         let repos = Arc::clone(&self.repos);
         let reading = Arc::clone(&self.reading);
         ctx.jobs.spawn_named(
-            format!("Git status {}", root.display()),
+            t!("git-job-status", path = root.display().to_string()),
             move |_job| async move {
                 let read_root = root.clone();
                 let result =
@@ -293,23 +318,26 @@ impl Decorator for GitDecorator {
         if let Some(branch) = &snapshot.branch {
             rows.push((
                 if snapshot.detached {
-                    "Detached at"
+                    t!("git-detached-at")
                 } else {
-                    "Branch"
-                }
-                .to_owned(),
+                    t!("git-branch")
+                },
                 branch.clone(),
             ));
         }
-        rows.push(("Upstream".to_owned(), snapshot.upstream_text()));
+        rows.push((t!("git-upstream"), snapshot.upstream_text()));
         if let Some(commit) = &snapshot.last_commit {
             rows.push((
-                "Last commit".to_owned(),
+                t!("git-last-commit"),
                 format!("{} {}", commit.id, commit.summary),
             ));
             rows.push((
-                "By".to_owned(),
-                format!("{} on {}", commit.author, commit.date),
+                t!("git-by"),
+                t!(
+                    "git-author-on",
+                    author = commit.author.as_str(),
+                    date = commit.date.as_str()
+                ),
             ));
         }
         let rela = path
@@ -319,8 +347,8 @@ impl Decorator for GitDecorator {
         let status = rela
             .as_deref()
             .and_then(|r| snapshot.status_of(r))
-            .map_or("Unchanged", FileStatus::label);
-        rows.push(("Status".to_owned(), status.to_owned()));
+            .map_or_else(|| t!("git-status-unchanged"), FileStatus::label);
+        rows.push((t!("git-status"), status));
         Some(PanelSection {
             title: t!("git-git"),
             rows,

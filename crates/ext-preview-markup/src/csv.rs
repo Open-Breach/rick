@@ -13,10 +13,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ext::Text;
 use ext::{
     Content, ControlId, ControlValue, Frame, Grid, Icon, InfoSection, PreviewControl, PreviewDoc,
-    Previewer, Provider, Reads, RenderRequest, TextBlock, TextLayer, Transport, async_trait,
+    Previewer, Provider, Reads, RenderRequest, Text, TextBlock, TextLayer, Transport, async_trait,
+    t,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -44,13 +44,13 @@ const CANDIDATES: &[u8; 4] = b",;\t|";
 
 /// The name of a delimiter for the status bar.
 #[must_use]
-pub fn delimiter_name(delimiter: u8) -> &'static str {
+pub fn delimiter_name(delimiter: u8) -> String {
     match delimiter {
-        b',' => "comma",
-        b';' => "semicolon",
-        b'\t' => "tab",
-        b'|' => "pipe",
-        _ => "other",
+        b',' => t!("preview-markup-comma"),
+        b';' => t!("preview-markup-semicolon"),
+        b'\t' => t!("preview-markup-tab"),
+        b'|' => t!("preview-markup-pipe"),
+        _ => t!("preview-markup-other"),
     }
 }
 
@@ -325,7 +325,8 @@ impl CsvDoc {
         let header = if has_header {
             first
         } else {
-            (1..=first.len()).map(|n| format!("Column {n}")).collect()
+            let column = t!("preview-markup-column");
+            (1..=first.len()).map(|n| format!("{column} {n}")).collect()
         };
         // The raw text up to the fallback limit, cut at a character
         // boundary: the source the toggle shows and the text layer Copy
@@ -423,23 +424,36 @@ impl PreviewDoc for CsvDoc {
     fn sections(&self) -> Vec<InfoSection> {
         let size = self.size.unwrap_or(self.bytes_read as u64);
         let mut rows = vec![
-            ("Size".to_owned(), format_size(size)),
-            ("Encoding".to_owned(), self.encoding.to_owned()),
+            (t!("preview-markup-size"), format_size(size)),
+            (t!("preview-markup-encoding"), self.encoding.to_owned()),
             (
-                "Delimiter".to_owned(),
-                delimiter_name(self.table.delimiter).to_owned(),
+                t!("preview-markup-delimiter"),
+                delimiter_name(self.table.delimiter),
             ),
-            ("Rows".to_owned(), self.table.data_rows().to_string()),
-            ("Columns".to_owned(), self.table.header.len().to_string()),
             (
-                "Header row".to_owned(),
-                if self.table.has_header { "Yes" } else { "No" }.to_owned(),
+                t!("preview-markup-rows"),
+                self.table.data_rows().to_string(),
+            ),
+            (
+                t!("preview-markup-columns"),
+                self.table.header.len().to_string(),
+            ),
+            (
+                t!("preview-markup-header-row"),
+                if self.table.has_header {
+                    t!("preview-markup-yes")
+                } else {
+                    t!("preview-markup-no")
+                },
             ),
         ];
         if self.truncated {
             rows.push((
-                "Shown".to_owned(),
-                format!("first {} MiB", self.bytes_read / (1024 * 1024)),
+                t!("preview-markup-shown"),
+                t!(
+                    "preview-markup-first",
+                    size = format!("{} MiB", self.bytes_read / (1024 * 1024))
+                ),
             ));
         }
         vec![InfoSection {
@@ -452,13 +466,13 @@ impl PreviewDoc for CsvDoc {
 
     fn status(&self) -> Vec<String> {
         vec![
-            format!(
-                "{}{} rows × {} columns",
-                self.table.data_rows(),
-                if self.truncated { "+" } else { "" },
-                self.table.header.len()
+            t!(
+                "preview-markup-rows-and-columns",
+                rows = self.table.data_rows(),
+                more = if self.truncated { "+" } else { "" },
+                columns = self.table.header.len()
             ),
-            delimiter_name(self.table.delimiter).to_owned(),
+            delimiter_name(self.table.delimiter),
             self.encoding.to_owned(),
         ]
     }
@@ -537,6 +551,7 @@ impl Previewer for CsvPreviewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::english;
     use types::{Attrs, EntryId, EntryKind, ProviderId};
 
     fn entry(name: &str) -> Entry {
@@ -616,6 +631,7 @@ mod tests {
 
     #[test]
     fn the_grid_answers_any_window_of_rows() {
+        english();
         let mut text = String::from("id;name;score\n");
         for i in 0..1000 {
             use std::fmt::Write as _;
@@ -648,6 +664,7 @@ mod tests {
 
     #[test]
     fn numeric_first_rows_get_numbered_columns() {
+        english();
         let doc = CsvDoc::new("n.csv", b"1,2,3\n4,5,6\n", false, None);
         let grid = doc.grid();
         assert_eq!(grid.header(), ["Column 1", "Column 2", "Column 3"]);
@@ -663,6 +680,7 @@ mod tests {
 
     #[test]
     fn multi_line_fields_and_encodings_survive() {
+        english();
         let mut doc = CsvDoc::new(
             "q.csv",
             b"a,b\n1,\"two\nlines\"\n\"caf\xE9\",4\n",
@@ -715,6 +733,7 @@ mod tests {
 
     #[test]
     fn a_truncated_window_drops_its_cut_last_row_and_says_so() {
+        english();
         let doc = CsvDoc::new("t.csv", b"a,b\n1,2\n3,4\n5,", true, Some(1 << 30));
         assert_eq!(doc.grid().rows(), 2, "the cut row is left out");
         assert!(doc.status()[0].starts_with("2+ rows"));
@@ -725,6 +744,7 @@ mod tests {
 
     #[test]
     fn open_reads_through_the_provider() {
+        english();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let path = dir.path().join("people.tsv");
         std::fs::write(&path, "name\tage\nAda\t36\nAlan\t41\n").unwrap_or_else(|e| panic!("{e}"));

@@ -151,7 +151,11 @@ fn put_back(from: &Path, to: &Path, trash: &dyn Trash, cancel: &CancelToken) -> 
         tracing::warn!(from = %staging.display(), to = %to.display(), %error, "restored copy not moved into place");
         Error::from_io(std::io::Error::new(
             error.kind(),
-            format!("{error}; the restored copy is at {}", staging.display()),
+            t!(
+                "zfs-restored-copy-at",
+                error = error.to_string(),
+                path = staging.display().to_string()
+            ),
         ))
     })
 }

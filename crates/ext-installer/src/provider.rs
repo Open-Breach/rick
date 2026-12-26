@@ -106,7 +106,11 @@ fn app_entry(installed: &Installed) -> Entry {
 fn orphan_entry(orphan: &Orphan) -> Entry {
     Entry {
         id: path_id(&orphan.dir),
-        name: format!("{} (unfinished {})", orphan.app_id, orphan.version),
+        name: t!(
+            "installer-unfinished",
+            id = orphan.app_id.as_str(),
+            version = orphan.version.as_str()
+        ),
         path: location().path.join(orphan_row_name(orphan).as_bytes()),
         kind: EntryKind::Dir,
         size: None,
@@ -308,7 +312,7 @@ impl AppsProvider {
     fn root_entry(scan: &Scan) -> Entry {
         Entry {
             id: root_id(),
-            name: "Installed Apps".to_owned(),
+            name: t!("installer-view"),
             path: location().path,
             kind: EntryKind::Dir,
             size: Some(scan.apps.len() as u64),
@@ -569,7 +573,10 @@ impl Decorator for AppsDecorator {
                     let record = &installed.record;
                     let commands = match record.path_mode {
                         Some(record::PathMode::Path) => {
-                            format!("{} on PATH", record.bin_dir.as_deref().unwrap_or("bin"))
+                            t!(
+                                "installer-folder-on-path",
+                                folder = record.bin_dir.as_deref().unwrap_or("bin")
+                            )
                         }
                         _ => record.commands().join(", "),
                     };
@@ -578,11 +585,10 @@ impl Decorator for AppsDecorator {
                         .push((VERSION_COLUMN, CellValue::Text(record.version.clone())));
                     decoration
                         .cells
-                        .push((KIND_COLUMN, CellValue::Text(record.kind.label().to_owned())));
-                    decoration.cells.push((
-                        SCOPE_COLUMN,
-                        CellValue::Text(record.scope.label().to_owned()),
-                    ));
+                        .push((KIND_COLUMN, CellValue::Text(record.kind.label())));
+                    decoration
+                        .cells
+                        .push((SCOPE_COLUMN, CellValue::Text(record.scope.label())));
                     decoration
                         .cells
                         .push((STATE_COLUMN, CellValue::Text(installed.state())));
@@ -595,7 +601,7 @@ impl Decorator for AppsDecorator {
                         .push((VERSION_COLUMN, CellValue::Text(orphan.version.clone())));
                     decoration.cells.push((
                         STATE_COLUMN,
-                        CellValue::Text("orphaned staging folder".to_owned()),
+                        CellValue::Text(t!("installer-orphaned-staging-folder")),
                     ));
                 }
                 (entry.id, decoration)
@@ -607,18 +613,18 @@ impl Decorator for AppsDecorator {
         let installed = self.provider.installed_of(entry)?;
         let record = &installed.record;
         let mut rows = vec![
-            ("Version".to_owned(), record.version.clone()),
-            ("Kind".to_owned(), record.kind.label().to_owned()),
-            ("Scope".to_owned(), record.scope.label().to_owned()),
-            ("Folder".to_owned(), installed.dir.display().to_string()),
-            ("Source".to_owned(), record.source_archive.clone()),
-            ("State".to_owned(), installed.state()),
+            (t!("installer-version"), record.version.clone()),
+            (t!("installer-kind"), record.kind.label()),
+            (t!("installer-scope"), record.scope.label()),
+            (t!("installer-folder"), installed.dir.display().to_string()),
+            (t!("installer-source"), record.source_archive.clone()),
+            (t!("installer-state"), installed.state()),
         ];
         if let Some(previous) = &record.previous_version {
-            rows.push(("Previous version".to_owned(), previous.clone()));
+            rows.push((t!("installer-previous-version"), previous.clone()));
         }
         if let Some(class) = &record.startup_wm_class {
-            rows.push(("StartupWMClass".to_owned(), class.clone()));
+            rows.push((t!("installer-startupwmclass"), class.clone()));
         }
         Some(PanelSection {
             title: t!("installer-installed-app"),

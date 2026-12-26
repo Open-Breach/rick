@@ -320,6 +320,7 @@ fn the_snapshot_reads_branch_upstream_commit_and_statuses() {
     fs::write(work.join("sub/inner.txt"), "changed\n").unwrap_or_else(|e| panic!("{e}"));
     fs::remove_file(work.join("sub/inner.txt")).unwrap_or_else(|e| panic!("{e}"));
 
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let snapshot = Snapshot::read(&work).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(snapshot.branch.as_deref(), Some("main"));
     assert!(!snapshot.detached);

@@ -37,11 +37,11 @@ use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ext::Text;
+use ext::t;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Gesture, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -112,7 +112,10 @@ impl Extension for Preview3d {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         let config_dir = reg.platform().map(|platform| platform.config_dir());
         reg.previewer(Arc::new(Previewer3d::new(config_dir)));
         reg.settings(settings::schema());
@@ -140,14 +143,15 @@ pub enum Format {
 impl Format {
     /// The name shown in the status bar and the File info section.
     #[must_use]
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
             Self::StlAscii => "STL (ASCII)",
-            Self::StlBinary => "STL (binary)",
+            Self::StlBinary => return t!("preview-3d-stl-binary"),
             Self::Obj => "OBJ",
             Self::ThreeMf => "3MF",
             Self::Step => "STEP",
         }
+        .to_owned()
     }
 }
 
@@ -220,16 +224,16 @@ pub fn detect(name: &str, sniff: &[u8], size: Option<u64>) -> Option<(Format, u8
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     /// Not an STL.
-    #[error("not an STL file: {0}")]
+    #[error("{}", t!("preview-3d-not-stl", reason = .0.to_string()))]
     Stl(#[source] std::io::Error),
     /// Not an OBJ.
-    #[error("not an OBJ file: {0}")]
+    #[error("{}", t!("preview-3d-not-obj", reason = .0.to_string()))]
     Obj(tobj::LoadError),
     /// Not a 3MF.
-    #[error("not a 3MF file: {0}")]
+    #[error("{}", t!("preview-3d-not-3mf", reason = .0.to_string()))]
     ThreeMf(#[from] threemf::ThreeMfError),
     /// A STEP file that is not drawn.
-    #[error("not rendered: {0}")]
+    #[error("{}", t!("preview-3d-not-rendered", reason = .0.to_string()))]
     Step(#[from] step::StepError),
 }
 
@@ -636,7 +640,11 @@ impl Doc3d {
         let mut text = format!("{}\n\n", self.format.name());
         if let Some(reason) = &self.failure {
             // Writing into a String cannot fail.
-            let _ = write!(text, "3D rendering is not available: {reason}\n\n");
+            let _ = write!(
+                text,
+                "{}\n\n",
+                t!("preview-3d-not-available", reason = reason.as_str())
+            );
         }
         for (key, value) in self.rows() {
             let _ = writeln!(text, "{key}: {value}");
@@ -646,43 +654,54 @@ impl Doc3d {
 
     /// The File info rows.
     fn rows(&self) -> Vec<(String, String)> {
-        let mut rows = vec![("Format".to_owned(), self.format.name().to_owned())];
+        let mut rows = vec![(t!("preview-3d-format"), self.format.name())];
         if let Some(faces) = self.faces {
-            rows.push(("Faces".to_owned(), count(faces.total)));
+            rows.push((t!("preview-3d-face-count"), count(faces.total)));
             if faces.missing > 0 {
-                rows.push(("Faces not shown".to_owned(), count(faces.missing)));
+                rows.push((t!("preview-3d-missing-face-count"), count(faces.missing)));
             }
         }
-        rows.push(("Triangles".to_owned(), count(self.triangles)));
-        rows.push(("Bounding box".to_owned(), self.dimensions()));
+        rows.push((t!("preview-3d-triangle-count"), count(self.triangles)));
+        rows.push((t!("preview-3d-bounding-box"), self.dimensions()));
         if let Some(objects) = self.objects {
-            rows.push(("Objects".to_owned(), count(objects)));
+            rows.push((t!("preview-3d-object-count"), count(objects)));
         }
         if let Some(unit) = self.unit {
-            rows.push(("Units".to_owned(), unit.name().to_owned()));
+            rows.push((t!("preview-3d-units"), unit.label()));
         }
         if let Some(shown) = self.decimated {
             rows.push((
-                "Preview".to_owned(),
-                format!(
-                    "decimated to {} triangles (budget {})",
-                    count(shown),
-                    count(self.budget)
+                t!("preview-3d-preview"),
+                t!(
+                    "preview-3d-decimated-to",
+                    triangles = count(shown),
+                    budget = count(self.budget)
                 ),
             ));
         }
         rows.push((
-            "Renderer".to_owned(),
+            t!("preview-3d-renderer"),
             match (&self.failure, render::describe()) {
-                (Some(reason), _) => format!("not available: {reason}"),
+                (Some(reason), _) => {
+                    t!(
+                        "preview-3d-renderer-not-available",
+                        reason = reason.as_str()
+                    )
+                }
                 (None, Some(adapter)) => adapter,
                 (None, None) => "wgpu".to_owned(),
             },
         ));
         if let Some(size) = self.size {
-            rows.push(("Size".to_owned(), format_size(size)));
+            rows.push((t!("preview-3d-size"), format_size(size)));
         }
-        rows.extend(self.metadata.iter().cloned());
+        rows.extend(self.metadata.iter().map(|(name, value)| {
+            let label = match self.format {
+                Format::ThreeMf => threemf::metadata_label(name),
+                _ => name.clone(),
+            };
+            (label, value.clone())
+        }));
         rows
     }
 }
@@ -725,11 +744,6 @@ pub fn count(n: usize) -> String {
         out.push(c);
     }
     out
-}
-
-/// `face` or `faces`.
-fn named(faces: usize) -> &'static str {
-    if faces == 1 { "face" } else { "faces" }
 }
 
 /// A byte count as `n B`, `n.n KiB` or `n.n MiB`.
@@ -790,35 +804,36 @@ impl PreviewDoc for Doc3d {
     }
 
     fn status(&self) -> Vec<String> {
-        let mut facts = vec![self.format.name().to_owned()];
+        let mut facts = vec![self.format.name()];
         if let Some(faces) = self.faces {
-            facts.push(format!("{} {}", count(faces.total), named(faces.total)));
+            facts.push(t!(
+                "preview-3d-faces",
+                count = faces.total,
+                shown = count(faces.total)
+            ));
         }
-        facts.push(format!("{} triangles", count(self.triangles)));
+        facts.push(t!("preview-3d-triangles", shown = count(self.triangles)));
         facts.push(self.dimensions());
         if let Some(faces) = self.faces
             && faces.missing > 0
         {
-            facts.push(format!(
-                "{} {} not shown",
-                count(faces.missing),
-                named(faces.missing)
+            facts.push(t!(
+                "preview-3d-missing-faces",
+                count = faces.missing,
+                shown = count(faces.missing)
             ));
         }
         if self.format == Format::Obj
             && let Some(objects) = self.objects
         {
-            facts.push(format!(
-                "{} object{}",
-                count(objects),
-                if objects == 1 { "" } else { "s" }
+            facts.push(t!(
+                "preview-3d-objects",
+                count = objects,
+                shown = count(objects)
             ));
         }
         if let Some(shown) = self.decimated {
-            facts.push(format!(
-                "decimated to {} triangles for the preview",
-                count(shown)
-            ));
+            facts.push(t!("preview-3d-decimated", triangles = count(shown)));
         }
         facts
     }
