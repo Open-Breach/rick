@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ext::Transport;
@@ -246,15 +246,22 @@ struct Shared {
     looping: AtomicBool,
 }
 
+/// Where playback stands, which the thread that draws and the one that
+/// controls both change.
+#[derive(Debug)]
+struct Course {
+    speed: f64,
+    ended: bool,
+    error: Option<GstError>,
+}
+
 /// A `playbin` with an RGBA video sink: the transport of a media
-/// document.
+/// document, which uses it to draw while the pane controls it.
 pub struct Player {
     pipeline: gst::Element,
     shared: Arc<Shared>,
     duration: Option<Duration>,
-    speed: f64,
-    ended: bool,
-    error: Option<GstError>,
+    course: Mutex<Course>,
     /// Audio goes to a `fakesink` because no audio device could be opened.
     muted: bool,
     video: bool,
@@ -264,7 +271,7 @@ impl std::fmt::Debug for Player {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Player")
             .field("duration", &self.duration)
-            .field("speed", &self.speed)
+            .field("course", &self.course)
             .field("video", &self.video)
             .field("muted", &self.muted)
             .finish_non_exhaustive()
@@ -357,9 +364,11 @@ impl Player {
             pipeline,
             shared,
             duration: None,
-            speed: 1.0,
-            ended: false,
-            error: None,
+            course: Mutex::new(Course {
+                speed: 1.0,
+                ended: false,
+                error: None,
+            }),
             muted,
             video,
         };
@@ -411,11 +420,12 @@ impl Player {
         Ok(())
     }
 
-    /// Takes the messages waiting on the bus: an error ends playback, an
-    /// end of stream loops or stops.
-    fn poll_bus(&mut self) {
+    /// Where playback stands, after the messages waiting on the bus: an
+    /// error ends playback, an end of stream loops or stops.
+    fn course(&self) -> MutexGuard<'_, Course> {
+        let mut course = self.course.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(bus) = self.pipeline.bus() else {
-            return;
+            return course;
         };
         while let Some(message) = bus.pop() {
             match message.view() {
@@ -426,19 +436,26 @@ impl Player {
                             gst::ClockTime::ZERO,
                         );
                     } else {
-                        self.ended = true;
+                        course.ended = true;
                         let _ = self.pipeline.set_state(gst::State::Paused);
                     }
                 }
                 _ => {
                     if let Some(error) = bus_error(&message) {
                         tracing::warn!(%error, "playback stopped");
-                        self.error = Some(error);
+                        course.error = Some(error);
                         let _ = self.pipeline.set_state(gst::State::Null);
                     }
                 }
             }
         }
+        course
+    }
+
+    /// Ends playback for good, whoever still holds the player.
+    pub fn close(&self) {
+        self.course().error = Some(GstError::Cancelled);
+        let _ = self.pipeline.set_state(gst::State::Null);
     }
 
     /// Takes only error messages, for the preroll.
@@ -456,8 +473,8 @@ impl Player {
 
     /// The latest video frame, if the stream has video and one arrived.
     #[must_use]
-    pub fn frame(&mut self) -> Option<VideoFrame> {
-        self.poll_bus();
+    pub fn frame(&self) -> Option<VideoFrame> {
+        drop(self.course());
         self.shared
             .latest
             .lock()
@@ -467,8 +484,12 @@ impl Player {
 
     /// Why playback stopped, if it did.
     #[must_use]
-    pub fn error(&self) -> Option<&GstError> {
-        self.error.as_ref()
+    pub fn error(&self) -> Option<GstError> {
+        self.course
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .error
+            .clone()
     }
 
     /// Whether the audio goes nowhere because no device could be opened.
@@ -480,10 +501,13 @@ impl Player {
     /// Whether playback reached the end and stopped there.
     #[must_use]
     pub fn ended(&self) -> bool {
-        self.ended
+        self.course
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ended
     }
 
-    fn seek_to(&mut self, position: Duration, rate: f64) {
+    fn seek_to(&self, course: &mut Course, position: Duration, rate: f64) {
         let Ok(position) = gst::ClockTime::try_from(position) else {
             return;
         };
@@ -499,8 +523,8 @@ impl Player {
             )
             .is_ok()
         {
-            self.speed = rate;
-            self.ended = false;
+            course.speed = rate;
+            course.ended = false;
         }
     }
 }
@@ -512,29 +536,31 @@ impl Drop for Player {
 }
 
 impl Transport for Player {
-    fn play(&mut self) {
-        self.poll_bus();
-        if self.error.is_some() {
+    fn play(&self) {
+        let mut course = self.course();
+        if course.error.is_some() {
             return;
         }
-        if self.ended {
-            self.seek_to(Duration::ZERO, self.speed);
+        if course.ended {
+            let speed = course.speed;
+            self.seek_to(&mut course, Duration::ZERO, speed);
         }
         let _ = self.pipeline.set_state(gst::State::Playing);
     }
 
-    fn pause(&mut self) {
-        self.poll_bus();
-        if self.error.is_none() {
+    fn pause(&self) {
+        let course = self.course();
+        if course.error.is_none() {
             let _ = self.pipeline.set_state(gst::State::Paused);
         }
     }
 
-    fn seek(&mut self, to: Duration) {
-        self.poll_bus();
-        if self.error.is_none() {
+    fn seek(&self, to: Duration) {
+        let mut course = self.course();
+        if course.error.is_none() {
             let to = self.duration.map_or(to, |d| to.min(d));
-            self.seek_to(to, self.speed);
+            let speed = course.speed;
+            self.seek_to(&mut course, to, speed);
         }
     }
 
@@ -550,8 +576,9 @@ impl Transport for Player {
 
     fn playing(&self) -> bool {
         let (_, current, pending) = self.pipeline.state(gst::ClockTime::ZERO);
-        !self.ended
-            && self.error.is_none()
+        let course = self.course.lock().unwrap_or_else(PoisonError::into_inner);
+        !course.ended
+            && course.error.is_none()
             && (current == gst::State::Playing || pending == gst::State::Playing)
     }
 
@@ -562,7 +589,7 @@ impl Transport for Player {
         volume.clamp(0.0, 1.0)
     }
 
-    fn set_volume(&mut self, volume: f32) {
+    fn set_volume(&self, volume: f32) {
         self.pipeline
             .set_property("volume", f64::from(volume.clamp(0.0, 1.0)));
     }
@@ -570,19 +597,23 @@ impl Transport for Player {
     fn speed(&self) -> f32 {
         // A rate is a small number; the narrowing is exact enough.
         #[allow(clippy::cast_possible_truncation)]
-        let speed = self.speed as f32;
+        let speed = self
+            .course
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .speed as f32;
         speed
     }
 
-    fn set_speed(&mut self, speed: f32) {
+    fn set_speed(&self, speed: f32) {
         let rate = f64::from(speed.clamp(0.25, 4.0));
         let at = self.position();
-        self.seek_to(at, rate);
+        self.seek_to(&mut self.course(), at, rate);
     }
 
-    fn step(&mut self) {
-        self.poll_bus();
-        if self.error.is_some() || !self.video {
+    fn step(&self) {
+        let course = self.course();
+        if course.error.is_some() || !self.video {
             return;
         }
         let _ = self.pipeline.set_state(gst::State::Paused);
@@ -598,7 +629,7 @@ impl Transport for Player {
         self.shared.looping.load(Ordering::Relaxed)
     }
 
-    fn set_looping(&mut self, on: bool) {
+    fn set_looping(&self, on: bool) {
         self.shared.looping.store(on, Ordering::Relaxed);
     }
 }

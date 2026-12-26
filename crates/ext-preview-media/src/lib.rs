@@ -6,7 +6,7 @@
 //! headers and tags, [`probe`]), then, when the plugin was built with the
 //! `gstreamer` feature and GStreamer initialises, asks the Discoverer for
 //! the streams and tags, opens a `gst::Player` that prerolls the first
-//! frame and becomes the document's [`Transport`] (play, pause, seek,
+//! frame and becomes the document's [`ext::Transport`] (play, pause, seek,
 //! volume, speed, frame step, loop), and for audio decodes the file to a
 //! [`Waveform`] inside the preview job. `render` returns the latest video
 //! frame, or the waveform with the position marked and the cover art above
@@ -28,10 +28,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ext::Text;
+#[cfg(feature = "gstreamer")]
+use ext::Transport;
 use ext::{
     API_VERSION, Buffer, Capabilities, ControlId, ControlValue, Extension, Frame, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, TextBlock, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -154,7 +156,7 @@ pub struct MediaDoc {
     measured: Option<Duration>,
     cover: Option<Cover>,
     #[cfg(feature = "gstreamer")]
-    player: Option<gst::Player>,
+    player: Option<Arc<gst::Player>>,
     poster: Option<Poster>,
 }
 
@@ -332,8 +334,8 @@ impl PreviewDoc for MediaDoc {
             return Err(Error::NotFound);
         }
         #[cfg(feature = "gstreamer")]
-        if let Some(player) = &mut self.player {
-            if let Some(error) = player.error().cloned() {
+        if let Some(player) = &self.player {
+            if let Some(error) = player.error() {
                 self.playback = Playback::Unavailable(error.to_string());
                 self.player = None;
             } else if !self.kind.is_audio()
@@ -461,14 +463,19 @@ impl PreviewDoc for MediaDoc {
         ))
     }
 
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        #[cfg(feature = "gstreamer")]
-        {
-            self.player.as_mut().map(|p| p as &mut dyn Transport)
-        }
-        #[cfg(not(feature = "gstreamer"))]
-        {
-            None
+    #[cfg(feature = "gstreamer")]
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        let player = Arc::clone(self.player.as_ref()?);
+        Some(player)
+    }
+}
+
+/// Playback ends with the document, whoever still holds the transport.
+#[cfg(feature = "gstreamer")]
+impl Drop for MediaDoc {
+    fn drop(&mut self) {
+        if let Some(player) = &self.player {
+            player.close();
         }
     }
 }
@@ -610,7 +617,7 @@ fn with_gstreamer(
     let (player, playback) = match gst::Player::open(path, !kind.is_audio(), cancel) {
         Ok(player) => {
             let muted = player.is_muted();
-            (Some(player), Playback::Ready { version, muted })
+            (Some(Arc::new(player)), Playback::Ready { version, muted })
         }
         Err(gst::GstError::Cancelled) => return Err(Error::Cancelled),
         Err(error) => {

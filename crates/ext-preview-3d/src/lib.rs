@@ -40,7 +40,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Gesture, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, SettingsStore, TextBlock, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, SettingsStore, TextBlock, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -868,9 +868,5 @@ impl PreviewDoc for Doc3d {
             }
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }

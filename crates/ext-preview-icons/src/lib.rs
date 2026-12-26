@@ -44,7 +44,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, Text, TextLayer, Transport, Version, async_trait,
+    RenderRequest, Text, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -510,10 +510,6 @@ impl PreviewDoc for IconDoc {
             (HOTSPOT, _, _) => Err(Error::Unsupported("the hotspot toggle takes on or off")),
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

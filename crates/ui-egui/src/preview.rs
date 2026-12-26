@@ -36,6 +36,7 @@
 use ext::t;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -283,6 +284,8 @@ impl TextOptions<'_> {
 pub struct Slot {
     entry: Option<EntryId>,
     doc: Option<Box<dyn PreviewDoc>>,
+    /// The document's playback, also while the document is out.
+    transport: Option<Arc<dyn Transport>>,
     pending: Option<(RenderKey, oneshot::Receiver<Rendered>)>,
     textures: Vec<Cached>,
     tick: u64,
@@ -370,6 +373,7 @@ impl Slot {
         self.status = doc.status();
         self.controls = doc.controls();
         self.content = doc.content();
+        self.transport = doc.transport();
         // The layer grows as pages render; copy it when it changed.
         let size = |layer: &TextLayer| {
             (
@@ -575,10 +579,10 @@ impl Slot {
             .map(|c| c.size)
     }
 
-    /// The document's playback control, when it is media and the document
-    /// is not out rendering.
-    pub fn transport(&mut self) -> Option<&mut dyn Transport> {
-        self.doc.as_mut()?.transport()
+    /// The document's playback control, when it is media.
+    #[must_use]
+    pub fn transport(&self) -> Option<&dyn Transport> {
+        self.transport.as_deref()
     }
 
     /// What went wrong, if anything.
@@ -1086,6 +1090,7 @@ impl Previews {
             slot.reset(entry);
         }
         slot.doc = None;
+        slot.transport = None;
         slot.previewer = None;
         slot.error = None;
         slot.capped = None;
@@ -1146,6 +1151,7 @@ impl Previews {
             slot.reset(entry);
         }
         slot.doc = None;
+        slot.transport = None;
         slot.previewer = None;
         slot.error = None;
         slot.placeholder = None;
@@ -1401,7 +1407,7 @@ fn draw_texture(
         slot.forward_gestures(ui, &response);
     }
     // Media plays: every frame is rendered again while it does.
-    if slot.transport().is_some_and(|t| t.playing()) {
+    if slot.transport().is_some_and(<dyn Transport>::playing) {
         slot.outdate();
         ctx.request_repaint_after(Duration::from_millis(16));
     }

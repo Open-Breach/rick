@@ -39,7 +39,7 @@ use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Field, Frame, Icon,
     InfoSection, Manifest, MissingLibrary, Platforms, Points, PreviewControl, PreviewDoc,
     Previewer, Provider, Registry, RenderRequest, SettingsSchema, SettingsStore, TextBlock,
-    TextLayer, Transport, Value, Version, async_trait,
+    TextLayer, Value, Version, async_trait,
 };
 use pdfium_render::prelude::Pdfium;
 use sys::process::no_window;
@@ -992,10 +992,6 @@ impl PreviewDoc for OfficeDoc {
         Err(Error::Unsupported(
             "office documents have no controls of their own",
         ))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

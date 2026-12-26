@@ -7,15 +7,21 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use ext::Extension;
+use ext::{
+    Capabilities, ControlId, ControlValue, Extension, Frame, InfoSection, Manifest, Platforms,
+    Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry, RenderRequest, TextLayer,
+    Transport, async_trait,
+};
 use model::SelectionChange;
 use platform::{Clipboard as _, ConfigDir, Fake};
 use tests::{local, media};
+use types::{CancelToken, Entry, Error, ExtId, Location};
 use ui_egui::keys::Intent;
 use ui_egui::{EguiHost, RickUi, icons};
 
@@ -952,6 +958,175 @@ fn an_upright_video_is_letterboxed_and_the_pane_and_its_transport_stay() {
         lying.width() > lying.height() && lying.width() > upright.width(),
         "the lying clip is wider: {lying:?}"
     );
+}
+
+/// A film whose frames are drawn only while the test lets them.
+#[derive(Default)]
+struct Reel {
+    /// Frames asked for, and whether they have to wait.
+    drawn: Mutex<(usize, bool)>,
+    go: Condvar,
+    playing: AtomicBool,
+}
+
+impl Reel {
+    fn hold(&self, on: bool) {
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).1 = on;
+        self.go.notify_all();
+    }
+
+    fn asked_for(&self) -> usize {
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+}
+
+impl Transport for Reel {
+    fn play(&self) {
+        self.playing.store(true, Ordering::SeqCst);
+    }
+    fn pause(&self) {
+        self.playing.store(false, Ordering::SeqCst);
+    }
+    fn seek(&self, _to: Duration) {}
+    fn position(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn duration(&self) -> Option<Duration> {
+        Some(Duration::from_mins(1))
+    }
+    fn playing(&self) -> bool {
+        self.playing.load(Ordering::SeqCst)
+    }
+}
+
+/// Shows it for every file.
+struct Reels {
+    manifest: Manifest,
+    reel: Arc<Reel>,
+}
+
+impl Extension for Reels {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.previewer(Arc::new(Projector(Arc::clone(&self.reel))));
+        Ok(())
+    }
+}
+
+struct Projector(Arc<Reel>);
+
+#[async_trait]
+impl Previewer for Projector {
+    fn id(&self) -> ExtId {
+        ExtId("reels")
+    }
+    fn score(&self, _entry: &Entry, _sniff: &[u8]) -> u8 {
+        250
+    }
+    async fn open(
+        &self,
+        _loc: &Location,
+        _provider: Arc<dyn Provider>,
+        _cancel: CancelToken,
+    ) -> Result<Box<dyn PreviewDoc>, Error> {
+        Ok(Box::new(Shown(Arc::clone(&self.0))))
+    }
+}
+
+struct Shown(Arc<Reel>);
+
+impl PreviewDoc for Shown {
+    fn pages(&self) -> Option<usize> {
+        None
+    }
+    fn render(&mut self, _page: usize, _req: RenderRequest) -> Result<Frame, Error> {
+        let mut drawn = self.0.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        drawn.0 += 1;
+        let wait = Duration::from_secs(20);
+        let held = self.0.go.wait_timeout_while(drawn, wait, |drawn| drawn.1);
+        drop(held);
+        Ok(Frame::Rgba {
+            width: 4,
+            height: 4,
+            data: vec![255; 64].into(),
+        })
+    }
+    fn text_layer(&self) -> Option<&TextLayer> {
+        None
+    }
+    fn sections(&self) -> Vec<InfoSection> {
+        Vec::new()
+    }
+    fn status(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn controls(&self) -> Vec<PreviewControl> {
+        Vec::new()
+    }
+    fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
+        Err(Error::Unsupported("no controls"))
+    }
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        let reel = Arc::clone(&self.0);
+        Some(reel)
+    }
+}
+
+/// While a frame is drawn on another thread the pane has no document, but
+/// the transport stays in the toolbar and takes a click.
+#[test]
+fn a_click_on_pause_while_a_frame_is_drawn_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("film.reel"), b"reel").unwrap_or_else(|e| panic!("{e}"));
+    let reel = Arc::new(Reel::default());
+    let reels = Reels {
+        manifest: Manifest {
+            id: ExtId("reels"),
+            name: "Reels",
+            description: "",
+            icon: "",
+            version: ext::Version::new(0, 1, 0),
+            api_version: ext::API_VERSION,
+            requires: Capabilities::empty(),
+            points: Points::PREVIEWER,
+            platforms: Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[],
+            commands: &[],
+        },
+        reel: Arc::clone(&reel),
+    };
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let size = egui::vec2(1100.0, 700.0);
+    let mut harness = window(&fake, dir.path(), size, 500.0, vec![Arc::new(reels)]);
+    select(&mut harness, "film.reel");
+    let click = |harness: &mut Harness<'_, RickUi>, glyph: &str| {
+        harness.get_by_label(glyph).click();
+        harness.step();
+        harness.step();
+    };
+
+    // The next frame does not end.
+    reel.hold(true);
+    let before = reel.asked_for();
+    click(&mut harness, icons::PLAY);
+    assert!(reel.playing());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reel.asked_for() == before {
+        assert!(Instant::now() < deadline, "no frame is asked for");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    harness.step();
+    let pane = harness.state().app().model().focused;
+    let slot = harness.state().previews().get(pane);
+    assert!(slot.is_some_and(ui_egui::preview::Slot::rendering));
+    click(&mut harness, icons::PAUSE);
+    assert!(!reel.playing(), "the click was lost");
+    reel.hold(false);
 }
 
 /// Presses the primary button at `from`, moves to `to` in small steps and

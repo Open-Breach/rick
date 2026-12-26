@@ -22,7 +22,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Gesture, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, TextLayer, Version, async_trait,
 };
 use ext_preview_3d::fixtures;
 use model::SelectionChange;
@@ -417,9 +417,6 @@ impl PreviewDoc for GestureDoc {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((id, value));
         Ok(())
-    }
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

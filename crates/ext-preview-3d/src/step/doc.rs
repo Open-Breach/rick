@@ -2,7 +2,7 @@
 
 use ext::{
     ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc, RenderRequest,
-    Text, TextBlock, TextLayer, Transport,
+    Text, TextBlock, TextLayer,
 };
 use types::Error;
 
@@ -185,9 +185,5 @@ impl PreviewDoc for StepDoc {
                 Err(_) => Err(Error::Unsupported("no such control")),
             },
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }

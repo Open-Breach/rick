@@ -39,8 +39,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
     InfoSection, Listing, ListingEntry, Manifest, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, TextBlock, TextLayer, Transport, Version,
-    async_trait,
+    Previewer, Provider, Registry, RenderRequest, TextBlock, TextLayer, Version, async_trait,
 };
 pub use ext_vfs_archive::Resolver;
 use sys::ImageFormat;
@@ -923,10 +922,6 @@ impl PreviewDoc for ArchiveDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("archives have no controls of their own"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

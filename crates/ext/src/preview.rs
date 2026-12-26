@@ -80,9 +80,6 @@
 //!             _ => Err(Error::Unsupported("no such control")),
 //!         }
 //!     }
-//!     fn transport(&mut self) -> Option<&mut dyn Transport> {
-//!         None
-//!     }
 //! }
 //!
 //! #[async_trait]
@@ -224,7 +221,6 @@
 //!     # fn text_layer(&self) -> Option<&TextLayer> { None }
 //!     # fn sections(&self) -> Vec<InfoSection> { Vec::new() }
 //!     # fn status(&self) -> Vec<String> { Vec::new() }
-//!     # fn transport(&mut self) -> Option<&mut dyn Transport> { None }
 //! }
 //!
 //! let names: Arc<[String]> = ["Income", "Costs"].map(str::to_owned).into();
@@ -333,13 +329,18 @@ pub enum Frame {
 /// set. While `playing` is `true` the UI renders again every frame; the
 /// document's `render` returns the latest video frame (or the waveform
 /// with the position marked) each time.
-pub trait Transport {
+///
+/// It is an object of its own beside the document, which is away on a
+/// worker thread while a frame is drawn: the pane keeps it and may use it
+/// at any time, also from another thread than the one that draws. All of it
+/// answers without waiting.
+pub trait Transport: Send + Sync {
     /// Starts or resumes playback.
-    fn play(&mut self);
+    fn play(&self);
     /// Pauses playback.
-    fn pause(&mut self);
+    fn pause(&self);
     /// Jumps to a position.
-    fn seek(&mut self, to: Duration);
+    fn seek(&self, to: Duration);
     /// Current position.
     fn position(&self) -> Duration;
     /// Total length, when known.
@@ -352,7 +353,7 @@ pub trait Transport {
     }
     /// Sets the volume, clamped to 0.0 ..= 1.0; ignored without a volume
     /// control.
-    fn set_volume(&mut self, _volume: f32) {}
+    fn set_volume(&self, _volume: f32) {}
     /// Playback speed as a factor of real time: 1.0 is normal, 0.5 half,
     /// 2.0 double.
     fn speed(&self) -> f32 {
@@ -360,15 +361,15 @@ pub trait Transport {
     }
     /// Sets the playback speed; ignored by transports that cannot change
     /// it.
-    fn set_speed(&mut self, _speed: f32) {}
+    fn set_speed(&self, _speed: f32) {}
     /// Pauses and advances by one video frame; nothing for audio.
-    fn step(&mut self) {}
+    fn step(&self) {}
     /// Whether playback starts over at the end instead of stopping.
     fn looping(&self) -> bool {
         false
     }
     /// Turns looping on or off.
-    fn set_looping(&mut self, _on: bool) {}
+    fn set_looping(&self, _on: bool) {}
 }
 
 /// A glyph the pane draws for a section badge or a control. The pane maps
@@ -792,8 +793,14 @@ pub trait PreviewDoc: Send {
     /// document then stays on the part it had.
     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error>;
 
-    /// Playback control; media only.
-    fn transport(&mut self) -> Option<&mut dyn Transport>;
+    /// Playback control; media only. The pane keeps it while the document
+    /// is away drawing a frame and asks again after each frame, so a
+    /// document whose playback broke gives none from then on, and one that
+    /// goes on gives the same object each time. Dropping the
+    /// document ends the playback, whoever still holds this.
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        None
+    }
 }
 
 /// How much of a file a previewer reads, which decides how a file on a
@@ -900,41 +907,42 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
     use super::*;
 
     /// A transport with the six required methods only.
+    #[derive(Default)]
     struct Bare {
-        playing: bool,
-        at: Duration,
+        playing: AtomicBool,
+        at: Mutex<Duration>,
     }
 
     impl Transport for Bare {
-        fn play(&mut self) {
-            self.playing = true;
+        fn play(&self) {
+            self.playing.store(true, Ordering::Relaxed);
         }
-        fn pause(&mut self) {
-            self.playing = false;
+        fn pause(&self) {
+            self.playing.store(false, Ordering::Relaxed);
         }
-        fn seek(&mut self, to: Duration) {
-            self.at = to;
+        fn seek(&self, to: Duration) {
+            *self.at.lock().unwrap_or_else(PoisonError::into_inner) = to;
         }
         fn position(&self) -> Duration {
-            self.at
+            *self.at.lock().unwrap_or_else(PoisonError::into_inner)
         }
         fn duration(&self) -> Option<Duration> {
             None
         }
         fn playing(&self) -> bool {
-            self.playing
+            self.playing.load(Ordering::Relaxed)
         }
     }
 
     #[test]
     fn the_optional_transport_methods_default_to_doing_nothing() {
-        let mut t = Bare {
-            playing: false,
-            at: Duration::ZERO,
-        };
+        let t = Bare::default();
         assert!((t.volume() - 1.0).abs() < f32::EPSILON);
         t.set_volume(0.2);
         assert!((t.volume() - 1.0).abs() < f32::EPSILON, "no volume control");
@@ -1013,9 +1021,6 @@ mod tests {
         }
         fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
             Err(Error::Unsupported("none"))
-        }
-        fn transport(&mut self) -> Option<&mut dyn Transport> {
-            None
         }
     }
 

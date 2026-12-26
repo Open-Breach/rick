@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ext::{
     Content, ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc,
-    RenderRequest, Text, TextBlock, TextLayer, Transport,
+    RenderRequest, Text, TextBlock, TextLayer,
 };
 use ext_vfs_archive::{MissingLibrary, Resolver, diskimage};
 use sys::ImageFormat;
@@ -164,9 +164,5 @@ impl PreviewDoc for MissingDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("a missing library has no controls"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }

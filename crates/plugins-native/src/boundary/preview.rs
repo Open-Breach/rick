@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ext::{
     Content, ControlId, ControlValue, DialogFilter, Frame, Gesture, Grid, Icon, InfoSection,
     Listing, MissingLibrary, PreviewControl, PreviewDoc, Previewer, Provider, Reads, RenderRequest,
-    Text, TextLayer, Transport, async_trait,
+    Text, TextLayer, async_trait,
 };
 use plugin_abi::args::{Args, Fault, bad};
 use plugin_abi::contract::{
@@ -345,9 +345,5 @@ impl PreviewDoc for Document {
 
     fn content(&self) -> Option<Content> {
         self.facts.content.clone()
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }

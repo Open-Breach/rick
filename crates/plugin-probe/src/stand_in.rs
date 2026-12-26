@@ -17,8 +17,8 @@ use ext::{
     ConsoleWaker, ControlId, ControlValue, CopyOptions, DecorateCtx, Decoration, Decorator,
     EntryStream, Form, Frame, InfoSection, JobRunner, Level, LinkKind, ListOptions, PanelSection,
     PreviewControl, PreviewDoc, Previewer, ProgressSink, Provider, ReadHandle, Registry,
-    RemoveMode, RenderRequest, Screen, Shortcut, TermColor, Text, TextLayer, Transport, UiHost,
-    View, WriteHandle, WriteOptions, async_trait,
+    RemoveMode, RenderRequest, Screen, Shortcut, TermColor, Text, TextLayer, UiHost, View,
+    WriteHandle, WriteOptions, async_trait,
 };
 use futures::StreamExt as _;
 use types::{
@@ -631,10 +631,6 @@ impl PreviewDoc for Film {
 
     fn set_control(&mut self, _: ControlId, _: ControlValue) -> Result<(), Error> {
         Err(READ_ONLY)
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

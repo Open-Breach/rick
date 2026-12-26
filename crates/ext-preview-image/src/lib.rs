@@ -30,7 +30,7 @@ use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, TextLayer, Transport, Version, async_trait,
+    RenderRequest, TextLayer, Version, async_trait,
 };
 use image::{AnimationDecoder as _, DynamicImage, ImageFormat, RgbaImage};
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -709,10 +709,6 @@ impl PreviewDoc for ImageDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("images have no controls of their own"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

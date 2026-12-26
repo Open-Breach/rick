@@ -609,7 +609,7 @@ mod with_gstreamer {
 
     /// The first frame of the clip at `path`, from the player.
     fn first_frame(path: &Path) -> crate::gst::VideoFrame {
-        let mut player = Player::open(path, true, &CancelToken::new())
+        let player = Player::open(path, true, &CancelToken::new())
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         player
             .frame()
@@ -739,7 +739,7 @@ mod with_gstreamer {
                             }
                             let at = Instant::now();
                             let frame = Player::open(&clip, true, &CancelToken::new())
-                                .map(|mut player| player.frame().is_some());
+                                .map(|player| player.frame().is_some());
                             let problem = match frame {
                                 Ok(true) => continue,
                                 Ok(false) => "no first frame".to_owned(),

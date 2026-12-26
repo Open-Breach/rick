@@ -327,6 +327,9 @@ the pull request that brought the change.
   Terminal as well (#416).
 - On Windows a folder no longer stays on *listing…* for ever when it is
   opened just as Rick stops watching another one (`notify` 8.2.2, #416).
+- Media preview: a click on play or pause, in the seek bar or on the volume
+  is no longer lost while the next frame is drawn, and the controls no
+  longer flicker meanwhile (#416).
 
 ### Security
 

@@ -250,7 +250,10 @@ use crate::search::SearchIndex;
 /// [`Action::role`] what Rick hands over to it, a rename of several
 /// entries, the console of a script, the start of a program or a restore
 /// from the Trash, where Rick looked for it by its id; `Invocation` gained
-/// `Script`, for the script a console is opened to run.
+/// `Script`, for the script a console is opened to run; and playback is an
+/// object of its own (#393): [`PreviewDoc::transport`] gives an
+/// `Arc<dyn Transport>` that can be used while a frame is drawn, or nothing
+/// without being written, and [`Transport`] takes `&self` throughout.
 pub const API_VERSION: u32 = 29;
 
 bitflags::bitflags! {

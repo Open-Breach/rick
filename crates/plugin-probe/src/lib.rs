@@ -21,7 +21,7 @@ use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
     Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection, JobRunner,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, Shortcut, TextBlock, TextLayer, Transport, UiHost, Version, async_trait,
+    RenderRequest, Shortcut, TextBlock, TextLayer, UiHost, Version, async_trait,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location, Progress};
 
@@ -220,10 +220,6 @@ impl PreviewDoc for ProbeDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("the probe has no controls"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

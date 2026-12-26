@@ -747,9 +747,6 @@ impl PreviewDoc for Picture {
     fn set_control(&mut self, _: ext::ControlId, _: ext::ControlValue) -> Result<(), Error> {
         Ok(())
     }
-    fn transport(&mut self) -> Option<&mut dyn ext::Transport> {
-        None
-    }
 }
 
 /// Remembers the connections it was told.

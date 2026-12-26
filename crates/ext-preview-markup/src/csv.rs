@@ -16,7 +16,7 @@ use std::sync::Arc;
 use ext::Text;
 use ext::{
     Content, ControlId, ControlValue, Frame, Grid, Icon, InfoSection, PreviewControl, PreviewDoc,
-    Previewer, Provider, Reads, RenderRequest, TextBlock, TextLayer, Transport, async_trait,
+    Previewer, Provider, Reads, RenderRequest, TextBlock, TextLayer, async_trait,
 };
 use types::{CancelToken, Entry, Error, ExtId, Location};
 
@@ -475,10 +475,6 @@ impl PreviewDoc for CsvDoc {
             (RENDERED, _) => Err(Error::Unsupported("the Rendered toggle takes on or off")),
             _ => Err(Error::Unsupported("CSV files have no other control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 
