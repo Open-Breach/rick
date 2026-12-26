@@ -6,27 +6,29 @@
 //! unit to millimetres and colours each face as the file says.
 //!
 //! The reader is young, and what it cannot do is counted rather than
-//! hidden: a face it leaves out, and a face whose mesh is nonsense
-//! ([`check`]), are missing from the picture and [`Faces::missing`] says
-//! how many. When half of the faces are missing the model is refused.
+//! hidden: a body or a face it leaves out (`census`), a face whose mesh is
+//! nonsense (`check`) and a part whose place it cannot tell are missing
+//! from the picture, and [`Faces::missing`] says how many faces that is.
+//! When half of the faces are missing the model is refused.
 //!
-//! The reader runs on a thread of its own with a large stack, since it
-//! follows the nesting of the file, and one at a time ([`parse`]): it
-//! cannot be stopped, so a second file waits for it, or gives up when the
-//! selection moves on.
+//! The reader follows the nesting of the file, so it runs on a thread of
+//! its own with a large stack, and it cannot be stopped, so files take
+//! turns (`turn`): one is read at a time, in the order they came. A file
+//! nobody waits for any more ends its call at once and its reader's result
+//! is dropped; one that takes longer than [`LIMIT`] is given up.
 
+mod census;
 mod check;
 mod doc;
 #[cfg(test)]
 mod tests;
+mod turn;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, PoisonError, TryLockError};
-use std::time::Duration;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 
 use oxideav_step::schema::Entity;
-use oxideav_step::style::Styles;
-use oxideav_step::units::context_units;
 use oxideav_step::{
     ApSchema, GeometryLimits, Occurrence, OccurrenceColour, ReadOptions, Rgba, Shape, StepFile,
     StepLimits, StepModel, Tolerance, Transform,
@@ -34,6 +36,8 @@ use oxideav_step::{
 use types::CancelToken;
 
 use crate::mesh::{self, Mesh};
+use census::Census;
+use turn::TURNS;
 
 pub use doc::{RENDERED, Source, StepDoc, WINDOW};
 
@@ -42,17 +46,18 @@ pub use doc::{RENDERED, Source, StepDoc, WINDOW};
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// The most triangles a model may come to with every part in its place.
 pub const MAX_TRIANGLES: usize = 8_000_000;
+/// How long a file may take to read, for the ones that wait behind it.
+pub const LIMIT: Duration = Duration::from_secs(30);
 /// The most placed parts, so that an assembly of assemblies stays finite.
 const MAX_PLACEMENTS: usize = 250_000;
+/// The deepest assembly, which the reader does not go beyond either.
+const MAX_DEPTH: usize = 256;
 /// Files above this are meshed coarsely, for the time it takes.
 const LARGE: usize = 4 * 1024 * 1024;
 /// The stack of the thread the reader runs on.
 const STACK: usize = 64 * 1024 * 1024;
-/// How often a waiting file looks whether the reader is free.
+/// How often a waiting file looks whether anybody still wants it.
 const WAIT: Duration = Duration::from_millis(20);
-
-/// Held while the reader runs.
-static READER: Mutex<()> = Mutex::new(());
 
 /// The faces of a model, each counted as often as its part is placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,6 +89,9 @@ pub enum StepError {
     /// The file breaks the syntax of an exchange file.
     #[error("the file is damaged or cut short")]
     Damaged,
+    /// The header, which says what the file is, breaks its own rules.
+    #[error("the file's header could not be read")]
+    Header,
     /// Nothing in it has a surface.
     #[error("the file has no surfaces to draw")]
     Empty,
@@ -98,6 +106,12 @@ pub enum StepError {
     /// The file, or the model it describes, is over a limit.
     #[error("the model is too large for a preview")]
     TooLarge,
+    /// The reader is not done within [`LIMIT`].
+    #[error("the model takes too long to read")]
+    TooSlow,
+    /// Readers of files before this one never came to an end.
+    #[error("other STEP files are still being read")]
+    Busy,
     /// The reader failed on the file.
     #[error("the file could not be read")]
     Failed,
@@ -113,42 +127,65 @@ pub fn is_step(sniff: &[u8]) -> bool {
         .starts_with(b"ISO-10303-21")
 }
 
-/// Reads `bytes`, one file at a time: a second call waits until the first
-/// is done or `cancel` fires. The reader itself cannot be stopped; what it
-/// gives for a cancelled file is dropped.
+/// Reads `bytes` when it is the file's turn, and returns early when
+/// `cancel` fires or the reader takes longer than [`LIMIT`]; what the
+/// reader then still gives is dropped.
 ///
 /// # Errors
 ///
 /// [`StepError`], whose text says why there is nothing to draw.
-pub fn parse(bytes: &[u8], cancel: &CancelToken) -> Result<Step, StepError> {
+pub fn parse(bytes: Vec<u8>, cancel: &CancelToken) -> Result<Step, StepError> {
+    parse_within(bytes, cancel, LIMIT)
+}
+
+fn parse_within(bytes: Vec<u8>, cancel: &CancelToken, limit: Duration) -> Result<Step, StepError> {
     if bytes.len() > MAX_BYTES {
         return Err(StepError::TooLarge);
     }
-    let _reading = loop {
-        if cancel.is_cancelled() {
-            return Err(StepError::Cancelled);
-        }
-        match READER.try_lock() {
-            Ok(guard) => break guard,
-            Err(TryLockError::Poisoned(poisoned)) => break PoisonError::into_inner(poisoned),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(WAIT),
+    let turn = TURNS.wait(cancel)?;
+    let id = turn.id();
+    let given_up = CancelToken::new();
+    let (give, answer) = channel();
+    let reader = {
+        let given_up = given_up.clone();
+        move || {
+            // Held to the reader's very end, a panic included.
+            let _turn = turn;
+            // Nobody may be waiting for the answer any more.
+            let _ = give.send(read(&bytes, &given_up));
         }
     };
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("rick-step".to_owned())
-            .stack_size(STACK)
-            .spawn_scoped(scope, || read(bytes))
-            .map_err(|error| {
-                tracing::warn!(%error, "no thread for the STEP reader");
-                StepError::Failed
-            })?
-            .join()
-            .unwrap_or_else(|_| {
+    if let Err(error) = std::thread::Builder::new()
+        .name("rick-step".to_owned())
+        .stack_size(STACK)
+        .spawn(reader)
+    {
+        tracing::warn!(%error, "no thread for the STEP reader");
+        return Err(StepError::Failed);
+    }
+    let started = Instant::now();
+    loop {
+        match answer.recv_timeout(WAIT) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Disconnected) => {
                 tracing::warn!("the STEP reader panicked");
-                Err(StepError::Failed)
-            })
-    })
+                return Err(StepError::Failed);
+            }
+            Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => {
+                given_up.cancel();
+                // It keeps its turn, but no longer than anybody else.
+                TURNS.give_up(id, limit.saturating_sub(started.elapsed()));
+                return Err(StepError::Cancelled);
+            }
+            Err(RecvTimeoutError::Timeout) if started.elapsed() >= limit => {
+                tracing::warn!("the STEP reader takes too long");
+                given_up.cancel();
+                TURNS.give_up(id, Duration::ZERO);
+                return Err(StepError::TooSlow);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 /// How finely the surfaces are meshed: circles of twenty sides and more,
@@ -168,6 +205,7 @@ fn tolerance(size: usize) -> Tolerance {
 fn explain(error: &oxideav_step::Error) -> StepError {
     tracing::debug!(%error, "STEP file not read");
     match error {
+        oxideav_step::Error::Parse(oxideav_ifc::Error::Header(_)) => StepError::Header,
         oxideav_step::Error::Parse(_) => StepError::Damaged,
         oxideav_step::Error::LimitExceeded(_) => StepError::TooLarge,
         oxideav_step::Error::NoGeometry(_) => StepError::Empty,
@@ -175,35 +213,49 @@ fn explain(error: &oxideav_step::Error) -> StepError {
     }
 }
 
-/// Reads the file, checks the faces and places the parts.
-fn read(bytes: &[u8]) -> Result<Step, StepError> {
+/// The part of `bytes` that is an exchange file: what follows its end, a
+/// signature or padding, is none of the reader's business.
+fn exchange(bytes: &[u8]) -> &[u8] {
+    const END: &[u8] = b"END-ISO-10303-21;";
+    bytes
+        .windows(END.len())
+        .rposition(|window| window == END)
+        .map_or(bytes, |at| &bytes[..at + END.len()])
+}
+
+/// Reads the file, checks the faces and places the parts, unless
+/// `given_up` fires on the way.
+fn read(bytes: &[u8], given_up: &CancelToken) -> Result<Step, StepError> {
     let limits = StepLimits::default().with_max_input_len(MAX_BYTES);
-    let step =
-        oxideav_ifc::parse_step_with_limits(bytes, &limits).map_err(|e| explain(&e.into()))?;
+    let step = oxideav_ifc::parse_step_with_limits(exchange(bytes), &limits)
+        .map_err(|e| explain(&e.into()))?;
+    let census = Census::of(&step)?;
     let options = ReadOptions::default()
         .with_tolerance(tolerance(bytes.len()))
         .with_geometry_limits(GeometryLimits::default().with_max_triangles(MAX_TRIANGLES));
     let model = oxideav_step::model_from_file(&step, &options).map_err(|e| explain(&e))?;
-    for warning in &model.warnings {
-        tracing::debug!(warning, "STEP");
+    let notes = Notes::of(&model.warnings);
+    if notes.over_limit {
+        return Err(StepError::TooLarge);
     }
 
-    let census = Census::of(&step);
-    let mut seen = HashSet::new();
+    let twice = twice(&step, &model);
     let shapes: Vec<Vec<Drawn<'_>>> = model
         .parts
         .iter()
         .map(|part| {
             part.shapes
                 .iter()
-                .map(|shape| Drawn::new(&step, shape, &census, model.length_unit_metres, &mut seen))
+                .filter(|shape| !twice.contains(&shape.item))
+                .map(|shape| Drawn::new(&step, shape, &census, &notes, model.length_unit_metres))
                 .collect()
         })
         .collect();
+    let (lost, loose) = census.lost(&model);
 
-    let mut placer = Placer::new(&model, &shapes);
+    let mut placer = Placer::new(&model, &census, &shapes, &lost, &notes, given_up);
     for root in &model.roots {
-        placer.place(root, &Transform::IDENTITY)?;
+        placer.place(root, &Transform::IDENTITY, true)?;
     }
     let Placer {
         mesh,
@@ -212,10 +264,8 @@ fn read(bytes: &[u8]) -> Result<Step, StepError> {
         used,
         ..
     } = placer;
-    // What belongs to no shape that was drawn: a body the reader gave up on.
-    let lost = census.faces.iter().filter(|f| !seen.contains(*f)).count();
-    faces.missing += lost;
-    faces.total += lost;
+    faces.missing += loose;
+    faces.total += loose;
     if faces.missing * 2 >= faces.total && faces.missing > 0 {
         return Err(StepError::Broken {
             missing: faces.missing,
@@ -232,63 +282,61 @@ fn read(bytes: &[u8]) -> Result<Step, StepError> {
     })
 }
 
-/// What the file holds, gathered once: its faces, less those it hides, and
-/// the context that gives each body its unit.
-struct Census {
-    /// The faces to draw.
-    faces: HashSet<u64>,
-    /// The representation context of each item of a representation.
-    contexts: HashMap<u64, u64>,
+/// What the reader says of its own accord and only in words. Its version
+/// is pinned, so the words are too, and the tests know them.
+#[derive(Debug, Default)]
+struct Notes {
+    /// Faces drawn without one of their loops: a hole is filled, or the
+    /// face is the hole.
+    without_loop: HashSet<u64>,
+    /// Occurrences whose place could not be read; they stand at the origin.
+    misplaced: HashSet<u64>,
+    /// The reader stopped at the limit of triangles.
+    over_limit: bool,
 }
 
-impl Census {
-    fn of(step: &StepFile) -> Self {
-        let mut faces = HashSet::new();
-        let mut contexts = HashMap::new();
-        for inst in step.instances.values() {
-            let entity = Entity { inst };
-            // An oriented face is another one seen from its other side.
-            if entity.is_a("FACE") && !entity.is_a("ORIENTED_FACE") {
-                faces.insert(inst.id);
-            } else if entity.is_a("REPRESENTATION")
-                && let Some(context) = entity.reference("context_of_items")
+impl Notes {
+    fn of(warnings: &[String]) -> Self {
+        let mut notes = Self::default();
+        for warning in warnings {
+            tracing::debug!(warning, "STEP");
+            if let Some((face, _)) = warning
+                .strip_prefix("face #")
+                .and_then(|rest| rest.split_once(": loop #"))
             {
-                for item in entity.list("items").unwrap_or_default() {
-                    if let Some(item) = item.as_reference() {
-                        contexts.insert(item, context);
-                    }
-                }
+                notes.without_loop.extend(face.parse::<u64>());
+            } else if let Some((usage, _)) = warning
+                .strip_prefix("assembly usage #")
+                .and_then(|rest| rest.split_once(": transformation not resolved"))
+            {
+                notes.misplaced.extend(usage.parse::<u64>());
+            } else if warning.starts_with("triangle budget exhausted") {
+                notes.over_limit = true;
             }
         }
-        for hidden in faces_under(step, Styles::collect(step).hidden, &faces) {
-            faces.remove(&hidden);
-        }
-        Self { faces, contexts }
+        notes
     }
 }
 
-/// Those of `faces` that are among `roots` or anywhere below them.
-fn faces_under(
-    step: &StepFile,
-    roots: impl IntoIterator<Item = u64>,
-    faces: &HashSet<u64>,
-) -> Vec<u64> {
-    let mut found = Vec::new();
-    let mut stack: Vec<u64> = roots.into_iter().collect();
-    let mut visited: HashSet<u64> = stack.iter().copied().collect();
-    while let Some(id) = stack.pop() {
-        if faces.contains(&id) {
-            // What a face refers to is its geometry, never another face.
-            found.push(id);
-            continue;
-        }
-        stack.extend(
-            step.references_of(id)
-                .into_iter()
-                .filter(|next| visited.insert(*next)),
-        );
+/// The tessellated bodies of `model` that stand for an exact one that is
+/// drawn as well: AP242 files may hold a body in both forms.
+fn twice(step: &StepFile, model: &StepModel) -> HashSet<u64> {
+    let shapes = || model.parts.iter().flat_map(|part| &part.shapes);
+    let mut drawn = HashSet::new();
+    for shape in shapes() {
+        drawn.insert(shape.item);
+        drawn.extend(&shape.triangle_faces);
     }
-    found
+    shapes()
+        .filter(|shape| {
+            let faces: HashSet<&u64> = shape.triangle_faces.iter().collect();
+            std::iter::once(&shape.item)
+                .chain(faces)
+                .filter_map(|id| Entity::get(step, *id))
+                .any(|entity| census::link(entity).any(|exact| drawn.contains(&exact)))
+        })
+        .map(|shape| shape.item)
+        .collect()
 }
 
 /// A shape of a part and which of its faces are drawn.
@@ -298,33 +346,30 @@ struct Drawn<'a> {
     refused: HashSet<u64>,
     /// Its faces, drawn or not.
     faces: Faces,
+    /// The colours of the shells of a body that has none of its own.
+    shells: HashMap<u64, Rgba>,
 }
 
 impl<'a> Drawn<'a> {
     fn new(
         step: &StepFile,
         shape: &'a Shape,
-        census: &Census,
+        census: &Census<'_>,
+        notes: &Notes,
         unit: f64,
-        seen: &mut HashSet<u64>,
     ) -> Self {
-        let units = census
-            .contexts
-            .get(&shape.item)
-            .map(|context| context_units(step, *context))
-            .unwrap_or_default();
-        let refused = check::refused(step, shape, &units, unit);
         let mut drawn: HashSet<u64> = shape.triangle_faces.iter().copied().collect();
+        let mut refused = check::refused(step, shape, &census.units(shape.item), unit);
+        refused.extend(drawn.intersection(&notes.without_loop));
         drawn.retain(|face| !refused.contains(face));
-        let of_shape = faces_under(step, [shape.item], &census.faces);
-        // The faces of a tessellated body are no `FACE`s, so they are
-        // known from its triangles alone.
+        // A tessellated body has no exact faces, and is known by those the
+        // reader drew: it gives up on the whole body or on none of it.
+        let of_shape = census.faces_of(shape.item);
         let missing = refused.len()
             + of_shape
                 .iter()
                 .filter(|face| !drawn.contains(face) && !refused.contains(face))
                 .count();
-        seen.extend(of_shape);
         Self {
             shape,
             faces: Faces {
@@ -332,14 +377,50 @@ impl<'a> Drawn<'a> {
                 missing,
             },
             refused,
+            shells: shells(step, shape.item, census),
         }
     }
+}
+
+/// The colour of each face of `item` that its shell has a colour for, when
+/// the body has none: the reader knows one colour for the whole body.
+fn shells(step: &StepFile, item: u64, census: &Census<'_>) -> HashMap<u64, Rgba> {
+    let colours = &census.styles().colour_of;
+    let body = Entity::get(step, item).filter(|_| !colours.contains_key(&item));
+    ["sbsm_boundary", "fbsm_faces"]
+        .into_iter()
+        .filter_map(|name| body?.list(name))
+        .flatten()
+        .filter_map(oxideav_ifc::Value::as_reference)
+        .filter_map(|shell| Some((shell, *colours.get(&shell)?)))
+        .flat_map(|(shell, colour)| {
+            census
+                .faces_of(shell)
+                .into_iter()
+                .map(move |face| (face, colour))
+        })
+        .collect()
+}
+
+/// The colours of one occurrence.
+#[derive(Debug, Default)]
+struct Here {
+    /// By the body or face they are for.
+    items: HashMap<u64, Rgba>,
+    /// Of the occurrence as such, or the nearest one around it.
+    occurrence: Option<Rgba>,
 }
 
 /// Puts every part where the assembly has it.
 struct Placer<'a> {
     model: &'a StepModel,
     shapes: &'a [Vec<Drawn<'a>>],
+    /// The faces of each part that the reader gave up on.
+    lost: &'a [usize],
+    notes: &'a Notes,
+    given_up: &'a CancelToken,
+    /// The colours by item, for the occurrences that are items.
+    items: &'a HashMap<u64, Rgba>,
     /// The colours that hold for one occurrence only, by every step of the
     /// path that names it.
     colours: HashMap<u64, Vec<&'a OccurrenceColour>>,
@@ -347,7 +428,7 @@ struct Placer<'a> {
     scale: f64,
     mesh: Mesh,
     faces: Faces,
-    /// The parts with a shape, as often as they are placed.
+    /// The parts with a body, as often as they are placed.
     parts: usize,
     /// The same, each once.
     used: HashSet<usize>,
@@ -359,7 +440,14 @@ struct Placer<'a> {
 }
 
 impl<'a> Placer<'a> {
-    fn new(model: &'a StepModel, shapes: &'a [Vec<Drawn<'a>>]) -> Self {
+    fn new(
+        model: &'a StepModel,
+        census: &'a Census<'_>,
+        shapes: &'a [Vec<Drawn<'a>>],
+        lost: &'a [usize],
+        notes: &'a Notes,
+        given_up: &'a CancelToken,
+    ) -> Self {
         let mut colours: HashMap<u64, Vec<&OccurrenceColour>> = HashMap::new();
         for colour in &model.occurrence_colours {
             for step in &colour.path {
@@ -370,6 +458,10 @@ impl<'a> Placer<'a> {
         Self {
             model,
             shapes,
+            lost,
+            notes,
+            given_up,
+            items: &census.styles().colour_of,
             colours,
             scale: if scale.is_finite() && scale > 0.0 {
                 scale
@@ -387,8 +479,17 @@ impl<'a> Placer<'a> {
     }
 
     /// Adds the part of `occurrence`, and those inside it, `parent` being
-    /// where the assembly around it stands.
-    fn place(&mut self, occurrence: &Occurrence, parent: &Transform) -> Result<(), StepError> {
+    /// where the assembly around it stands. What is not to be `drawn`, as
+    /// its place is not known, is counted as missing.
+    fn place(
+        &mut self,
+        occurrence: &Occurrence,
+        parent: &Transform,
+        drawn: bool,
+    ) -> Result<(), StepError> {
+        if self.given_up.is_cancelled() {
+            return Err(StepError::Cancelled);
+        }
         if self.inside.contains(&occurrence.part) {
             return Ok(());
         }
@@ -396,7 +497,7 @@ impl<'a> Placer<'a> {
             return Ok(());
         };
         self.placements += 1;
-        if self.placements > MAX_PLACEMENTS {
+        if self.placements > MAX_PLACEMENTS || self.inside.len() >= MAX_DEPTH {
             return Err(StepError::TooLarge);
         }
         let named = occurrence.placed_by.or(occurrence.id);
@@ -405,21 +506,36 @@ impl<'a> Placer<'a> {
         }
         self.inside.push(occurrence.part);
         let transform = parent.compose(&occurrence.transform);
+        let known = occurrence
+            .id
+            .is_none_or(|id| !self.notes.misplaced.contains(&id));
+        let drawn = drawn && known;
 
         let shapes = self
             .shapes
             .get(occurrence.part)
             .map_or(&[][..], Vec::as_slice);
-        if !shapes.is_empty() {
+        let lost = self.lost.get(occurrence.part).copied().unwrap_or(0);
+        self.faces.total += lost;
+        self.faces.missing += lost;
+        if lost > 0 || !shapes.is_empty() {
             self.parts += 1;
             self.used.insert(occurrence.part);
+        }
+        if !shapes.is_empty() {
             let here = self.colours_here();
-            for drawn in shapes {
-                self.add(drawn, &transform, &here)?;
+            for shape in shapes {
+                self.faces.total += shape.faces.total;
+                if drawn {
+                    self.faces.missing += shape.faces.missing;
+                    self.add(shape, &transform, &here)?;
+                } else {
+                    self.faces.missing += shape.faces.total;
+                }
             }
         }
         for child in &part.children {
-            self.place(child, &transform)?;
+            self.place(child, &transform, drawn)?;
         }
 
         self.inside.pop();
@@ -429,24 +545,43 @@ impl<'a> Placer<'a> {
         Ok(())
     }
 
-    /// The colours the file gives the occurrence on `path` alone, by the
-    /// body or face they are for.
-    fn colours_here(&self) -> HashMap<u64, Rgba> {
+    /// The colours the file gives the occurrence on `path` alone.
+    fn colours_here(&self) -> Here {
         let Some(last) = self.path.last() else {
-            return HashMap::new();
+            return Here::default();
         };
-        last.iter()
+        // A colour may name the last steps alone, when it is given inside
+        // an assembly that is itself placed somewhere; the one that names
+        // the most of them holds.
+        let mut colours: Vec<&OccurrenceColour> = last
+            .iter()
             .filter_map(|id| self.colours.get(id))
             .flatten()
             .filter(|colour| {
-                colour.path.len() == self.path.len()
-                    && self
-                        .path
-                        .iter()
-                        .all(|level| colour.path.iter().any(|id| level.contains(id)))
+                self.path
+                    .len()
+                    .checked_sub(colour.path.len())
+                    .is_some_and(|from| {
+                        self.path[from..]
+                            .iter()
+                            .all(|level| colour.path.iter().any(|id| level.contains(id)))
+                    })
             })
-            .map(|colour| (colour.item, colour.colour))
-            .collect()
+            .copied()
+            .collect();
+        colours.sort_by_key(|colour| colour.path.len());
+        Here {
+            items: colours
+                .into_iter()
+                .map(|colour| (colour.item, colour.colour))
+                .collect(),
+            occurrence: self
+                .path
+                .iter()
+                .rev()
+                .flatten()
+                .find_map(|id| self.items.get(id).copied()),
+        }
     }
 
     /// Adds the triangles of one shape at `transform`.
@@ -454,15 +589,14 @@ impl<'a> Placer<'a> {
         &mut self,
         drawn: &Drawn<'_>,
         transform: &Transform,
-        here: &HashMap<u64, Rgba>,
+        here: &Here,
     ) -> Result<(), StepError> {
         let shape = drawn.shape;
-        self.faces.total += drawn.faces.total;
-        self.faces.missing += drawn.faces.missing;
         if self.mesh.triangles() + shape.mesh.triangles.len() > MAX_TRIANGLES {
             return Err(StepError::TooLarge);
         }
-        let whole = here.get(&shape.item).copied();
+        let whole = here.items.get(&shape.item).copied().or(here.occurrence);
+        let mut far = HashSet::new();
         for (index, triangle) in shape.mesh.triangles.iter().enumerate() {
             let face = shape.triangle_faces.get(index).copied();
             if face.is_some_and(|face| drawn.refused.contains(&face)) {
@@ -480,16 +614,20 @@ impl<'a> Placer<'a> {
                     .filter(|p| p.iter().all(|v| v.is_finite()))
             });
             let [Some(a), Some(b), Some(c)] = corners else {
+                far.extend(face);
                 continue;
             };
             let colour = face
-                .and_then(|face| here.get(&face).copied())
-                .or(whole)
+                .and_then(|face| here.items.get(&face).copied())
                 .or_else(|| shape.triangle_colours.get(index).copied().flatten())
+                .or(whole)
+                .or_else(|| drawn.shells.get(&face?).copied())
                 .or(shape.colour);
             self.mesh
                 .push([a, b, c], mesh::pack(colour.map_or(mesh::NEUTRAL, opaque)));
         }
+        // Coordinates beyond single precision are damage, not a place.
+        self.faces.missing += far.len();
         Ok(())
     }
 }

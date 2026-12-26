@@ -78,8 +78,16 @@ impl Source {
         } else {
             bytes
         };
+        // As the text previewer: a byte order mark, UTF-8, Windows-1252.
+        let text = match encoding_rs::Encoding::for_bom(shown) {
+            Some((encoding, mark)) => encoding.decode(&shown[mark..]).0,
+            None => std::str::from_utf8(shown).map_or_else(
+                |_| encoding_rs::WINDOWS_1252.decode(shown).0,
+                std::borrow::Cow::Borrowed,
+            ),
+        };
         Self {
-            text: String::from_utf8_lossy(shown).into_owned(),
+            text: text.into_owned(),
             cut,
         }
     }

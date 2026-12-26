@@ -100,13 +100,14 @@ impl File {
         self.add(&format!("CARTESIAN_POINT('',({x:?},{y:?},{z:?}))"))
     }
 
-    fn vertex(&mut self, at: [f64; 3]) -> u64 {
+    /// A vertex at a point.
+    pub fn vertex(&mut self, at: [f64; 3]) -> u64 {
         let point = self.point(at);
         self.add(&format!("VERTEX_POINT('',#{point})"))
     }
 
     /// A placement at `origin` looking along `axis`, with `x` to the side.
-    fn placement(&mut self, origin: [f64; 3], axis: [f64; 3], x: [f64; 3]) -> u64 {
+    pub fn placement(&mut self, origin: [f64; 3], axis: [f64; 3], x: [f64; 3]) -> u64 {
         let origin = self.point(origin);
         let [axis, x] =
             [axis, x].map(|[a, b, c]| self.add(&format!("DIRECTION('',({a:?},{b:?},{c:?}))")));
@@ -125,8 +126,17 @@ impl File {
         ))
     }
 
-    /// A face on `surface` around the edges, each with its sense.
-    fn face(&mut self, surface: u64, edges: &[(u64, bool)]) -> u64 {
+    /// A circle around `axis` from the direction `x` on, as a closed edge.
+    pub fn circle(&mut self, centre: [f64; 3], axis: [f64; 3], x: [f64; 3], radius: f64) -> u64 {
+        let start = [0, 1, 2].map(|i| centre[i] + radius * x[i]);
+        let vertex = self.vertex(start);
+        let at = self.placement(centre, axis, x);
+        let circle = self.add(&format!("CIRCLE('',#{at},{radius:?})"));
+        self.add(&format!("EDGE_CURVE('',#{vertex},#{vertex},#{circle},.T.)"))
+    }
+
+    /// An outline of edges, each with its sense.
+    pub fn outline(&mut self, edges: &[(u64, bool)]) -> u64 {
         let edges = edges
             .iter()
             .map(|(edge, forward)| {
@@ -135,12 +145,26 @@ impl File {
             })
             .collect::<Vec<_>>();
         let edges = references(&edges);
-        let edges = self.add(&format!("EDGE_LOOP('',({edges}))"));
-        let bound = self.add(&format!("FACE_OUTER_BOUND('',#{edges},.T.)"));
-        self.add(&format!("ADVANCED_FACE('',(#{bound}),#{surface},.T.)"))
+        self.add(&format!("EDGE_LOOP('',({edges}))"))
     }
 
-    fn solid(&mut self, faces: Vec<u64>) -> Body {
+    /// A face on `surface` inside its outlines.
+    pub fn face_in(&mut self, surface: u64, outlines: &[u64]) -> u64 {
+        let bounds = outlines
+            .iter()
+            .map(|outline| self.add(&format!("FACE_BOUND('',#{outline},.T.)")))
+            .collect::<Vec<_>>();
+        let bounds = references(&bounds);
+        self.add(&format!("ADVANCED_FACE('',({bounds}),#{surface},.T.)"))
+    }
+
+    fn face(&mut self, surface: u64, edges: &[(u64, bool)]) -> u64 {
+        let outline = self.outline(edges);
+        self.face_in(surface, &[outline])
+    }
+
+    /// The body inside `faces`.
+    pub fn solid(&mut self, faces: Vec<u64>) -> Body {
         let shell = self.add(&format!("CLOSED_SHELL('',({}))", references(&faces)));
         Body {
             solid: self.add(&format!("MANIFOLD_SOLID_BREP('',#{shell})")),
@@ -237,6 +261,12 @@ impl File {
 
     /// Makes `bodies` a part called `name`; none make it an assembly.
     pub fn part(&mut self, name: &str, bodies: &[&Body]) -> Part {
+        let items: Vec<u64> = bodies.iter().map(|body| body.solid).collect();
+        self.part_of(name, &items)
+    }
+
+    /// Makes `items`, bodies of any kind, a part called `name`.
+    pub fn part_of(&mut self, name: &str, bodies: &[u64]) -> Part {
         let product = self.add(&format!(
             "PRODUCT('{name}','{name}','',(#{}))",
             self.product_context
@@ -249,7 +279,7 @@ impl File {
         let shape = self.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
         let origin = self.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
         let mut items = vec![origin];
-        items.extend(bodies.iter().map(|body| body.solid));
+        items.extend(bodies);
         let kind = if bodies.is_empty() {
             "SHAPE_REPRESENTATION"
         } else {
@@ -294,11 +324,29 @@ impl File {
         relation
     }
 
-    /// Colours a body or a face.
-    pub fn colour(&mut self, item: u64, colour: [f64; 3]) {
+    /// The representation map of `item`, to be placed with
+    /// [`File::mapped`].
+    pub fn map(&mut self, item: u64) -> u64 {
+        let origin = self.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let context = self.context;
+        let representation = self.add(&format!(
+            "SHAPE_REPRESENTATION('',(#{origin},#{item}),#{context})"
+        ));
+        self.add(&format!("REPRESENTATION_MAP(#{origin},#{representation})"))
+    }
+
+    /// A copy of what is in `map`, at `at`.
+    pub fn mapped(&mut self, map: u64, at: [f64; 3]) -> u64 {
+        let there = self.placement(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        self.add(&format!("MAPPED_ITEM('',#{map},#{there})"))
+    }
+
+    /// Colours a body or a face, and gives the id of the styled item.
+    pub fn colour(&mut self, item: u64, colour: [f64; 3]) -> u64 {
         let style = self.style(colour);
         let styled = self.add(&format!("STYLED_ITEM('',(#{style}),#{item})"));
         self.styled.push(styled);
+        styled
     }
 
     /// Colours a body or a face in one placement alone.

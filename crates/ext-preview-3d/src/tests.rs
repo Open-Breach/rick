@@ -741,3 +741,26 @@ fn a_step_file_opens_through_its_provider() {
         ["STEP", "not rendered: the file is damaged or cut short"]
     );
 }
+
+#[test]
+fn a_step_file_over_the_limit_shows_how_it_begins() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.path().join("large.stp");
+    std::fs::write(&path, "ISO-10303-21;\n".repeat(100_000)).unwrap_or_else(|e| panic!("{e}"));
+    // The rest takes no room on the disk.
+    let size = step::MAX_BYTES as u64 + 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_len(size))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let doc = open_local(&Previewer3d::default(), dir.path(), "large.stp");
+    assert_eq!(
+        doc.status(),
+        [
+            "STEP",
+            "not rendered: the model is too large for a preview",
+            "first 1.0 MiB shown"
+        ]
+    );
+}

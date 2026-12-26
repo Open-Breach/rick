@@ -2355,6 +2355,7 @@ name = "ext-preview-3d"
 version = "0.6.2"
 dependencies = [
  "bytemuck",
+ "encoding_rs",
  "ext",
  "flate2",
  "oxideav-ifc",

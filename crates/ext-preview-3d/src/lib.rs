@@ -313,7 +313,7 @@ impl Model {
                     faces: None,
                 })
             }
-            Format::Step => Ok(step::parse(&bytes, &CancelToken::new())?.into()),
+            Format::Step => Ok(step::parse(bytes, &CancelToken::new())?.into()),
         }
     }
 }
@@ -377,7 +377,7 @@ impl Previewer3d {
             let model = if bytes.len() > limit {
                 Err(step::StepError::TooLarge)
             } else {
-                step::parse(&bytes, &cancel)
+                step::parse(bytes, &cancel)
             };
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);

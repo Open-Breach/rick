@@ -2,14 +2,17 @@
 //!
 //! The reader now and then trims a face to the wrong side of its outline
 //! or folds it over itself, and says nothing. Two things give that away,
-//! both told from a comparison with `OpenCASCADE` over 13,000 faces:
+//! both told from a comparison with `OpenCASCADE` over 13,000 faces, and
+//! each is asked only of the surfaces it was seen on, as on others the same
+//! may be right:
 //!
-//! - **It reaches far beyond its outline.** The thread of a screw became
-//!   the whole ring it is a slice of. A face stays near its edges; only a
-//!   ball may bulge far out of a small opening, so balls are not asked.
-//! - **It has far more area than room.** The area of a face is at most
-//!   some one and a half times the square of its diagonal; folded faces
-//!   came to more than five times.
+//! - **A slice of a ring reaches far beyond its outline.** The thread of a
+//!   screw became the whole ring it is a slice of. The outline of a ring
+//!   that goes most of the way round has two ends, so only faces with one
+//!   are asked.
+//! - **A free-form face has far more area than room.** The area of a face
+//!   is at most some twice the square of its diagonal; folded ones came to
+//!   more than three times.
 
 use std::collections::{HashMap, HashSet};
 
@@ -72,18 +75,32 @@ pub fn refused(step: &StepFile, shape: &Shape, units: &ContextUnits, unit: f64) 
     extents(shape)
         .into_iter()
         .filter(|(face, extent)| {
-            let room = extent.diagonal_squared();
-            if extent.area > FOLDS * room && room > 0.0 {
-                tracing::debug!(face, area = extent.area, room, "STEP face folded");
-                return true;
+            // Not a face for the triangles of a tessellated body, which are
+            // the file's own.
+            let Some((face, surface)) = Entity::get(step, *face).and_then(|face| {
+                let surface = Entity::get(step, face.reference("face_geometry")?)?;
+                Some((face, surface))
+            }) else {
+                return false;
+            };
+            if surface.is_a("B_SPLINE_SURFACE") {
+                let room = extent.diagonal_squared();
+                let folded = extent.area > FOLDS * room && room > 0.0;
+                if folded {
+                    tracing::debug!(face = face.inst.id, area = extent.area, room, "STEP fold");
+                }
+                return folded;
             }
-            let Some(outline) = outline(&mut geo, step, *face, scale) else {
+            if !surface.is_a("TOROIDAL_SURFACE") {
+                return false;
+            }
+            let Some(outline) = outline(&mut geo, step, face, scale) else {
                 return false;
             };
             let reach = extent.beyond(&outline);
             let far = reach > REACH * outline.diagonal_squared().sqrt();
             if far {
-                tracing::debug!(face, reach, "STEP face beyond its outline");
+                tracing::debug!(face = face.inst.id, reach, "STEP face beyond its outline");
             }
             far
         })
@@ -126,23 +143,18 @@ fn area([from, one, other]: [[f64; 3]; 3]) -> f64 {
 }
 
 /// The box around the edges of `face`; `None` where it says nothing: the
-/// face is flat, and so inside its outline, or a ball, or has no edges.
-fn outline(geo: &mut Geo<'_>, step: &StepFile, face: u64, scale: f64) -> Option<Extent> {
-    let face = Entity::get(step, face)?;
-    let surface = Entity::get(step, face.reference("face_geometry")?)?;
-    if surface.is_a("PLANE") || surface.is_a("SPHERICAL_SURFACE") {
+/// face has more than one outline or none, or an edge cannot be followed.
+fn outline(geo: &mut Geo<'_>, step: &StepFile, face: Entity<'_>, scale: f64) -> Option<Extent> {
+    let [bound] = face.list("bounds")? else {
         return None;
-    }
+    };
+    let bound = Entity::get(step, bound.as_reference()?)?;
+    let edges = Entity::get(step, bound.reference("bound")?)?;
     let mut extent = Extent::EMPTY;
-    for bound in face.list("bounds")? {
-        let bound = Entity::get(step, bound.as_reference()?)?;
-        let edges = Entity::get(step, bound.reference("bound")?)?;
-        // A loop of a single point has no edges and adds nothing.
-        for edge in edges.list("edge_list").unwrap_or_default() {
-            let edge = Entity::get(step, edge.as_reference()?)?;
-            for p in follow(geo, step, edge)? {
-                extent.include(p.map(|v| v * scale));
-            }
+    for edge in edges.list("edge_list")? {
+        let edge = Entity::get(step, edge.as_reference()?)?;
+        for p in follow(geo, step, edge)? {
+            extent.include(p.map(|v| v * scale));
         }
     }
     (extent.diagonal_squared() > 0.0).then_some(extent)

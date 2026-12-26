@@ -6,13 +6,17 @@
 
 use ext::{ControlValue, Frame, PreviewControl, PreviewDoc, RenderRequest};
 
+use super::turn::Turns;
 use super::*;
 use crate::Doc3d;
 use crate::fixtures::step::{File, Length, assembly, cuboid};
 use crate::mesh::pack;
 
+mod colours;
+mod missing;
+
 fn read_all(bytes: &[u8]) -> Result<Step, StepError> {
-    parse(bytes, &CancelToken::new())
+    parse(bytes.to_vec(), &CancelToken::new())
 }
 
 fn step(bytes: &[u8]) -> Step {
@@ -202,81 +206,6 @@ fn a_model_that_lost_half_of_its_faces_is_refused() {
     assert!(read_all(&with_broken_faces(6)).is_err());
 }
 
-/// The model of a cylinder as the reader gives it, to be spoiled.
-fn cylinder() -> (StepFile, StepModel) {
-    let mut file = File::new(Length::Millimetre);
-    let body = file.cylinder(5.0, 20.0);
-    file.part("pin", &[&body]);
-    let file = oxideav_ifc::parse_step(&file.finish()).unwrap_or_else(|e| panic!("{e}"));
-    let model = oxideav_step::model_from_file(&file, &ReadOptions::default())
-        .unwrap_or_else(|e| panic!("{e}"));
-    (file, model)
-}
-
-/// The face on a cylinder, and the first triangle of it.
-fn round_face(file: &StepFile, shape: &Shape) -> (u64, usize) {
-    shape
-        .triangle_faces
-        .iter()
-        .enumerate()
-        .find(|(_, face)| {
-            Entity::get(file, **face)
-                .and_then(|face| Entity::get(file, face.reference("face_geometry")?))
-                .is_some_and(|surface| surface.is_a("CYLINDRICAL_SURFACE"))
-        })
-        .map_or_else(|| panic!("a face on a cylinder"), |(at, face)| (*face, at))
-}
-
-fn first_shape(model: &mut StepModel) -> &mut Shape {
-    model
-        .parts
-        .iter_mut()
-        .flat_map(|part| &mut part.shapes)
-        .next()
-        .unwrap_or_else(|| panic!("a shape"))
-}
-
-#[test]
-fn a_face_far_beyond_its_outline_is_nonsense() {
-    let (file, mut model) = cylinder();
-    let shape = first_shape(&mut model);
-    let units = oxideav_step::units::ContextUnits::default();
-    assert!(check::refused(&file, shape, &units, 0.001).is_empty());
-
-    let (face, at) = round_face(&file, shape);
-    let far = u32::try_from(shape.mesh.positions.len()).unwrap_or_default();
-    shape.mesh.positions.push([0.0, 0.0, 60.0]);
-    shape.mesh.triangles[at][0] = far;
-    assert_eq!(
-        check::refused(&file, shape, &units, 0.001),
-        HashSet::from([face])
-    );
-}
-
-#[test]
-fn a_face_folded_over_itself_is_nonsense() {
-    let (file, mut model) = cylinder();
-    let shape = first_shape(&mut model);
-    let units = oxideav_step::units::ContextUnits::default();
-    let (face, _) = round_face(&file, shape);
-    let again: Vec<_> = shape
-        .mesh
-        .triangles
-        .iter()
-        .zip(&shape.triangle_faces)
-        .filter(|(_, f)| **f == face)
-        .map(|(triangle, _)| *triangle)
-        .collect();
-    for _ in 0..5 {
-        shape.mesh.triangles.extend(&again);
-        shape.triangle_faces.extend(again.iter().map(|_| face));
-    }
-    assert_eq!(
-        check::refused(&file, shape, &units, 0.001),
-        HashSet::from([face])
-    );
-}
-
 #[test]
 fn a_cut_or_damaged_file_says_so() {
     let whole = assembly();
@@ -343,6 +272,56 @@ fn a_deep_assembly_is_read_to_the_end() {
     let _ = read_all(&nested(3000, 1));
 }
 
+/// The reader stops at 256 levels, but goes on from what it has read: a box
+/// at every 200th level gives it a chain without end.
+#[test]
+fn a_chain_of_assemblies_ends_where_the_reader_would() {
+    let mut file = File::new(Length::Millimetre);
+    let body = file.cuboid([1.0; 3]);
+    let mut inner = file.part("box", &[&body]);
+    for level in 0..1000 {
+        let outer = file.part("assembly", &[]);
+        file.place(outer, inner, [1.0, 0.0, 0.0]);
+        inner = outer;
+        if level % 200 == 199 {
+            let root = file.part("root", &[]);
+            file.place(root, inner, [0.0; 3]);
+        }
+    }
+    assert_eq!(read_all(&file.finish()), Err(StepError::TooLarge));
+}
+
+/// Failed faces come to no triangles, but to a message each time.
+#[test]
+fn a_shell_named_a_thousand_times_is_too_large() {
+    let mut file = File::new(Length::Millimetre);
+    let face = file.add("ADVANCED_FACE('',(),$,.T.)");
+    let faces = vec![format!("#{face}"); 1100].join(",");
+    let shell = file.add(&format!("OPEN_SHELL('',({faces}))"));
+    let shells = vec![format!("#{shell}"); 1000].join(",");
+    let model = file.add(&format!("SHELL_BASED_SURFACE_MODEL('',({shells}))"));
+    file.part_of("shells", &[model]);
+    assert_eq!(read_all(&file.finish()), Err(StepError::TooLarge));
+}
+
+#[test]
+fn what_follows_the_end_of_the_file_does_not_matter() {
+    let whole = cuboid([10.0; 3], Length::Millimetre);
+    let expected = step(&whole);
+    let signature = b"SIGNATURE;\nMIIB\nENDSEC;\n".as_slice();
+    for tail in [[0; 512].as_slice(), b"\x1a", signature] {
+        assert_eq!(step(&[&whole, tail].concat()), expected);
+    }
+}
+
+#[test]
+fn a_header_against_its_rules_is_named() {
+    let text = String::from_utf8(cuboid([10.0; 3], Length::Millimetre));
+    let text = text.unwrap_or_else(|e| panic!("{e}"));
+    let bytes = text.replace("('A. Author')", "($)").into_bytes();
+    assert_eq!(read_all(&bytes), Err(StepError::Header));
+}
+
 #[test]
 fn an_endless_assembly_is_too_large() {
     assert_eq!(read_all(&nested(30, 2)), Err(StepError::TooLarge));
@@ -370,23 +349,76 @@ fn brackets_without_end_do_not_overflow() {
     assert!(read_all(deep.as_bytes()).is_err());
 }
 
+/// Waits until `count` files stand in line.
+fn until_waiting(turns: &Turns, count: usize) {
+    while turns.waiting() < count {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
-fn a_file_waits_for_the_reader_and_gives_up_when_cancelled() {
+fn files_take_turns_in_the_order_they_came() {
+    static TURNS: Turns = Turns::new();
     let cancel = CancelToken::new();
-    let reading = READER.lock().unwrap_or_else(PoisonError::into_inner);
-    let bytes = cuboid([1.0; 3], Length::Millimetre);
+    let first = TURNS.wait(&cancel).unwrap_or_else(|e| panic!("{e}"));
+    let order = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        let waiting = scope.spawn(|| parse(&bytes, &cancel));
-        std::thread::sleep(WAIT * 5);
-        assert!(!waiting.is_finished(), "one file at a time");
-        cancel.cancel();
-        let result = waiting
-            .join()
-            .unwrap_or_else(|_| panic!("the reader panicked"));
-        assert_eq!(result, Err(StepError::Cancelled));
+        for id in 0..4 {
+            let (order, cancel) = (&order, &cancel);
+            scope.spawn(move || {
+                let _turn = TURNS.wait(cancel).unwrap_or_else(|e| panic!("{e}"));
+                order.lock().unwrap_or_else(|e| panic!("{e}")).push(id);
+            });
+            until_waiting(&TURNS, id + 1);
+        }
+        assert!(order.lock().unwrap_or_else(|e| panic!("{e}")).is_empty());
+        drop(first);
     });
+    let order = order.into_inner().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(order, [0, 1, 2, 3]);
+}
+
+#[test]
+fn a_file_that_waits_leaves_the_line_when_cancelled() {
+    static TURNS: Turns = Turns::new();
+    let reading = TURNS.wait(&CancelToken::new());
+    let cancel = CancelToken::new();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| TURNS.wait(&cancel).err());
+        until_waiting(&TURNS, 1);
+        cancel.cancel();
+        let result = waiting.join().unwrap_or_else(|_| panic!("it panicked"));
+        assert_eq!(result, Some(StepError::Cancelled));
+    });
+    assert_eq!(TURNS.waiting(), 0);
     drop(reading);
-    assert!(read_all(&bytes).is_ok(), "the next file is read");
+    assert!(TURNS.wait(&CancelToken::new()).is_ok());
+}
+
+#[test]
+fn a_reader_that_never_ends_holds_nobody_up_and_two_are_enough() {
+    static TURNS: Turns = Turns::new();
+    let turn = || TURNS.wait(&CancelToken::new());
+    let first = turn().unwrap_or_else(|e| panic!("{e}"));
+    TURNS.give_up(first.id(), Duration::ZERO);
+    let second = turn().unwrap_or_else(|e| panic!("{e}"));
+    TURNS.give_up(second.id(), Duration::ZERO);
+    assert_eq!(turn().err(), Some(StepError::Busy));
+    drop(first);
+    let third = turn().unwrap_or_else(|e| panic!("{e}"));
+    drop((second, third));
+    assert!(turn().is_ok());
+}
+
+#[test]
+fn a_file_that_takes_too_long_is_given_up() {
+    // Sixty thousand boxes take longer than no time at all.
+    let slow = nested(15, 2);
+    assert_eq!(
+        parse_within(slow, &CancelToken::new(), Duration::ZERO),
+        Err(StepError::TooSlow)
+    );
+    assert!(read_all(&cuboid([1.0; 3], Length::Millimetre)).is_ok());
 }
 
 #[test]
@@ -450,6 +482,19 @@ fn a_file_that_is_not_drawn_shows_its_source_and_why() {
     assert!(doc.model().is_none());
     assert!(matches!(doc.render(0, REQUEST), Ok(Frame::Text(_))));
     assert!(doc.render(1, REQUEST).is_err());
+}
+
+#[test]
+fn the_source_is_decoded_like_any_text() {
+    for (bytes, expected) in [
+        (b"M\xFCller \x80".as_slice(), "M\u{FC}ller \u{20AC}"),
+        ("Müller".as_bytes(), "Müller"),
+        (b"\xEF\xBB\xBFISO".as_slice(), "ISO"),
+    ] {
+        let doc = StepDoc::new(Err(StepError::Damaged), Source::of(bytes), None);
+        let layer = doc.text_layer().map(|layer| layer.pages.concat());
+        assert_eq!(layer.as_deref(), Some(expected));
+    }
 }
 
 #[test]

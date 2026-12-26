@@ -19,7 +19,8 @@ number of objects; the File info section adds the 3MF unit and metadata, or
 the schema, parts, author and program of a STEP file. A STEP file shows its
 source one *Rendered* toggle away, says how many faces could not be drawn,
 and falls to the source with the reason when there is nothing right to
-draw; its reader runs one file at a time on a thread of its own. A
+draw; its reader runs on a thread of its own, one file at a time in the
+order they came and none longer than thirty seconds. A
 model above the triangle budget (`triangle_budget` in `preview-3d.toml`,
 2 000 000 by default) is decimated for the preview by vertex clustering
 and the status bar says so. Without a graphics adapter the preview shows

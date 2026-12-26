@@ -27,6 +27,7 @@ zip = { workspace = true }
 # workspace.
 flate2 = { workspace = true }
 roxmltree = { workspace = true }
+encoding_rs = { workspace = true }
 oxideav-step = { workspace = true }
 oxideav-ifc = { workspace = true }
 wgpu = { workspace = true }
