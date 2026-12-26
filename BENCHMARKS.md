@@ -38,8 +38,7 @@ cache yet); it shows in the Worst column where it did.
 Measured: bench run
 [42488206033](https://github.com/Open-Breach/rick/actions/runs/42488206033),
 2026-11-08, commit `d140302`, five runs per benchmark on every runner
-(issue 25); `3d-first`, which landed on `dev` after that run, waits for the
-next one. It supersedes the 0.1 runs of 2026-11-06 and 2026-11-07
+(issue 25). It supersedes the 0.1 runs of 2026-11-06 and 2026-11-07
 ([42311657502](https://github.com/Open-Breach/rick/actions/runs/42311657502),
 [42328854042](https://github.com/Open-Breach/rick/actions/runs/42328854042)),
 whose numbers are quoted below where a target was set from them. The
@@ -60,6 +59,9 @@ runner: Linux on an AMD EPYC 9R45, 8 vCPU, 31 GB; macOS on an Apple M4
 The section *The C interface* is from bench run
 [51870842589](https://github.com/Open-Breach/rick/actions/runs/51870842589),
 2026-12-26, commit `cea657a`, five runs (issue 392), on the same runners.
+`3d-first` is from bench run
+[51892686558](https://github.com/Open-Breach/rick/actions/runs/51892686558),
+2026-12-26, commit `0b0be3f`, five runs (issue 393), on the same runners.
 Every other table still holds the run of 2026-11-08.
 
 **What changed on macOS since 0.1.** 0.1 shipped four macOS targets set to
@@ -507,16 +509,22 @@ STL, is the one recorded, the others, a STEP assembly of five parts
 among them since issue 411, are held to the same 300 ms in the test. Test: `each_fixture_shows_a_frame_within_300_ms` in
 `preview_3d.rs`, rendered at 800 × 600 through wgpu on the runner's
 software adapter (lavapipe on Linux, WARP on Windows; macOS skips with a
-note when it has no adapter), the device opened once before the runs. Not
-yet measured by the bench workflow; the local development machine opened
-and rendered the fixture in 261 ms on lavapipe (the other three fixtures
-in 8–24 ms).
+note when it has no adapter), the device opened once before the runs.
+Measured with the plugin behind the C interface, as it ships.
+
+Windows is over the target, as it was in 0.6.1 and 0.6.2 (3722 and
+3367 ms): WARP draws the 500 000 triangles on the processor, while the
+12-triangle STL takes 5.5 ms there. On macOS the median was 39.9 ms in the
+run before, without the interface. A file of 150 MB opened 117 ms slower
+there in the same two runs, which for the 25 MB of this one is the
+difference; reading the file through the interface is the likely cause.
+Linux did not change.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 300 ms | — | — |
-| macOS | 300 ms | — | — |
-| Windows | 300 ms | — | — |
+| Linux | 300 ms | 69.9 ms | 72.7 ms |
+| macOS | 300 ms | 60.0 ms | 63.5 ms |
+| Windows | 300 ms | 4013 ms | 4086 ms |
 
 ### `settings-reload` — an edit of `rick.toml` on disk reaching the model
 
