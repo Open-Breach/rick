@@ -1,0 +1,43 @@
+[package]
+name = "ext-preview-heic"
+version.workspace = true
+description = "Rick preview plugin for HEIC photos, as iPhones take them, through the libheif library on the user's machine, with their EXIF data."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A separate plugin: a release publishes it as a package of its own and its
+# archives do not carry it (specs/plugin-distribution.md §4).
+[package.metadata.rick]
+separate = true
+
+# A plugin: the `cdylib` the host loads from `plugins/preview-heic/`, and an
+# `rlib` for the binary's opt-in `preview-heic` feature and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
+[dependencies]
+plugin-sdk = { workspace = true, optional = true }
+types = { workspace = true }
+ext = { workspace = true }
+# The binding to libheif, which is loaded at run time.
+sys = { workspace = true }
+image = { workspace = true }
+kamadak-exif = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+runtime = { workspace = true }
+vfs-local = { workspace = true }
+platform = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

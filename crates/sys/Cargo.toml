@@ -1,7 +1,7 @@
 [package]
 name = "sys"
 version.workspace = true
-description = "Rick's plain system calls and pure helpers: paths, the file system fast paths, processes, the 7-Zip binding and the SSH agent's socket, without the desktop's libraries."
+description = "Rick's plain system calls and pure helpers: paths, the file system fast paths, processes, the 7-Zip and libheif bindings and the SSH agent's socket, without the desktop's libraries."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -16,8 +16,9 @@ thiserror = { workspace = true }
 # The SSH agent's socket (`agent`): a Unix socket on Linux and macOS, the
 # OpenSSH agent's named pipe on Windows, opened on the one runtime.
 tokio = { workspace = true, features = ["net", "time", "io-util"] }
-# The 7-Zip library behind the disk images (`sevenzip`), loaded at run
-# time from the plugins directory or a known install.
+# The 7-Zip library behind the disk images (`sevenzip`) and libheif behind
+# the HEIC photos (`heif`), loaded at run time from the plugins directory or
+# a known install.
 libloading = { workspace = true }
 tracing = { workspace = true }
 
