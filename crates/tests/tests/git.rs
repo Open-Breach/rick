@@ -1024,10 +1024,13 @@ fn open_clone_dialogue(harness: &mut Harness<'_, RickUi>, last: &str, clipboard:
     secondary_click_at(harness, empty);
     let entry = harness.get_by_label("Git clone…").rect().center();
     primary_click_at(harness, entry);
-    for _ in 0..4 {
+    // The action runs beside the window and asks when it gets there.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while harness.query_by_label("Clone repository").is_none() {
+        assert!(Instant::now() < deadline, "the dialogue does not open");
         harness.step();
+        std::thread::sleep(Duration::from_millis(10));
     }
-    harness.get_by_label("Clone repository");
 }
 
 /// The dialogue: the header with the target folder, the URL field, the
