@@ -52,7 +52,7 @@ use crate::share_dialog::{self, ShareDialog};
 use crate::shell::Request;
 use crate::suggestion::Answer;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{dialog, format, icons, menus, paths, widgets};
+use crate::{dialog, fonts, format, icons, menus, paths, widgets};
 
 /// How far a row sits in from the panel's edges (SPEC.md *Rows*).
 const INSET: f32 = 6.0;
@@ -112,6 +112,23 @@ impl Tone {
     fn of(current: bool) -> Self {
         if current { Self::Current } else { Self::Plain }
     }
+
+    /// The row's label: in medium weight on the current place.
+    fn label(self) -> egui::FontId {
+        match self {
+            Self::Current => fonts::medium(TEXT_BODY),
+            _ => egui::FontId::proportional(TEXT_BODY),
+        }
+    }
+
+    /// `grey`, a token that is told from the panel but not from the fill of
+    /// the current place, as the row shows it: `bg/pane` there.
+    fn ground(self, scheme: &Scheme, grey: egui::Color32) -> egui::Color32 {
+        match self {
+            Self::Current => scheme.bg_pane,
+            _ => grey,
+        }
+    }
 }
 
 /// A row's content: a 16 px glyph, its label and what sits at the right.
@@ -134,19 +151,15 @@ fn inset(outer: egui::Rect) -> egui::Rect {
     )
 }
 
-/// One line of `text` at `size`, cut with an ellipsis to `max_width`.
+/// One line of `text` in `font`, cut with an ellipsis to `max_width`.
 fn truncated(
     ui: &egui::Ui,
     text: &str,
-    size: f32,
+    font: egui::FontId,
     colour: egui::Color32,
     max_width: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        text.to_owned(),
-        egui::FontId::proportional(size),
-        colour,
-    );
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(0.0));
     ui.fonts_mut(|f| f.layout_job(job))
 }
@@ -169,8 +182,9 @@ fn row_widget(ui: &mut egui::Ui, content: &RowContent<'_>) -> egui::Response {
 /// padding, inset from the panel's edges; the glyph, 12 px of gap, the
 /// label in 13 px, and the right end's content. Hover is `bg/subtle`; the
 /// row the focused pane is in is `bg/selected-inactive` with its glyph in
-/// `accent/focus`; a `lifted` one is `bg/card` with a soft shadow. Its
-/// accessible name is the label with the right end's text after a dot.
+/// `accent/focus` and its label in medium weight; a `lifted` one is
+/// `bg/card` with a soft shadow. Its accessible name is the label with the
+/// right end's text after a dot.
 fn paint_row(
     ui: &egui::Ui,
     outer: egui::Rect,
@@ -241,7 +255,14 @@ fn paint_row(
                 ),
                 egui::pos2(right_edge, rect.center().y + PILL_HEIGHT / 2.0),
             );
-            painter.rect_filled(pill, PILL_HEIGHT / 2.0, *bg);
+            // The grey one only: the tinted ones show on every ground. A
+            // lifted row has the fill of a card, where the grey shows.
+            let bg = if *bg == scheme.trash_low_bg && !lifted {
+                content.tone.ground(scheme, *bg)
+            } else {
+                *bg
+            };
+            painter.rect_filled(pill, PILL_HEIGHT / 2.0, bg);
             painter.galley(
                 egui::pos2(pill.left() + PILL_PAD, rect.center().y - size.y / 2.0),
                 galley,
@@ -252,7 +273,13 @@ fn paint_row(
         }
     }
     let label_x = glyph_x + ICON + ICON_GAP;
-    let galley = truncated(ui, content.label, TEXT_BODY, text, right_edge - label_x);
+    let galley = truncated(
+        ui,
+        content.label,
+        content.tone.label(),
+        text,
+        right_edge - label_x,
+    );
     let size = galley.size();
     ui.painter().galley(
         egui::pos2(label_x, rect.center().y - size.y / 2.0),
@@ -2057,7 +2084,8 @@ fn places(
             right: trash_pill(app, place, theme::scheme(ui)),
             tone: Tone::of(here == Some(&Current::Place(place.location.clone()))),
         };
-        paint_row(ui, outer, &response, &content, held == Some(index));
+        let lifted = held == Some(index);
+        paint_row(ui, outer, &response, &content, lifted);
         let mut extra = |ui: &mut egui::Ui, requests: &mut Vec<Request>| {
             menus::divider(ui);
             if menus::item(ui, Some(icons::EDIT), &t!("panel-edit")).clicked() {
@@ -2462,9 +2490,9 @@ fn titled_section(
 }
 
 /// The header of a titled section: 18 px of air, the title in 12 px
-/// `text/secondary` on the line of the rows' icons — `text/primary` while
-/// the pane shows the section's overview — which opens the overview like a
-/// row, and 6 px of air below. At the right end the caret at 60 %
+/// medium `text/secondary` on the line of the rows' icons — `text/primary`
+/// while the pane shows the section's overview — which opens the overview
+/// like a row, and 6 px of air below. At the right end the caret at 60 %
 /// (`CARET_DOWN`, `CARET_RIGHT` when folded) folds the section; it shows
 /// while the pointer is over the header or the keyboard on it, and always
 /// while the section is folded.
@@ -2518,7 +2546,7 @@ fn section_header(
     let text = truncated(
         ui,
         &section.title(),
-        TEXT_SECONDARY,
+        fonts::medium(TEXT_SECONDARY),
         colour,
         title_rect.right() - text_x,
     );
@@ -2664,6 +2692,7 @@ fn drive_card(
     // The room the percentage takes before the bar, in Compact.
     let percent_gap = if read_only { 0.0 } else { ICON_GAP };
     let fraction = volume.utilisation().unwrap_or(0.0);
+    let track = tone.ground(scheme, scheme.bg_track);
     let bar;
     if compact {
         // One line: name, the bar, the percentage.
@@ -2688,12 +2717,12 @@ fn drive_card(
         if read_only {
             read_only_bar(ui, bar);
         } else {
-            utilisation_bar(ui, bar, fraction);
+            utilisation_bar(ui, bar, fraction, track);
         }
         let name = truncated(
             ui,
             &volume.name,
-            TEXT_BODY,
+            tone.label(),
             scheme.text_primary,
             bar.left() - ICON_GAP - label_x,
         );
@@ -2715,7 +2744,7 @@ fn drive_card(
         let name = truncated(
             ui,
             &volume.name,
-            TEXT_BODY,
+            tone.label(),
             scheme.text_primary,
             right - percent_size.x - percent_gap - label_x,
         );
@@ -2732,7 +2761,7 @@ fn drive_card(
         if read_only {
             read_only_bar(ui, bar);
         } else {
-            utilisation_bar(ui, bar, fraction);
+            utilisation_bar(ui, bar, fraction, track);
         }
     }
     if read_only {
@@ -2839,7 +2868,7 @@ fn unmounted_card(
     let name = truncated(
         ui,
         &drive.name,
-        TEXT_BODY,
+        egui::FontId::proportional(TEXT_BODY),
         scheme.text_secondary,
         taken.left() - ICON_GAP - label_x,
     );

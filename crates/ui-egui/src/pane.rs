@@ -495,9 +495,17 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let segments: Vec<paths::Crumb> = cx.tab_ui.crumbs_of(&cx.tab.location).to_vec();
     let last = segments.len().saturating_sub(1);
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let text_width = |ui: &egui::Ui, text: &str| {
+    // The last segment is the folder shown, in medium weight.
+    let font_of = |segment: usize| {
+        if segment == last {
+            crate::fonts::medium(font.size)
+        } else {
+            font.clone()
+        }
+    };
+    let text_width = |ui: &egui::Ui, text: &str, font: egui::FontId| {
         ui.fonts_mut(|f| {
-            f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+            f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
                 .size()
                 .x
         })
@@ -509,7 +517,8 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     let chevron_w = ICON + 2.0 * CRUMB_PAD + separator_w;
     let widths: Vec<f32> = segments
         .iter()
-        .map(|crumb| text_width(ui, &crumb.label) + 2.0 * CRUMB_PAD)
+        .enumerate()
+        .map(|(i, crumb)| text_width(ui, &crumb.label, font_of(i)) + 2.0 * CRUMB_PAD)
         .collect();
 
     // The Up button comes first and takes its room off the segments', and
@@ -589,7 +598,7 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
     }
     let room_for_last = (available - (used - widths[last])).max(24.0);
     for (i, crumb) in segments.iter().enumerate().skip(first_shown) {
-        // The last segment is the folder shown: in the stronger text, and
+        // The last segment is in the stronger text too, and
         // cut where even it does not fit.
         let width = if i == last {
             widths[i].min(room_for_last)
@@ -607,7 +616,7 @@ fn breadcrumb(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, rect: egui::Rect) {
         let galley = crate::widgets::elided(
             ui,
             &crumb.label,
-            font.clone(),
+            font_of(i),
             colour,
             width - 2.0 * CRUMB_PAD,
         );

@@ -55,6 +55,30 @@ pub fn system() -> Fonts {
     }
 }
 
+/// The medium weight of the UI font [`system`] names, in a file of its own:
+/// fontconfig's medium match on Linux, where it is of the same family, and
+/// Segoe UI Semibold on Windows, whose Segoe UI has no weight nearer to it.
+/// Nothing when the family has no such file: it has no medium weight, or it
+/// is a variable font that has every weight in the one file, as San
+/// Francisco is on macOS.
+#[must_use]
+pub fn medium(ui: &FontFile) -> Option<FontFile> {
+    #[cfg(target_os = "linux")]
+    let found = fc_find("sans-serif:medium")
+        .filter(|font| font.family == ui.family)
+        .and_then(|font| {
+            // The upper half names an instance of a variable font.
+            read(&font.family, &font.path, font.index & 0xFFFF)
+        });
+    #[cfg(target_os = "macos")]
+    let found: Option<FontFile> = None;
+    #[cfg(windows)]
+    let found = (ui.family == "Segoe UI")
+        .then(|| read(&ui.family, &windows_fonts().join("seguisb.ttf"), 0))
+        .flatten();
+    found.filter(|font| font != ui)
+}
+
 /// The folder of the fonts Windows ships.
 #[cfg(windows)]
 fn windows_fonts() -> std::path::PathBuf {
@@ -402,6 +426,24 @@ mod tests {
             assert!(looks_like_font(&file.bytes), "{}", file.family);
             assert_ne!(file.family, "");
         }
+    }
+
+    #[test]
+    fn the_medium_weight_is_another_file_of_the_same_family() {
+        let Some(ui) = system().ui else {
+            return;
+        };
+        if let Some(medium) = medium(&ui) {
+            assert_eq!(medium.family, ui.family);
+            assert_ne!(medium, ui);
+            assert!(looks_like_font(&medium.bytes));
+        }
+        // Not of a family the desktop does not use.
+        let other = FontFile {
+            family: "Nowhere".to_owned(),
+            ..ui
+        };
+        assert_eq!(super::medium(&other), None);
     }
 
     /// Every machine with fontconfig has some font, so it always answers;

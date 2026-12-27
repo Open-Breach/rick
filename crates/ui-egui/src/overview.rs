@@ -44,10 +44,11 @@ pub fn usage_colour(scheme: &crate::theme::Scheme, fraction: f32) -> egui::Color
 }
 
 /// Paints a small utilisation bar in `rect`, `fraction` of it filled in
-/// the colour of [`usage_colour`] on a `bg/track` track.
-pub fn utilisation_bar(ui: &egui::Ui, rect: egui::Rect, fraction: f32) {
+/// the colour of [`usage_colour`] on `track`, which is `bg/track` but on a
+/// ground where that does not show.
+pub fn utilisation_bar(ui: &egui::Ui, rect: egui::Rect, fraction: f32, track: egui::Color32) {
     let scheme = crate::theme::scheme(ui);
-    ui.painter().rect_filled(rect, 2.0, scheme.bg_track);
+    ui.painter().rect_filled(rect, 2.0, track);
     let filled = egui::Rect::from_min_size(
         rect.min,
         egui::vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),
@@ -70,7 +71,8 @@ pub fn volume_bar(ui: &egui::Ui, rect: egui::Rect, volume: &Volume) {
     if volume.read_only {
         read_only_bar(ui, rect);
     } else {
-        utilisation_bar(ui, rect, volume.utilisation().unwrap_or(0.0));
+        let track = crate::theme::scheme(ui).bg_track;
+        utilisation_bar(ui, rect, volume.utilisation().unwrap_or(0.0), track);
     }
 }
 
