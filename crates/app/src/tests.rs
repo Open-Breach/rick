@@ -9518,11 +9518,12 @@ mod shares {
         until(&mut h, "the pane shows the folder", |h| {
             place(h).ends_with("nas-projects/plans")
         });
+        // The end of the job comes by another way than the place, and may
+        // come after it.
+        until(&mut h, "the job is done", |h| {
+            state(h, "Connect projects on nas") == Some(model::JobState::Done)
+        });
         assert_eq!(h.fake.shares_connected(), ["smb://nas/projects/plans"]);
-        assert_eq!(
-            state(&h, "Connect projects on nas"),
-            Some(model::JobState::Done)
-        );
         let volumes = &h.app.model().volumes;
         let share = volumes
             .iter()
