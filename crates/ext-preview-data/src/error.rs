@@ -17,6 +17,10 @@ pub enum DataError {
     /// The file is no whole database.
     #[error("{}", t!("preview-data-damaged", reason = .0.clone()))]
     Damaged(String),
+    /// The database does not read as a whole one, and beside it lie changes of
+    /// another program.
+    #[error("{}", t!("preview-data-changing"))]
+    Changing,
     /// Reading it would take more memory than a preview may; the key of the
     /// message that says what is too large.
     #[error("{}", t!("preview-data-too-large", reason = t!(.0)))]

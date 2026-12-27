@@ -7,6 +7,9 @@
 //! (<https://www.sqlite.org/security.html>): the schema is not trusted,
 //! lengths and memory are limited, and a query stops when it is cancelled.
 
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
@@ -53,6 +56,11 @@ const STEPS: i32 = 100;
 const AGAIN: usize = 2;
 const PAUSE: Duration = Duration::from_millis(40);
 
+/// What a `-journal` file starts with once `SQLite` changes the database
+/// itself. Before that, and in one that is kept for the next change, zeros
+/// stand there.
+pub(crate) const JOURNAL: &[u8] = &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
 /// A table or a view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Part {
@@ -67,7 +75,7 @@ pub(crate) struct Part {
 enum Source {
     /// A local file, as a URI. It is opened anew for every table, so that a
     /// file that is only looked at can be deleted on Windows.
-    File(String),
+    File { uri: String, path: PathBuf },
     /// Its bytes, opened.
     Memory(Connection),
 }
@@ -80,17 +88,30 @@ pub(crate) struct Database {
     pub(crate) tables: usize,
     pub(crate) views: usize,
     pub(crate) encoding: String,
+    /// Whether another program had changes when it was last read that are
+    /// not in the file, or not whole.
+    pub(crate) changing: bool,
 }
 
 impl Database {
     /// The database in the local file at `path`. `DataError::Io` where
     /// `SQLite` cannot open it.
     pub(crate) fn file(path: &str, cancel: &CancelToken) -> Result<Self, DataError> {
-        Self::open(Source::File(uri(path)), cancel)
+        let source = Source::File {
+            uri: uri(path),
+            // The files beside it are where the file is, not a link to it.
+            path: std::fs::canonicalize(path).unwrap_or_else(|_| path.into()),
+        };
+        Self::open(source, false, cancel)
     }
 
-    /// The database in `bytes`.
-    pub(crate) fn memory(mut bytes: Vec<u8>, cancel: &CancelToken) -> Result<Self, DataError> {
+    /// The database in `bytes`. `changing` says what [`is_changing`] says of
+    /// a file.
+    pub(crate) fn memory(
+        mut bytes: Vec<u8>,
+        changing: bool,
+        cancel: &CancelToken,
+    ) -> Result<Self, DataError> {
         // One that uses a `-wal` file cannot be opened without; the header
         // says so in two bytes, and here there is none.
         for version in bytes.iter_mut().skip(18).take(2) {
@@ -103,16 +124,17 @@ impl Database {
         connection
             .deserialize_read_exact("main", &bytes[..], bytes.len(), true)
             .map_err(failed)?;
-        Self::open(Source::Memory(connection), cancel)
+        Self::open(Source::Memory(connection), changing, cancel)
     }
 
-    fn open(source: Source, cancel: &CancelToken) -> Result<Self, DataError> {
+    fn open(source: Source, changing: bool, cancel: &CancelToken) -> Result<Self, DataError> {
         let mut database = Self {
             source,
             parts: Vec::new(),
             tables: 0,
             views: 0,
             encoding: String::new(),
+            changing,
         };
         let (parts, tables, views, encoding) = database.run(cancel, list)?;
         database.parts = parts;
@@ -136,28 +158,60 @@ impl Database {
         cancel: &CancelToken,
         work: impl Fn(&Connection) -> Result<T, DataError>,
     ) -> Result<T, DataError> {
-        let uri = match &mut self.source {
+        let (uri, path) = match &mut self.source {
             Source::Memory(connection) => {
                 watch(connection, cancel).map_err(failed)?;
-                return work(connection);
+                return match work(connection) {
+                    Err(DataError::Damaged(_)) if self.changing => Err(DataError::Changing),
+                    result => result,
+                };
             }
-            Source::File(uri) => &*uri,
+            Source::File { uri, path } => (uri, path),
         };
         let mut tries = 0;
         loop {
+            let before = is_changing(path);
             let mut connection = connect(uri)?;
             watch(&mut connection, cancel).map_err(failed)?;
-            match work(&connection) {
+            let result = work(&connection);
+            let changing = before || is_changing(path);
+            match result {
                 Err(DataError::Damaged(_) | DataError::NoDatabase)
                     if tries < AGAIN && !cancel.is_cancelled() =>
                 {
                     tries += 1;
                     std::thread::sleep(PAUSE);
                 }
-                result => return result,
+                Err(DataError::Damaged(_)) if changing => return Err(DataError::Changing),
+                Err(error) => return Err(error),
+                Ok(result) => {
+                    self.changing = changing;
+                    return Ok(result);
+                }
             }
         }
     }
+}
+
+/// Whether a file beside the database at `path` holds changes: those that
+/// are not in it yet, or what was there before a change that is not whole.
+fn is_changing(path: &Path) -> bool {
+    let beside = |ending: &str| {
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(ending);
+        let size = std::fs::metadata(&beside)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .map_or(0, |data| data.len());
+        (beside, size)
+    };
+    let (_, log) = beside("-wal");
+    let (journal, size) = beside("-journal");
+    let mut start = [0; JOURNAL.len()];
+    log > 0
+        || size > 0
+            && File::open(journal).is_ok_and(|mut file| file.read_exact(&mut start).is_ok())
+            && start == JOURNAL
 }
 
 /// The path as the URI that opens it read-only and without a lock. Whatever

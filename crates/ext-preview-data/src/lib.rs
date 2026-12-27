@@ -207,15 +207,6 @@ impl Previewer for DataPreviewer {
         } else if !is_parquet && head != sqlite::MAGIC {
             return guarded(|| Err(DataError::NoDatabase));
         }
-        // Changes that are not in the database yet lie beside it. A file
-        // system that cannot say whether there are any says nothing.
-        let pending = !is_parquet && {
-            let mut beside = loc.path.as_bytes().to_vec();
-            beside.extend(b"-wal");
-            let beside = Location::new(loc.provider, VPath::from_bytes(beside));
-            let log = provider.stat(&beside).await;
-            log.is_ok_and(|log| log.kind == EntryKind::File && log.size.unwrap_or(0) > 0)
-        };
         let mut doc = None;
         if let Some(path) = local(loc, &*provider) {
             let cancel = cancel.clone();
@@ -235,10 +226,11 @@ impl Previewer for DataPreviewer {
         let mut doc = if let Some(doc) = doc {
             doc
         } else {
+            let changing = !is_parquet && is_changing(loc, &*provider, &cancel).await;
             let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
-            ext::blocking(move || guarded(|| DataDoc::whole(bytes, is_parquet, &cancel))).await?
+            ext::blocking(move || guarded(|| DataDoc::whole(bytes, is_parquet, changing, &cancel)))
+                .await?
         };
-        doc.pending = pending;
         if let Some(size) = size {
             doc.file_size = size;
         }
@@ -249,6 +241,26 @@ impl Previewer for DataPreviewer {
         );
         Ok(Box::new(doc))
     }
+}
+
+/// Whether a file beside the database at `loc` holds changes, as the module
+/// `sqlite` finds out itself for a file on this machine. A file system that
+/// cannot say whether there is one says nothing.
+async fn is_changing(loc: &Location, provider: &dyn Provider, cancel: &CancelToken) -> bool {
+    let beside = |ending: &[u8]| {
+        let path = [loc.path.as_bytes(), ending].concat();
+        Location::new(loc.provider, VPath::from_bytes(path))
+    };
+    let log = provider.stat(&beside(b"-wal")).await;
+    if log.is_ok_and(|log| log.kind == EntryKind::File && log.size.unwrap_or(0) > 0) {
+        return true;
+    }
+    let journal = beside(b"-journal");
+    let is_file = provider.stat(&journal).await;
+    is_file.is_ok_and(|journal| journal.kind == EntryKind::File)
+        && ext::read_bytes(provider, &journal, Some(sqlite::JOURNAL.len()), cancel)
+            .await
+            .is_ok_and(|start| start == sqlite::JOURNAL)
 }
 
 /// The path of a file on this machine.
@@ -279,8 +291,6 @@ struct DataDoc {
     current: usize,
     table: Arc<Table>,
     file_size: u64,
-    /// Whether another program has changes that are not in the file yet.
-    pending: bool,
 }
 
 impl DataDoc {
@@ -300,8 +310,14 @@ impl DataDoc {
         }
     }
 
-    /// Opens a file from its bytes.
-    fn whole(bytes: Vec<u8>, is_parquet: bool, cancel: &CancelToken) -> Result<Self, DataError> {
+    /// Opens a file from its bytes. `changing` says that changes of another
+    /// program lie beside it.
+    fn whole(
+        bytes: Vec<u8>,
+        is_parquet: bool,
+        changing: bool,
+        cancel: &CancelToken,
+    ) -> Result<Self, DataError> {
         if bytes.len() > MAX_BYTES {
             return Err(DataError::TooLarge("preview-data-reason-remote"));
         }
@@ -309,7 +325,7 @@ impl DataDoc {
         let mut doc = if is_parquet {
             Self::parquet(Source::Bytes(bytes.into()), cancel)?
         } else {
-            Self::sqlite(Database::memory(bytes, cancel)?, cancel)?
+            Self::sqlite(Database::memory(bytes, changing, cancel)?, cancel)?
         };
         doc.file_size = size;
         Ok(doc)
@@ -323,7 +339,6 @@ impl DataDoc {
             names: Arc::default(),
             current: 0,
             file_size: 0,
-            pending: false,
         })
     }
 
@@ -375,7 +390,6 @@ impl DataDoc {
             current,
             table: Arc::new(table),
             file_size: 0,
-            pending: false,
         })
     }
 
@@ -578,7 +592,7 @@ impl PreviewDoc for DataDoc {
             status.push(self.shown_rows());
         }
         status.push(format_size(self.file_size));
-        if self.pending {
+        if matches!(&self.kind, Kind::Sqlite { database, .. } if database.changing) {
             status.push(t!("preview-data-pending"));
         }
         status

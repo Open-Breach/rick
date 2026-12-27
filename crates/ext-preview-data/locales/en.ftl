@@ -54,6 +54,7 @@ preview-data-cell-not-shown = (not shown)
 preview-data-encrypted = the file is encrypted, so it cannot be read
 preview-data-no-database = the file is encrypted or not a database, so it cannot be read
 preview-data-damaged = the file is damaged or incomplete ({ $reason })
+preview-data-changing = another program is changing this database, or was stopped while it did; try again later
 preview-data-too-large = this is too large to preview ({ $reason })
 preview-data-not-shown = this table cannot be shown ({ $reason })
 

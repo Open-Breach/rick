@@ -77,7 +77,7 @@ fn opened(path: &Path) -> Box<dyn PreviewDoc> {
 fn whole(bytes: &[u8]) -> DataDoc {
     texts();
     let is_parquet = bytes.starts_with(columnar::MAGIC);
-    DataDoc::whole(bytes.to_vec(), is_parquet, &CancelToken::new())
+    DataDoc::whole(bytes.to_vec(), is_parquet, false, &CancelToken::new())
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -327,6 +327,59 @@ fn a_database_that_is_written_to_is_read_and_not_locked() {
 }
 
 #[test]
+fn a_database_in_the_middle_of_a_large_change_says_so() {
+    let dir = directory();
+    let path = dir.path().join("spill.db");
+    let writer = database(
+        &path,
+        "CREATE TABLE t(a); WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c \
+         WHERE n<2000) INSERT INTO t SELECT printf('%d%.*c', n, 300, 'x') FROM c;
+         CREATE TABLE last(a);",
+    );
+    let run = |sql: &str| {
+        writer
+            .execute_batch(sql)
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    let mut before = opened(&path);
+    // A journal is begun before the file itself is touched.
+    run("PRAGMA cache_size = 5; BEGIN; INSERT INTO last VALUES (1);");
+    assert_eq!(opened(&path).status().len(), 5);
+    // Half of the change is in the file, since it does not fit in memory.
+    run("DELETE FROM t WHERE rowid % 20;");
+    let message = "another program is changing this database, or was stopped while it did; \
+                   try again later";
+    let cancel = CancelToken::new();
+    assert_eq!(reason(pick(&mut *before, 0, &cancel)), message);
+    // The other table is whole, and may still not be what it will be.
+    let last = |doc: &dyn PreviewDoc| doc.status().last().cloned();
+    let missing = Some("recent changes may be missing".to_owned());
+    pick(&mut *before, 1, &cancel).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(last(&*before), missing);
+    let doc = opened(&path);
+    assert_eq!(
+        (doc.status()[2].as_str(), last(&*doc)),
+        ("last", missing.clone())
+    );
+    // From its bytes with a journal beside them, and without one.
+    let read = std::fs::read(&path).unwrap_or_else(|e| panic!("{e}"));
+    let result = |changing| {
+        let mut doc = DataDoc::whole(read.clone(), false, changing, &cancel)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(last(&doc) == missing, changing);
+        reason(pick(&mut doc, 0, &cancel))
+    };
+    assert_eq!(result(true), message);
+    assert!(result(false).starts_with("the file is damaged"));
+    // One that is kept for the next change says nothing.
+    run("ROLLBACK; PRAGMA journal_mode = PERSIST; INSERT INTO last VALUES (2);");
+    assert_eq!(listing(dir.path()).len(), 2);
+    let doc = opened(&path);
+    assert_eq!(grid(&*doc).rows(), 2000);
+    assert_ne!(last(&*doc), missing);
+}
+
+#[test]
 fn a_database_can_be_read_while_another_thread_writes() {
     let dir = directory();
     let path = dir.path().join("busy.db");
@@ -419,7 +472,7 @@ fn columns_worked_out_from_long_texts_stop_when_it_is_cancelled() {
                 std::thread::sleep(Duration::from_millis(100));
                 cancel.cancel();
             });
-            let _ = DataDoc::whole(made, false, &cancel);
+            let _ = DataDoc::whole(made, false, false, &cancel);
         });
         let taken = started.elapsed();
         assert!(taken < Duration::from_secs(5), "{long}: {taken:?}");
@@ -1053,7 +1106,7 @@ fn a_truncated_database_says_so() {
 /// words the user would see.
 fn read_all(bytes: &[u8], is_parquet: bool) {
     let cancel = CancelToken::new();
-    if let Ok(mut doc) = DataDoc::whole(bytes.to_vec(), is_parquet, &cancel) {
+    if let Ok(mut doc) = DataDoc::whole(bytes.to_vec(), is_parquet, false, &cancel) {
         for index in 0..doc.names.len().min(20) {
             let _ = doc.pick(index, &cancel);
         }
@@ -1137,7 +1190,7 @@ fn a_file_that_is_cancelled_is_not_read() {
     let cancel = CancelToken::new();
     cancel.cancel();
     for (bytes, is_parquet) in [(bytes(SHOP), false), (TYPES.to_vec(), true)] {
-        let result = DataDoc::whole(bytes, is_parquet, &cancel);
+        let result = DataDoc::whole(bytes, is_parquet, false, &cancel);
         assert!(matches!(result, Err(DataError::Cancelled)));
     }
 }
