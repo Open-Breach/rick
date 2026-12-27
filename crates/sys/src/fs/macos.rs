@@ -31,6 +31,7 @@ const ATTR_CMN_ACCESSMASK: u32 = 0x0002_0000;
 const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
 const ATTR_CMN_FILEID: u32 = 0x0200_0000;
 const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
+const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
 const ATTR_FILE_DATALENGTH: u32 = 0x0000_0200;
 // From <sys/vnode.h> and <sys/stat.h>.
 const VREG: u32 = 1;
@@ -138,7 +139,7 @@ impl DirReader {
                 | ATTR_CMN_FILEID,
             volattr: 0,
             dirattr: 0,
-            fileattr: ATTR_FILE_DATALENGTH,
+            fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_DATALENGTH,
             forkattr: 0,
         };
         // SAFETY: `fd` is an open directory, `list` is a valid `attrlist`
@@ -261,6 +262,11 @@ fn parse_entry(entry: &[u8]) -> Option<RawEntry> {
         file_id = read::<u64>(entry, offset);
         offset += 8;
     }
+    let mut linked = false;
+    if returned.fileattr & ATTR_FILE_LINKCOUNT != 0 {
+        linked = read::<u32>(entry, offset) > 1;
+        offset += 4;
+    }
     let mut size = None;
     if returned.fileattr & ATTR_FILE_DATALENGTH != 0 {
         size = u64::try_from(read::<i64>(entry, offset)).ok();
@@ -272,6 +278,7 @@ fn parse_entry(entry: &[u8]) -> Option<RawEntry> {
         attrs: unix::attrs(&name, mode, kind, extra),
         name,
         id: (u128::from(dev) << 64) | u128::from(file_id),
+        linked,
         kind,
         size,
         created,

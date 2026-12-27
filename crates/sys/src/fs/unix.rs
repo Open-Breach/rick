@@ -52,6 +52,7 @@ pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     };
     Ok(RawEntry {
         id: (u128::from(meta.dev()) << 64) | u128::from(meta.ino()),
+        linked: kind != RawKind::Dir && meta.nlink() > 1,
         kind,
         size: matches!(kind, RawKind::File | RawKind::Symlink).then_some(meta.len()),
         created: meta.created().ok(),

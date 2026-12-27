@@ -247,6 +247,8 @@ the pull request that brought the change.
 
 ### Fixed
 
+- On Linux and macOS a folder and a search show each name of a file that has
+  several (hard links). Rick showed one of them in place of all (#456).
 - On Linux a folder that holds several mounts, such as `/`, shows each of
   them. Rick took them for one, listed it several times and left the others
   out, and moved what was dropped on one where it copies to another drive

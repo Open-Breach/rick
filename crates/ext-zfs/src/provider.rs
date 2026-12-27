@@ -208,6 +208,7 @@ pub(crate) fn entry_from_raw(dir: &Path, vpath: VPath, raw: RawEntry) -> Entry {
         modified,
         accessed,
         attrs,
+        ..
     } = raw;
     let full = dir.join(&name);
     let kind = match kind {
@@ -362,13 +363,14 @@ fn walk(
                 }
             };
             let mut batch = Vec::with_capacity(raw.len());
-            for raw in raw {
+            for mut raw in raw {
                 if (!opts.hidden && raw.attrs.contains(Attrs::HIDDEN))
                     || (!opts.system && raw.attrs.contains(Attrs::SYSTEM))
                 {
                     continue;
                 }
                 let vpath = dir_vpath.join(raw.name.as_encoded_bytes());
+                raw.id = raw.id_at(vpath.as_bytes());
                 let child = (opts.depth == Depth::Unlimited).then(|| dir.join(&raw.name));
                 let entry = entry_from_raw(&dir, vpath, raw);
                 if let Some(child) = child

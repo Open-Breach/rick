@@ -99,6 +99,7 @@ fn stat_one(dirfd: BorrowedFd<'_>, dev: u64, name: &CStr, dkind: RawKind, ino: u
             attrs: unix::attrs(&os_name, 0o777, dkind, Attrs::empty()),
             name: os_name,
             id: id(dev, ino),
+            linked: false,
             kind: dkind,
             size: None,
             created: None,
@@ -121,6 +122,7 @@ fn from_statx(name: OsString, stx: &Statx) -> RawEntry {
             rustix::fs::makedev(stx.stx_dev_major, stx.stx_dev_minor),
             stx.stx_ino,
         ),
+        linked: kind != RawKind::Dir && stx.stx_nlink > 1,
         kind,
         size: has(StatxFlags::SIZE).then_some(stx.stx_size),
         created: has(StatxFlags::BTIME)

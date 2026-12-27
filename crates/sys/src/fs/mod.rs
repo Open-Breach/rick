@@ -19,6 +19,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,6 +75,10 @@ pub struct RawEntry {
     /// Provider-scoped identity: device and inode on Unix, volume serial
     /// and file id on Windows.
     pub id: u128,
+    /// Whether the file has other names, in this folder or another one (hard
+    /// links), which all report its `id`. Windows does not say so of a
+    /// listed file: there it is never set.
+    pub linked: bool,
     /// File, directory, link or other.
     pub kind: RawKind,
     /// Size in bytes, when known.
@@ -86,6 +91,21 @@ pub struct RawEntry {
     pub accessed: Option<SystemTime>,
     /// Attribute flags.
     pub attrs: Attrs,
+}
+
+impl RawEntry {
+    /// The id of the entry at `path` in a list: that of its file, or for one
+    /// of several names of a file an id of its own, on the same device,
+    /// which is the upper half.
+    #[must_use]
+    pub fn id_at(&self, path: &[u8]) -> u128 {
+        if !self.linked {
+            return self.id;
+        }
+        let mut hasher = DefaultHasher::new();
+        (self.id, path).hash(&mut hasher);
+        (self.id >> 64 << 64) | u128::from(hasher.finish())
+    }
 }
 
 /// Reads a directory in batches.
