@@ -445,7 +445,7 @@ the pull request that brought the change.
 - Linux: another program can no longer cut Rick off from the desktop with a
   message of a later D-Bus: following the theme, *Show in folder*, mounting
   and the keychain are on zbus 6, which has the fix for RUSTSEC-2026-0724.
-  The support for screen readers has no fixed release yet (#PRNUM).
+  The support for screen readers has no fixed release yet (#451).
 
 ## [0.6.2] - 2026-12-03
 
