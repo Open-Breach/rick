@@ -154,6 +154,11 @@ impl Previewer for PsdPreviewer {
         let doc = if let Some(path) = provider.local_path(loc) {
             ext::blocking(move || PsdDoc::open(path, cancel)).await?
         } else {
+            // One that is known to be too large is not even read.
+            let size = provider.stat(loc).await?.size;
+            if size.is_some_and(|size| size > MAX_BYTES as u64) {
+                return guarded(|| Err(PsdError::TooLargeToHold));
+            }
             let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
             if bytes.len() > MAX_BYTES {
                 return guarded(|| Err(PsdError::TooLargeToHold));

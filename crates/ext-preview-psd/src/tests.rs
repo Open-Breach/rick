@@ -712,9 +712,106 @@ fn a_file_on_the_disk_opens_and_is_noticed_when_it_changes() {
     assert!(open().render(0, req(9, 9)).is_ok());
 }
 
+/// A file that is not on this machine.
+struct Remote {
+    size: Option<u64>,
+    bytes: Option<Vec<u8>>,
+}
+
+#[async_trait]
+impl Provider for Remote {
+    fn id(&self) -> ProviderId {
+        ProviderId("remote")
+    }
+
+    fn capabilities(&self, _: &Location) -> Capabilities {
+        Capabilities::empty()
+    }
+
+    fn list(&self, _: &Location, _: ext::ListOptions, _: CancelToken) -> ext::EntryStream {
+        unreachable!("not a folder")
+    }
+
+    async fn stat(&self, _: &Location) -> Result<Entry, Error> {
+        Ok(Entry {
+            size: self.size,
+            ..entry("two.psd", EntryKind::File)
+        })
+    }
+
+    async fn open_read(&self, _: &Location) -> Result<ext::ReadHandle, Error> {
+        let bytes = self.bytes.clone().unwrap_or_else(|| panic!("read"));
+        Ok(Box::new(std::io::Cursor::new(bytes)))
+    }
+
+    async fn open_write(
+        &self,
+        _: &Location,
+        _: ext::WriteOptions,
+    ) -> Result<ext::WriteHandle, Error> {
+        Err(Error::Unsupported("read only"))
+    }
+
+    async fn create_dir(&self, _: &Location) -> Result<Entry, Error> {
+        Err(Error::Unsupported("read only"))
+    }
+
+    async fn rename(&self, _: &Location, _: &Location) -> Result<Entry, Error> {
+        Err(Error::Unsupported("read only"))
+    }
+
+    async fn remove(&self, _: &Location, _: ext::RemoveMode) -> Result<(), Error> {
+        Err(Error::Unsupported("read only"))
+    }
+
+    async fn link(&self, _: &Location, _: &Location, _: ext::LinkKind) -> Result<Entry, Error> {
+        Err(Error::Unsupported("read only"))
+    }
+
+    async fn copy(
+        &self,
+        _: &Location,
+        _: &Location,
+        _: ext::CopyOptions,
+        _: runtime::ProgressSink,
+        _: CancelToken,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported("read only"))
+    }
+
+    fn watch(&self, _: &Location) -> Result<ext::ChangeStream, Error> {
+        Err(Error::Unsupported("not watched"))
+    }
+}
+
 #[test]
-fn a_file_is_known_by_its_content() {
-    let entry = |name: &str, kind| Entry {
+fn a_file_elsewhere_is_held_once_and_not_read_where_it_is_too_large() {
+    texts();
+    let bytes = two().bytes();
+    let open = |size, bytes| {
+        let loc = Location::new(ProviderId("remote"), "/two.psd");
+        let provider = Arc::new(Remote { size, bytes });
+        runtime::block_on(PsdPreviewer.open(&loc, provider, CancelToken::new()))
+    };
+    for size in [None, Some(bytes.len() as u64)] {
+        let mut doc = open(size, Some(bytes.clone())).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(pixels(doc.render(0, req(9, 9))).2[0], [255, 0, 0, 255]);
+    }
+    match open(Some(MAX_BYTES as u64 + 1), None) {
+        Err(error) => assert!(error.to_string().contains("512 MiB"), "{error}"),
+        Ok(_) => panic!("opened"),
+    }
+
+    let place = bytes.as_ptr();
+    let doc = PsdDoc::from_bytes(bytes, CancelToken::new()).unwrap_or_else(|e| panic!("{e}"));
+    match &doc.source {
+        Source::Memory(held) => assert_eq!(held.as_ref().as_ptr(), place),
+        Source::Disk { .. } => panic!("not from the bytes"),
+    }
+}
+
+fn entry(name: &str, kind: EntryKind) -> Entry {
+    Entry {
         id: EntryId::new(ProviderId("t"), 1),
         name: name.to_owned(),
         path: format!("/{name}").into(),
@@ -725,7 +822,11 @@ fn a_file_is_known_by_its_content() {
         accessed: None,
         attrs: Attrs::empty(),
         mime: None,
-    };
+    }
+}
+
+#[test]
+fn a_file_is_known_by_its_content() {
     let score = |name, sniff: &[u8]| PsdPreviewer.score(&entry(name, EntryKind::File), sniff);
     assert_eq!(score("a.psd", b"8BPS\0\x01"), 200);
     assert_eq!(score("a.bin", b"8BPS\0\x02"), 200);

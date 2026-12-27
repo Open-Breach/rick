@@ -22,7 +22,24 @@ pub(crate) enum Source {
         modified: Option<SystemTime>,
     },
     /// The bytes of a file on another provider.
-    Memory(Arc<[u8]>),
+    Memory(Held),
+}
+
+/// Bytes that are shared and were not copied for it: an `Arc<[u8]>` would
+/// have to, and the file can be large.
+#[derive(Debug, Clone)]
+pub(crate) struct Held(Arc<Vec<u8>>);
+
+impl From<Vec<u8>> for Held {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// What a file and bytes in memory have in common.
@@ -42,7 +59,7 @@ impl Source {
     pub fn len(&self) -> u64 {
         match self {
             Self::Disk { len, .. } => *len,
-            Self::Memory(bytes) => bytes.len() as u64,
+            Self::Memory(bytes) => bytes.as_ref().len() as u64,
         }
     }
 
@@ -62,7 +79,7 @@ impl Source {
                 }
                 Box::new(file)
             }
-            Self::Memory(bytes) => Box::new(Cursor::new(Arc::clone(bytes))),
+            Self::Memory(bytes) => Box::new(Cursor::new(bytes.clone())),
         };
         Ok(Input {
             inner: BufReader::new(inner),
