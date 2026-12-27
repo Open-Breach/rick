@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use types::{CancelToken, Error};
 use zbus::fdo::ManagedObjects;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::traits::{UnmountedVolume, VolumeKind};
 
@@ -27,7 +27,7 @@ const LIST: Duration = Duration::from_secs(5);
 const MOUNT: Duration = Duration::from_secs(120);
 
 /// The properties of one interface of one object.
-type Properties = HashMap<String, OwnedValue>;
+type Properties = HashMap<String, OwnedVariant>;
 
 /// The interface `name` of an object, when it has it.
 fn interface<'a>(objects: &'a ManagedObjects, path: &str, name: &str) -> Option<&'a Properties> {
@@ -43,14 +43,14 @@ fn interface<'a>(objects: &'a ManagedObjects, path: &str, name: &str) -> Option<
 /// The property `name`; `None` when it is missing or of another type.
 fn get<'a, T>(properties: &'a Properties, name: &str) -> Option<T>
 where
-    T: TryFrom<&'a Value<'a>>,
+    T: TryFrom<&'a Variant<'a>>,
 {
-    let value: &Value<'_> = properties.get(name)?;
+    let value: &Variant<'_> = properties.get(name)?;
     T::try_from(value).ok()
 }
 
 /// A path as udisks gives it: bytes that end in a NUL.
-fn path_of(value: &Value<'_>) -> Option<PathBuf> {
+fn path_of(value: &Variant<'_>) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt as _;
     let mut bytes = Vec::<u8>::try_from(value.try_clone().ok()?).ok()?;
     if bytes.last() == Some(&0) {
@@ -62,7 +62,7 @@ fn path_of(value: &Value<'_>) -> Option<PathBuf> {
 /// Where a file system is mounted, by its `MountPoints`.
 fn mount_points(filesystem: &Properties) -> Vec<PathBuf> {
     match filesystem.get("MountPoints").map(|value| &**value) {
-        Some(Value::Array(points)) => points.iter().filter_map(path_of).collect(),
+        Some(Variant::Array(points)) => points.iter().filter_map(path_of).collect(),
         _ => Vec::new(),
     }
 }
@@ -92,7 +92,7 @@ fn offered(objects: &ManagedObjects) -> Vec<(OwnedObjectPath, UnmountedVolume)> 
                 return None;
             }
             let drive = match block.get("Drive").map(|value| &**value) {
-                Some(Value::ObjectPath(drive)) => interface(objects, drive.as_str(), DRIVE)?,
+                Some(Variant::ObjectPath(drive)) => interface(objects, drive.as_str(), DRIVE)?,
                 _ => return None,
             };
             if get::<bool>(drive, "Removable") != Some(true) {
@@ -130,12 +130,19 @@ fn bus_error(error: zbus::Error) -> Error {
     match error {
         zbus::Error::MethodError(name, said, _) => match name.as_str() {
             "org.freedesktop.UDisks2.Error.NotAuthorizedDismissed" => Error::Cancelled,
-            "org.freedesktop.DBus.Error.ServiceUnknown" => Error::Unsupported(
+            _ => Error::Io(std::io::Error::other(
+                said.unwrap_or_else(|| name.to_string()),
+            )),
+        },
+        // The bus's own errors have a type of their own.
+        zbus::Error::FDO(error) => match *error {
+            zbus::fdo::Error::ServiceUnknown(_) => Error::Unsupported(
                 "udisks is not installed, and Rick mounts drives through nothing else \
                  (the package udisks2)",
             ),
-            _ => Error::Io(std::io::Error::other(
-                said.unwrap_or_else(|| name.to_string()),
+            error => Error::Io(std::io::Error::other(
+                zbus::DBusError::description(&error)
+                    .map_or_else(|| error.to_string(), str::to_owned),
             )),
         },
         error => Error::Io(std::io::Error::other(format!("the system bus: {error}"))),
@@ -148,7 +155,6 @@ async fn objects(address: Option<&str>) -> Result<(zbus::Connection, ManagedObje
         Some(address) => zbus::connection::Builder::address(address),
         None => zbus::connection::Builder::system(),
     }
-    .map_err(bus_error)?
     .build()
     .await
     .map_err(bus_error)?;
@@ -209,7 +215,7 @@ pub(super) fn mount(
             // The desktop was faster.
             return mounted_at(&known, device).ok_or(Error::NotFound);
         };
-        let options: HashMap<&str, Value<'_>> = HashMap::new();
+        let options: HashMap<&str, Variant<'_>> = HashMap::new();
         let answer = connection
             .call_method(Some(SERVICE), &path, Some(FILESYSTEM), "Mount", &(options,))
             .await;
@@ -356,7 +362,7 @@ mod tests {
                 .collect()
         }
 
-        fn mount(&self, options: HashMap<String, OwnedValue>) -> Result<String, Refused> {
+        fn mount(&self, options: HashMap<String, OwnedVariant>) -> Result<String, Refused> {
             assert!(options.is_empty());
             match self.name {
                 "sdc1" => return Err(Refused::Failed("wrong fs type".into())),
@@ -443,9 +449,8 @@ mod tests {
     /// Serves the blocks on a private bus.
     async fn serve(address: &str) -> zbus::Connection {
         let connection = zbus::connection::Builder::address(address)
-            .and_then(|b| b.name(SERVICE))
-            .and_then(|b| b.serve_at(ROOT, zbus::fdo::ObjectManager))
-            .unwrap_or_else(|e| panic!("{e}"))
+            .name(SERVICE)
+            .serve_at(ROOT, zbus::fdo::ObjectManager)
             .build()
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -456,7 +461,7 @@ mod tests {
             (DISC, true, true),
         ] {
             let added = server.at(path, Drive { removable, optical }).await;
-            assert!(added.unwrap_or_else(|e| panic!("{e}")));
+            assert!(added.unwrap_or_else(|e| panic!("{e}")).is_none());
         }
         let mounted = Arc::new(Mutex::new(Vec::new()));
         for block in blocks() {
