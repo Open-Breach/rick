@@ -36,6 +36,9 @@ pub(crate) struct Source {
     provider: Arc<dyn Provider>,
     loc: Location,
     cancel: CancelToken,
+    /// The file's name, which is not always the last part of its path: the
+    /// trash keeps a second file of the same name under another one.
+    name: String,
     access: Access,
     /// The size, `u64::MAX` where the provider does not know it.
     size: u64,
@@ -49,7 +52,7 @@ impl Source {
         loc: Location,
         cancel: CancelToken,
     ) -> Result<Self, Error> {
-        let size = provider.stat(&loc).await?.size.unwrap_or(u64::MAX);
+        let entry = provider.stat(&loc).await?;
         let access = if let Some(path) = provider.local_path(&loc) {
             Access::File(path)
         } else if provider.capabilities(&loc).contains(Capabilities::SEEK) {
@@ -61,10 +64,16 @@ impl Source {
             provider,
             loc,
             cancel,
+            name: entry.name,
             access,
-            size,
+            size: entry.size.unwrap_or(u64::MAX),
             chunks: Vec::new(),
         })
+    }
+
+    /// The name of the file, as its folder shows it.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
     /// The size of the file, `u64::MAX` when unknown.

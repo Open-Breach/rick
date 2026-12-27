@@ -159,8 +159,10 @@ impl Previewer for RawPreviewer {
         cancel: CancelToken,
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let name = loc.path.file_name().map_or_default(String::from_utf8_lossy);
-        let format = format_of(&name).unwrap_or("RAW");
         let source = Source::new(provider, loc.clone(), cancel).await?;
+        let format = format_of(source.name())
+            .or_else(|| format_of(&name))
+            .unwrap_or("RAW");
         let doc = ext::blocking(move || RawDoc::open(source, format)).await?;
         tracing::debug!(
             path = %loc.path.to_string_lossy(),
@@ -203,9 +205,11 @@ impl RawDoc {
     /// Reads the headers of the file.
     fn open(mut source: Source, format: &'static str) -> Result<Self, Error> {
         guarded(RawError::Damaged(format), || {
-            let found = match format {
-                "CR3" => cr3::read(&mut source)?,
-                _ => tiff::read(&mut source)?,
+            // The content says how it is built; the name is only shown.
+            let found = if source.header(0, 12)?.is_some_and(|head| cr3::is_cr3(&head)) {
+                cr3::read(&mut source)?
+            } else {
+                tiff::read(&mut source)?
             };
             let found = found.ok_or(RawError::Damaged(format))?;
             source.rest();

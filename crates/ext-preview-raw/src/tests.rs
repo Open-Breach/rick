@@ -37,6 +37,8 @@ fn entry(name: &str, size: Option<u64>) -> Entry {
 /// here, so every read goes through the provider.
 struct Remote {
     file: Vec<u8>,
+    /// The name the provider gives the file.
+    name: &'static str,
     seek: bool,
     /// Whether the provider knows the size of the file.
     sized: bool,
@@ -47,6 +49,7 @@ fn remote(file: Vec<u8>, seek: bool) -> (Arc<dyn Provider>, Arc<AtomicU64>) {
     let sent = Arc::new(AtomicU64::new(0));
     let remote = Remote {
         file,
+        name: "x",
         seek,
         sized: true,
         sent: Arc::clone(&sent),
@@ -89,7 +92,10 @@ impl Provider for Remote {
         unimplemented!()
     }
     async fn stat(&self, _loc: &Location) -> Result<Entry, Error> {
-        Ok(entry("x", self.sized.then_some(self.file.len() as u64)))
+        Ok(entry(
+            self.name,
+            self.sized.then_some(self.file.len() as u64),
+        ))
     }
     async fn open_read(&self, _loc: &Location) -> Result<ReadHandle, Error> {
         let file = std::io::Cursor::new(self.file.clone());
@@ -301,6 +307,28 @@ fn the_footer_names_both_sizes() {
         assert_eq!(doc.status(), [&format, size, "preview 240 × 160"]);
         let doc = open(name, photo(&format.to_lowercase(), 8));
         assert_eq!(doc.status(), [&format, turned, "preview 160 × 240"]);
+    }
+}
+
+/// The trash keeps a second file of the same name under another one, and
+/// says what it was called.
+#[test]
+fn a_file_is_known_by_its_name_though_its_path_has_another() {
+    texts();
+    for name in NAMES {
+        for path in [format!("{name}.1"), format!("{name} (2)")] {
+            let provider = Arc::new(Remote {
+                file: photo(&format(name), 1),
+                name,
+                seek: true,
+                sized: true,
+                sent: Arc::default(),
+            });
+            let mut doc =
+                open_from(provider, &path, &CancelToken::new()).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(doc.status()[0], format(name).to_uppercase(), "{path}");
+            assert_eq!(seen(doc.render(0, req(500, 500))), (LARGE, "rgbw".into()));
+        }
     }
 }
 
@@ -536,6 +564,7 @@ fn files_read_from_a_disk_and_without_a_size() {
         for seek in [true, false] {
             let provider = Arc::new(Remote {
                 file: photo(&format(name), 1),
+                name,
                 seek,
                 sized: false,
                 sent: Arc::default(),
