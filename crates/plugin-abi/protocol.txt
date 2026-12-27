@@ -673,6 +673,17 @@ protocol 2
   enumeration resolution 2 overwrite
   enumeration resolution 3 rename
   enumeration resolution 4 cancel
+  enumeration connection-section: an unknown one is passed over
+  enumeration connection-section 1 network
+  enumeration connection-section 2 cloud
+  enumeration check-outcome: an unknown one reads as info
+  enumeration check-outcome 1 passed
+  enumeration check-outcome 2 failed
+  enumeration check-outcome 3 info
+  enumeration check-outcome 4 not-run
+  enumeration question-kind: an unknown one is refused
+  enumeration question-kind 1 choice
+  enumeration question-kind 2 secret
   flags listed-given 1 size
   flags listed-given 2 compressed
   flags listed-given 4 modified
@@ -687,8 +698,10 @@ protocol 2
   flags compared-given 1 dir
   flags compared-given 2 size
   flags compared-given 4 modified
+  record manifest has connections: list of record connection-kind, optional
   record contribution has setting: record field, optional
   record contribution has search_index: record search-index, optional
+  record contribution has connector: record connector, optional
   record field has key: text
   record field has kind: text of field-kind
   record field has label: text, optional
@@ -776,6 +789,16 @@ protocol 2
   record missing-library has detail: text
   record file-filter has name: text
   record file-filter has extensions: list of text
+  record connection-kind has provider: text
+  record connection-kind has section: text of connection-section, optional
+  record connection-kind has title: text
+  record connector has object: handle
+  record connector has provider: text
+  record connection has name: text
+  record connection has settings: list of record value
+  record check has label: text
+  record check has outcome: text of check-outcome
+  record check has detail: text, optional
   call host.texts answers at once
   call host.texts takes language: text
   call host.texts takes source: text
@@ -796,6 +819,23 @@ protocol 2
   call desktop.open_terminal answers at once
   call desktop.open_terminal takes dir: path
   call desktop.open_terminal takes command: list of text, optional
+  call desktop.get_secret answers when it is done, from a worker
+  call desktop.get_secret takes key: text
+  call desktop.get_secret gives secret: text, optional, secret
+  call desktop.store_secret answers when it is done, from a worker
+  call desktop.store_secret takes key: text
+  call desktop.store_secret takes secret: text, secret
+  call prompts.ask is started
+  call prompts.ask takes title: text
+  call prompts.ask takes text: text
+  call prompts.ask takes kind: text of question-kind, must-be-understood
+  call prompts.ask takes options: list of text, optional
+  call prompts.ask takes default: uint, optional
+  call prompts.ask takes remember: bool, optional
+  call prompts.ask takes warning: bool, optional
+  call prompts.ask ends with choice: uint, optional
+  call prompts.ask ends with secret: text, optional, secret
+  call prompts.ask ends with remember: bool, optional
   call ui.form answers at once
   call ui.form takes form: record form
   call ui.form gives values: list of record value, optional
@@ -805,6 +845,7 @@ protocol 2
   call plugin.register takes config_dir: path, optional
   call plugin.register takes settings: handle, optional
   call plugin.register takes desktop: handle, optional
+  call plugin.register takes prompts: handle, optional
   call document.set_control answers at once
   call document.set_control takes id: text
   call document.set_control takes on: bool, optional
@@ -882,3 +923,30 @@ protocol 2
   call search.query takes skip_names: list of text, optional, must-be-understood
   call search.query sends entries: structures RickEntry
   call search.query sends snippets: list of text, optional
+  call connector.schema answers at once
+  call connector.schema gives title: text
+  call connector.schema gives fields: list of record field
+  call connector.update answers at once
+  call connector.update takes connections: list of record connection
+  call connector.connect is started
+  call connector.connect takes name: text
+  call connector.disconnect answers at once
+  call connector.disconnect takes name: text
+  call connector.is_connected answers at once
+  call connector.is_connected takes name: text
+  call connector.is_connected gives yes: bool
+  call connector.react answers at once
+  call connector.react takes values: list of record value
+  call connector.react takes edited: list of text
+  call connector.react takes changed: text, optional
+  call connector.react takes settled: bool
+  call connector.react gives fill: list of record value, optional
+  call connector.react gives rewrite: list of record value, optional
+  call connector.react gives notes: list of record value, optional
+  call connector.checks answers at once
+  call connector.checks gives labels: list of text
+  call connector.test is started
+  call connector.test takes name: text, optional
+  call connector.test takes values: list of record value
+  call connector.test ends with checks: list of record check
+  call connector.test ends with good: bool

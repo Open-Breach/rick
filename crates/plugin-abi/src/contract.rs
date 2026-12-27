@@ -689,6 +689,36 @@ numbers! {
         /// The job ends.
         2 CANCEL = 4 "cancel",
     }
+
+    /// The section of the side panel a kind of connection is added in.
+    CONNECTION_SECTION connection_section = "connection-section", unknown Unknown::PassedOver, {
+        /// Hosts reached over a network protocol.
+        2 NETWORK = 1 "network",
+        /// Accounts of an object store.
+        2 CLOUD = 2 "cloud",
+    }
+
+    /// How one check of a connection test ended. An unknown one shows its
+    /// detail.
+    CHECK_OUTCOME check_outcome = "check-outcome", unknown Unknown::Reads("info"), {
+        /// It passed.
+        2 PASSED = 1 "passed",
+        /// It failed.
+        2 FAILED = 2 "failed",
+        /// It did not pass, and that is no failure.
+        2 INFO = 3 "info",
+        /// It was not run.
+        2 NOT_RUN = 4 "not-run",
+    }
+
+    /// What kind of answer a question wants. Refused when unknown: the user
+    /// would be asked something else.
+    QUESTION_KIND question_kind = "question-kind", unknown Unknown::Refused, {
+        /// One of a few options.
+        2 CHOICE = 1 "choice",
+        /// A secret, typed masked.
+        2 SECRET = 2 "secret",
+    }
 }
 
 flags! {
@@ -1062,6 +1092,7 @@ records! {
         need("platforms", Type::List(&Type::Name(&PLATFORM))),
         need("previews", TEXTS),
         need("markers", TEXTS),
+        may("connections", Type::List(&Type::Record(&CONNECTION_KIND))).from(2),
     ];
     /// A translation file.
     TRANSLATION = "translation" [
@@ -1078,6 +1109,7 @@ records! {
         may("decorator", Type::Record(&DECORATOR)),
         may("setting", Type::Record(&FIELD)).from(2),
         may("search_index", Type::Record(&SEARCH_INDEX)).from(2),
+        may("connector", Type::Record(&CONNECTOR)).from(2),
     ];
     /// A field of a form, or a setting of the plugin's own for the Settings
     /// screen. Its kind says which of the others it has; `text`, `number`,
@@ -1296,6 +1328,31 @@ records! {
         need("name", Type::Text).from(2),
         need("extensions", TEXTS).from(2),
     ];
+    /// A kind of connection the plugin adds to *Connect…*. One for a section
+    /// the receiver does not know is left out.
+    CONNECTION_KIND = "connection-kind" [
+        need("provider", Type::Text).from(2),
+        may("section", Type::Name(&CONNECTION_SECTION)).from(2),
+        need("title", Type::Text).from(2),
+    ];
+    /// How the connections of a provider are made and kept. It says
+    /// *changed* when one of them was opened or closed.
+    CONNECTOR = "connector" [
+        need("object", Type::Handle).from(2),
+        need("provider", Type::Text).from(2),
+    ];
+    /// A connection as Rick keeps it: its name and the texts of its fields.
+    /// The secrets are in the keychain ([`DESKTOP_GET_SECRET`]).
+    CONNECTION = "connection" [
+        need("name", Type::Text).from(2),
+        need("settings", VALUES).from(2),
+    ];
+    /// One check of a connection test.
+    CHECK = "check" [
+        need("label", Type::Text).from(2),
+        need("outcome", Type::Name(&CHECK_OUTCOME)).from(2),
+        may("detail", Type::Text).from(2),
+    ];
 }
 
 macro_rules! calls {
@@ -1388,6 +1445,54 @@ calls! {
         since: 2,
         takes: &[need("dir", Type::Path).from(2), may("command", TEXTS).from(2)],
         ..IMMEDIATE
+    };
+    /// The secret under a key of the keychain; none when there is none. The
+    /// one of a connection's field is under `provider/connection/field`.
+    DESKTOP_GET_SECRET = Call {
+        name: "desktop.get_secret",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("key", Type::Text).from(2)],
+        gives: &[may("secret", Type::Text).secret().from(2)],
+        ..IMMEDIATE
+    };
+    /// Stores one there.
+    DESKTOP_STORE_SECRET = Call {
+        name: "desktop.store_secret",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[
+            need("key", Type::Text).from(2),
+            need("secret", Type::Text).secret().from(2),
+        ],
+        ..IMMEDIATE
+    };
+
+    // The questions, which the host lends when the plugin registers.
+
+    /// Asks the user, where no action runs that could: `options` belong to a
+    /// choice, `default` is the one the Enter key picks, and `remember` offers
+    /// to keep a secret, beginning with yes or no. A `warning` is to be read
+    /// twice. It ends with the `choice`, or with the `secret` and whether to
+    /// `remember` it, or with none of them when the user dismissed it.
+    PROMPTS_ASK = Call {
+        name: "prompts.ask",
+        since: 2,
+        takes: &[
+            need("title", Type::Text).from(2),
+            need("text", Type::Text).from(2),
+            need("kind", Type::Name(&QUESTION_KIND)).must().from(2),
+            may("options", TEXTS).from(2),
+            may("default", Type::Uint).from(2),
+            may("remember", Type::Bool).from(2),
+            may("warning", Type::Bool).from(2),
+        ],
+        ends: &[
+            may("choice", Type::Uint).from(2),
+            may("secret", Type::Text).secret().from(2),
+            may("remember", Type::Bool).from(2),
+        ],
+        ..STARTED
     };
 
     // A list of jobs, which the host lends with an action or a listing.
@@ -1533,6 +1638,7 @@ calls! {
             may("config_dir", Type::Path).from(2),
             may("settings", Type::Handle).from(2),
             may("desktop", Type::Handle).from(2),
+            may("prompts", Type::Handle).from(2),
         ],
         gives: &[
             need("manifest", Type::Record(&MANIFEST)),
@@ -1826,6 +1932,91 @@ calls! {
             may("skip_names", TEXTS).must().from(2),
         ],
         items: &[need("entries", ENTRIES).from(2), may("snippets", TEXTS).from(2)],
+        ..STARTED
+    };
+
+    // A connector. It says *changed* when a connection was opened or closed.
+
+    /// The fields of its dialogue, as they are now. `title` is a key of the
+    /// plugin's texts.
+    CONNECTOR_SCHEMA = Call {
+        name: "connector.schema",
+        since: 2,
+        gives: &[
+            need("title", Type::Text).from(2),
+            need("fields", Type::List(&Type::Record(&FIELD))).from(2),
+        ],
+        ..IMMEDIATE
+    };
+    /// Hands it the connections as they are kept, all of them each time.
+    CONNECTOR_UPDATE = Call {
+        name: "connector.update",
+        since: 2,
+        takes: &[need("connections", Type::List(&Type::Record(&CONNECTION))).from(2)],
+        ..IMMEDIATE
+    };
+    /// Opens or verifies a connection.
+    CONNECTOR_CONNECT = Call {
+        name: "connector.connect",
+        since: 2,
+        takes: &[need("name", Type::Text).from(2)],
+        ..STARTED
+    };
+    /// Closes one.
+    CONNECTOR_DISCONNECT = Call {
+        name: "connector.disconnect",
+        since: 2,
+        takes: &[need("name", Type::Text).from(2)],
+        ..IMMEDIATE
+    };
+    /// Whether one is open.
+    CONNECTOR_IS_CONNECTED = Call {
+        name: "connector.is_connected",
+        since: 2,
+        takes: &[need("name", Type::Text).from(2)],
+        gives: &[need("yes", Type::Bool).from(2)],
+        ..IMMEDIATE
+    };
+    /// What the dialogue does after an edit, for the texts of its fields as
+    /// they stand, those `edited` by hand and the one just `changed`. The
+    /// input is `settled` when it is whole. No secret is among them. The
+    /// answer has texts by field: to `fill` in where nothing was typed, to
+    /// `rewrite` what was, and `notes` to show beside a field.
+    CONNECTOR_REACT = Call {
+        name: "connector.react",
+        since: 2,
+        takes: &[
+            need("values", VALUES).from(2),
+            need("edited", TEXTS).from(2),
+            may("changed", Type::Text).from(2),
+            need("settled", Type::Bool).from(2),
+        ],
+        gives: &[
+            may("fill", VALUES).from(2),
+            may("rewrite", VALUES).from(2),
+            may("notes", VALUES).from(2),
+        ],
+        ..IMMEDIATE
+    };
+    /// What its test checks; nothing when it has none.
+    CONNECTOR_CHECKS = Call {
+        name: "connector.checks",
+        since: 2,
+        gives: &[need("labels", TEXTS).from(2)],
+        ..IMMEDIATE
+    };
+    /// Tests what is typed, the secrets included, before it is saved. With
+    /// the `name` of a connection that is there, a secret that is not given
+    /// stands for the one in the keychain. A cancelled one ends soon, with
+    /// what it has found.
+    CONNECTOR_TEST = Call {
+        name: "connector.test",
+        since: 2,
+        takes: &[may("name", Type::Text).from(2), need("values", VALUES).from(2)],
+        ends: &[
+            need("checks", Type::List(&Type::Record(&CHECK))).from(2),
+            need("good", Type::Bool).from(2),
+        ],
         ..STARTED
     };
 
