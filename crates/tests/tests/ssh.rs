@@ -11,26 +11,60 @@
 //! streams with progress and cancels cleanly; a large text file previews
 //! at once as a prefix with *Load more* and a large image waits behind the
 //! cap until *Preview anyway*; the plugin loads through the host, and
-//! without it the Network section is empty.
+//! without it the Network section is empty. Each of them runs with the
+//! plugin linked in and with its library as it ships, behind the C
+//! interface (specs/plugin-boundary.md).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, ConnectionOp, Event, TransferMode};
-use ext::{
-    API_VERSION, Capabilities, Extension, Manifest, Platforms, Points, Prompts, Provider, Registry,
-    async_trait,
-};
+use ext::{Capabilities, Extension, Manifest, Points, Prompts, Provider, Registry, async_trait};
 use ext_ssh::fake_sshd::{FakeSshd, Options};
-use ext_ssh::{Hosts, Pool, SshConnector, SshProvider};
 use model::{JobState, SelectionChange};
 use platform::{ConfigDir as _, Fake, Secrets as _};
-use plugins_native::{Host, Library, MANIFEST_FILE, Options as HostOptions, Source};
+use plugins_native::{Host, Options as HostOptions, Source};
 use tests::local;
 use types::{Answer, EntryId, Error, Location, ProviderId, Question, QuestionKind};
+
+use crate::boundary::{install_library, library};
+
+/// The plugin a test runs with, on the desktop `Fake` of a Rick that asks
+/// its questions through these `Prompts`.
+pub(crate) type Plugin = fn(&Arc<Fake>, &Arc<Prompts>) -> Arc<dyn Extension>;
+
+/// The one that is linked in.
+pub(crate) fn linked_in(_: &Arc<Fake>, _: &Arc<Prompts>) -> Arc<dyn Extension> {
+    Arc::new(ext_ssh::SshExtension::new())
+}
+
+/// Its library as it ships. It stays loaded.
+pub(crate) fn shipped(fake: &Arc<Fake>, prompts: &Arc<Prompts>) -> Arc<dyn Extension> {
+    shipped_with(HostOptions {
+        platform: Some(fake.clone()),
+        prompts: Some(Arc::clone(prompts)),
+        ..HostOptions::default()
+    })
+}
+
+/// The same, with what else `lent` has.
+pub(crate) fn shipped_with(lent: HostOptions) -> Arc<dyn Extension> {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    install_library(dir.path(), library("ext_ssh"));
+    let host: &'static Host = Box::leak(Box::new(Host::load(&HostOptions {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        ..lent
+    })));
+    let _ = dir.keep();
+    let plugin = &host.plugins()[0];
+    assert_eq!(plugin.status, plugins_native::PluginStatus::Loaded);
+    host.extensions()
+        .pop()
+        .unwrap_or_else(|| panic!("{plugin:?}"))
+}
 
 /// A UI whose answers are fixed.
 struct Scripted;
@@ -72,6 +106,7 @@ impl Driver {
     fn new(
         fake: &Arc<Fake>,
         start: &Path,
+        prompts: Arc<Prompts>,
         extensions: Vec<Arc<dyn Extension>>,
         answer_with: impl Fn(&Question) -> Answer + 'static,
     ) -> Self {
@@ -83,7 +118,7 @@ impl Driver {
                 config_dir: Some(fake.config_dir()),
                 start: Some(local(start)),
             },
-            Prompts::new(),
+            prompts,
         );
         let mut driver = Self {
             app,
@@ -221,7 +256,7 @@ fn fake_with_ssh_dir() -> Arc<Fake> {
 /// Whether this machine can stand in for a remote host: the in-process
 /// server runs its commands through `sh`, and the plugin serves Unix-like
 /// hosts only, so on Windows the tests against it say so and stop.
-fn unix_shell_or_skip() -> bool {
+pub(crate) fn unix_shell_or_skip() -> bool {
     if std::env::consts::OS == "windows" {
         eprintln!("no Unix shell on Windows; the in-process server's tests are not run here");
         return false;
@@ -271,9 +306,18 @@ fn values(port: u16, extra: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn config_hosts_appear_in_network_and_rick_hosts_are_added_edited_and_removed() {
+    hosts_come_and_go(linked_in);
+}
+
+#[test]
+fn config_hosts_of_the_shipped_plugin_appear_and_rick_hosts_are_added_edited_and_removed() {
+    hosts_come_and_go(shipped);
+}
+
 // One scenario start to finish; splitting it would repeat the server.
 #[allow(clippy::too_many_lines)]
-fn config_hosts_appear_in_network_and_rick_hosts_are_added_edited_and_removed() {
+fn hosts_come_and_go(plugin: Plugin) {
     if !unix_shell_or_skip() {
         return;
     }
@@ -286,10 +330,12 @@ fn config_hosts_appear_in_network_and_rick_hosts_are_added_edited_and_removed() 
         "Host nas\n  HostName 192.0.2.1\n  User serge\nHost *.example.com\n  User ops\n",
     )
     .unwrap_or_else(|e| panic!("{e}"));
+    let prompts = Prompts::new();
     let mut d = Driver::new(
         &fake,
         dir.path(),
-        vec![Arc::new(ext_ssh::SshExtension::new())],
+        Arc::clone(&prompts),
+        vec![plugin(&fake, &prompts)],
         trust_and_save,
     );
     assert_eq!(d.app.model().network_providers, [SSH]);
@@ -520,60 +566,61 @@ impl Provider for Counting {
     }
 }
 
-/// The SSH extension with its provider counted: what the no-bytes
-/// assertion of the acceptance looks through.
-struct CountedSsh {
-    manifest: Manifest,
+/// An extension whose providers are counted: what the no-bytes assertion
+/// of the acceptance looks through.
+struct CountedExtension {
+    inner: Arc<dyn Extension>,
     read: Arc<AtomicU64>,
 }
 
-impl Extension for CountedSsh {
+impl Extension for CountedExtension {
     fn manifest(&self) -> &Manifest {
-        &self.manifest
+        self.inner.manifest()
     }
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        let services = reg
-            .host()
-            .ok_or(Error::Unsupported("needs the host's services"))?
-            .clone();
-        let hosts = Arc::new(Hosts::new(services, reg.settings_store().cloned())?);
-        let pool = Pool::new(hosts, reg.prompts().cloned());
-        reg.provider(Arc::new(Counting {
-            inner: Arc::new(SshProvider::new(Arc::clone(&pool))),
-            read: Arc::clone(&self.read),
-        }));
-        reg.connector(Arc::new(SshConnector::new(pool)));
+        let mut own = reg.host().cloned().map_or_default(Registry::with_host);
+        if let Some(prompts) = reg.prompts() {
+            own = own.with_prompts(Arc::clone(prompts));
+        }
+        if let Some(store) = reg.settings_store() {
+            own = own.with_settings_store(Arc::clone(store));
+        }
+        self.inner.register(&mut own)?;
+        for provider in own.providers() {
+            reg.provider(Arc::new(Counting {
+                inner: Arc::clone(provider),
+                read: Arc::clone(&self.read),
+            }));
+        }
+        for connector in own.connectors() {
+            reg.connector(Arc::clone(connector));
+        }
         Ok(())
     }
 }
 
-fn counted_ssh() -> (Arc<AtomicU64>, Arc<dyn Extension>) {
+fn counted(inner: Arc<dyn Extension>) -> (Arc<AtomicU64>, Arc<dyn Extension>) {
     let read = Arc::new(AtomicU64::new(0));
-    let ext: Arc<dyn Extension> = Arc::new(CountedSsh {
-        manifest: Manifest {
-            id: ext_ssh::ID,
-            name: "SSH",
-            description: "",
-            icon: "",
-            version: ext::Version::new(0, 0, 0),
-            api_version: API_VERSION,
-            requires: Capabilities::empty(),
-            points: Points::PROVIDER,
-            platforms: Platforms::ALL,
-            previews: &[],
-            markers: &[],
-            connections: &[],
-            commands: &[],
-        },
+    let ext = CountedExtension {
+        inner,
         read: Arc::clone(&read),
-    });
-    (read, ext)
+    };
+    (read, Arc::new(ext))
 }
 
 #[test]
+fn a_same_host_move_streams_nothing_and_a_copy_to_the_local_disk_streams_and_cancels() {
+    moves_on_the_host_and_copies_down(linked_in);
+}
+
+#[test]
+fn a_same_host_move_of_the_shipped_plugin_streams_nothing_and_a_copy_down_streams_and_cancels() {
+    moves_on_the_host_and_copies_down(shipped);
+}
+
 // One scenario start to finish; splitting it would repeat the server.
 #[allow(clippy::too_many_lines)]
-fn a_same_host_move_streams_nothing_and_a_copy_to_the_local_disk_streams_and_cancels() {
+fn moves_on_the_host_and_copies_down(plugin: Plugin) {
     if !unix_shell_or_skip() {
         return;
     }
@@ -586,8 +633,9 @@ fn a_same_host_move_streams_nothing_and_a_copy_to_the_local_disk_streams_and_can
     let fake = fake_with_ssh_dir();
     fake.store_secret("ssh/box/password", "rickpass")
         .unwrap_or_else(|e| panic!("{e}"));
-    let (read, ext) = counted_ssh();
-    let mut d = Driver::new(&fake, dir.path(), vec![ext], trust_and_save);
+    let prompts = Prompts::new();
+    let (read, ext) = counted(plugin(&fake, &prompts));
+    let mut d = Driver::new(&fake, dir.path(), prompts, vec![ext], trust_and_save);
     d.send(Command::AddConnection {
         provider: SSH,
         name: "box".into(),
@@ -782,11 +830,20 @@ fn a_same_host_move_streams_nothing_and_a_copy_to_the_local_disk_streams_and_can
     assert!(d.names().contains(&"big.bin".to_owned()));
 }
 
+#[test]
+fn a_file_replaces_a_link_to_a_folder_on_the_host_and_two_of_one_name_ask() {
+    takes_the_place_of_a_link(linked_in);
+}
+
+#[test]
+fn with_the_shipped_plugin_a_file_replaces_a_link_to_a_folder_on_the_host() {
+    takes_the_place_of_a_link(shipped);
+}
+
 /// What replaces a link to a folder on the host takes the link's place, and
 /// does not go into the folder: an upload that moves, and a copy on the host.
 /// Two items of one name that are copied on the host are asked about.
-#[test]
-fn a_file_replaces_a_link_to_a_folder_on_the_host_and_two_of_one_name_ask() {
+fn takes_the_place_of_a_link(plugin: Plugin) {
     if !unix_shell_or_skip() {
         return;
     }
@@ -817,7 +874,9 @@ fn a_file_replaces_a_link_to_a_folder_on_the_host_and_two_of_one_name_ask() {
     let fake = fake_with_ssh_dir();
     fake.store_secret("ssh/box/password", "rickpass")
         .unwrap_or_else(|e| panic!("{e}"));
-    let mut d = Driver::new(&fake, dir.path(), vec![counted_ssh().1], trust_and_save);
+    let prompts = Prompts::new();
+    let ssh = plugin(&fake, &prompts);
+    let mut d = Driver::new(&fake, dir.path(), prompts, vec![ssh], trust_and_save);
     let home_text = home.path().to_string_lossy().into_owned();
     d.send(Command::AddConnection {
         provider: SSH,
@@ -885,9 +944,18 @@ fn a_file_replaces_a_link_to_a_folder_on_the_host_and_two_of_one_name_ask() {
 }
 
 #[test]
+fn previews_over_ssh_serve_a_prefix_with_load_more_and_cap_a_whole_file() {
+    previews_a_prefix(linked_in);
+}
+
+#[test]
+fn previews_over_the_shipped_plugin_serve_a_prefix_and_cap_a_whole_file() {
+    previews_a_prefix(shipped);
+}
+
 // One scenario start to finish; splitting it would repeat the server.
 #[allow(clippy::too_many_lines)]
-fn previews_over_ssh_serve_a_prefix_with_load_more_and_cap_a_whole_file() {
+fn previews_a_prefix(plugin: Plugin) {
     if !unix_shell_or_skip() {
         return;
     }
@@ -907,11 +975,13 @@ fn previews_over_ssh_serve_a_prefix_with_load_more_and_cap_a_whole_file() {
     let fake = fake_with_ssh_dir();
     fake.store_secret("ssh/box/password", "rickpass")
         .unwrap_or_else(|e| panic!("{e}"));
+    let prompts = Prompts::new();
     let mut d = Driver::new(
         &fake,
         dir.path(),
+        Arc::clone(&prompts),
         vec![
-            Arc::new(ext_ssh::SshExtension::new()),
+            plugin(&fake, &prompts),
             Arc::new(ext_preview_text::TextPreview::new()),
             Arc::new(ext_preview_image::ImagePreview::new()),
         ],
@@ -1169,37 +1239,11 @@ fn previews_over_ssh_serve_a_prefix_with_load_more_and_cap_a_whole_file() {
     );
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn library_of(stem: &str) -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    let path = exe
-        .parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .join(format!(
-            "{}{stem}{}",
-            std::env::consts::DLL_PREFIX,
-            std::env::consts::DLL_SUFFIX
-        ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
-
 #[test]
 fn the_plugin_loads_through_the_host_and_without_it_network_is_empty() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plugins = dir.path().join("plugins");
-    let library = library_of("ext_ssh");
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
-    toml.library = Library::for_crate("ext_ssh");
-    let plugin_dir = plugins.join(&toml.id);
-    toml.write(&plugin_dir.join(MANIFEST_FILE))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let file = toml
-        .library
-        .for_os(std::env::consts::OS)
-        .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, plugin_dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    install_library(&plugins, library("ext_ssh"));
     let fake = fake_with_ssh_dir();
     let prompts = Prompts::new();
     let host = Host::load(&HostOptions {
@@ -1236,7 +1280,13 @@ fn the_plugin_loads_through_the_host_and_without_it_network_is_empty() {
         "Host nas\n  HostName 192.0.2.1\n",
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let d = Driver::new(&fake, dir.path(), Vec::new(), trust_and_save);
+    let d = Driver::new(
+        &fake,
+        dir.path(),
+        Prompts::new(),
+        Vec::new(),
+        trust_and_save,
+    );
     assert!(
         d.app.model().network_providers.is_empty(),
         "{:?}",
@@ -1361,10 +1411,19 @@ fn press_escape(harness: &mut egui_kittest::Harness<'_, ui_egui::RickUi>) {
 }
 
 #[test]
+fn host_rows_offer_the_ssh_actions_and_the_host_key_dialogue_asks_before_connecting() {
+    asks_before_connecting(linked_in);
+}
+
+#[test]
+fn host_rows_of_the_shipped_plugin_offer_its_actions_and_the_host_key_dialogue() {
+    asks_before_connecting(shipped);
+}
+
 // One scenario through the panel, start to finish: the rows' menus and
 // the host-key dialogue.
 #[allow(clippy::too_many_lines)]
-fn host_rows_offer_the_ssh_actions_and_the_host_key_dialogue_asks_before_connecting() {
+fn asks_before_connecting(plugin: Plugin) {
     use egui_kittest::kittest::Queryable as _;
 
     if !unix_shell_or_skip() {
@@ -1382,15 +1441,16 @@ fn host_rows_offer_the_ssh_actions_and_the_host_key_dialogue_asks_before_connect
     fake.store_secret("ssh/box/password", "rickpass")
         .unwrap_or_else(|e| panic!("{e}"));
     let host = Arc::new(ui_egui::EguiHost::new());
+    let prompts = Prompts::new();
     let app = App::with_prompts(
         Config {
             platform: fake.clone(),
             ui: host.clone(),
-            extensions: vec![Arc::new(ext_ssh::SshExtension::new())],
+            extensions: vec![plugin(&fake, &prompts)],
             config_dir: Some(fake.config_dir()),
             start: Some(local(dir.path())),
         },
-        Prompts::new(),
+        prompts,
     );
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1400.0, 800.0))
@@ -1517,9 +1577,18 @@ fn host_rows_offer_the_ssh_actions_and_the_host_key_dialogue_asks_before_connect
 }
 
 #[test]
+fn a_host_that_refuses_shows_the_connection_lost_card_with_retry_not_a_dialogue() {
+    shows_a_lost_connection(linked_in);
+}
+
+#[test]
+fn a_host_that_refuses_the_shipped_plugin_shows_the_connection_lost_card() {
+    shows_a_lost_connection(shipped);
+}
+
 // One scenario start to finish; splitting it would repeat the server.
 #[allow(clippy::too_many_lines)]
-fn a_host_that_refuses_shows_the_connection_lost_card_with_retry_not_a_dialogue() {
+fn shows_a_lost_connection(plugin: Plugin) {
     use egui_kittest::kittest::Queryable as _;
 
     if !unix_shell_or_skip() {
@@ -1535,15 +1604,16 @@ fn a_host_that_refuses_shows_the_connection_lost_card_with_retry_not_a_dialogue(
     let port = held.local_addr().unwrap_or_else(|e| panic!("{e}")).port();
     let fake = fake_with_ssh_dir();
     let host = Arc::new(ui_egui::EguiHost::new());
+    let prompts = Prompts::new();
     let app = App::with_prompts(
         Config {
             platform: fake.clone(),
             ui: host.clone(),
-            extensions: vec![Arc::new(ext_ssh::SshExtension::new())],
+            extensions: vec![plugin(&fake, &prompts)],
             config_dir: Some(fake.config_dir()),
             start: Some(local(dir.path())),
         },
-        Prompts::new(),
+        prompts,
     );
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1400.0, 800.0))

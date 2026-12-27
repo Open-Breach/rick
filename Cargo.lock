@@ -2729,6 +2729,7 @@ dependencies = [
  "futures",
  "hmac 0.12.1",
  "platform",
+ "plugin-sdk",
  "runtime",
  "russh",
  "sha1 0.10.7",

@@ -26,5 +26,9 @@ the platform keychain through `ext::Host` and every question, the
 two host-key dialogues over `known_hosts` included, goes through the
 `Prompts` queue the host lends, so nothing is trusted silently. The host is
 `REMOTE`: no thumbnails, no watch, previews prefix-limited or size-capped.
-It is a plugin (`plugins/ssh/`) that depends on `ext`, `types` and `sys` only;
-`rick` (behind `ssh`) and `tests` link it, and the plugin host loads it.
+It is a plugin (`plugins/ssh/`) that ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the feature
+`boundary`. Its runtime has one thread there, so what waits for a file, a key
+or the keychain runs on Rick's blocking pool. It may depend on `ext`, `types`
+and `sys`, and with `boundary` on `plugin-sdk`; `rick` (behind `ssh`) and
+`tests` link it, and the plugin host loads it.

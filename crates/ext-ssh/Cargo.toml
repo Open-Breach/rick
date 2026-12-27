@@ -17,6 +17,7 @@ separate = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
 sys = { workspace = true }
@@ -38,6 +39,11 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["process", "rt", "macros"] }
 
 [features]
+default = []
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
 # The SSH server in the test process (`fake_sshd`), for the `tests` crate's
 # acceptance tests; the plugin's own tests build it under `cfg(test)`.
 fake-sshd = ["tokio/process", "tokio/rt"]
