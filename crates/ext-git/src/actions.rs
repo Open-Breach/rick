@@ -10,7 +10,7 @@ use sys::process::no_window;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    Text, UiHost,
+    Text, TextLater, UiHost,
 };
 use types::{Entry, Error, Progress};
 
@@ -95,17 +95,50 @@ fn spawn_git(
     root: PathBuf,
     args: Vec<String>,
 ) -> ActionOutcome {
+    spawn_after(shared, jobs, name, root, None, args)
+}
+
+/// The same with `first` run before `args`, where there is any.
+fn spawn_after(
+    shared: &Shared,
+    jobs: &JobRunner,
+    name: String,
+    root: PathBuf,
+    first: Option<Vec<String>>,
+    args: Vec<String>,
+) -> ActionOutcome {
     let repos = Arc::clone(&shared.repos);
     let handle = jobs.spawn_named(name.clone(), move |job| async move {
         job.progress.report(Progress::Message(name));
         let result = {
             let root = root.clone();
-            ext::blocking(move || git(&root, &args).map_err(to_error)).await
+            ext::blocking(move || {
+                if let Some(first) = first {
+                    git(&root, &first).map_err(to_error)?;
+                }
+                git(&root, &args).map_err(to_error)
+            })
+            .await
         };
         repos.invalidate(&root);
         result.map(|_| ())
     });
     ActionOutcome::Started(handle.id)
+}
+
+/// Runs `read` in the background and has what it says shown as a text
+/// titled `title`.
+fn show_later(
+    title: String,
+    read: impl FnOnce() -> Result<String, GitError> + Send + 'static,
+) -> ActionOutcome {
+    let (arrives, later) = TextLater::channel();
+    ext::runtime::handle().spawn(async move {
+        let text = ext::blocking(move || read().map_err(to_error)).await;
+        // Nobody waits any more when Rick is closing.
+        let _ = arrives.send(text.map(|text| (title, text)));
+    });
+    ActionOutcome::Text(later)
 }
 
 fn strings(parts: &[&str]) -> Vec<String> {
@@ -248,17 +281,18 @@ impl_action!(Commit,
         }
         let paths = rela_paths(&root, &ctx.selection);
         let mut args = strings(&["commit", "-m", &message]);
+        let mut first = None;
         if paths.is_empty() {
             args.push("-a".to_owned());
         } else {
             // Stage what was selected first, then commit only that.
             let mut add = strings(&["add", "--"]);
             add.extend(paths.iter().cloned());
-            git(&root, &add).map_err(to_error)?;
+            first = Some(add);
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_git(shared, jobs, t!("git-commit"), root, args))
+        Ok(spawn_after(shared, jobs, t!("git-commit"), root, first, args))
     }
 );
 
@@ -342,32 +376,31 @@ impl_action!(DiscardChanges,
 
 impl_action!(ShowLog,
     availability: inside,
-    run: |_shared, _jobs, ui, root, ctx| {
+    run: |_shared, _jobs, _ui, root, ctx| {
         let mut args = strings(&["log", "--date=short", "--pretty=format:%h %ad %an  %s", "-n", "100"]);
         let paths = rela_paths(&root, &ctx.selection);
         if !paths.is_empty() {
             args.push("--".to_owned());
             args.extend(paths);
         }
-        let log = git(&root, &args).map_err(to_error)?;
-        let log = if log.is_empty() { t!("git-no-commits") } else { log };
-        ui.show(&t!("git-git-log"), &log);
-        Ok(ActionOutcome::Done)
+        Ok(show_later(t!("git-git-log"), move || {
+            let log = git(&root, &args)?;
+            Ok(if log.is_empty() { t!("git-no-commits") } else { log })
+        }))
     }
 );
 
 impl_action!(Blame,
     availability: needs_one_file,
-    run: |_shared, _jobs, ui, root, ctx| {
+    run: |_shared, _jobs, _ui, root, ctx| {
         let paths = rela_paths(&root, &ctx.selection);
         let Some(path) = paths.first() else {
             return Ok(ActionOutcome::Done);
         };
         let mut args = strings(&["blame", "--date=short", "--"]);
         args.push(path.clone());
-        let blame = git(&root, &args).map_err(to_error)?;
-        ui.show(&t!("git-blame-of", path = path.as_str()), &blame);
-        Ok(ActionOutcome::Done)
+        let title = t!("git-blame-of", path = path.as_str());
+        Ok(show_later(title, move || git(&root, &args)))
     }
 );
 
