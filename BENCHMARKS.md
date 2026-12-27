@@ -559,8 +559,8 @@ the summary would mark.
 ## The C interface
 
 Issue 392: what a plugin behind the C interface costs, the gate of
-`specs/plugin-boundary.md` §10. The probe plugin stands in for the plugins
-that have not moved. Built with a copy of the kernel crates of its own
+`specs/plugin-boundary.md` §10. The probe plugin stands in for the plugins:
+it registers one of everything they do. Built with a copy of the kernel crates of its own
 (`cargo xtask boundary`) and loaded by the host, it is asked through the
 same objects Rick asks, so a number holds both adapters and the interface
 between them. The targets are the limits of §10, the same on every OS and

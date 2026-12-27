@@ -1,6 +1,6 @@
-//! What stands in for the plugins that have not moved behind the C
-//! interface yet (specs/plugin-boundary.md §10): one of each kind of
-//! contribution that carries much or is asked often, and a few that fail.
+//! What stands in for the plugins behind the C interface
+//! (specs/plugin-boundary.md §10): one of each kind of contribution that
+//! carries much or is asked often, and a few that fail.
 //!
 //! The probe registers them when it is built for that interface. The types
 //! are public so that a test can ask them directly, which is what a call

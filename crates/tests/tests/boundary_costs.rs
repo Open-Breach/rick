@@ -1,6 +1,5 @@
 //! What the C interface costs (specs/plugin-boundary.md §10, issue 392):
-//! the measurements of the gate, with the probe in the place of the plugins
-//! that have not moved.
+//! the measurements of the gate, with the probe in the place of the plugins.
 //!
 //! Each timing is of what Rick calls, so of the adapter and the SDK with
 //! the interface between them. What the same code takes when it is asked
