@@ -277,7 +277,7 @@ jobs:
             "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-libav",
             "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libwayland-egl1",
             "libxcb1", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6",
-            "libvulkan1", "libegl1"
+            "libvulkan1", "libegl1", "libdbus-1-3"
           ],
           "ubuntu": [
             "libc6", "libgcc-s1", "libstdc++6", "libglib2.0-0",
@@ -285,7 +285,7 @@ jobs:
             "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-libav",
             "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libwayland-egl1",
             "libxcb1", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6",
-            "libvulkan1", "libegl1"
+            "libvulkan1", "libegl1", "libdbus-1-3"
           ],
           "fedora": [
             "glibc", "libgcc", "libstdc++", "glib2",
@@ -293,7 +293,7 @@ jobs:
             "gstreamer1-plugin-openh264", "gstreamer1-plugins-bad-free",
             "libxkbcommon", "libxkbcommon-x11", "libwayland-client", "libwayland-egl",
             "libxcb", "libX11", "libX11-xcb", "libXcursor", "libXi",
-            "vulkan-loader", "libglvnd-egl"
+            "vulkan-loader", "libglvnd-egl", "dbus-libs"
           ]
         }
 
