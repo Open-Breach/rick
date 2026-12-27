@@ -258,7 +258,9 @@ use crate::search::SearchIndex;
 /// `Arc<dyn Transport>` that can be used while a frame is drawn, or nothing
 /// without being written, and
 /// [`Transport`](crate::Transport) takes `&self` throughout; and a search
-/// index says with [`SearchIndex::on_change`] when it came or went.
+/// index says with [`SearchIndex::on_change`] when it came or went, and a
+/// connector with [`Connector::on_change`] when a connection was opened or
+/// closed.
 pub const API_VERSION: u32 = 30;
 
 bitflags::bitflags! {
