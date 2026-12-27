@@ -14,7 +14,6 @@ use ext::{Level, UiHost};
 use model::{ItemState, ItemStatus, SettingsChange};
 use platform::integration::{Actual, Call, Check, Desktop, Item, Request, Scope};
 use platform::{Fake, FakeIntegration, Integration as _, Native};
-use tests::read_until;
 
 /// Nobody to ask: the integration asks through its own dialog.
 struct Quiet;
@@ -102,12 +101,10 @@ impl Start {
             .map(|row| row.status.clone())
     }
 
-    /// Ends this start with the settings on disk, as an exit does.
-    fn exit(self, written: impl Fn(&str) -> bool) -> String {
-        let path = self.app.settings_path().to_path_buf();
-        let text = read_until(&path, written);
-        drop(self);
-        text
+    /// Ends this start as Rick exits; what `rick.toml` holds then.
+    fn exit(mut self) -> String {
+        self.app.save_session().unwrap_or_else(|e| panic!("{e}"));
+        std::fs::read_to_string(self.app.settings_path()).unwrap_or_default()
     }
 }
 
@@ -202,7 +199,7 @@ fn a_row_switched_off_is_declined_across_restarts_until_added_or_reset() {
         first.status(Item::DockFavourite),
         Some(ItemStatus::Declined)
     );
-    let text = first.exit(|text| text.contains("declined") && text.contains("fake/launcher-entry"));
+    let text = first.exit();
     assert!(
         text.contains("[integration.items.dock-favourite]\nstate = \"declined\""),
         "{text}"
@@ -246,7 +243,8 @@ fn a_row_switched_off_is_declined_across_restarts_until_added_or_reset() {
         second.status(Item::DockFavourite),
         Some(ItemStatus::Missing)
     );
-    second.exit(|text| !text.contains("declined"));
+    let text = second.exit();
+    assert!(!text.contains("declined"), "{text}");
     let mut third = Start::new(&fake, config.path());
     assert_eq!(third.startup_check(), Some(true), "the dialog asks again");
 }
@@ -264,7 +262,7 @@ fn dont_ask_again_keeps_the_dialog_closed_and_the_check_working() {
         Command::Settings(SettingsChange::IntegrationAsk(false)),
         &mut Vec::new(),
     );
-    let text = first.exit(|text| text.contains("ask = false"));
+    let text = first.exit();
     assert!(text.contains("[integration]\nask = false"), "{text}");
 
     let mut second = Start::new(&fake, config.path());
@@ -287,7 +285,7 @@ fn dont_ask_again_keeps_the_dialog_closed_and_the_check_working() {
         Command::Settings(SettingsChange::IntegrationCheckAtStartup(false)),
         &mut Vec::new(),
     );
-    second.exit(|text| text.contains("check_at_startup = false"));
+    second.exit();
 
     let checks_before = integration.calls().len();
     let mut third = Start::new(&fake, config.path());
@@ -318,11 +316,11 @@ fn a_set_up_system_is_not_asked_and_drift_is() {
         decline: Vec::new(),
         replace: Vec::new(),
     });
-    first.exit(|text| text.contains("fake/dock-favourite"));
+    first.exit();
 
     let mut second = Start::new(&fake, config.path());
     assert_eq!(second.startup_check(), Some(false), "nothing missing");
-    second.exit(|_| true);
+    second.exit();
 
     integration.set(Item::LauncherEntry, Check::missing());
     let mut third = Start::new(&fake, config.path());

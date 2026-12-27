@@ -39,7 +39,8 @@
 //!
 //! The session (every window, pane and tab, see [`model::Session`]) is
 //! written to `session.toml` after every change, at most once per second,
-//! and once more by [`App::save_session`] on exit. A start restores it, or
+//! and once more by [`App::save_session`] on exit, with a change of
+//! `rick.toml` or `places.toml` still on its way. A start restores it, or
 //! the start layout the settings name; saved layouts live in `layouts/`.
 //!
 //! ```no_run
@@ -919,7 +920,7 @@ pub struct App {
     settings_path: PathBuf,
     settings_watch: CancelToken,
     /// Writes the settings file in order, one at a time.
-    settings_saver: mpsc::UnboundedSender<Save<Settings>>,
+    settings_saver: config_file::Saver<Settings>,
     /// What this process wrote lately, after what the file held when it
     /// was read at the start: a reload that matches one is the watcher
     /// reporting our own write, or the file as it was before a change that
@@ -960,7 +961,7 @@ pub struct App {
     /// console's tab.
     console_links: BTreeMap<TabId, ConsoleLink>,
     /// Writes `places.toml`, latest snapshot wins.
-    places_saver: mpsc::UnboundedSender<Save<Vec<Place>>>,
+    places_saver: config_file::Saver<Vec<Place>>,
     places_path: PathBuf,
     /// The configuration files that are there and could not be read, with
     /// what is wrong with each: while `rick.toml` is one, nothing
@@ -1280,9 +1281,9 @@ impl App {
             }
         };
         let settings_saver =
-            config_file::saver(settings::kind(settings_path.clone()), saved(&settings_path));
+            config_file::Saver::new(settings::kind(settings_path.clone()), saved(&settings_path));
         let places_saver =
-            config_file::saver(places::kind(places_path.clone()), saved(&places_path));
+            config_file::Saver::new(places::kind(places_path.clone()), saved(&places_path));
         {
             let tx = mailbox.clone();
             conflicts.set_waker(Arc::new(move || {
@@ -1445,10 +1446,15 @@ impl App {
     /// hook. Every window still in the model is in the file, so closing the
     /// last window leaves it there for the next start.
     ///
+    /// A change of the settings or of the Places list that still waits for
+    /// its writer is written first; without one their files are not touched.
+    ///
     /// # Errors
     ///
-    /// The I/O error.
+    /// The I/O error of the session's file. One of the other two is logged.
     pub fn save_session(&mut self) -> Result<(), Error> {
+        self.settings_saver.flush();
+        self.places_saver.flush();
         let session = self.model.session();
         self.last_sent = Some(session.clone());
         self.session_saver.flush(&session)
@@ -2754,7 +2760,7 @@ impl App {
 
     /// Hands the saver the Places list as it is now.
     fn save_places(&self) {
-        let _ = self.places_saver.send(Save {
+        self.places_saver.send(Save {
             value: self.model.places.rows().to_vec(),
             unread: self.unread.contains_key(&self.places_path),
         });
@@ -4023,9 +4029,7 @@ impl App {
         while self.recent_saves.len() > RECENT_SAVES {
             self.recent_saves.pop_front();
         }
-        // The saver lives as long as the runtime; a closed channel means
-        // the process is going down.
-        let _ = self.settings_saver.send(Save {
+        self.settings_saver.send(Save {
             value: settings,
             unread: self.unread.contains_key(&self.settings_path),
         });

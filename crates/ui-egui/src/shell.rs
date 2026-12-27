@@ -2188,8 +2188,8 @@ impl RickUi {
     }
 
     /// Rick is to continue from `binary`, the copy it was installed to
-    /// or the one it runs from: the session is saved for that process to
-    /// restore, and the binary's hook starts it.
+    /// or the one it runs from: the session and the settings are saved for
+    /// that process to read, and the binary's hook starts it.
     fn relaunch_from(&mut self, binary: &std::path::Path) {
         let Some(relaunch) = self.relaunch.clone() else {
             return;
