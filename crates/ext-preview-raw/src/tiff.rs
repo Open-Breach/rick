@@ -43,6 +43,7 @@ const PHOTO_TAGS: [u16; 11] = [
 const NEW_SUBFILE_TYPE: u16 = 0x00fe;
 const IMAGE_WIDTH: u16 = 0x0100;
 const IMAGE_LENGTH: u16 = 0x0101;
+const BITS_PER_SAMPLE: u16 = 0x0102;
 const COMPRESSION: u16 = 0x0103;
 const PHOTOMETRIC: u16 = 0x0106;
 const STRIP_OFFSETS: u16 = 0x0111;
@@ -365,6 +366,21 @@ fn pictures(tiff: Tiff, source: &mut Source, ifd: &Ifd, found: &mut Found) -> Re
         && let Some(len) = tiff.number(source, ifd, STRIP_BYTE_COUNTS)?
     {
         found.picture(source, tiff.base + u64::from(at), u64::from(len))?;
+    }
+    // Some write their small picture without compression, and a few no JPEG:
+    // red, green and blue of a byte each, in one piece.
+    if tiff.number(source, ifd, NEW_SUBFILE_TYPE)? == Some(1)
+        && tiff.number(source, ifd, COMPRESSION)? == Some(1)
+        && tiff.number(source, ifd, PHOTOMETRIC)? == Some(2)
+        && let Some(bits) = ifd.item(BITS_PER_SAMPLE)
+        && tiff.numbers(source, bits, 4)? == [8, 8, 8]
+        && let Some(width) = tiff.number(source, ifd, IMAGE_WIDTH)?
+        && let Some(height) = tiff.number(source, ifd, IMAGE_LENGTH)?
+        && let Some(at) = tiff.number(source, ifd, STRIP_OFFSETS)?
+        && let Some(len) = tiff.number(source, ifd, STRIP_BYTE_COUNTS)?
+    {
+        let at = tiff.base + u64::from(at);
+        found.plain(source, at, (width, height), len.into());
     }
     Ok(())
 }

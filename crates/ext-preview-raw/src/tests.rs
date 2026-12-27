@@ -629,6 +629,56 @@ fn a_file_without_a_picture_says_so() {
     );
 }
 
+/// Some cameras and phones store one small picture without compression and
+/// no JPEG. It shows, turned as well, and never before a JPEG.
+#[test]
+fn a_picture_without_compression_shows_where_there_is_no_jpeg() {
+    let pixels: Vec<u8> = (0..64 * 48)
+        .flat_map(|at| match (at % 64 < 32, at / 64 < 24) {
+            (true, true) => [255, 0, 0],
+            (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255],
+            (false, false) => [255; 3],
+        })
+        .collect();
+    // With the bits of its colours, its place, and further entries.
+    let file = |bits: [u16; 3], at: Option<u32>, small: Option<Vec<u8>>| {
+        let mut file = Tiff::new(true, false);
+        let place = file.add(&pixels);
+        let mut entries = vec![
+            (0x00fe, Value::Long(vec![1])),
+            (0x0100, Value::Long(vec![64])),
+            (0x0101, Value::Long(vec![48])),
+            (0x0102, Value::Short(bits.to_vec())),
+            (0x0103, Value::Short(vec![1])),
+            (0x0106, Value::Short(vec![2])),
+            (0x0111, Value::Long(vec![at.unwrap_or(place)])),
+            (0x0112, Value::Short(vec![6])),
+            (0x0117, Value::Long(vec![64 * 48 * 3])),
+        ];
+        if let Some(jpeg) = small {
+            let len = u32::try_from(jpeg.len()).unwrap_or(0);
+            entries.push((0x0201, Value::Long(vec![file.add(&jpeg)])));
+            entries.push((0x0202, Value::Long(vec![len])));
+        }
+        let first = file.dir(&entries, 0);
+        file.finish(first)
+    };
+    let mut doc = open("a.dng", file([8; 3], None, None));
+    assert_eq!(doc.status(), ["DNG", "preview 48 × 64"]);
+    let whole = seen(doc.render(0, req(500, 500)));
+    assert_eq!(whole, ((48, 64), "brwg".into()));
+    let small = seen(doc.thumbnail(req(32, 32)));
+    assert_eq!(small, ((24, 32), "brwg".into()));
+
+    let doc = open("a.dng", file([8; 3], None, Some(jpeg((32, 24), 0))));
+    assert_eq!(doc.status(), ["DNG", "preview 24 × 32"]);
+    let message = refused("a.dng", file([16; 3], None, None));
+    assert!(message.contains("no embedded picture"), "{message}");
+    let message = refused("a.dng", file([8; 3], Some(5000), None));
+    assert!(message.contains("damaged or incomplete"), "{message}");
+}
+
 /// Acceptance: a file cut short says that it is damaged, or shows a
 /// smaller picture that is still whole.
 #[test]

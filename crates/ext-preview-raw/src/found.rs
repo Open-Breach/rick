@@ -11,7 +11,7 @@ use crate::source::Source;
 /// 50 MiB.
 const MAX_JPEG: u64 = 128 * 1024 * 1024;
 
-/// An embedded JPEG.
+/// An embedded picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Picture {
     /// Where it lies in the file, and how long it is.
@@ -38,8 +38,11 @@ impl Picture {
 /// What the headers of a RAW file say.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
-    /// The embedded pictures, the largest first.
+    /// The embedded JPEGs, the largest first.
     pub(crate) pictures: Vec<Picture>,
+    /// The largest small picture stored without compression, three bytes a
+    /// pixel, for a file that has no JPEG.
+    pub(crate) plain: Option<Picture>,
     /// The size of a picture that was left out for it.
     pub(crate) too_large: Option<(u32, u32)>,
     /// The size of the photo without the edges the sensor has more.
@@ -74,6 +77,25 @@ impl Found {
         let place = self.pictures.partition_point(larger);
         self.pictures.insert(place, picture);
         Ok(())
+    }
+
+    /// Takes note of a picture without compression that lies at `at`.
+    pub(crate) fn plain(&mut self, source: &Source, at: u64, size: (u32, u32), len: u64) {
+        let picture = Picture { at, len, size };
+        if picture.pixels().checked_mul(3) != Some(len) || !(1..=MAX_JPEG).contains(&len) {
+            return;
+        }
+        if at.checked_add(len).is_none_or(|end| end > source.size()) {
+            self.broken = true;
+        } else if self.plain.is_none_or(|known| known.len < len) {
+            self.plain = Some(picture);
+        }
+    }
+
+    /// The picture at this place among the JPEGs, or the one without
+    /// compression where there are none.
+    pub(crate) fn get(&self, index: usize) -> Option<Picture> {
+        self.pictures.get(index).copied().or(self.plain)
     }
 
     /// The size of the photo as stored. What the file gives as such comes

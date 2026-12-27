@@ -7,7 +7,8 @@
 //! for the one built like an MP4. The pane shows the largest JPEG, a
 //! thumbnail the smallest that is large enough, turned as the RAW file
 //! says; what the JPEG says of itself is left aside, so a photo is not
-//! turned twice. The footer names both sizes.
+//! turned twice. The footer names both sizes. Where a file has no JPEG but a
+//! small picture without compression, that one shows.
 //!
 //! A RAW file has 25 to 100 MB and may lie on another machine, so only the
 //! headers are read when it is opened, and then the one JPEG that is shown.
@@ -179,7 +180,7 @@ pub struct RawDoc {
     format: &'static str,
     found: Found,
     rows: Rows,
-    /// The JPEG that was read last, by its place among the pictures.
+    /// The stored picture that was read last, by its place among them.
     jpeg: Option<(usize, Arc<[u8]>)>,
     /// What was decoded last, as it is stored.
     decoded: Option<Decoded>,
@@ -213,7 +214,7 @@ impl RawDoc {
             };
             let found = found.ok_or(RawError::Damaged(format))?;
             source.rest();
-            if found.pictures.is_empty() {
+            if found.get(0).is_none() {
                 return Err(match found.too_large {
                     Some(size) => RawError::TooLarge { format, size },
                     None if found.broken => RawError::Damaged(format),
@@ -242,7 +243,7 @@ impl RawDoc {
 
     /// The size of the largest embedded picture, the one shown.
     fn shown(&self) -> Option<(u32, u32)> {
-        let largest = self.found.pictures.first()?;
+        let largest = self.found.get(0)?;
         Some(self.turned(largest.size))
     }
 
@@ -250,11 +251,7 @@ impl RawDoc {
     fn frame(&mut self, index: usize, req: RenderRequest) -> Result<Frame, Error> {
         let format = self.format;
         guarded(RawError::DamagedPicture(format), || {
-            let picture = *self
-                .found
-                .pictures
-                .get(index)
-                .ok_or(RawError::NoPicture(format))?;
+            let picture = self.found.get(index).ok_or(RawError::NoPicture(format))?;
             let want = self.turned((req.width.max(1), req.height.max(1)));
             let enough = |decoded: &Decoded| {
                 let (width, height) = decoded.image.dimensions();
@@ -275,7 +272,11 @@ impl RawDoc {
                     }
                 };
                 self.decoded = None;
-                let decoded = jpeg::decode(&bytes, want, self.source.cancel());
+                let decoded = if self.found.pictures.is_empty() {
+                    jpeg::plain(&bytes, picture.size).map(|image| (image, true))
+                } else {
+                    jpeg::decode(&bytes, want, self.source.cancel())
+                };
                 if self.source.cancel().is_cancelled() {
                     return Err(Error::Cancelled.into());
                 }

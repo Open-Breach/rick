@@ -7,7 +7,7 @@ use types::Error;
 /// format is `CR2`, `NEF` and so on.
 #[derive(Debug, thiserror::Error)]
 pub enum RawError {
-    /// The file is whole, and has no JPEG that could be shown.
+    /// The file is whole, and has no picture that could be shown.
     #[error("{}", t!("preview-raw-no-picture", format = *.0))]
     NoPicture(&'static str),
     /// Decoding the only picture would take too much memory.

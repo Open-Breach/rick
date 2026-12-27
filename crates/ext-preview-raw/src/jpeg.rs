@@ -1,5 +1,5 @@
 //! The embedded JPEGs: their size, and their pixels at the size that is
-//! wanted.
+//! wanted; and those of a picture without compression.
 
 use std::io::{Cursor, Read};
 
@@ -136,15 +136,23 @@ pub(crate) fn decode(
     let (width, height) = decoder.scale(side(want.0), side(want.1)).ok()?;
     let pixels = decoder.decode().ok()?;
     let rgba = match info.pixel_format {
-        PixelFormat::RGB24 => {
-            let pixels = pixels.as_chunks::<3>().0.iter();
-            pixels.flat_map(|&[r, g, b]| [r, g, b, 255]).collect()
-        }
+        PixelFormat::RGB24 => rgba(&pixels),
         PixelFormat::L8 => pixels.iter().flat_map(|&l| [l, l, l, 255]).collect(),
         PixelFormat::L16 | PixelFormat::CMYK32 => return None,
     };
     let image = RgbaImage::from_raw(width.into(), height.into(), rgba)?;
     Some((image, (width, height) == (info.width, info.height)))
+}
+
+/// Red, green and blue of every pixel, with the alpha they have not.
+fn rgba(rgb: &[u8]) -> Vec<u8> {
+    let pixels = rgb.as_chunks::<3>().0.iter();
+    pixels.flat_map(|&[r, g, b]| [r, g, b, 255]).collect()
+}
+
+/// A picture stored without compression, three bytes a pixel.
+pub(crate) fn plain(bytes: &[u8], (width, height): (u32, u32)) -> Option<RgbaImage> {
+    RgbaImage::from_raw(width, height, rgba(bytes))
 }
 
 /// Fits a picture inside `width` by `height`, never larger than it is.
