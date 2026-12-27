@@ -395,7 +395,8 @@ fn without_libheif_the_pane_says_so_and_browsing_to_it_shows_the_photo() {
 }
 
 /// The Icons view gets the photos: one from its small picture, one from
-/// itself.
+/// itself. The window asks for thumbnails too, and its answers may come
+/// first.
 #[test]
 fn the_icons_view_shows_the_photos() {
     if libheif().is_none() {
@@ -416,7 +417,11 @@ fn the_icons_view_shows_the_photos() {
         let frame = loop {
             app.poll(&mut events);
             let answer = events.drain(..).find_map(|event| match event {
-                Event::Thumbnail { frame, .. } => Some(frame),
+                Event::Thumbnail {
+                    id: of,
+                    size: 96,
+                    frame,
+                } if of == id => Some(frame),
                 _ => None,
             });
             if let Some(frame) = answer {
