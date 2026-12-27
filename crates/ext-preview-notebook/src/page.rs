@@ -12,7 +12,7 @@ use types::CancelToken;
 
 use crate::error::NotebookError;
 use crate::read::{Attachments, Cell, Data, Kind, Notebook, Output, Text};
-use crate::{math, terminal};
+use crate::{math, spans, terminal};
 
 /// How much of what a cell printed is shown, in bytes and in lines.
 const PRINTED: usize = 64 * 1024;
@@ -231,7 +231,7 @@ impl Writer {
         let markup = before_tag(&data.html, self.text);
         let lower = markup.to_ascii_lowercase();
         let active = ACTIVE.iter().any(|tag| lower.contains(tag));
-        let page = html::render(markup);
+        let page = html::render(&spans::filled(markup, PARTS));
         let table = page
             .blocks
             .iter()

@@ -270,6 +270,14 @@ fn a_result_shows_in_the_type_that_shows_it_best() {
 }
 
 #[test]
+fn a_table_with_an_index_of_levels_keeps_its_columns() {
+    let html = r#"<table><thead><tr><th></th><th></th><th>sales</th></tr><tr><th>region</th><th>year</th><th></th></tr></thead>
+        <tbody><tr><th rowspan="2" valign="top">N</th><th>2024</th><td>1</td></tr><tr><th>2025</th><td>2</td></tr></tbody></table>"#;
+    let shown = result(&json!({"text/html": html, "text/plain": "a"}));
+    assert_eq!(shown, "\t\tsales\nregion\tyear\t\nN\t2024\t1\n\t2025\t2");
+}
+
+#[test]
 fn printed_text_is_one_and_without_codes() {
     let blocks = results(&json!([
         {"output_type": "stream", "name": "stderr", "text": "  0%|   |\r"},
@@ -465,6 +473,7 @@ fn what_is_shown_is_bounded_and_says_so() {
         json!({"text/html": format!("<table>{}</table>", row.repeat(size / row.len()))}),
         json!({"text/html": "<br>a".repeat(size / 5)}),
         json!({"text/html": format!("<table><thead><tr>{}", "<th>a".repeat(size / 5))}),
+        json!({"text/html": format!("<table><tr>{}", "<td colspan=999999999 rowspan=9>a".repeat(size / 33))}),
         json!({"text/markdown": format!("|{}\n|{}\n", "a|".repeat(50_000), "-|".repeat(50_000)).repeat(200)}),
         json!({"text/markdown": "- a\n\n".repeat(size / 5)}),
         json!({"text/markdown": "> ".repeat(size / 2)}),
