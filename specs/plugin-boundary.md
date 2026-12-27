@@ -133,7 +133,7 @@ What the SDK does not carry it refuses when the plugin registers it, with its na
 - Finishing a written file and giving up on it are two different calls. `release` without the first gives up. A write hands over at most 1 MiB, and the next one waits until it was taken.
 - What a provider can do depends on the protocol as well: Rick asks a plugin of an older one for nothing its protocol lacks, and offers the user only what is left.
 - An error crosses with its kind and its text, and without the number the system gave it.
-- A dropped stream or future cancels its call. A cancelled `open` of a preview waits for the plugin's last event, since the work takes memory until then. A cancelled job shows as cancelled when the plugin's last event arrives, or after 10 seconds without it (*proposed*); later events of that call are ignored, and handles and buffers in them given back.
+- A dropped stream or future cancels its call. A copy or transfer that was cancelled before it began is not asked for. A cancelled `open` of a preview waits for the plugin's last event, since the work takes memory until then. A cancelled job shows as cancelled when the plugin's last event arrives, or after 10 seconds without it (*proposed*); later events of that call are ignored, and handles and buffers in them given back.
 
 ## 6. Calls and how they change
 
