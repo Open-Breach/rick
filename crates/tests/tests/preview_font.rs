@@ -358,7 +358,13 @@ fn the_icons_view_shows_two_letters_of_the_font() {
         loop {
             app.poll(&mut events);
             for event in events.drain(..) {
-                if let Event::Thumbnail { frame, .. } = event {
+                if let Event::Thumbnail {
+                    id: of,
+                    size: 96,
+                    frame,
+                } = event
+                    && of == id
+                {
                     return frame;
                 }
             }

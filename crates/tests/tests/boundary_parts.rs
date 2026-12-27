@@ -341,7 +341,11 @@ fn the_pane_reads_a_part_of_a_plugins_document_beside_the_window() {
     let picture = loop {
         app.poll(&mut events);
         let answers = events.drain(..).find_map(|event| match event {
-            Event::Thumbnail { frame, .. } => Some(frame),
+            Event::Thumbnail {
+                id: of,
+                size: 96,
+                frame,
+            } if of == id => Some(frame),
             _ => None,
         });
         if let Some(frame) = answers {
