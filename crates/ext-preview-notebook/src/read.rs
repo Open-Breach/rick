@@ -40,6 +40,10 @@ const PICTURE: usize = ext_preview_markup::IMAGE_LIMIT / 2 * 3;
 /// How long the base64 of all pictures together may be.
 const PICTURES: usize = ext_preview_markup::IMAGES_LIMIT / 2 * 3;
 
+/// What stands in the address of an embedded picture for its base64, before
+/// its place among the pictures that were put aside.
+pub const ASIDE: char = '…';
+
 /// Text that is a string or a list of strings in the file, up to a limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Text {
@@ -117,6 +121,8 @@ pub struct Cell {
     /// How many outputs there are, the ones not kept included.
     pub count: usize,
     pub attachments: Attachments,
+    /// The pictures that were in the text itself, see [`ASIDE`].
+    pub embedded: Vec<Text>,
 }
 
 /// A result of a cell. Which kind it is shows in what it has.
@@ -138,6 +144,8 @@ pub struct Data {
     pub pictures: Vec<Text>,
     pub html: Text,
     pub markdown: Text,
+    /// The pictures that were in these two, see [`ASIDE`].
+    pub embedded: Vec<Text>,
     pub latex: Text,
     pub plain: Text,
     pub svg: bool,
@@ -178,6 +186,20 @@ impl Limits<'_> {
             return Err(E::custom("cancelled"));
         }
         Ok(())
+    }
+
+    /// How long the base64 of the next picture may be.
+    fn picture(&self) -> usize {
+        PICTURE.min(self.pictures.get())
+    }
+
+    /// Takes a picture in; none of one that is too large.
+    fn keep(&self, mut picture: Text) -> Text {
+        if picture.cut {
+            picture.text = String::new();
+        }
+        self.pictures.set(self.pictures.get() - picture.text.len());
+        picture
     }
 }
 
@@ -499,6 +521,58 @@ fn lines<'de, A: MapAccess<'de>>(
     Ok(text)
 }
 
+/// Where the base64 of the first embedded picture in `text` starts and ends,
+/// and whether its address is in quotes, as that of an HTML tag.
+fn base64(text: &str) -> Option<(usize, usize, bool)> {
+    const SIGN: &str = "data:image/";
+    text.match_indices(SIGN).find_map(|(at, _)| {
+        let address = &text.as_bytes()[at..];
+        // `data:image/png;base64,`; a type is short.
+        let comma = address.iter().take(64).position(|b| *b == b',')?;
+        if !address[..comma].ends_with(b";base64") {
+            return None;
+        }
+        let quoted = text[..at].ends_with(['"', '\'']);
+        let start = at + comma + 1;
+        let length = text.as_bytes()[start..].iter().position(|b| {
+            let line_end = quoted && matches!(b, b'\r' | b'\n');
+            !(b.is_ascii_alphanumeric() || b"+/=%-_".contains(b) || line_end)
+        });
+        Some((start, length.map_or(text.len(), |l| start + l), quoted))
+    })
+}
+
+/// The next value, as Markdown or HTML of at most [`MARKUP`] bytes. Pictures
+/// embedded in it go to `embedded`, as they are longer than any text, but not
+/// from HTML in Markdown: that is shown as it is written. Until they are found
+/// the text is held as a whole.
+fn markup<'de, A: MapAccess<'de>>(
+    map: &mut A,
+    limits: &Limits,
+    embedded: &mut Vec<Text>,
+    markdown: bool,
+) -> Result<Text, A::Error> {
+    let whole = text(map, usize::MAX)?.text;
+    let mut kept = Text::default();
+    let mut rest = whole.as_str();
+    while !kept.cut
+        && let Some((start, end, quoted)) = base64(rest)
+    {
+        kept.push(&rest[..start], MARKUP);
+        if markdown && quoted {
+            kept.push(&ASIDE.to_string(), MARKUP);
+        } else {
+            let mut picture = Text::default();
+            picture.push(&rest[start..end], limits.picture());
+            kept.push(&format!("{ASIDE}{}", embedded.len()), MARKUP);
+            embedded.push(limits.keep(picture));
+        }
+        rest = &rest[end..];
+    }
+    kept.push(rest, MARKUP);
+    Ok(kept)
+}
+
 impl Fields for Notebook {
     fn field<'de, A: MapAccess<'de>>(
         &mut self,
@@ -574,6 +648,10 @@ impl Fields for Cell {
                     _ => Kind::Raw,
                 }
             }
+            // Programs write the type of a cell first.
+            "source" if self.kind == Kind::Markdown => {
+                self.source = markup(map, limits, &mut self.embedded, true)?;
+            }
             "source" => self.source = text(map, MARKUP)?,
             "execution_count" => self.number = map.next_value_seed(Number)?,
             "outputs" => {
@@ -644,18 +722,13 @@ impl Fields for Data {
     ) -> Result<(), A::Error> {
         match key {
             "image/png" | "image/jpeg" => {
-                let left = limits.pictures.get();
-                let mut picture = text(map, PICTURE.min(left))?;
-                if picture.cut {
-                    picture.text = String::new();
-                }
-                limits.pictures.set(left - picture.text.len());
+                let picture = limits.keep(text(map, limits.picture())?);
                 // The type may be there more than once in a damaged file.
                 self.pictures.truncate(1);
                 self.pictures.push(picture);
             }
-            "text/html" => self.html = text(map, MARKUP)?,
-            "text/markdown" => self.markdown = text(map, MARKUP)?,
+            "text/html" => self.html = markup(map, limits, &mut self.embedded, false)?,
+            "text/markdown" => self.markdown = markup(map, limits, &mut self.embedded, true)?,
             "text/latex" => self.latex = text(map, MARKUP)?,
             "text/plain" => self.plain = text(map, PRINTED)?,
             _ => {

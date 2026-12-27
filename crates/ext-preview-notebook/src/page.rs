@@ -11,7 +11,7 @@ use ext_preview_markup::{IMAGE_LIMIT, IMAGES_LIMIT, WINDOW, document, html, perc
 use types::CancelToken;
 
 use crate::error::NotebookError;
-use crate::read::{Attachments, Cell, Data, Kind, Notebook, Output, Text};
+use crate::read::{ASIDE, Attachments, Cell, Data, Kind, Notebook, Output, Text};
 use crate::{math, spans, terminal};
 
 /// How much of what a cell printed is shown, in bytes and in lines.
@@ -127,7 +127,9 @@ impl Writer {
 
     fn cell(&mut self, cell: &Cell, language: Option<&str>) {
         match cell.kind {
-            Kind::Markdown => self.markdown(&cell.source, &cell.attachments),
+            Kind::Markdown => {
+                self.markdown(&cell.source, &cell.attachments, &cell.embedded);
+            }
             Kind::Code => {
                 // Notebooks often end with an empty cell.
                 if cell.source.is_blank() && cell.outputs.is_empty() {
@@ -242,13 +244,13 @@ impl Writer {
         if table || !active && !data.interactive && nameless && !page.blocks.is_empty() {
             let cut = data.html.cut || markup.len() < data.html.text.len();
             self.text -= markup.len();
-            self.document(page, cut, &Attachments::default());
+            self.document(page, cut, &Attachments::default(), &data.embedded);
         } else if data.interactive || active && nameless {
             self.note(t!("preview-notebook-interactive"));
         } else if data.svg {
             self.note(t!("preview-notebook-not-shown", kind = "SVG"));
         } else if !data.markdown.is_blank() {
-            self.markdown(&data.markdown, &Attachments::default());
+            self.markdown(&data.markdown, &Attachments::default(), &data.embedded);
         } else if !data.latex.is_blank() {
             self.printed(&data.latex);
         } else if !text.is_empty() {
@@ -258,16 +260,22 @@ impl Writer {
         }
     }
 
-    fn markdown(&mut self, source: &Text, attachments: &Attachments) {
+    fn markdown(&mut self, source: &Text, attachments: &Attachments, embedded: &[Text]) {
         let text = terminal::cut(&source.text, self.text, usize::MAX);
         self.text -= text.len();
         let cut = source.cut || text.len() < source.text.len();
-        self.document(math::render(text), cut, attachments);
+        self.document(math::render(text), cut, attachments, embedded);
     }
 
     /// The blocks of a text in Markdown or HTML, with the pictures that are
     /// in the notebook.
-    fn document(&mut self, mut page: Document, cut: bool, attachments: &Attachments) {
+    fn document(
+        &mut self,
+        mut page: Document,
+        cut: bool,
+        attachments: &Attachments,
+        embedded: &[Text],
+    ) {
         let most = PARTS.min(self.parts);
         let mut left = most;
         let cut = !within(&mut page.blocks, &mut left) || cut;
@@ -278,12 +286,25 @@ impl Writer {
                 let picture = picture.or_else(|| attachments.get(name));
                 picture.map(|picture| picture.text.as_str())
             } else if let Some(data) = image.source.strip_prefix("data:image/") {
-                data.split_once(";base64,").map(|(_, base64)| base64)
+                let base64 = data.split_once(";base64,").map(|(_, base64)| base64);
+                match base64.and_then(|base64| base64.strip_prefix(ASIDE)) {
+                    Some(place) => place
+                        .parse()
+                        .ok()
+                        .and_then(|place: usize| embedded.get(place))
+                        .map(|picture| picture.text.as_str()),
+                    None => base64,
+                }
             } else {
                 continue;
             };
             image.data = base64.and_then(|base64| self.picture(base64));
-            self.left_out += usize::from(image.data.is_none());
+            if image.data.is_none() {
+                self.left_out += 1;
+                if image.alt.trim().is_empty() {
+                    image.alt = t!("preview-notebook-no-picture");
+                }
+            }
             // It is no file beside the notebook.
             image.source = String::new();
         }

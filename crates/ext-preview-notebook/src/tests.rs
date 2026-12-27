@@ -325,6 +325,59 @@ fn pictures_in_the_text_come_from_the_notebook() {
     );
 }
 
+#[test]
+fn a_picture_in_the_text_takes_none_of_the_room_for_text() {
+    let png = |size: usize| {
+        let bytes = [b"\x89PNG\r\n\x1a\n".to_vec(), vec![1; size]].concat();
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+    };
+    // As Google Colab writes one that was pasted.
+    let markdown = |size| json!({"cell_type": "markdown", "source": ["Before\n", "\n", format!("![a.png](data:image/png;base64,{})\n", png(size)), "\nafter"]});
+    let doc = open(&json!([markdown(300 * 1024)]));
+    let shown = doc.document().map(|d| d.text()).unwrap_or_default();
+    assert_eq!(shown, "Before\n\na.png\n\nafter");
+    assert_eq!(pictures(&doc), [("a.png".to_owned(), String::new(), true)]);
+    let doc = open(&Value::Array(vec![markdown(200 * 1024); 10]));
+    assert_eq!(pictures(&doc).iter().filter(|p| p.2).count(), 10);
+    assert_eq!(doc.status().len(), 4);
+
+    // In HTML, with line breaks as older programs write them, and one that is
+    // too large.
+    let lines = png(300 * 1024)
+        .as_bytes()
+        .chunks(76)
+        .fold(String::new(), |all, line| {
+            all + &String::from_utf8_lossy(line) + "\n"
+        });
+    let html = |base64: &str| {
+        let html = format!("<img src=\"data:image/png;base64,\n{base64}\"/><p>after</p>");
+        open(&code(
+            &json!([{"data": {"text/html": html, "text/plain": "<a.B object>"}}]),
+        ))
+    };
+    let doc = html(&lines);
+    assert_eq!(pictures(&doc), [(String::new(), String::new(), true)]);
+    let doc = html(&"A".repeat(25 * 1024 * 1024));
+    let shown = doc.document().map(|d| d.text()).unwrap_or_default();
+    assert!(shown.ends_with("picture, not shown\n\nafter"), "{shown}");
+    assert_eq!(doc.status()[4], "1 picture not shown");
+
+    // HTML in Markdown is shown as it is written, code in full.
+    let tag = format!("<img src=\"data:image/png;base64,{PNG}\" width=\"9\">");
+    let doc = open(&json!([
+        {"cell_type": "markdown", "source": format!("{tag}\n\n![b][1] `data:image/x`\n\n[1]: <data:image/png;base64,{PNG}>")},
+        {"cell_type": "code", "source": tag}
+    ]));
+    let shown = doc.document().map(|d| d.text()).unwrap_or_default();
+    assert_eq!(
+        shown,
+        format!(
+            "<img src=\"data:image/png;base64,…\" width=\"9\">\n\nb data:image/x\n\nIn [ ]\n\n{tag}"
+        )
+    );
+    assert_eq!(pictures(&doc), [("b".to_owned(), String::new(), true)]);
+}
+
 /// What the footer says of a file that shows its source.
 fn refused(text: &str) -> String {
     let doc = open_bytes(text.as_bytes().to_vec());
@@ -475,6 +528,7 @@ fn what_is_shown_is_bounded_and_says_so() {
         json!({"text/html": format!("<table><thead><tr>{}", "<th>a".repeat(size / 5))}),
         json!({"text/html": format!("<table><tr>{}", "<td colspan=999999999 rowspan=9>a".repeat(size / 33))}),
         json!({"text/markdown": format!("|{}\n|{}\n", "a|".repeat(50_000), "-|".repeat(50_000)).repeat(200)}),
+        json!({"text/markdown": "![a](data:image/png;base64,AAAA)".repeat(size / 32)}),
         json!({"text/markdown": "- a\n\n".repeat(size / 5)}),
         json!({"text/markdown": "> ".repeat(size / 2)}),
         json!({"text/latex": "$".repeat(size)}),
