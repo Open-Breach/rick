@@ -66,8 +66,9 @@ impl World {
     fn new(answer_with: impl Fn(&Question) -> Answer + Send + Sync + 'static) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
         std::fs::create_dir_all(fake.home_dir().join(".ssh")).unwrap_or_else(|e| panic!("{e}"));
-        let hosts =
-            Arc::new(Hosts::new(platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}")));
+        let hosts = Arc::new(
+            Hosts::new(platform::lend(fake.clone()), None).unwrap_or_else(|e| panic!("{e}")),
+        );
         let prompts = Prompts::new();
         let asked: Arc<std::sync::Mutex<Vec<Question>>> = Arc::default();
         {
@@ -596,6 +597,87 @@ fn eleven_channels_open_a_second_connection_and_a_closed_one_is_replaced() {
     });
 }
 
+/// Whoever keeps whether a host is connected is told each time it changes:
+/// by a listing or the user, by Rick for being idle, and by the network.
+#[test]
+fn a_connection_that_opens_or_ends_is_told_of() {
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    // What the connector answers when it says that it changed.
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let pool = Arc::downgrade(&world.pool);
+    world.connector.on_change(Arc::new(move || {
+        let open = pool.upgrade().is_some_and(|pool| pool.is_connected("box"));
+        let _ = tell.send(open);
+    }));
+    runtime::block_on(async {
+        let mut next = async || {
+            let next = tokio::time::timeout(Duration::from_secs(20), told.recv()).await;
+            next.unwrap_or_else(|_| panic!("nothing was said"))
+        };
+        let open = || async {
+            let live = world.pool.live("box").await;
+            live.map_or_else(|e| panic!("{e}"), drop);
+        };
+        let server = FakeSshd::start(Options::default(), 1)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        // The network between them, which can go away.
+        let network = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let port = network.local_addr().map_or(0, |at| at.port());
+        let to = server.port;
+        let (cut, mut gone) = tokio::sync::mpsc::channel::<()>(1);
+        runtime::handle().spawn(async move {
+            while let Ok((mut near, _)) = network.accept().await {
+                let far = tokio::net::TcpStream::connect(("127.0.0.1", to)).await;
+                let mut far = far.unwrap_or_else(|e| panic!("{e}"));
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    _ = gone.recv() => {}
+                }
+            }
+        });
+        let list = || vec![World::host("box", port, &[])];
+        world.connector.update(list());
+
+        open().await;
+        assert_eq!(next().await, Some(true));
+        // One that is open already is no news.
+        open().await;
+        world.connector.update(list());
+        assert!(world.connector.is_connected("box"));
+        world.connector.disconnect("box");
+        assert!(!world.connector.is_connected("box"));
+        assert_eq!(next().await, Some(false));
+
+        open().await;
+        assert_eq!(next().await, Some(true));
+        world.pool.close_idle(Duration::from_hours(1)).await;
+        assert!(world.connector.is_connected("box"));
+        world.pool.close_idle(Duration::ZERO).await;
+        assert_eq!(next().await, Some(false));
+
+        open().await;
+        assert_eq!(next().await, Some(true));
+        cut.send(()).await.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(next().await, Some(false), "the network went away");
+
+        // A host that is another one now, and one that is no more.
+        open().await;
+        assert_eq!(next().await, Some(true));
+        world
+            .connector
+            .update(vec![World::host("box", port, &[("default_dir", "/")])]);
+        assert_eq!(next().await, Some(false));
+        open().await;
+        assert_eq!(next().await, Some(true));
+        world.connector.update(Vec::new());
+        assert_eq!(next().await, Some(false));
+    });
+}
+
 #[test]
 // One scenario start to finish; splitting it would repeat the server.
 #[allow(clippy::too_many_lines)]
@@ -734,8 +816,9 @@ fn host_keys_are_never_trusted_silently() {
         .unwrap_or_else(|e| panic!("{e}"));
         // Nobody to ask: refused.
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        let hosts =
-            Arc::new(Hosts::new(platform::lend(fake.clone())).unwrap_or_else(|e| panic!("{e}")));
+        let hosts = Arc::new(
+            Hosts::new(platform::lend(fake.clone()), None).unwrap_or_else(|e| panic!("{e}")),
+        );
         let pool = Pool::new(Arc::clone(&hosts), None);
         hosts.update(vec![World::host("box", server.port, &[])]);
         fake.store_secret(&ext::secret_key(PROVIDER_ID, "box", "password"), "rickpass")

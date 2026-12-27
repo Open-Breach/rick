@@ -4,8 +4,8 @@
 use std::sync::{Arc, OnceLock};
 
 use ext::{
-    Action, ActionGroup, CliCommand, Decorator, Extension, Field, Manifest, Previewer, Provider,
-    Registry, SearchIndex, SearchScope,
+    Action, ActionGroup, CliCommand, Connector, Decorator, Extension, Field, Manifest, Previewer,
+    Provider, Registry, SearchIndex, SearchScope,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{ACTIONS_AVAILABILITY, ACTIONS_RUN, Call, PLUGIN_REGISTER};
@@ -14,6 +14,7 @@ use plugin_abi::provider::Served;
 use types::Error;
 
 use crate::command::Command;
+use crate::connector::Connects;
 use crate::decorator::Decorates;
 use crate::preview::Preview;
 use crate::search::Searches;
@@ -87,11 +88,9 @@ fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
     let mut fields = schemas.iter().flat_map(|schema| &schema.fields);
     let other = fields.any(|field| !field.kind.is_setting());
     let missing = [
-        (!registry.connectors().is_empty(), "a connector"),
         (foreign, "a setting of another plugin"),
         (other, "a setting of a kind that is for forms"),
         (timelines, "a timeline"),
-        (!manifest.connections.is_empty(), "a kind of connection"),
     ];
     match missing.iter().find(|(there, _)| *there) {
         None => Ok(()),
@@ -117,6 +116,7 @@ fn describe(record: &mut Pack<'_>, manifest: &Manifest) {
         record.text("name", command.name);
         record.text("help", command.help);
     });
+    record.connection_kinds("connections", manifest.connections);
 }
 
 enum Contribution<'a> {
@@ -128,6 +128,7 @@ enum Contribution<'a> {
     Setting(&'a Field),
     SearchIndex(&'a Arc<dyn SearchIndex>),
     Command(&'a Arc<dyn CliCommand>),
+    Connector(&'a Arc<dyn Connector>),
 }
 
 fn all(registry: &Registry) -> impl Iterator<Item = Contribution<'_>> {
@@ -141,6 +142,7 @@ fn all(registry: &Registry) -> impl Iterator<Item = Contribution<'_>> {
     let indexes = registry.search_indexes().iter();
     let indexes = indexes.map(Contribution::SearchIndex);
     let commands = registry.commands().iter().map(Contribution::Command);
+    let connectors = registry.connectors().iter().map(Contribution::Connector);
     previewers
         .chain(actions)
         .chain(providers)
@@ -149,6 +151,7 @@ fn all(registry: &Registry) -> impl Iterator<Item = Contribution<'_>> {
         .chain(settings)
         .chain(indexes)
         .chain(commands)
+        .chain(connectors)
 }
 
 fn contribute(link: &Arc<Link>, record: &mut Pack<'_>, contribution: &Contribution<'_>) {
@@ -188,6 +191,12 @@ fn contribute(link: &Arc<Link>, record: &mut Pack<'_>, contribution: &Contributi
             if let SearchScope::Under(at) = index.scope() {
                 r.own_location("under", at);
             }
+        }),
+        Contribution::Connector(connector) => record.record("connector", |r| {
+            r.object_with("object", |number| {
+                Connects::behind(link, number, Arc::clone(connector))
+            });
+            r.text("provider", connector.provider().0);
         }),
     }
 }

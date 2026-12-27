@@ -1,18 +1,21 @@
 //! What Rick lends the plugin while it registers: its folder and the
-//! user's, the settings, the volumes, starting a program and the terminal.
+//! user's, the settings, the volumes, starting a program, the user's
+//! terminal and keychain, and the questions to the user.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::host::Volume;
-use ext::{Host, Registry, SettingsStore, Value};
+use ext::{Host, Prompts, Registry, SettingsStore, Value};
 use plugin_abi::args::{Args, missing};
+use plugin_abi::connection::Asked;
 use plugin_abi::contract::{
-    DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED, DESKTOP_VOLUMES, SETTINGS_GET, SETTINGS_SET,
+    DESKTOP_GET_SECRET, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED, DESKTOP_STORE_SECRET,
+    DESKTOP_VOLUMES, PROMPTS_ASK, SETTINGS_GET, SETTINGS_SET,
 };
 use plugin_abi::link::Remote;
-use types::{Error, ExtId, VPath};
+use types::{Answer, Error, ExtId, Question, VPath};
 
 /// An empty registry with what came with the call to register.
 pub(crate) fn registry(args: &mut Args<'_>) -> Registry {
@@ -27,10 +30,55 @@ pub(crate) fn registry(args: &mut Args<'_>) -> Registry {
     } else {
         Registry::new()
     };
-    match args.object("settings") {
+    let registry = match args.object("settings") {
         Ok(settings) => registry.with_settings_store(Arc::new(Settings(settings))),
         Err(_) => registry,
+    };
+    match args.object("prompts") {
+        Ok(rick) => registry.with_prompts(prompts(rick)),
+        // The plugin then refuses what it would have to ask about.
+        Err(_) => registry,
     }
+}
+
+/// A queue whose questions Rick shows.
+fn prompts(rick: Remote) -> Arc<Prompts> {
+    let prompts = Prompts::new();
+    // The plugin's code holds the queue, and the queue this.
+    let queue = Arc::downgrade(&prompts);
+    prompts.set_waker(Arc::new(move || {
+        let Some(prompts) = queue.upgrade() else {
+            return;
+        };
+        for question in prompts.take_new() {
+            let (prompts, rick) = (Arc::clone(&prompts), rick.clone());
+            ext::runtime::handle().spawn(async move {
+                let id = question.id;
+                prompts.answer(id, ask(&rick, question).await);
+            });
+        }
+    }));
+    prompts
+}
+
+/// Has Rick ask the user. Whatever goes wrong counts as dismissed, so that
+/// nothing is trusted that nobody has seen.
+async fn ask(rick: &Remote, question: Question) -> Answer {
+    let asked = Asked {
+        title: question.title,
+        text: question.text,
+        kind: question.kind,
+        warning: question.warning,
+    };
+    let answer = rick.ask(
+        &PROMPTS_ASK,
+        |args| args.question(asked),
+        |answer| Ok(answer.answer()),
+    );
+    answer.await.unwrap_or_else(|fault| {
+        tracing::warn!(%fault, "a question was not asked");
+        Answer::Cancelled
+    })
 }
 
 /// The services that are carried so far.
@@ -38,6 +86,13 @@ struct Rick {
     config_dir: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     desktop: Option<Remote>,
+}
+
+impl Rick {
+    fn keychain(&self) -> Result<&Remote, Error> {
+        let desktop = self.desktop.as_ref();
+        desktop.ok_or(Error::Unsupported("no keychain here"))
+    }
 }
 
 impl Host for Rick {
@@ -102,6 +157,27 @@ impl Host for Rick {
             |_| Ok(()),
         )?;
         Ok(())
+    }
+
+    fn get_secret(&self, key: &str) -> Result<Option<String>, Error> {
+        let secret = self.keychain()?.call(
+            &DESKTOP_GET_SECRET,
+            |args| args.text("key", key),
+            |answer| Ok(answer.text("secret").map(str::to_owned)),
+        );
+        Ok(secret?)
+    }
+
+    fn store_secret(&self, key: &str, secret: &str) -> Result<(), Error> {
+        let stored = self.keychain()?.call(
+            &DESKTOP_STORE_SECRET,
+            |args| {
+                args.text("key", key);
+                args.text("secret", secret);
+            },
+            |_| Ok(()),
+        );
+        Ok(stored?)
     }
 }
 

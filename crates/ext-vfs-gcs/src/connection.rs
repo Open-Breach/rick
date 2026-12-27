@@ -2,6 +2,7 @@
 //! client per project, built on first use.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ext::Host;
@@ -13,7 +14,7 @@ use ext::{
 use types::{CancelToken, Error, ProviderId};
 
 use crate::PROVIDER_ID;
-use crate::auth::ServiceAccount;
+use crate::auth::{ServiceAccount, path_to_show};
 use crate::client::{GcsClient, message};
 
 /// The field keys of the *Add connection…* dialogue and `rick.toml`.
@@ -50,7 +51,13 @@ pub fn schema() -> ConnectionSchema {
 struct Conn {
     settings: Connection,
     client: tokio::sync::Mutex<Option<Arc<GcsClient>>>,
+    /// Whether there is a client, for those who cannot wait for the lock.
+    /// It changes with that held.
+    open: AtomicBool,
 }
+
+/// Whoever follows the connections.
+type Tell = Arc<dyn Fn() + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,6 +69,7 @@ pub struct GcsConnections {
     host: Arc<dyn Host>,
     schema: ConnectionSchema,
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
+    tell: Mutex<Option<Tell>>,
 }
 
 impl std::fmt::Debug for GcsConnections {
@@ -81,6 +89,16 @@ impl GcsConnections {
             host,
             schema: schema(),
             conns: Mutex::new(BTreeMap::new()),
+            tell: Mutex::new(None),
+        }
+    }
+
+    /// Says that a connection was opened or closed. No lock is held here:
+    /// whoever hears of it may ask at once.
+    fn changed(&self) {
+        let tell = lock(&self.tell).clone();
+        if let Some(tell) = tell {
+            tell();
         }
     }
 
@@ -120,7 +138,7 @@ impl GcsConnections {
                     std::fs::read_to_string(trimmed).map(Some).map_err(|e| {
                         message(ext::t!(
                             "gcs-key-file",
-                            path = trimmed,
+                            path = path_to_show(trimmed),
                             error = e.to_string()
                         ))
                     })
@@ -137,6 +155,9 @@ impl GcsConnections {
             account,
         )?);
         *slot = Some(Arc::clone(&client));
+        conn.open.store(true, Ordering::Release);
+        drop(slot);
+        self.changed();
         Ok(client)
     }
 }
@@ -165,9 +186,18 @@ impl Connector for GcsConnections {
                 Arc::new(Conn {
                     settings: connection.clone(),
                     client: tokio::sync::Mutex::new(None),
+                    open: AtomicBool::new(false),
                 })
             });
             conns.insert(connection.name, conn);
+        }
+        let closed = old.iter().any(|(name, conn)| {
+            let kept = conns.get(name).is_some_and(|now| Arc::ptr_eq(now, conn));
+            !kept && conn.open.load(Ordering::Acquire)
+        });
+        drop(conns);
+        if closed {
+            self.changed();
         }
     }
 
@@ -179,16 +209,25 @@ impl Connector for GcsConnections {
     }
 
     fn disconnect(&self, name: &str) {
-        if let Ok(conn) = self.conn(name)
-            && let Ok(mut slot) = conn.client.try_lock()
-        {
-            *slot = None;
+        let closed = self.conn(name).is_ok_and(|conn| {
+            let slot = conn.client.try_lock();
+            slot.is_ok_and(|mut slot| {
+                conn.open.store(false, Ordering::Release);
+                slot.take().is_some()
+            })
+        });
+        if closed {
+            self.changed();
         }
     }
 
     fn is_connected(&self, name: &str) -> bool {
         self.conn(name)
-            .is_ok_and(|conn| conn.client.try_lock().is_ok_and(|slot| slot.is_some()))
+            .is_ok_and(|conn| conn.open.load(Ordering::Acquire))
+    }
+
+    fn on_change(&self, tell: Tell) {
+        *lock(&self.tell) = Some(tell);
     }
 
     /// What there is to say about the form: what the key field takes, and

@@ -53,8 +53,34 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the host-key check decided when it refused, for the error.
 type Refusal = Arc<Mutex<Option<String>>>;
 
+/// Whoever follows the connections.
+type Tell = Arc<dyn Fn() + Send + Sync>;
+
+/// Says that a connection was opened or closed.
+#[derive(Default)]
+struct Changes(Mutex<Option<Tell>>);
+
+impl Changes {
+    /// To be called with no lock held: whoever hears of it may ask at once.
+    fn tell(&self) {
+        let tell = lock(&self.0).clone();
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+/// Whether a session is open: set once it is authenticated and cleared when
+/// it ends, by whichever side.
+#[derive(Default)]
+struct Session {
+    open: AtomicBool,
+    changes: Arc<Changes>,
+}
+
 /// The russh client handler: checks the server's host key against
-/// `known_hosts` and asks the user about an unknown or a changed one.
+/// `known_hosts` and asks the user about an unknown or a changed one. It is
+/// dropped with the task of its session.
 struct Handler {
     /// The host as the dialogues and errors name it: the alias, and the
     /// hop it is when it is one.
@@ -64,6 +90,16 @@ struct Handler {
     known_hosts: PathBuf,
     prompts: Option<Arc<Prompts>>,
     refusal: Refusal,
+    session: Arc<Session>,
+}
+
+/// The session ended. One that Rick closed itself is told of already.
+impl Drop for Handler {
+    fn drop(&mut self) {
+        if self.session.open.swap(false, Ordering::AcqRel) {
+            self.session.changes.tell();
+        }
+    }
 }
 
 impl Handler {
@@ -271,6 +307,7 @@ impl client::Handler for Handler {
 pub struct Live {
     alias: String,
     handle: client::Handle<Handler>,
+    session: Arc<Session>,
     /// Channels open on it right now.
     channels: AtomicUsize,
     /// The server refused a channel: this connection takes no more.
@@ -295,7 +332,7 @@ impl Live {
     /// Whether the session is still open.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        !self.handle.is_closed()
+        self.session.open.load(Ordering::Acquire) && !self.handle.is_closed()
     }
 
     /// Channels open right now.
@@ -339,6 +376,7 @@ impl Live {
 
     /// Tells the server goodbye and closes the session.
     async fn close(&self) {
+        self.session.open.store(false, Ordering::Release);
         let _ = self
             .handle
             .disconnect(russh::Disconnect::ByApplication, "", "English")
@@ -471,10 +509,11 @@ impl Output {
 /// its default directory once known.
 #[derive(Default)]
 struct Slot {
-    /// The connections, oldest first; the lock is held while one opens,
-    /// so a second operation waits for the first's connection instead of
-    /// asking the user twice.
-    live: tokio::sync::Mutex<Vec<Arc<Live>>>,
+    /// Held while a connection opens, so a second operation waits for the
+    /// first's connection instead of asking the user twice.
+    opening: tokio::sync::Mutex<()>,
+    /// The connections, oldest first.
+    live: Mutex<Vec<Arc<Live>>>,
     profile: Mutex<Option<Profile>>,
     default_dir: Mutex<Option<Vec<u8>>>,
 }
@@ -485,6 +524,7 @@ pub struct Pool {
     hosts: Arc<Hosts>,
     prompts: Option<Arc<Prompts>>,
     slots: Mutex<BTreeMap<String, Arc<Slot>>>,
+    changes: Arc<Changes>,
 }
 
 impl std::fmt::Debug for Pool {
@@ -492,7 +532,7 @@ impl std::fmt::Debug for Pool {
         f.debug_struct("Pool")
             .field("hosts", &lock(&self.slots).keys().collect::<Vec<_>>())
             .field("prompts", &self.prompts.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -512,6 +552,7 @@ impl Pool {
             hosts,
             prompts,
             slots: Mutex::new(BTreeMap::new()),
+            changes: Arc::default(),
         });
         let weak = Arc::downgrade(&pool);
         ext::runtime::handle().spawn(sweep(weak));
@@ -540,7 +581,8 @@ impl Pool {
         let Some(slot) = lock(&self.slots).get(alias).cloned() else {
             return Vec::new();
         };
-        slot.live.try_lock().map_or_default(|l| l.clone())
+        let lives = lock(&slot.live);
+        lives.clone()
     }
 
     /// Whether `alias` has an open connection.
@@ -555,12 +597,18 @@ impl Pool {
         let Some(slot) = lock(&self.slots).remove(alias) else {
             return;
         };
+        let open = lock(&slot.live).iter().any(|live| live.is_open());
         ext::runtime::handle().spawn(async move {
-            let lives = std::mem::take(&mut *slot.live.lock().await);
+            // The one that opens right now, too.
+            let _opening = slot.opening.lock().await;
+            let lives = std::mem::take(&mut *lock(&slot.live));
             for live in lives {
                 live.close().await;
             }
         });
+        if open {
+            self.changes.tell();
+        }
     }
 
     /// Closes the connections of every host not in `keep`, after the host
@@ -576,6 +624,34 @@ impl Pool {
         }
     }
 
+    /// Closes the connections that have had no channel for `timeout`, and
+    /// forgets those that ended.
+    pub(crate) async fn close_idle(&self, timeout: Duration) {
+        let slots: Vec<Arc<Slot>> = lock(&self.slots).values().cloned().collect();
+        for slot in slots {
+            // One that opens may run through another.
+            let Ok(opening) = slot.opening.try_lock() else {
+                continue;
+            };
+            let mut closing = Vec::new();
+            lock(&slot.live).retain(|live| {
+                let idle = live.idle_for().is_some_and(|idle| idle >= timeout) || !live.is_open();
+                if idle {
+                    closing.push(Arc::clone(live));
+                }
+                !idle
+            });
+            drop(opening);
+            if closing.iter().any(|live| live.is_open()) {
+                self.changes.tell();
+            }
+            for live in closing {
+                debug!(alias = %live.alias, via = ?live.via, "idle connection closed");
+                live.close().await;
+            }
+        }
+    }
+
     /// A connection to `alias` with room for a channel, opened when there
     /// is none.
     ///
@@ -584,7 +660,8 @@ impl Pool {
     /// `Error::NotFound` for an alias no source lists; the connection or
     /// authentication error otherwise, naming the hop it happened at.
     pub async fn live(&self, alias: &str) -> Result<Arc<Live>, Error> {
-        let host = self.hosts.get(alias).ok_or(Error::NotFound)?;
+        let hosts = self.hosts.fresh().await;
+        let host = hosts.get(alias).ok_or(Error::NotFound)?;
         self.live_for(&host, Vec::new()).await
     }
 
@@ -601,13 +678,18 @@ impl Pool {
                 )));
             }
             let slot = self.slot(&host.alias);
-            let mut lives = slot.live.lock().await;
-            lives.retain(|l| l.is_open());
-            if let Some(live) = lives.iter().find(|l| l.has_room()) {
-                return Ok(Arc::clone(live));
+            let opening = slot.opening.lock().await;
+            {
+                let mut lives = lock(&slot.live);
+                lives.retain(|l| l.is_open());
+                if let Some(live) = lives.iter().find(|l| l.has_room()) {
+                    return Ok(Arc::clone(live));
+                }
             }
             let live = Arc::new(self.connect(&host, chain).await?);
-            lives.push(Arc::clone(&live));
+            lock(&slot.live).push(Arc::clone(&live));
+            drop(opening);
+            self.changes.tell();
             Ok(live)
         })
     }
@@ -627,6 +709,10 @@ impl Pool {
         let span = tracing::info_span!("ssh connect", host = %host.alias, address = %host.host, port = host.port);
         let _enter = span.enter();
         let refusal: Refusal = Arc::default();
+        let session = Arc::new(Session {
+            open: AtomicBool::new(false),
+            changes: Arc::clone(&self.changes),
+        });
         let handler = Handler {
             label: label.clone(),
             host: host.host.clone(),
@@ -634,6 +720,7 @@ impl Pool {
             known_hosts: self.hosts.known_hosts_path(),
             prompts: self.prompts.clone(),
             refusal: Arc::clone(&refusal),
+            session: Arc::clone(&session),
         };
         let config = Arc::new(client::Config {
             inactivity_timeout: None,
@@ -703,9 +790,11 @@ impl Pool {
             return Err(error);
         }
         info!("connected");
+        session.open.store(true, Ordering::Release);
         Ok(Live {
             alias: host.alias.clone(),
             handle,
+            session,
             channels: AtomicUsize::new(0),
             full: AtomicBool::new(false),
             last_used: Mutex::new(Instant::now()),
@@ -1171,7 +1260,8 @@ impl Pool {
         if let Some(dir) = lock(&slot.default_dir).clone() {
             return Ok(dir);
         }
-        let host = self.hosts.get(alias).ok_or(Error::NotFound)?;
+        let hosts = self.hosts.fresh().await;
+        let host = hosts.get(alias).ok_or(Error::NotFound)?;
         let configured = host
             .default_dir
             .as_deref()
@@ -1200,8 +1290,8 @@ impl Pool {
     }
 }
 
-/// Closes the connections that have had no channel for longer than the
-/// idle timeout, every so often, for as long as the pool lives.
+/// Closes the idle connections every so often, for as long as the pool
+/// lives.
 async fn sweep(pool: Weak<Pool>) {
     loop {
         tokio::time::sleep(SWEEP_EVERY).await;
@@ -1209,25 +1299,7 @@ async fn sweep(pool: Weak<Pool>) {
             return;
         };
         let timeout = pool.hosts.settings().idle_timeout;
-        let slots: Vec<Arc<Slot>> = lock(&pool.slots).values().cloned().collect();
-        for slot in slots {
-            let Ok(mut lives) = slot.live.try_lock() else {
-                continue;
-            };
-            let mut closing = Vec::new();
-            lives.retain(|live| {
-                let idle = live.idle_for().is_some_and(|idle| idle >= timeout) || !live.is_open();
-                if idle {
-                    closing.push(Arc::clone(live));
-                }
-                !idle
-            });
-            drop(lives);
-            for live in closing {
-                debug!(alias = %live.alias, via = ?live.via, "idle connection closed");
-                live.close().await;
-            }
-        }
+        pool.close_idle(timeout).await;
     }
 }
 
@@ -1259,7 +1331,10 @@ impl Connector for SshConnector {
         PROVIDER_ID
     }
 
+    /// The jump hosts are those last read, and the next dialogue has them
+    /// as the configuration is now.
     fn schema(&self) -> ConnectionSchema {
+        self.pool.hosts().read_config_soon();
         let mut schema = self.pool.hosts().schema();
         schema.fields.push(ext::Field::secret(
             field::PASSPHRASE,
@@ -1309,5 +1384,9 @@ impl Connector for SshConnector {
 
     fn is_connected(&self, name: &str) -> bool {
         self.pool.is_connected(name)
+    }
+
+    fn on_change(&self, tell: Tell) {
+        *lock(&self.pool.changes.0) = Some(tell);
     }
 }

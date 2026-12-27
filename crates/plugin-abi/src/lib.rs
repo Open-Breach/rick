@@ -14,6 +14,8 @@
 //! - [`content`]: what a preview shows besides its frame;
 //! - [`form`]: a form, what was typed into it, and its preview;
 //! - [`compare`]: what a comparison found;
+//! - [`connection`]: the connections of a connector, and the questions one
+//!   asks;
 //! - [`provider`]: a provider of the other side, and this side's for it;
 //! - [`search`]: what a search asks, and what it found.
 //!
@@ -81,6 +83,7 @@
 
 pub mod args;
 pub mod compare;
+pub mod connection;
 pub mod content;
 pub mod contract;
 pub mod convert;

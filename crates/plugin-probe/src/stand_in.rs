@@ -27,7 +27,7 @@ use types::{
 };
 
 use crate::commands::Probe;
-use crate::{ID, leads_to};
+use crate::{ID, connects, leads_to};
 
 /// The provider's id.
 pub const PROVIDER: ProviderId = ProviderId("probe");
@@ -43,11 +43,13 @@ pub const COLUMN: ColumnId = ColumnId("probe.column");
 
 /// Registers all of them.
 pub(crate) fn register(reg: &mut Registry) {
-    if let Some(host) = reg.host() {
-        let terminals = Terminals(Arc::clone(host));
-        let command = Probe(Arc::clone(host));
+    if let Some(host) = reg.host().cloned() {
+        let terminals = Terminals(Arc::clone(&host));
+        let command = Probe(Arc::clone(&host));
         reg.command(Arc::new(command));
         reg.action(Arc::new(terminals));
+        let prompts = reg.prompts().cloned();
+        reg.connector(connects::Doors::new(host, prompts));
     }
     reg.translations(&[("en", include_str!("../texts/en.ftl"))]);
     reg.previewer(Arc::new(Films));

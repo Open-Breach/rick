@@ -14,7 +14,8 @@ use crate::convert::lossy;
 use crate::link::{Link, Object, Remote};
 use crate::raw::{RickBytes, RickPreviewRow};
 
-fn name(link: &Link, text: &str) -> Result<&'static str, Fault> {
+/// `text` as a name that is kept for good.
+pub(crate) fn name(link: &Link, text: &str) -> Result<&'static str, Fault> {
     link.name(text)
         .ok_or_else(|| bad("a name that is too long, or one too many"))
 }

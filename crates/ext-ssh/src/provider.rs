@@ -814,14 +814,12 @@ impl Provider for SshProvider {
 
     fn list(&self, loc: &Location, opts: ListOptions, cancel: CancelToken) -> EntryStream {
         let Some((alias, remote)) = split(loc) else {
-            let entries: Vec<Entry> = self
-                .pool
-                .hosts()
-                .all()
-                .iter()
-                .map(|host| host_entry(&host.alias))
-                .collect();
-            return stream::once(async move { Ok(entries) }).boxed();
+            let hosts = Arc::clone(self.pool.hosts());
+            return stream::once(async move {
+                let hosts = hosts.fresh().await.all();
+                Ok(hosts.iter().map(|host| host_entry(&host.alias)).collect())
+            })
+            .boxed();
         };
         let pool = Arc::clone(&self.pool);
         let hidden = opts.hidden;
@@ -839,7 +837,7 @@ impl Provider for SshProvider {
         };
         if remote.is_empty() {
             // The host's own row: known without connecting.
-            return if self.pool.hosts().get(&alias).is_some() {
+            return if self.pool.hosts().fresh().await.get(&alias).is_some() {
                 Ok(host_entry(&alias))
             } else {
                 Err(Error::NotFound)
@@ -1083,6 +1081,8 @@ impl Provider for SshProvider {
         Ok(())
     }
 
+    /// From the hosts as last read; their configuration is read by whoever
+    /// lists or connects.
     fn source_properties(&self, loc: &Location) -> SourceProperties {
         let Some(host) = split(loc).and_then(|(alias, _)| self.pool.hosts().get(&alias)) else {
             return SourceProperties::default();

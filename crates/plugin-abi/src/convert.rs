@@ -10,9 +10,9 @@ use std::io::ErrorKind;
 
 use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
-    ActionCtx, ActionRole, Availability, Badge, Buffer, CellValue, Color, ColumnId, Decoration,
-    Depth, Frame, Gesture, HunkKind, Icon, Invocation, JobKind, Level, MenuPlace, PaneId,
-    Platforms, Points, QueryKind, Reads, RowStatus, TextBlock, TextSpan,
+    ActionCtx, ActionRole, Availability, Badge, Buffer, CellValue, CheckOutcome, Color, ColumnId,
+    ConnectionSection, Decoration, Depth, Frame, Gesture, HunkKind, Icon, Invocation, JobKind,
+    Level, MenuPlace, PaneId, Platforms, Points, QueryKind, Reads, RowStatus, TextBlock, TextSpan,
 };
 use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId, Mime, Progress, ProviderId, VPath};
 
@@ -951,6 +951,12 @@ named! {
     }
     Platforms = PLATFORM platform {
         LINUX LINUX, MACOS MACOS, WINDOWS WINDOWS,
+    }
+    ConnectionSection = CONNECTION_SECTION connection_section {
+        Network NETWORK, Cloud CLOUD,
+    }
+    CheckOutcome = CHECK_OUTCOME check_outcome {
+        Passed PASSED, Failed FAILED, Info INFO, NotRun NOT_RUN,
     }
     tracing::Level = LOG log {
         ERROR ERROR, WARN WARN, INFO INFO, DEBUG DEBUG, TRACE TRACE,

@@ -1814,6 +1814,8 @@ fn ricks_own_names_and_bits_are_those_of_the_contract() {
     each::<ext::Reads>();
     each::<ext::QueryKind>();
     each::<ext::Icon>();
+    each::<ext::ConnectionSection>();
+    each::<ext::CheckOutcome>();
     each::<tracing::Level>();
 
     // These have a spelling of their own, which `plugin.toml` uses too.
@@ -2262,5 +2264,232 @@ fn comparisons_cross_whole() {
             |mut args| args.compared(),
         );
         assert!(matches!(read, Err(Fault::Bad(_))), "{read:?}");
+    }
+}
+
+// Connections
+
+fn pairs(of: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    let owned = |(key, text): &(&str, &str)| ((*key).to_owned(), (*text).to_owned());
+    of.iter().map(owned).collect()
+}
+
+#[test]
+fn a_connection_its_dialogue_and_its_test_cross_whole() {
+    use ext::{
+        CheckOutcome, Connection, ConnectionCheck, ConnectionForm, ConnectionReaction,
+        ConnectionSchema, ConnectionSection, ConnectionSpec, ConnectionTest,
+    };
+    static KINDS: [ConnectionSpec; 2] = [
+        ConnectionSpec {
+            provider: ProviderId("probe"),
+            section: ConnectionSection::Cloud,
+            title: "Probe",
+        },
+        ConnectionSpec {
+            provider: ProviderId("other"),
+            section: ConnectionSection::Network,
+            title: "Töne",
+        },
+    ];
+    let read = across(
+        contract::MANIFEST.keys,
+        |pack| {
+            for key in ["id", "name", "description", "icon", "version"] {
+                pack.text(key, "probe");
+            }
+            pack.uint("requires", 0);
+            for key in ["points", "platforms", "previews", "markers"] {
+                pack.texts(key, [""; 0]);
+            }
+            pack.connection_kinds("connections", &KINDS);
+        },
+        |mut args| args.connection_kinds("connections"),
+    );
+    assert_eq!(read.unwrap(), KINDS);
+
+    let schema = ConnectionSchema {
+        title: ext::Text("probe-name"),
+        fields: every_field().fields,
+    };
+    let read = across(
+        contract::CONNECTOR_SCHEMA.gives,
+        |pack| pack.connection_schema(&schema),
+        |mut args| args.connection_schema(),
+    );
+    assert_eq!(format!("{:?}", read.unwrap()), format!("{schema:?}"));
+
+    let connections = [
+        Connection {
+            name: "hetzner".into(),
+            settings: pairs(&[("host", "example.org"), ("port", ""), ("ünï", "ü")]),
+        },
+        Connection::default(),
+    ];
+    let read = across(
+        contract::CONNECTOR_UPDATE.takes,
+        |pack| pack.connections("connections", &connections),
+        |mut args| args.connections("connections"),
+    );
+    assert_eq!(read.unwrap(), connections);
+
+    let (values, edited) = (pairs(&[("host", "a"), ("port", "22")]), ["host".to_owned()]);
+    for changed in [None, Some("host")] {
+        let form = ConnectionForm {
+            values: &values,
+            edited: &edited.clone().into(),
+            changed,
+            settled: changed.is_none(),
+        };
+        let read = across(
+            contract::CONNECTOR_REACT.takes,
+            |pack| pack.connection_form(&form),
+            |mut args| args.connection_form(|form| format!("{form:?} {:?}", form.values)),
+        );
+        assert_eq!(read.unwrap(), format!("{form:?} {:?}", form.values));
+    }
+    let reaction = ConnectionReaction {
+        fill: vec![("port", "22".into()), ("host", String::new())],
+        rewrite: vec![("host", "b".into())],
+        notes: vec![("port", "usual".into())],
+    };
+    let sent = reaction.clone();
+    let read = across(
+        contract::CONNECTOR_REACT.gives,
+        |pack| pack.connection_reaction(sent),
+        |mut args| args.connection_reaction(),
+    );
+    assert_eq!(read.unwrap(), reaction);
+
+    let outcomes = <CheckOutcome as Named>::EACH.iter();
+    let checks = outcomes.map(|(outcome, name)| ConnectionCheck {
+        label: format!("is {name:?}"),
+        outcome: *outcome,
+        detail: "because".into(),
+    });
+    let test = ConnectionTest {
+        checks: checks.collect(),
+        good: true,
+    };
+    let sent = test.clone();
+    let read = across(
+        contract::CONNECTOR_TEST.ends,
+        |pack| pack.connection_test(sent),
+        |mut args| args.connection_test(),
+    );
+    assert_eq!(read.unwrap(), test);
+}
+
+#[test]
+fn a_question_and_its_answer_cross_whole() {
+    use types::{Answer, QuestionKind};
+
+    use crate::connection::Asked;
+    let options = || vec!["Trust".to_owned(), String::new()];
+    let kinds = [
+        (options(), 0),
+        (options(), 1),
+        // More than there are: the last, so that no key picks nothing.
+        (options(), 7),
+    ]
+    .map(|(options, default)| QuestionKind::Choice { options, default });
+    let secrets = [None, Some(false), Some(true)].map(|remember| QuestionKind::Secret { remember });
+    for kind in kinds.into_iter().chain(secrets) {
+        let mut asked = Asked {
+            title: "Unknown host".into(),
+            text: String::new(),
+            warning: kind == QuestionKind::Secret { remember: None },
+            kind,
+        };
+        let sent = asked.clone();
+        let read = across(
+            contract::PROMPTS_ASK.takes,
+            |pack| pack.question(sent),
+            |args| args.question(),
+        );
+        if let QuestionKind::Choice { default, .. } = &mut asked.kind {
+            *default = (*default).min(1);
+        }
+        assert_eq!(read.unwrap(), asked);
+    }
+    let refused = |kind: &'static str| {
+        across(
+            contract::PROMPTS_ASK.takes,
+            |pack| {
+                pack.text("title", "t");
+                pack.text("text", "t");
+                pack.text("kind", kind);
+            },
+            |args| args.question(),
+        )
+    };
+    assert!(refused("riddle").is_err());
+    assert!(refused("choice").is_err(), "one without options");
+
+    let answers = [
+        Answer::Choice(0),
+        Answer::Choice(3),
+        Answer::Cancelled,
+        Answer::Secret {
+            secret: String::new(),
+            remember: true,
+        },
+        Answer::Secret {
+            secret: "pä55".into(),
+            remember: false,
+        },
+    ];
+    for answer in answers {
+        let sent = answer.clone();
+        let read = across(
+            contract::PROMPTS_ASK.ends,
+            |pack| pack.answer(sent),
+            |args| Ok(args.answer()),
+        );
+        assert_eq!(read.unwrap(), answer);
+    }
+}
+
+/// Every key a typed secret or one of the keychain may be under has the
+/// mark, and what goes wrong with one names the key and not the secret.
+#[test]
+fn a_secret_has_its_mark_and_is_in_no_error() {
+    const SECRET: &str = "hunter2-e1f0";
+    let marked = |keys: &[Key], name: &str| {
+        let key = keys.iter().find(|key| key.name == name).unwrap();
+        key.marks & marks::SECRET != 0
+    };
+    assert!(marked(contract::VALUE.keys, "text"));
+    assert!(marked(contract::PROMPTS_ASK.ends, "secret"));
+    assert!(marked(contract::DESKTOP_GET_SECRET.gives, "secret"));
+    assert!(marked(contract::DESKTOP_STORE_SECRET.takes, "secret"));
+
+    // The secret is there, and what else is needed is not.
+    let test = across(
+        contract::CONNECTOR_TEST.takes,
+        |pack| {
+            pack.records("values", [()], |value, ()| value.text("text", SECRET));
+        },
+        |mut args| args.field_texts("values"),
+    );
+    let stored = across(
+        contract::DESKTOP_STORE_SECRET.takes,
+        |pack| pack.text("secret", SECRET),
+        |args| args.some_text("key").map(str::to_owned),
+    );
+    // Under a key of another type.
+    let answer = across(
+        contract::PROMPTS_ASK.ends,
+        |pack| pack.text("choice", SECRET),
+        |args| Ok(format!("{:?}", args.answer())),
+    );
+    let test = test.unwrap_err();
+    let stored = stored.unwrap_err();
+    for text in [
+        format!("{test} {test:?}"),
+        format!("{stored} {stored:?}"),
+        format!("{answer:?}"),
+    ] {
+        assert!(!text.contains(SECRET), "{text}");
     }
 }

@@ -9,6 +9,7 @@ on, and the action `probe.wait`, a job that runs until it is cancelled from
 the job table. Built behind the C interface (the feature `boundary`,
 specs/plugin-boundary.md) it also registers what stands in for the plugins
 that have not moved: a listing, many actions, a decorator, a terminal, a
-command, a picture and contributions that panic (`stand_in`). It depends on `ext` and `types` only, like every plugin, and for that feature on
+command, a picture and contributions that panic (`stand_in`), and connections
+that need a secret and ask the user (`connects`). It depends on `ext` and `types` only, like every plugin, and for that feature on
 `plugin-sdk`;
 only the tests of `plugins-native` and `tests` use it, as a library file.

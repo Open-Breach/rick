@@ -30,8 +30,13 @@ What differs for the plugin:
 - Its jobs run on a runtime of its own with one thread, `rick-plugin`. Long
   computing belongs on the compute pool, as before.
 - Of the services (`ext::Host`) it has the config folder, the user's home,
-  the settings, the volumes, starting a program and the user's terminal; the
-  others answer *not supported*.
+  the settings, the volumes, starting a program, the user's terminal, and the
+  keychain to read and store a secret; the others answer *not supported*.
+- What Rick asks of a connector again and again, whether a connection is
+  open, is kept until the connector says that it changed
+  (`Connector::on_change`).
+- A question to the user while a connection opens (`Registry::prompts`) is
+  shown by Rick; one that cannot be asked counts as dismissed.
 - Of a preview's controls the toggles and the pointer gestures cross;
   another one is left out, and logged.
 - It is built with the features that it and the plugins built with it ask

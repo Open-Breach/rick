@@ -265,6 +265,7 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -592,7 +593,22 @@ pub trait Connector: Send + Sync + 'static {
     fn disconnect(&self, name: &str);
 
     /// Whether `name` has an open session, or a verified client, right now.
+    /// The interface asks on its own thread, so the connector answers from
+    /// what it holds and waits for nothing. The answer may be kept until the
+    /// connector says that it changed ([`on_change`](Self::on_change)).
     fn is_connected(&self, name: &str) -> bool;
+
+    /// Has the connector call `tell` whenever
+    /// [`is_connected`](Self::is_connected) may answer otherwise than before
+    /// for one of its connections: after one was opened, by the user or by a
+    /// listing, after one was closed, by the user, by the service or for
+    /// being idle, and after an [`update`](Self::update) that dropped one.
+    /// It is called from any thread, once the new answer holds; a later
+    /// `tell` replaces an earlier one. A connector that does nothing here is
+    /// taken at its first answers where they are kept.
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        let _ = tell;
+    }
 
     /// What the dialogue does after an edit: asked when it opens, each
     /// time the user changes a field, when a field typed in is left and

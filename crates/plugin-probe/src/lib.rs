@@ -26,6 +26,7 @@ use ext::{
 use types::{CancelToken, Entry, Error, ExtId, Location, Progress};
 
 pub mod commands;
+pub mod connects;
 pub mod leads_to;
 pub mod stand_in;
 
@@ -101,7 +102,7 @@ impl ProbeExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
-                connections: &[],
+                connections: if stands_in() { connects::KINDS } else { &[] },
                 commands: if stands_in() { commands::COMMANDS } else { &[] },
             },
         }

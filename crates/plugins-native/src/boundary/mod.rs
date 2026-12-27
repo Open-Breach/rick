@@ -14,12 +14,14 @@
 
 mod action;
 mod command;
+mod connector;
 mod console;
 mod decorator;
 mod desktop;
 mod jobs;
 mod outcome;
 mod preview;
+mod prompts;
 mod search;
 mod settings;
 
@@ -29,8 +31,8 @@ use std::sync::{Arc, OnceLock};
 
 use ext::i18n::FluentValue;
 use ext::{
-    API_VERSION, ColumnDef, ColumnId, CommandSpec, Host, Manifest, Platforms, Points, Registry,
-    SearchScope, SettingsSchema, SettingsStore, Text, Version,
+    API_VERSION, ColumnDef, ColumnId, CommandSpec, Host, Manifest, Platforms, Points, Prompts,
+    Registry, SearchScope, SettingsSchema, SettingsStore, Text, Version,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
@@ -164,11 +166,14 @@ fn all_kept(texts: &[&str]) -> &'static [&'static str] {
 #[derive(Default)]
 pub struct Services {
     /// Knows the folder of `rick.toml` and of the plugins' own files, and
-    /// the user's, lists the volumes, starts a program and opens the user's
-    /// terminal.
+    /// the user's, lists the volumes, starts a program, opens the user's
+    /// terminal and holds the secrets.
     pub host: Option<Arc<dyn Host>>,
     /// The values of the settings.
     pub settings: Option<Arc<dyn SettingsStore>>,
+    /// Asks the user what a connection has to know. Without it a plugin
+    /// refuses what it would have to ask about.
+    pub prompts: Option<Arc<Prompts>>,
 }
 
 /// Opens the library at `path`, calls its entry point and returns the
@@ -246,6 +251,9 @@ fn register(
                 if let Some(settings) = services.settings {
                     args.object("settings", Arc::new(settings::Settings(settings)));
                 }
+                if let Some(prompts) = services.prompts {
+                    args.object("prompts", Arc::new(prompts::Asks(prompts)));
+                }
             },
             |answer| read(answer, id),
         )
@@ -316,6 +324,14 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
                 let remote = one.object("object")?;
                 registry.command(Arc::new(command::Remote::new(name, remote)));
             }
+            "connector" => {
+                let provider = ProviderId(name(&link, one.some_text("provider")?)?);
+                let kinds = manifest.connections.iter();
+                let kind = kinds.copied().find(|kind| kind.provider == provider);
+                let title = kind.map_or(manifest.name, |kind| kind.title);
+                let remote = one.object("object")?;
+                registry.connector(Arc::new(connector::Remote::new(provider, title, remote)));
+            }
             "setting" => {
                 let field = one.field()?;
                 if field.kind.is_setting() {
@@ -366,6 +382,7 @@ fn commands(record: &mut Args<'_>) -> Result<&'static [CommandSpec], Fault> {
 }
 
 fn manifest(record: &mut Args<'_>) -> Result<Manifest, Fault> {
+    let connections = record.connection_kinds("connections")?;
     // A point or a platform of a newer Rick is none of this one's.
     let points = record.texts("points");
     let platforms = record.texts("platforms");
@@ -390,7 +407,7 @@ fn manifest(record: &mut Args<'_>) -> Result<Manifest, Fault> {
             .collect(),
         previews: all_kept(&record.texts("previews")),
         markers: all_kept(&record.texts("markers")),
-        connections: &[],
+        connections: Box::leak(connections.into_boxed_slice()),
         commands,
     })
 }

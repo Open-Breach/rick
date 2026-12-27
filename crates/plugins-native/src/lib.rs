@@ -95,7 +95,7 @@ pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
     let native: Arc<dyn platform::Platform> = Arc::new(platform::Native::new());
     let services = boundary::Services {
         host: Some(platform::lend(Arc::clone(&native))),
-        settings: None,
+        ..boundary::Services::default()
     };
     let loaded = match boundary::load(path, services) {
         Err(LoadError::NoEntryPoint(..)) => load_library(path, native, None, None),

@@ -536,7 +536,7 @@ impl Extension for CountedSsh {
             .host()
             .ok_or(Error::Unsupported("needs the host's services"))?
             .clone();
-        let hosts = Arc::new(Hosts::new(services)?);
+        let hosts = Arc::new(Hosts::new(services, reg.settings_store().cloned())?);
         let pool = Pool::new(hosts, reg.prompts().cloned());
         reg.provider(Arc::new(Counting {
             inner: Arc::new(SshProvider::new(Arc::clone(&pool))),
