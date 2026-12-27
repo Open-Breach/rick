@@ -10,7 +10,7 @@
 //! [`Build`] is what the binary knows about its own build and hands in:
 //! the build-time values of `crates/rick/build.rs`, the toolchain, the
 //! contributors, and the component list cargo-about generated at release
-//! time (`third-party.json` beside the binary, `None` in a build without
+//! time (`third-party.json` beside the binary, nothing in a build without
 //! it). [`details`] is the plain text *Copy details* copies and
 //! `rick --version` prints; everything the dialog shows is computed from
 //! the build, the app's plugin rows and the embedded texts — nothing is
@@ -18,6 +18,7 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use app::{App, Plugin, PluginStatus, RickUpdate};
 use egui::{Align, Align2, FontId, Rect, Sense, pos2, vec2};
@@ -35,6 +36,8 @@ pub const WIDTH: f32 = 520.0;
 /// The height of the pages with a scrolling body; the About page takes its
 /// height from its content.
 pub const PAGE_HEIGHT: f32 = 640.0;
+/// How often the dialog looks whether the list of the crates is read.
+const READING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 /// The dialog's corner radius.
 const RADIUS: u8 = 14;
 /// A card's corner radius.
@@ -74,6 +77,8 @@ const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 const LICENSE: &str = include_str!("../../../LICENSE");
 /// The components shipped outside Cargo, listed by hand.
 const BUNDLED: &str = include_str!("../../../about/bundled.toml");
+/// The components in it, parsed when the dialog first needs them.
+static BUNDLED_COMPONENTS: LazyLock<Vec<Component>> = LazyLock::new(bundled);
 /// The symbol the hero shows: the rings of the app icon alone, on nothing
 /// (specs/app-icons.md).
 const SYMBOL_SVG: &[u8] = include_bytes!("../../../assets/icons/svg/rick-symbol.svg");
@@ -100,12 +105,59 @@ pub struct Build {
     /// The release's `plugins/` folder beside the binary; a plugin loaded
     /// from anywhere else is third-party.
     pub plugins_dir: Option<PathBuf>,
-    /// The crates of `third-party.json`, `None` in a build without the
-    /// file.
-    pub third_party: Option<Vec<Component>>,
+    /// The crates of `third-party.json`.
+    pub third_party: ThirdParty,
     /// The entries of the `licenses.json` files of the plugins loaded from
     /// outside the release's `plugins/` folder, one list per plugin.
     pub plugin_licences: Vec<PluginLicences>,
+}
+
+/// The crates of `third-party.json`, none in a build without the file. It
+/// is megabytes of licence texts that only the dialog shows, so nothing but
+/// the dialog waits for it to be read.
+#[derive(Debug, Clone)]
+pub struct ThirdParty(Arc<OnceLock<Option<Vec<Component>>>>);
+
+impl Default for ThirdParty {
+    /// A build without the file.
+    fn default() -> Self {
+        Self(Arc::new(OnceLock::from(None)))
+    }
+}
+
+impl ThirdParty {
+    /// Reads the file beside the binary `exe` ([`load_third_party`]) in the
+    /// background.
+    #[must_use]
+    pub fn read_beside(exe: &Path) -> Self {
+        let this = Self(Arc::default());
+        let list = Arc::clone(&this.0);
+        let exe = exe.to_owned();
+        runtime::handle().spawn_blocking(move || {
+            // Nobody else fills it.
+            let _ = list.set(load_third_party(&exe));
+        });
+        this
+    }
+
+    /// The crates, where there is a file and it is read.
+    #[must_use]
+    pub fn get(&self) -> Option<&[Component]> {
+        self.0.get()?.as_deref()
+    }
+
+    /// Whether the file is still being read, so that nobody knows yet
+    /// whether there is one.
+    #[must_use]
+    pub fn is_reading(&self) -> bool {
+        self.0.get().is_none()
+    }
+}
+
+impl From<Vec<Component>> for ThirdParty {
+    fn from(components: Vec<Component>) -> Self {
+        Self(Arc::new(OnceLock::from(Some(components))))
+    }
 }
 
 /// The third-party components a plugin brought along in a `licenses.json`
@@ -560,7 +612,6 @@ pub struct AboutDialog {
     open: bool,
     page: Page,
     build: Build,
-    bundled: Vec<Component>,
 }
 
 impl Default for AboutDialog {
@@ -576,7 +627,6 @@ impl Default for AboutDialog {
                 toolchain: "unknown".to_owned(),
                 ..Build::default()
             },
-            bundled: bundled(),
         }
     }
 }
@@ -629,8 +679,11 @@ impl AboutDialog {
     /// in the language in use: the lists are read before there is one.
     fn sections(&self, plugins: &[Plugin]) -> Vec<licences::Section<'_>> {
         let of_plugins = &self.build.plugin_licences;
-        let mut sections =
-            licences::sections(&self.bundled, self.build.third_party.as_deref(), of_plugins);
+        let mut sections = licences::sections(
+            &BUNDLED_COMPONENTS,
+            self.build.third_party.get(),
+            of_plugins,
+        );
         for section in sections.iter_mut().rev().take(of_plugins.len()) {
             if let Some(plugin) = plugins.iter().find(|p| p.name == section.title) {
                 section.title = plugin_text::name(&plugin.id, &plugin.name);
@@ -642,10 +695,10 @@ impl AboutDialog {
     /// The number of third-party components the licence card counts: the
     /// bundled runtimes, the crates of the generated list and the plugins'
     /// entries, each once by name and version; `None` in a build without
-    /// the generated list.
+    /// the generated list and while that is still being read.
     #[must_use]
     pub fn component_count(&self) -> Option<usize> {
-        self.build.third_party.as_ref()?;
+        self.build.third_party.get()?;
         Some(licences::counts(&self.sections(&[])).0)
     }
 
@@ -699,7 +752,7 @@ impl AboutDialog {
                     licences.show(
                         ui,
                         &self.sections(plugins),
-                        self.build.third_party.is_some(),
+                        self.build.third_party.get().is_some(),
                         &self.build.version,
                         app,
                         requests,
@@ -834,9 +887,16 @@ impl AboutDialog {
     /// The licence card: the licence, the third-party component count and
     /// the plugins.
     fn licence_card(&self, ui: &mut egui::Ui, plugins: &[Plugin], asked: &mut Asked) {
+        // While the list is being read the row has no value and opens
+        // nothing: the page would lack the crates, and so would its export.
+        let reading = self.build.third_party.is_reading();
+        if reading {
+            ui.ctx().request_repaint_after(READING_POLL);
+        }
         let third_party = match self.component_count() {
-            Some(count) => t!("about-components", count = count as u64),
-            None => t!("about-not-available"),
+            Some(count) => Some(t!("about-components", count = count as u64)),
+            None if reading => None,
+            None => Some(t!("about-not-available")),
         };
         let (count, third) = self.plugin_counts(plugins);
         let plugins_line = t!(
@@ -866,9 +926,10 @@ impl AboutDialog {
                 3,
                 icons::STAR,
                 &t!("about-third-party-licences"),
-                Some(&third_party),
+                third_party.as_deref(),
             )
             .clicked()
+                && !reading
             {
                 asked.text = Some(Page::Licences(LicencesPage::new()));
             }
@@ -1410,7 +1471,7 @@ mod tests {
             contributors: "Claude\nSerge\nSerge Berwert\nAda Lovelace\n",
             roles: "# Contributors\n\n- Ada Lovelace — Analytical engines\n- Serge Berwert: everything\n",
             plugins_dir: Some(PathBuf::from("/opt/rick/plugins")),
-            third_party: None,
+            third_party: ThirdParty::default(),
             plugin_licences: Vec::new(),
         }
     }
@@ -1622,7 +1683,7 @@ mod tests {
         let mut dialog = AboutDialog::default();
         assert_eq!(dialog.component_count(), None);
         dialog.set_build(Build {
-            third_party: Some(list),
+            third_party: list.into(),
             plugin_licences: vec![PluginLicences {
                 name: "Probe".to_owned(),
                 components: vec![Component {
@@ -1752,6 +1813,69 @@ mod tests {
         std::fs::write(resources.join(THIRD_PARTY_FILE), "not json")
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(load_third_party(&macos.join("rick")), None);
+    }
+
+    /// Nothing waits for the file beside the binary, and every copy of the
+    /// build has the list once it is read.
+    #[test]
+    fn the_crates_beside_the_binary_are_read_in_the_background() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(
+            dir.path().join(THIRD_PARTY_FILE),
+            r#"[{"name": "x", "version": "1", "license": "MIT", "copyright": [], "repository": "r", "text": "t"}]"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let list = ThirdParty::read_beside(&dir.path().join("rick"));
+        let copy = list.clone();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while list.is_reading() {
+            assert!(std::time::Instant::now() < until, "never read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(copy.get().map(<[Component]>::len), Some(1));
+        // A build without the file has nothing to wait for.
+        assert!(!ThirdParty::default().is_reading());
+        assert_eq!(ThirdParty::default().get(), None);
+    }
+
+    /// Until the list is read the row neither says that there is none nor
+    /// opens the page, which would lack the crates.
+    #[test]
+    fn the_licences_row_waits_for_the_list_of_the_crates() {
+        use egui_kittest::kittest::Queryable as _;
+        crate::english();
+        let list = ThirdParty(Arc::default());
+        let mut dialog = AboutDialog::default();
+        dialog.set_build(Build {
+            third_party: list.clone(),
+            ..build()
+        });
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, asked: &mut Asked| dialog.licence_card(ui, &[], asked),
+            Asked::default(),
+        );
+        crate::fonts::install(&harness.ctx, &platform::Fonts::default());
+        harness.step();
+        assert!(harness.query_by_label_contains("not available").is_none());
+        assert!(harness.query_by_label_contains("components").is_none());
+        harness
+            .get_by_label_contains("Third-party licences")
+            .click();
+        harness.step();
+        harness.step();
+        assert!(harness.state().text.is_none());
+
+        list.0
+            .set(Some(Vec::new()))
+            .unwrap_or_else(|_| panic!("the list was read already"));
+        harness.step();
+        harness.get_by_label_contains("10 components");
+        harness
+            .get_by_label_contains("Third-party licences")
+            .click();
+        harness.step();
+        harness.step();
+        assert!(harness.state().text.is_some());
     }
 
     /// The hero draws the rings-only symbol at 96 px, rasterised at that
