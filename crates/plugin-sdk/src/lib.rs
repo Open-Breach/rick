@@ -47,8 +47,8 @@
 //! anything else is refused when it loads, and the message says what it was.
 //! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
 //! names that are taken, and it may lead to a job, a step that can be
-//! undone, a comparison, a terminal or a form that is shown later. Of a
-//! document's controls the toggles and the pointer gestures are carried.
+//! undone, a comparison, a terminal or a form that is shown later. A
+//! document has all of its controls, and its own picture for the Icons view.
 
 #![deny(unsafe_code)]
 

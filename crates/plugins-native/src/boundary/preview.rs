@@ -11,8 +11,9 @@ use ext::{
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE, PLAYBACK_STEP,
-    PREVIEWER_OPEN, PREVIEWER_SCORE,
+    Call, DOCUMENT_CHOOSE, DOCUMENT_FACTS, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL,
+    DOCUMENT_THUMBNAIL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE, PLAYBACK_STEP, PREVIEWER_OPEN,
+    PREVIEWER_SCORE,
 };
 use plugin_abi::convert::Named;
 use plugin_abi::link;
@@ -93,7 +94,7 @@ impl Previewer for Remote {
 }
 
 /// What a document said of itself last.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Facts {
     pages: Option<usize>,
     text: Option<TextLayer>,
@@ -170,16 +171,32 @@ impl Facts {
 fn control(link: &link::Link, record: &Args<'_>) -> Result<Option<PreviewControl>, Fault> {
     let id = || Ok::<_, Fault>(ControlId(name(link, record.some_text("id")?)?));
     let label = || name(link, record.some_text("label")?);
+    // One that is missing is read like an unknown one.
+    let icon = || {
+        let icon = record.text("icon").and_then(<Icon as Named>::named);
+        icon.unwrap_or(Icon::Info)
+    };
     Ok(match record.text("kind") {
         Some("toggle") => Some(PreviewControl::Toggle {
             id: id()?,
-            // One that is missing is read like an unknown one.
-            icon: record
-                .text("icon")
-                .and_then(<Icon as Named>::named)
-                .unwrap_or(Icon::Info),
+            icon: icon(),
             label: label()?,
             on: record.bool("on"),
+        }),
+        Some("button") => Some(PreviewControl::Button {
+            id: id()?,
+            icon: icon(),
+            label: label()?,
+            enabled: record.bool("enabled"),
+        }),
+        Some("choice") => Some(PreviewControl::Choice {
+            id: id()?,
+            label: Text(label()?),
+            names: owned(record.texts("names")).into(),
+            current: record
+                .uint("current")
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| bad("a choice without a current part"))?,
         }),
         Some("pointer") => match record.text("gesture").and_then(<Gesture as Named>::named) {
             Some(gesture) => Some(PreviewControl::Pointer {
@@ -389,17 +406,20 @@ struct Document {
     facts: Facts,
 }
 
-impl PreviewDoc for Document {
-    fn pages(&self) -> Option<usize> {
-        self.facts.pages
-    }
-
-    fn render(&mut self, page: usize, req: RenderRequest) -> Result<Frame, Error> {
+impl Document {
+    /// Has the plugin draw with `call`, which takes the size besides what
+    /// `more` packs.
+    fn draw(
+        &mut self,
+        call: &'static Call,
+        req: RenderRequest,
+        more: impl FnOnce(&mut Pack<'_>),
+    ) -> Result<Frame, Fault> {
         let facts = &mut self.facts;
-        let frame = self.remote.call(
-            &DOCUMENT_RENDER,
+        self.remote.call(
+            call,
             |args| {
-                args.uint("page", page as u64);
+                more(args);
                 args.uint("width", req.width.into());
                 args.uint("height", req.height.into());
                 args.float("scale", req.scale.into());
@@ -409,8 +429,63 @@ impl PreviewDoc for Document {
                 facts.hear(answer.record("facts")?)?;
                 answer.frame("frame")
             },
+        )
+    }
+
+    /// Has the plugin read another part. Waits for it, on the worker thread
+    /// this is called on, and when `cancel` fires until the plugin has let
+    /// go of the document.
+    fn choose(&mut self, id: ControlId, index: usize, cancel: &CancelToken) -> Result<(), Error> {
+        let mut facts = self.facts.clone();
+        let chosen = self.remote.ask_to_the_end(
+            &DOCUMENT_CHOOSE,
+            cancel,
+            |args| {
+                args.text("id", id.0);
+                args.uint("index", index as u64);
+            },
+            move |mut end| {
+                facts.hear(end.record("facts")?)?;
+                Ok(facts)
+            },
         );
-        Ok(frame?)
+        self.facts = futures::executor::block_on(chosen).map_err(|fault| self.failed(fault))?;
+        Ok(())
+    }
+
+    /// The error of a call that failed. When the document itself did, it may
+    /// say something else of itself now, which the answer did not bring.
+    fn failed(&mut self, fault: Fault) -> Error {
+        if matches!(fault, Fault::Failed(_)) {
+            let facts = &mut self.facts;
+            let heard = self.remote.call(
+                &DOCUMENT_FACTS,
+                |_| {},
+                |mut answer| facts.hear(answer.record("facts")?),
+            );
+            if let Err(fault) = heard {
+                tracing::debug!(%fault, "nothing new of a document");
+            }
+        }
+        fault.into()
+    }
+}
+
+impl PreviewDoc for Document {
+    fn pages(&self) -> Option<usize> {
+        self.facts.pages
+    }
+
+    fn render(&mut self, page: usize, req: RenderRequest) -> Result<Frame, Error> {
+        self.draw(&DOCUMENT_RENDER, req, |args| args.uint("page", page as u64))
+            .map_err(|fault| self.failed(fault))
+    }
+
+    fn thumbnail(&mut self, req: RenderRequest) -> Result<Frame, Error> {
+        match self.draw(&DOCUMENT_THUMBNAIL, req, |_| {}) {
+            Err(Fault::UnknownCall) => self.render(0, req),
+            drawn => drawn.map_err(|fault| self.failed(fault)),
+        }
     }
 
     fn text_layer(&self) -> Option<&TextLayer> {
@@ -430,8 +505,8 @@ impl PreviewDoc for Document {
     }
 
     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error> {
-        if let ControlValue::Choice { .. } = value {
-            return Err(Error::Unsupported("the document has no parts to choose"));
+        if let ControlValue::Choice { index, cancel } = value {
+            return self.choose(id, index, &cancel);
         }
         let facts = &mut self.facts;
         let set = self.remote.call(
@@ -449,7 +524,7 @@ impl PreviewDoc for Document {
             },
             |mut answer| facts.hear(answer.record("facts")?),
         );
-        Ok(set?)
+        set.map_err(|fault| self.failed(fault))
     }
 
     fn content(&self) -> Option<Content> {

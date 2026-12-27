@@ -627,6 +627,8 @@ protocol 2
   enumeration control-kind: an unknown one is passed over
   enumeration control-kind 1 toggle
   enumeration control-kind 2 pointer
+  enumeration control-kind 3 button
+  enumeration control-kind 4 choice
   enumeration gesture: an unknown one is passed over
   enumeration gesture 1 drag
   enumeration gesture 2 wheel
@@ -756,6 +758,9 @@ protocol 2
   record control has icon: text of icon, optional
   record control has on: bool, optional
   record control has gesture: text of gesture, optional
+  record control has enabled: bool, optional
+  record control has names: list of text, optional
+  record control has current: uint, optional
   record content has listing: record listing, optional
   record content has grid: record grid, optional
   record content has document: record document, optional
@@ -811,6 +816,19 @@ protocol 2
   call document.set_control takes x: float, optional
   call document.set_control takes y: float, optional
   call document.set_control gives facts: record facts
+  call document.facts answers at once
+  call document.facts gives facts: record facts
+  call document.choose is started
+  call document.choose takes id: text
+  call document.choose takes index: uint
+  call document.choose ends with facts: record facts
+  call document.thumbnail answers when it is done, from a worker
+  call document.thumbnail takes width: uint
+  call document.thumbnail takes height: uint
+  call document.thumbnail takes scale: float
+  call document.thumbnail takes dark: bool
+  call document.thumbnail gives frame: structure RickFrame
+  call document.thumbnail gives facts: record facts
   call grid.cells answers at once
   call grid.cells takes start: uint
   call grid.cells takes end: uint

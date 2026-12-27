@@ -7,3 +7,4 @@ probe-hello = { $n ->
    *[other] { $n } hellos, { $name }
 }
 probe-index-off = The index is off
+probe-part = Part

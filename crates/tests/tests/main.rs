@@ -25,6 +25,7 @@ mod app_menu;
 mod available;
 mod boundary;
 mod boundary_costs;
+mod boundary_parts;
 mod boundary_previews;
 mod check_plugins;
 mod chrome;

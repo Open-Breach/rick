@@ -580,6 +580,10 @@ numbers! {
         2 TOGGLE = 1 "toggle",
         /// A gesture over the content that the document takes for itself.
         2 POINTER = 2 "pointer",
+        /// Pressed, and no more.
+        2 BUTTON = 3 "button",
+        /// One of the document's parts, picked from a list.
+        2 CHOICE = 4 "choice",
     }
 
     /// What the pointer does over the content of a document.
@@ -1247,7 +1251,9 @@ records! {
         may("playback", Type::Handle).from(2),
     ];
     /// A control of a document in the pane's toolbar. One of a kind the
-    /// receiver does not know is left out.
+    /// receiver does not know is left out. The `label` of a choice is the key
+    /// of its text, and of its `names` the `current` one is shown; it is
+    /// picked with [`DOCUMENT_CHOOSE`].
     CONTROL = "control" [
         need("id", Type::Text).from(2),
         may("kind", Type::Name(&CONTROL_KIND)).from(2),
@@ -1255,6 +1261,9 @@ records! {
         may("icon", Type::Name(&ICON)).from(2),
         may("on", Type::Bool).from(2),
         may("gesture", Type::Name(&GESTURE)).from(2),
+        may("enabled", Type::Bool).from(2),
+        may("names", TEXTS).from(2),
+        may("current", Type::Uint).from(2),
     ];
     /// What the pane lays out itself. The one that is there says what it
     /// is; for one the receiver does not know it shows the text that is
@@ -1591,6 +1600,42 @@ calls! {
             may("y", Type::Float).from(2),
         ],
         gives: &[need("facts", Type::Record(&FACTS)).from(2)],
+        ..IMMEDIATE
+    };
+    /// Asks for what changed with a call that failed: a page that cannot be
+    /// drawn may be described none the less.
+    DOCUMENT_FACTS = Call {
+        name: "document.facts",
+        since: 2,
+        gives: &[need("facts", Type::Record(&FACTS)).from(2)],
+        ..IMMEDIATE
+    };
+    /// Shows another part of the document: the one at `index` of the `names`
+    /// of the choice `id`. Reading it may take long; a call that is cancelled
+    /// or fails leaves the document on the part it had.
+    DOCUMENT_CHOOSE = Call {
+        name: "document.choose",
+        since: 2,
+        takes: &[need("id", Type::Text).from(2), need("index", Type::Uint).from(2)],
+        ends: &[need("facts", Type::Record(&FACTS)).from(2)],
+        ..STARTED
+    };
+    /// Draws its picture for the Icons view, in a square of this size. A side
+    /// that does not know this draws the first page.
+    DOCUMENT_THUMBNAIL = Call {
+        name: "document.thumbnail",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[
+            need("width", Type::Uint).from(2),
+            need("height", Type::Uint).from(2),
+            need("scale", Type::Float).from(2),
+            need("dark", Type::Bool).from(2),
+        ],
+        gives: &[
+            need("frame", Type::Structure(&RickFrame::SHAPE)).from(2),
+            need("facts", Type::Record(&FACTS)).from(2),
+        ],
         ..IMMEDIATE
     };
     /// The rows of a table from `start` to before `end`.
