@@ -928,14 +928,6 @@ fn a_decorator_of_a_plugin_has_a_panel_and_earlier_states_of_a_folder() {
     assert_eq!(panel(&entry(1)), ["6", "1"]);
 
     assert_eq!(there.timeline(&at("/none")), None);
-    // A panic in either is none, and Rick goes on.
-    assert_eq!(there.timeline(&at("/panics")), None);
-    let panics = Entry {
-        name: "panics".to_owned(),
-        ..entry(1)
-    };
-    assert_eq!(there.panel(&panics), None);
-    assert_eq!(there.timeline(&at("/a")), Some(states(&at("/a"))));
 }
 
 /// What it finds, what it says of itself, and what becomes of a search
@@ -1204,6 +1196,19 @@ fn a_plugin_logs_to_rick_and_a_panic_in_it_is_reported_and_no_more() {
     assert_eq!(registry.decorators()[0].decorate(&[entry(1)], &bare), []);
     let said = ext::attention::of("probe").unwrap_or_default();
     assert!(said.contains("the probe panics in a decorator"), "{said}");
+    // Of one whose panel or timeline does there is none, and it goes on.
+    let past = &registry.decorators()[1];
+    let panics = Entry {
+        name: "panics".to_owned(),
+        ..entry(1)
+    };
+    assert_eq!(past.panel(&panics), None);
+    let said = ext::attention::of("probe").unwrap_or_default();
+    assert!(said.contains("the probe panics in a panel"), "{said}");
+    assert_eq!(past.timeline(&at("/panics")), None);
+    let said = ext::attention::of("probe").unwrap_or_default();
+    assert!(said.contains("the probe panics in a timeline"), "{said}");
+    assert!(past.panel(&entry(1)).is_some() && past.timeline(&at("/a")).is_some());
 
     let mut failures = vec![
         runtime::block_on(preview(&*registry.previewers()[2], &path)).err(),
