@@ -228,6 +228,16 @@ the pull request that brought the change.
 
 ### Fixed
 
+- The preview of an HTML file whose head has no end tag shows the page; it
+  was empty (#447).
+- Table cells that span several columns or rows no longer move the cells
+  after them into the wrong column in the preview of HTML files, e-books
+  and mails (#447).
+- A link that holds only a picture from the web, or nothing at all, no
+  longer shows its address in the preview of HTML files, Markdown files and
+  e-books. A link around a heading or a box is a link on its text (#447).
+- Thumbnails of large RAW photos are made side by side, like those of other
+  pictures, not one after the other (#447).
 - A setting or a place in the side panel changed right before Rick exits is
   saved. It could be lost when Rick ended before it was written (#438).
 - The preview of an HTML or Markdown file no longer hangs or closes Rick
