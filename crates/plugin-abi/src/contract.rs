@@ -488,6 +488,10 @@ numbers! {
         2 COMPARE = 5 "compare",
         /// A form to show once a job has what it asks about.
         2 LATER = 6 "later",
+        /// The pane goes to a location.
+        2 NAVIGATE = 7 "navigate",
+        /// Rows of the pane are selected.
+        2 SELECT = 8 "select",
     }
 
     /// The part of Rick's own menu an action is shown in.
@@ -1025,6 +1029,8 @@ const OUTCOMES: &[Key] = &[
     may("undo", Type::Record(&UNDO)).from(2),
     may("compare", Type::Record(&COMPARE)).from(2),
     may("later", Type::Handle).from(2),
+    may("navigate", Type::Location).from(2),
+    may("select", Type::Record(&SELECT)).from(2),
 ];
 
 /// The same for the rest of an action, which came later.
@@ -1033,6 +1039,19 @@ const OUTCOMES_AGAIN: [Key; OUTCOMES.len()] = {
     let mut at = 0;
     while at < keys.len() {
         keys[at] = OUTCOMES[at].from(2);
+        at += 1;
+    }
+    keys
+};
+
+/// The same for a command: either its `text` for the caller's terminal is
+/// there, or what the outcome says.
+const COMMAND_OUTCOMES: [Key; OUTCOMES.len() + 1] = {
+    let mut keys = [may("text", Type::Text).from(2); OUTCOMES.len() + 1];
+    let mut at = 0;
+    while at < OUTCOMES.len() {
+        keys[at] = OUTCOMES[at].from(2);
+        keys[at].needed = false;
         at += 1;
     }
     keys
@@ -1062,6 +1081,12 @@ records! {
         need("platforms", Type::List(&Type::Name(&PLATFORM))),
         need("previews", TEXTS),
         need("markers", TEXTS),
+        may("commands", Type::List(&Type::Record(&COMMAND_SPEC))).from(2),
+    ];
+    /// A subcommand of the command line, with its line in the help.
+    COMMAND_SPEC = "command-spec" [
+        need("name", Type::Text).from(2),
+        need("help", Type::Text).from(2),
     ];
     /// A translation file.
     TRANSLATION = "translation" [
@@ -1078,6 +1103,7 @@ records! {
         may("decorator", Type::Record(&DECORATOR)),
         may("setting", Type::Record(&FIELD)).from(2),
         may("search_index", Type::Record(&SEARCH_INDEX)).from(2),
+        may("command", Type::Record(&COMMAND)).from(2),
     ];
     /// A field of a form, or a setting of the plugin's own for the Settings
     /// screen. Its kind says which of the others it has; `text`, `number`,
@@ -1151,6 +1177,12 @@ records! {
         need("left", Type::Text).from(2),
         need("right", Type::Text).from(2),
     ];
+    /// The rows of the pane an action wants selected, in the place of the
+    /// selection or beside it. The object answers [`SELECT_MATCHES`].
+    SELECT = "select" [
+        need("object", Type::Handle).from(2),
+        need("replace", Type::Bool).from(2),
+    ];
     /// Two texts line by line; the hunks cover all lines of both.
     TEXT_DIFF = "text-diff" [
         need("left", LINES).from(2),
@@ -1211,6 +1243,12 @@ records! {
         need("object", Type::Handle).from(2),
         need("id", Type::Text).from(2),
         may("under", Type::Location).from(2),
+    ];
+    /// What runs a subcommand of the command line, one of those the
+    /// manifest declares.
+    COMMAND = "command" [
+        need("object", Type::Handle).from(2),
+        need("name", Type::Text).from(2),
     ];
     /// A volume that is mounted. What is `free` is missing where the system
     /// does not say; `app_image` is the mount of a running AppImage.
@@ -1692,6 +1730,26 @@ calls! {
         ..IMMEDIATE
     };
 
+    // A command.
+
+    /// Runs it, like an action: with what was typed after its name, in the
+    /// folder it was typed in, for the pane that has the focus and shows
+    /// `location`. An error is for the caller's terminal, too.
+    COMMAND_RUN = Call {
+        name: "command.run",
+        since: 2,
+        takes: &[
+            need("args", TEXTS).from(2),
+            need("cwd", Type::Path).from(2),
+            need("pane", Type::Uint).from(2),
+            need("location", Type::Location).from(2),
+            need("jobs", Type::Handle).from(2),
+            need("ui", Type::Handle).from(2),
+        ],
+        gives: &COMMAND_OUTCOMES,
+        ..IMMEDIATE
+    };
+
     // What an action may lead to.
 
     /// Takes the step back, in a job.
@@ -1741,6 +1799,15 @@ calls! {
         since: 2,
         takes: &[may("values", VALUES).from(2)],
         gives: &OUTCOMES_AGAIN,
+        ..IMMEDIATE
+    };
+
+    /// Whether an action wants this row of the pane selected.
+    SELECT_MATCHES = Call {
+        name: "select.matches",
+        since: 2,
+        takes: &[need("entry", ENTRIES).from(2)],
+        gives: &[need("yes", Type::Bool).from(2)],
         ..IMMEDIATE
     };
 

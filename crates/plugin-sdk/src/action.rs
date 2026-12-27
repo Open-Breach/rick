@@ -46,32 +46,43 @@ pub(crate) fn run(
     let link = Arc::clone(args.link());
     let ctx = args.action_ctx("context")?;
     let jobs = jobs::runner(args.object("jobs")?);
-    let ui = Ui {
-        rick: args.object("ui")?,
-        failed: Mutex::default(),
-    };
+    let ui = Ui::new(args.object("ui")?);
     let action = find(actions, args.some_text("action")?)
         .ok_or(Error::Unsupported("the plugin has no such action"))?;
     let led_to = action.run(ctx, &jobs, &ui)?;
-    let failed = ui.failed.into_inner();
-    if let Some(fault) = failed.unwrap_or_else(PoisonError::into_inner) {
-        // The action took it for a dialogue the user closed, and the user
-        // saw none.
-        return Err(match fault {
-            Fault::UnknownCall => Fault::Failed(Error::Unsupported(
-                "this Rick is too old for the forms of its plugin",
-            )),
-            fault => fault,
-        });
-    }
+    ui.over()?;
     outcome(&link, led_to, answer)
 }
+
 /// Rick's user interface, while an action runs. Rick answers nothing after
 /// that, and says so in its own log.
-struct Ui {
+pub(crate) struct Ui {
     rick: Remote,
     /// Why a form was not shown.
     failed: Mutex<Option<Fault>>,
+}
+
+impl Ui {
+    /// The one behind `rick`.
+    pub(crate) fn new(rick: Remote) -> Self {
+        Self {
+            rick,
+            failed: Mutex::default(),
+        }
+    }
+
+    /// Says, once the action has run, why a form was not shown: the action
+    /// took it for a dialogue the user closed, and the user saw none.
+    pub(crate) fn over(self) -> Result<(), Fault> {
+        let failed = self.failed.into_inner();
+        match failed.unwrap_or_else(PoisonError::into_inner) {
+            None => Ok(()),
+            Some(Fault::UnknownCall) => Err(Fault::Failed(Error::Unsupported(
+                "this Rick is too old for the forms of its plugin",
+            ))),
+            Some(fault) => Err(fault),
+        }
+    }
 }
 
 impl UiHost for Ui {

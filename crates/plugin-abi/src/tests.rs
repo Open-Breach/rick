@@ -1447,6 +1447,35 @@ fn a_list_of_paths_crosses_whole_or_not_at_all() {
     assert_eq!(none.unwrap(), Vec::<std::path::PathBuf>::new());
 }
 
+/// A command answers a text or an outcome; one that says neither is told
+/// apart from both.
+#[test]
+fn a_command_may_answer_without_an_outcome() {
+    let keys = contract::COMMAND_RUN.gives;
+    let text = across(
+        keys,
+        |answer| answer.text("text", ""),
+        |answer| {
+            Ok((
+                answer.text("text").map(str::to_owned),
+                answer.some_text("outcome").is_err(),
+            ))
+        },
+    );
+    assert_eq!(text.unwrap(), (Some(String::new()), true));
+    let led_to = across(
+        keys,
+        |answer| answer.name("outcome", "navigate"),
+        |answer| {
+            Ok((
+                answer.text("text").is_none(),
+                answer.location("navigate").is_err(),
+            ))
+        },
+    );
+    assert_eq!(led_to.unwrap(), (true, true), "the location is asked for");
+}
+
 #[test]
 fn an_action_context_crosses_whole() {
     static KEYS: [Key; 1] = [contract::ACTIONS_RUN.takes[0]];

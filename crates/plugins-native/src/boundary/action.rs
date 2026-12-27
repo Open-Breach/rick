@@ -163,8 +163,8 @@ impl Action for Remote {
     }
 }
 
-/// Rick's user interface, lent to a plugin while its action runs.
-struct Ui<'a>(&'a dyn UiHost);
+/// Rick's user interface, lent to a plugin while its action or command runs.
+pub(super) struct Ui<'a>(pub(super) &'a dyn UiHost);
 
 impl Object for Ui<'_> {
     fn call(

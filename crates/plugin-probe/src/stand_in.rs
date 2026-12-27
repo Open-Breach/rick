@@ -26,6 +26,7 @@ use types::{
     Attrs, CancelToken, Entry, EntryId, EntryKind, Error, ExtId, Location, Progress, ProviderId,
 };
 
+use crate::commands::Probe;
 use crate::{ID, leads_to};
 
 /// The provider's id.
@@ -44,6 +45,8 @@ pub const COLUMN: ColumnId = ColumnId("probe.column");
 pub(crate) fn register(reg: &mut Registry) {
     if let Some(host) = reg.host() {
         let terminals = Terminals(Arc::clone(host));
+        let command = Probe(Arc::clone(host));
+        reg.command(Arc::new(command));
         reg.action(Arc::new(terminals));
     }
     reg.translations(&[("en", include_str!("../texts/en.ftl"))]);
