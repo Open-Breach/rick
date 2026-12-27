@@ -28,7 +28,7 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 - **The host says so**, before it opens the library: a plugin that is too new is refused with *Needs a newer Rick*, one that is too old with *Built for an older Rick*. `rick`, the version of Rick the plugin was built with, stays in the file as information. A plugin without `protocol`, of the kind before the interface, still loads only in the Rick of its `rick`, and is refused with *Built for Rick 0.5.0*, until that kind is gone.
 - **The rule.** A build of the registry fits when its `platform` is this platform and its `protocol` and `protocol_min` meet this Rick's range. Of several that fit, the one with the highest plugin version is offered. A build without the two numbers fits as before, when its `app_version` is this Rick's version, compared as whole strings; that is what every Rick up to 0.6.2 goes by for all builds. `api_version` is carried and shown and decides nothing.
 - A Rick whose version has a pre-release part (`0.6.0-dev`) is offered nothing, and the *Available* view says so.
-- A Rick older than the registry's oldest release fits nothing either: *The plugins for Rick 0.5.0 are no longer published. Update Rick to install plugins.*
+- Where nothing fits and Rick is older than the registry's oldest release, the view says so: *The plugins for Rick 0.5.0 are no longer published. Update Rick to install plugins.*
 - Decided on 2026-11-18: the boundary stays as it was, and a C ABI is put aside. Decided anew on 2026-12-25: the C interface is built (`specs/plugin-boundary.md` §12), and with it the rule above took the place of *one build, one Rick*.
 
 ## 4. The default set, the separate plugins and their packages

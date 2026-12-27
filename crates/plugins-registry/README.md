@@ -21,8 +21,9 @@ for a check at another interval). `Index::offer` is
 the rule of what fits: a build is for one platform and for every Rick whose
 range of protocols meets its own (`protocol` and `protocol_min`); one without
 them is for one release of Rick, compared as whole strings. Of those that fit
-the newest version is offered. A pre-release Rick is offered nothing, and
-neither is one older than the registry's oldest release.
+the newest version is offered. A pre-release Rick is offered nothing. Where
+nothing fits and Rick is older than the registry's oldest release, the answer
+says that its plugins are no longer published.
 `Index::newer_than` is the update notice for Rick itself: the index names
 the newest release, and no request of its own is made for it. `download`
 fetches a package to a file, hashing it as it is written, and holds it
