@@ -58,9 +58,10 @@ pub use manifest::{
 /// plugin's manifest must name the same one.
 pub const HOST_TOOLCHAIN: &str = env!("RICK_TOOLCHAIN");
 
-/// The version of Rick this host is part of: the workspace's version,
-/// which the binary and every plugin crate carry too. A plugin's manifest
-/// must name the same one as its `rick` (specs/plugin-distribution.md §3).
+/// The version of Rick this host is part of: the workspace's version, which
+/// the binary carries too. The bundler writes it into a plugin's manifest as
+/// its `rick`. A plugin of the kind before the C interface must name the same
+/// one (specs/plugin-distribution.md §3).
 pub const HOST_RICK: &str = env!("CARGO_PKG_VERSION");
 
 /// The newest and the oldest protocol this host speaks with a plugin behind

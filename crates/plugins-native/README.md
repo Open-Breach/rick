@@ -3,8 +3,10 @@
 `plugins-native` is the host for every `ext-*` crate that is not compiled
 into the binary. At start it scans `<binary dir>/plugins/` and
 `<config dir>/plugins/` (per-user wins on an id clash), reads each plugin's
-`plugin.toml`, refuses a plugin whose `rick`, `api_version`, `toolchain` or
-`platforms` do not fit this host, skips the ids `rick.toml` disables, loads
+`plugin.toml`, refuses a plugin that speaks no protocol of this host (or, of
+the kind before the C interface, whose `rick`, `api_version` or `toolchain`
+is another) or is for another platform, skips the ids `rick.toml` disables
+and the per-user plugins the user has not allowed (`Options::trusted`), loads
 the rest with `libloading`, calls the one exported entry point, named
 after the crate (`rick_plugin_register_ext_git`), with a registry of its
 own that lends the services of the host, and hands each plugin to the
@@ -36,7 +38,7 @@ for compiling the plugin into the binary behind a feature:
 ```toml
 [package]
 name = "ext-hello"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -95,6 +97,7 @@ impl Hello {
                 markers: &[],
                 connections: &[],
                 commands: &[],
+                permissions: &[],
             },
         }
     }
@@ -129,8 +132,8 @@ id = "hello"
 name = "Hello"
 description = "Says hello."
 icon = "STAR"
-version = "0.5.0"
-api_version = 27
+version = "0.1.0"
+api_version = 30
 points = ["action"]
 platforms = ["linux", "macos", "windows"]
 previews = []
@@ -172,9 +175,22 @@ only, so a bundle carries the plugins of its own platform (QUESTIONS.md
 A plugin behind the C interface (`crates/plugin-sdk/README.md`) has two more
 keys, `protocol`, the newest protocol it speaks, and `protocol_min`, the
 oldest, where that is another. They decide for it, and `rick`, `api_version`
-and `toolchain` do not: it is refused with *Needs a newer Rick* or *Built for
-an older Rick*, and a point or a platform the host does not know is passed
-over.
+and `toolchain` do not: it loads in every Rick whose range of protocols meets
+its own, and is refused with *Needs a newer Rick* or *Built for an older
+Rick* otherwise, before its library is opened. A point or a platform the host
+does not know is passed over.
+
+**Its version.** Every plugin has one of its own, in its crate's
+`Cargo.toml`. Raise it with every change of the plugin: a release publishes
+the plugins whose version the registry does not have, and stops where a crate
+changed and its version did not (`.github/scripts/plugin-versions.sh`). A
+change in a crate the plugin links is only reported there, since it need not
+concern the plugin.
+
+**What it uses.** `permissions` names what the plugin uses, of
+`ext::permission`: `NETWORK`, `FILESYSTEM`, `CREDENTIALS` and `PROGRAMS`. It
+is a declaration and nothing is enforced. Rick shows it in the Extensions
+dialogue and where it asks about a plugin of others.
 
 **What the plugin contributes.** The `[[contributions]]` say what Rick shows
 for the plugin before its library is loaded (specs/plugin-boundary.md §7).
@@ -326,7 +342,12 @@ to lie in one of those.
 
 A user drops a plugin into the `plugins/` folder beside the binary or into
 the per-user one in the config directory (`~/.config/rick/plugins/` on
-Linux); the per-user copy wins when both hold the same id. Switching a
+Linux); the per-user copy wins when both hold the same id. Before a plugin of
+the per-user folder is loaded that the registry did not bring, Rick asks:
+the question names the library, its SHA-256 and the permissions, and *Allow*
+pins the hash of the folder in `rick.toml`. While you work on one, a new
+build of it is therefore asked about again; the folder beside the binary is
+not. Switching a
 plugin off in the Extensions dialogue
 writes its id to `[plugins] disabled` in `rick.toml`. The table has two
 more keys, for the suggestions of specs/plugin-distribution.md §8:
