@@ -198,6 +198,10 @@ pub fn extensions() -> Vec<(&'static str, Arc<dyn Extension>)> {
             Arc::new(ext_preview_raw::RawPreview::new()),
         ),
         (
+            "ext-preview-mail",
+            Arc::new(ext_preview_mail::MailPreview::new()),
+        ),
+        (
             "ext-preview-hex",
             Arc::new(ext_preview_hex::HexPreview::new()),
         ),
@@ -345,6 +349,7 @@ const KINDS: &[PreviewerKinds] = &[
     // Data formats (specs/readme.md, *File types*).
     ("ext-preview-data", Kind::Programming, &[]),
     ("ext-preview-raw", Kind::Media, &[]),
+    ("ext-preview-mail", Kind::Documents, &[]),
 ];
 
 /// The kind of the type `name` that the previewer of the crate
