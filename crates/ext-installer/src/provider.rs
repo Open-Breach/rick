@@ -185,10 +185,31 @@ fn target(loc: &Location) -> Result<Target, Error> {
 }
 
 /// The last scan, shared with the decorator and the actions.
-type Cache = Arc<Mutex<Scan>>;
+type Cache = Arc<Scanned>;
 
-fn lock(cache: &Cache) -> MutexGuard<'_, Scan> {
-    cache.lock().unwrap_or_else(PoisonError::into_inner)
+/// Whoever follows the scan: Rick, for the info panel.
+type Tell = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Scanned {
+    scan: Mutex<Scan>,
+    tell: Mutex<Option<Tell>>,
+}
+
+impl Scanned {
+    /// Remembers `scan`, and says so when it is another one than before.
+    fn keep(&self, scan: Scan) {
+        let before = std::mem::replace(&mut *lock(self), scan.clone());
+        let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
+        let tell = tell.clone().filter(|_| before != scan);
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+fn lock(cache: &Scanned) -> MutexGuard<'_, Scan> {
+    cache.scan.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The view: the installed apps as entries.
@@ -258,7 +279,7 @@ impl AppsProvider {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let scan = record::scan(&self.layouts(), &busy);
-        *lock(&self.cache) = scan.clone();
+        self.cache.keep(scan.clone());
         scan
     }
 
@@ -374,7 +395,7 @@ impl Provider for AppsProvider {
                     let scan = ext::blocking(move || Ok(record::scan(&layouts, &busy))).await?;
                     let mut entries: Vec<Entry> = scan.apps.iter().map(app_entry).collect();
                     entries.extend(scan.orphans.iter().map(orphan_entry));
-                    *lock(&cache) = scan;
+                    cache.keep(scan);
                     Ok(entries)
                 }
                 Target::Row { name, below } => {
@@ -406,7 +427,7 @@ impl Provider for AppsProvider {
                                     .find(|o| orphan_row_name(o) == name)
                                     .map(|o| o.dir.clone())
                             });
-                        *lock(&cache) = scan;
+                        cache.keep(scan);
                         dir.ok_or(Error::NotFound)?
                     };
                     let dir = dir_below(&base, &below);
@@ -446,7 +467,7 @@ impl Provider for AppsProvider {
                     .clone();
                 let scan = ext::blocking(move || Ok(record::scan(&layouts, &busy))).await?;
                 let entry = Self::root_entry(&scan);
-                *lock(&self.cache) = scan;
+                self.cache.keep(scan);
                 Ok(entry)
             }
             Target::Row { name, below } => {
@@ -561,6 +582,11 @@ impl Decorator for AppsDecorator {
 
     fn applies_to(&self, loc: &Location) -> bool {
         is_view(loc)
+    }
+
+    fn on_change(&self, tell: Tell) {
+        let told = self.provider.cache.tell.lock();
+        *told.unwrap_or_else(PoisonError::into_inner) = Some(tell);
     }
 
     fn columns(&self) -> &[ColumnDef] {

@@ -355,11 +355,28 @@ fn the_info_panel_of_an_installed_app_is_the_one_without_the_interface() {
     let (dir, fake) = (downloads(), machine());
     let both = Side::both(&fake);
     let rows = installed(&fake, dir.path(), &both);
-    for row in &rows {
-        let [here, there] = [&both[0], &both[1]].map(|side| {
-            let section = side.registry.decorators()[0].panel(row);
-            section.map(|section| format!("{section:?}"))
-        });
-        assert_eq!(here, there, "{}", row.name);
+    let sections = || {
+        rows.iter().map(|row| {
+            let [here, there] = [&both[0], &both[1]].map(|side| {
+                let section = side.registry.decorators()[0].panel(row);
+                section.map(|section| format!("{section:?}"))
+            });
+            assert_eq!(here, there, "{}", row.name);
+            there
+        })
+    };
+    let before: Vec<_> = sections().collect();
+
+    // Its version goes, and the next listing finds that out: the same row
+    // has another state, which the host must not have kept.
+    let opt = fake.home_dir().join(".local/opt");
+    let apps = std::fs::read_dir(opt).unwrap_or_else(|e| panic!("{e}"));
+    let mut links = apps.flatten().map(|app| app.path().join("current"));
+    let link = links.find(|link| link.is_symlink());
+    let link = link.unwrap_or_else(|| panic!("no version in use"));
+    std::fs::remove_file(link).unwrap_or_else(|e| panic!("{e}"));
+    for side in &both {
+        side.list(&ext_installer::location());
     }
+    assert_ne!(before, sections().collect::<Vec<_>>());
 }
