@@ -214,7 +214,7 @@ jobs:
       desktop-file: packaging/linux/rick.desktop
       icon: assets/icons/linux/hicolor
       # The separate plugins as packages of their own, `rick-plugin-<id>`
-      # (specs/plugin-distribution.md §2, decision 5, and §4): the nine of
+      # (specs/plugin-distribution.md §2, decision 5, and §4): the ten of
       # Linux, each from the folder linux-package.sh takes out of the
       # bundle, installed beside the binary's other plugins and pinned to
       # the `rick` package of exactly this version. `rick-plugins` is all
@@ -239,7 +239,9 @@ jobs:
           { "id": "preview-office", "summary": "Office documents in the preview of the Rick file manager",
             "files": "target/release/plugin-packages/preview-office" },
           { "id": "preview-3d", "summary": "3D models in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-3d" }
+            "files": "target/release/plugin-packages/preview-3d" },
+          { "id": "preview-psd", "summary": "Photoshop files in the preview of the Rick file manager",
+            "files": "target/release/plugin-packages/preview-psd" }
         ]
       build-deps: |
         {
@@ -735,7 +737,7 @@ jobs:
             if command -v sha256sum > /dev/null; then sha256sum -c "$sums"; else shasum -a 256 -c "$sums"; fi
           done
           # The manifest of this platform's packages (Open-Breach/trebuchet,
-          # docs/spec.md 7.4): nine of them, each a file that is here with
+          # docs/spec.md 7.4): ten of them, each a file that is here with
           # the size and the SHA-256 the manifest gives, built for this
           # release of Rick.
           python3 "$GITHUB_WORKSPACE/.github/scripts/check-packages.py" "plugins-${{ matrix.platform }}.json" "${{ matrix.platform }}"
@@ -931,7 +933,7 @@ jobs:
             test -f "rick-${TAG#v}-linux-$arch.tar.gz" || { echo "no Linux archive for $arch"; exit 1; }
             test -f "plugins-linux-$arch.json" || { echo "no plugin list for linux-$arch"; exit 1; }
             # The manifest of the Linux packages, as the smoke test checks
-            # it for the other platforms: nine of them, each a file that is
+            # it for the other platforms: ten of them, each a file that is
             # here with the size and the SHA-256 the manifest gives.
             python3 ../.github/scripts/check-packages.py "plugins-linux-$arch.json" "linux-$arch"
           done
@@ -950,7 +952,7 @@ jobs:
             echo
             echo "Archives: the \`rick\` binary with the shared kernel libraries, libstd and the pdfium library beside it, and \`plugins/\` with the plugins every install has: the trash and the archives, the previewers for archives, markup (Markdown, HTML, CSV), icons, spreadsheets, fonts, EPUB books and the hex view, the subdirectory search and the platform's search-index connector (Windows Search, Spotlight, or Tracker and Baloo), bulk rename, compress and extract, compare, the console and the installer, and on Linux the audio and video previewer (it uses the system's GStreamer: install the gstreamer1.0 plug-in packages for playback). Also the 7-Zip library (LGPL) beside the archive plugin for the disk images, on Linux the desktop entry and the icons under \`share/\` in the XDG layout (copy \`share/\` into \`~/.local/share/\` and put \`rick\` on the PATH, or install the tarball with Rick's installer plugin), on macOS all of it inside \`Rick.app\` (drag it to Applications), LICENSE, README, CHANGELOG, THIRD-PARTY-LICENSES, the 7-Zip licence and \`third-party.json\` beside the binary (the component list the About dialog shows)."
             echo
-            echo "Plugins that are separate downloads: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, Office documents, 3D models and, on macOS and Windows, audio and video with its GStreamer runtime. Each is one \`<id>-<version>-<platform>.rkp\` below. Download the ones for your platform and install them with *Install from file…* in the Extensions dialogue; they are loaded at the next start. A package fits the Rick of this release only. \`plugins-<platform>.json\` lists a platform's packages for the plugin registry."
+            echo "Plugins that are separate downloads: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, Office documents, 3D models, Photoshop files and, on macOS and Windows, audio and video with its GStreamer runtime. Each is one \`<id>-<version>-<platform>.rkp\` below. Download the ones for your platform and install them with *Install from file…* in the Extensions dialogue; they are loaded at the next start. A package fits the Rick of this release only. \`plugins-<platform>.json\` lists a platform's packages for the plugin registry."
             echo
             echo "Linux packages: a \`.deb\` for each supported Debian and Ubuntu release and an \`.rpm\` for each supported Fedora release, for x86-64 and arm64, with the same plugins as the archives. The separate plugins are packages of their own there, \`rick-plugin-<id>\`, and \`rick-plugins\` is all of them; each fits the \`rick\` package of this release only, and the package manager keeps them together. They are also in the apt and dnf repositories on get.openbreach.dev. A package brings what a video in H.264 needs to play. On Fedora the H.264 library itself comes from Cisco's OpenH264 repository, which Fedora enables by default; with that repository switched off Rick still installs, and says the decoder is missing when it is asked to play such a video."
             echo
