@@ -266,6 +266,13 @@ the pull request that brought the change.
   connections, and the plugins' own names and descriptions under
   *Extensions*. What a server, a program or a file format says in its own
   words stays as it is (#436).
+- More of Rick is in German: error messages, the names of the keys in menus
+  and shortcuts, weekdays and months with the day first (*24. Aug*), plugins
+  that are off or only suggested, network shares, a job that waits for an
+  answer, the values in a photo's EXIF section and why a preview could not
+  read a file (#448).
+- An error names what went wrong without the kind of error in front of it,
+  such as *I/O error:* or *extension preview-sheet:* (#448).
 - An Azure Blob connection works with the address Azure shows for the
   account, such as `https://account.blob.core.windows.net`, as its
   endpoint. Rick took it for an emulator's and every request failed with

@@ -128,7 +128,7 @@ pub enum GitError {
         stderr: String,
     },
     /// The `git` command could not be run.
-    #[error("{}", t!("git-not-run", error = .0.to_string()))]
+    #[error("{}", t!("git-not-run", error = ext::said_io(.0)))]
     Io(#[from] std::io::Error),
 }
 

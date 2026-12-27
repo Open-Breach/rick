@@ -86,7 +86,8 @@ impl DriveDialog {
         let mut asked: Option<Ask> = None;
         let modal = dialog::modal(ctx, egui::Id::new("drive-properties"), WIDTH, |ui| {
             let icon = overview::volume_icon(volume.kind);
-            if dialog::band(ui, Some(icon), &volume.name, &subtitle(volume)) {
+            let name = app::volume_name(volume, &volume.name);
+            if dialog::band(ui, Some(icon), &name, &subtitle(volume)) {
                 asked = Some(Ask::Close);
             }
             dialog::body(ui, |ui| {
@@ -103,7 +104,7 @@ impl DriveDialog {
             Some(Ask::Close) => self.mount_point = None,
             Some(Ask::Copy(text)) => {
                 if let Err(error) = app.platform().set_text(&text) {
-                    requests.push(Request::Toast(Level::Error, error.to_string()));
+                    requests.push(Request::Toast(Level::Error, ext::said(&error)));
                 }
             }
             // Eject closes the dialogue as it ejects; the drive goes with
@@ -153,7 +154,10 @@ fn is_drive_letter(mount_point: &Path) -> bool {
 /// The three groups: **Volume**, **Capacity** and **Flags**.
 fn page(ui: &mut egui::Ui, volume: &Volume, asked: &mut Option<Ask>) {
     group(ui, &t!("properties-volume"), |card| {
-        card.value(&t!("properties-label"), &volume.name);
+        card.value(
+            &t!("properties-label"),
+            &app::volume_name(volume, &volume.name),
+        );
         if !volume.fs_type.is_empty() {
             card.value(&t!("properties-file-system"), &volume.fs_type);
         }

@@ -796,11 +796,6 @@ fn reset_button(ui: &mut egui::Ui, rect: Rect, row: &Row, changed: bool, asked: 
     }
 }
 
-/// The names of a chord's keys, Mod as the platform's key.
-fn key_names(chord: Shortcut) -> Vec<String> {
-    keys::spelled(chord).split('+').map(str::to_owned).collect()
-}
-
 /// The width the key caps of `chords` take.
 fn caps_width(ui: &egui::Ui, chords: &[Shortcut]) -> f32 {
     let font = FontId::proportional(SMALL);
@@ -824,7 +819,7 @@ fn caps_width(ui: &egui::Ui, chords: &[Shortcut]) -> f32 {
         if index > 0 {
             width += 10.0;
         }
-        for (place, name) in key_names(*chord).iter().enumerate() {
+        for (place, name) in keys::names(*chord).iter().enumerate() {
             if place > 0 {
                 width += 3.0 + plus + 3.0;
             }
@@ -857,7 +852,7 @@ fn key_caps(ui: &egui::Ui, rect: Rect, chords: &[Shortcut]) -> f32 {
         if index > 0 {
             x += 10.0;
         }
-        for (place, name) in key_names(*chord).iter().enumerate() {
+        for (place, name) in keys::names(*chord).iter().enumerate() {
             let galley = painter.layout_no_wrap(name.clone(), font.clone(), scheme.text_primary);
             let plus = painter.layout_no_wrap(
                 "+".to_owned(),

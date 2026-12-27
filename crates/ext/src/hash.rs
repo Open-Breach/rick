@@ -177,7 +177,7 @@ impl Hashes {
     pub fn finish(&self, index: usize, result: Result<Digests, Error>) {
         if let Some(slot) = self.results.get(index) {
             *slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(result.map_err(|e| e.to_string()));
+                Some(result.map_err(|e| crate::said(&e)));
         }
     }
 
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(hashes.job(), Some(JobId(1)));
         assert!(!hashes.is_complete());
         hashes.finish(1, Err(Error::NotFound));
-        assert_eq!(hashes.result(1), Some(Err("not found".to_owned())));
+        assert_eq!(hashes.result(1), Some(Err(crate::t!("error-not-found"))));
         assert!(hashes.result(0).is_none());
         assert!(!hashes.is_complete());
         hashes.finish(0, Ok(Digests::default()));

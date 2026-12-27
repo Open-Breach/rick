@@ -118,7 +118,7 @@ impl Compare {
 
     /// Stores the result; the UI shows it on its next frame.
     pub fn finish(&self, result: Result<Diff, types::Error>) {
-        self.finish_as(result.map_err(|e| e.to_string()));
+        self.finish_as(result.map_err(|e| crate::said(&e)));
     }
 
     /// [`finish`](Self::finish) for a comparison made elsewhere, whose

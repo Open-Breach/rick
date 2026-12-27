@@ -14,6 +14,7 @@ use platform::Application;
 use runtime::JobRunner;
 use types::Error;
 
+use crate::place::unsupported;
 use crate::{State, location_of, needs_entries};
 
 /// The file in the config directory that remembers the choice per type.
@@ -107,7 +108,7 @@ impl Action for OpenWith {
                 apps.insert(0, Application::executable(id));
             }
         }
-        let mut options: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
+        let mut options: Vec<String> = apps.iter().map(name_of_program).collect();
         // The last option: a program typed below.
         options.push(t!("open-with-other"));
         let other_index = options.len() - 1;
@@ -144,13 +145,13 @@ impl Action for OpenWith {
         let command = values.text("command").trim().to_owned();
         let app = if chosen >= other_index || apps.is_empty() {
             if command.is_empty() {
-                return Err(Error::Unsupported("name the program to open with"));
+                return Err(unsupported(t!("open-with-no-program")));
             }
             Application::executable(&command)
         } else {
             apps.get(chosen)
                 .cloned()
-                .ok_or(Error::Unsupported("no such application"))?
+                .ok_or_else(|| unsupported(t!("open-with-no-application")))?
         };
         for entry in &ctx.selection {
             let path = self.0.os_path(&location_of(entry))?;
@@ -160,6 +161,16 @@ impl Action for OpenWith {
             remember(&file, &key, &app)?;
         }
         Ok(ActionOutcome::Done)
+    }
+}
+
+/// What a program is called in the list: its own name, but for the two the
+/// platform makes up in English where no program is registered.
+fn name_of_program(program: &Application) -> String {
+    match program.id.as_str() {
+        "xdg-open" => t!("open-with-system-default"),
+        "explorer.exe" => t!("open-with-file-explorer"),
+        _ => program.name.clone(),
     }
 }
 

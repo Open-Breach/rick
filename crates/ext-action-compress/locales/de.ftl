@@ -23,6 +23,9 @@ compress-what = { $what } komprimieren
 compress-extract-what = { $what } entpacken
 compress-archive-name-hint = ohne die Endung
 compress-archive-name-missing = dem Archiv einen Namen geben
+compress-local-only = Archive lassen sich nur auf einem lokalen Datenträger erstellen und entpacken
+compress-no-such-format = dieses Format gibt es nicht
+compress-folder-missing = den Ordner angeben, in den entpackt werden soll
 
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-action-compress-name = Komprimieren und entpacken

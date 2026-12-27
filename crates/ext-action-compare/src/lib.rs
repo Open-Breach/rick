@@ -18,6 +18,7 @@
 
 mod diff;
 
+use ext::i18n::label;
 use ext::t;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -220,7 +221,7 @@ impl Action for CompareAction {
                     let failed = other.is_err();
                     target.finish(other);
                     if failed {
-                        Err(Error::Unsupported("the comparison failed; see the tab"))
+                        Err(Error::Unsupported(label(t!("compare-failed-see-tab"))))
                     } else {
                         Ok(())
                     }

@@ -633,6 +633,36 @@ fn the_context_menu_shows_the_git_group_only_inside_the_repository() {
     );
 }
 
+/// The Git column holds texts made while the folder was listed; they
+/// follow a change of the language too.
+#[test]
+fn the_status_column_follows_the_language() {
+    // The language is one for the whole process.
+    if !tests::alone("git::the_status_column_follows_the_language") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    git(dir.path(), &["init", "-q"]);
+    fs::write(dir.path().join("new.txt"), "new").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path());
+    for (language, status) in [
+        ("en", "Untracked"),
+        ("de", "Unversioniert"),
+        ("en", "Untracked"),
+    ] {
+        harness.state_mut().app_mut().handle(
+            Command::Settings(model::SettingsChange::Language(Some(language.to_owned()))),
+            &mut Vec::new(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while harness.query_all_by_label_contains(status).count() == 0 {
+            assert!(Instant::now() < deadline, "{status} does not show");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 /// `path` as a `file://` URL, which git clones like a remote one.
 fn file_url(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");

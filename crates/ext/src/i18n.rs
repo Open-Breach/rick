@@ -103,6 +103,18 @@ impl Language {
         true
     }
 
+    /// Puts a bundled source before every other, unless it is there: each
+    /// key another source has keeps that one's message. Says whether
+    /// anything changed.
+    fn add_beneath(&mut self, source: &str) -> bool {
+        if self.sources.iter().any(|r| r.source() == source) {
+            return false;
+        }
+        self.sources.insert(0, parse(&self.tag, source));
+        self.bundle = None;
+        true
+    }
+
     /// Builds the bundle from the parsed sources, if a change dropped it.
     fn compile(&mut self) {
         if self.bundle.is_none() {
@@ -214,6 +226,20 @@ pub fn add_bundled(language: &str, source: &str) {
     if let Some((_, add)) = ELSEWHERE.get() {
         return add(language, source);
     }
+    register(language, |known| known.add(source));
+}
+
+/// Adds the messages of `source` to `language` for the keys nobody else
+/// gives a message, whenever the others were or will be added: what the
+/// host knows of a plugin that is not loaded. A plugin that is loaded, and
+/// may be newer than the host, keeps its own words.
+pub fn add_beneath(language: &str, source: &str) {
+    register(language, |known| known.add_beneath(source));
+}
+
+/// Changes the messages of `language` with `change`, which says whether it
+/// did, and picks the language in use anew.
+fn register(language: &str, change: impl FnOnce(&mut Language) -> bool) {
     let Ok(tag) = language.parse::<LanguageIdentifier>() else {
         tracing::warn!(
             language,
@@ -222,12 +248,11 @@ pub fn add_bundled(language: &str, source: &str) {
         return;
     };
     let mut state = write();
-    let changed = state
+    let known = state
         .languages
         .entry(tag.to_string())
-        .or_insert_with(|| Language::new(tag))
-        .add(source);
-    if changed {
+        .or_insert_with(|| Language::new(tag));
+    if change(known) {
         renegotiate(&mut state);
     }
 }
@@ -491,6 +516,22 @@ mod tests {
         // A language nobody bundled negotiates to English.
         set_language(Some("xx"));
         assert_eq!(language(), "en");
+        set_language(Some("en"));
+    }
+
+    #[test]
+    fn a_source_beneath_the_others_never_replaces_a_message() {
+        let _turn = turn();
+        // A plugin newer than the host is loaded before the host's own copy
+        // of its file is added.
+        add_bundled("de", "i18n-test-newer = neu");
+        add_beneath("de", "i18n-test-newer = alt\ni18n-test-older = alt");
+        set_language(Some("de"));
+        assert_eq!(lookup("i18n-test-newer", &[]), "neu");
+        assert_eq!(lookup("i18n-test-older", &[]), "alt");
+        // One that is loaded later wins as well.
+        add_bundled("de", "i18n-test-older = neu");
+        assert_eq!(lookup("i18n-test-older", &[]), "neu");
         set_language(Some("en"));
     }
 

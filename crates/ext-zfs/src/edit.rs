@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use ext::i18n::label;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, Field,
     Form, FormLater, JobRunner, PreviewRow, Shortcut, Text, UiHost, Values, t,
@@ -528,7 +529,7 @@ impl Action for EditProperties {
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let dataset = dataset_in(&self.0, &ctx)
-            .ok_or(Error::Unsupported("the folder is in no ZFS dataset"))?;
+            .ok_or_else(|| Error::Unsupported(label(t!("zfs-no-dataset"))))?;
         let (sender, later) = FormLater::channel();
         let shared = Arc::clone(&self.0);
         let runner = jobs.clone();
