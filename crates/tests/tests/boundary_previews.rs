@@ -634,6 +634,77 @@ fn books_show_what_they_show_without_the_interface() {
     assert!(refused(&both, &cut).contains("damaged"));
 }
 
+/// A picture, one that is transparent, one that is not in the file and has a
+/// thumbnail in its place, and a file that is cut off.
+#[test]
+fn photoshop_files_show_what_they_show_without_the_interface() {
+    use ext_preview_psd::fixtures::{RGB, Sample};
+
+    let psd = ext_preview_psd::PsdPreview::new();
+    let (_dir, _host, both) = both("ext_preview_psd", &psd, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let flat = |colour: &[u8]| {
+        let channels = colour.iter().map(|value| vec![*value; 40 * 30]).collect();
+        Sample::new(RGB, 8, (40, 30), channels).layers(&["Backdrop", "Title"])
+    };
+    let red = flat(&[200, 20, 10]).merged(true).bytes();
+    assert!(compare(&both, &write(files.path(), "red.psd", &red)).is_none());
+    let mut clear = flat(&[255, 127, 127, 128]);
+    (clear.transparent, clear.large) = (true, true);
+    compare(&both, &write(files.path(), "clear.psb", &clear.bytes()));
+    let mut jpeg = Vec::new();
+    image::RgbImage::from_pixel(16, 12, image::Rgb([250, 0, 0]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    let without = flat(&[0, 0, 0]).merged(false).thumbnail(&jpeg).bytes();
+    let without = compare(&both, &write(files.path(), "without.psd", &without));
+    let Some(Content::Document(said)) = without else {
+        panic!("no message");
+    };
+    assert!(format!("{said:?}").contains("data: Some"), "{said:?}");
+    let cut = write(files.path(), "cut.psd", &red[..20]);
+    assert!(compare(&both, &cut).is_none());
+    assert_ne!(refused(&both, &cut), "");
+}
+
+/// Every table and view of a database and of Parquet files, a file that is
+/// no database after all, and one with a password.
+#[test]
+fn databases_show_what_they_show_without_the_interface() {
+    let data = ext_preview_data::DataPreview::new();
+    let (_dir, _host, both) = both("ext_preview_data", &data, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let shop = files.path().join("shop.db");
+    let made = rusqlite::Connection::open(&shop).and_then(|shop| {
+        shop.execute_batch(
+            "CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT, photo BLOB);
+             INSERT INTO customers VALUES (1, 'Mara', x'00ff'), (2, '', NULL), (3, NULL, x'');
+             CREATE TABLE orders(id INTEGER PRIMARY KEY, total REAL);
+             INSERT INTO orders VALUES (7, 12.5);
+             CREATE VIEW names AS SELECT name FROM customers;
+             CREATE VIEW broken AS SELECT gone FROM customers;",
+        )
+    });
+    made.unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(compare(&both, &shop), Some(Content::Grid(_))));
+    let tables = fixtures("ext-preview-data");
+    assert_eq!(tables.len(), 2);
+    for path in &tables {
+        assert!(matches!(compare(&both, path), Some(Content::Grid(_))));
+        let whole = std::fs::read(path).unwrap_or_else(|e| panic!("{e}"));
+        let cut = write(files.path(), "cut.parquet", &whole[..whole.len() / 2]);
+        assert!(compare(&both, &cut).is_none());
+        assert_ne!(refused(&both, &cut), "");
+    }
+    let mut noise: Vec<u8> = b"SQLite format 3\0".to_vec();
+    noise.extend((0..4080_u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8));
+    let noise = write(files.path(), "noise.db", &noise);
+    assert!(compare(&both, &noise).is_none());
+}
+
 /// Every plugin that ships, and in the same folder one for the loader there
 /// was before the interface.
 #[test]

@@ -134,7 +134,13 @@ impl Extension for DataPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(DataPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(DataPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Whether `bytes`, the beginning of a file of `size`, can be that of an
 /// encrypted `SQLite` database: whole pages of noise. Of 256 values each

@@ -14,5 +14,8 @@ loaded, no other file is reached, and rows, memory and what a page unpacks to
 have limits. SQLite is compiled in (`rusqlite`, bundled), Parquet is read
 with the `parquet` crate without Arrow. It is a plugin (`cdylib`, loaded from
 `plugins/preview-data/`, a separate download) and an `rlib` for the binary's
-opt-in `preview-data` feature. It depends on `ext`, `types` and `sys`; `rick`
-(behind the feature) and `tests` link it, and the plugin host loads it.
+opt-in `preview-data` feature. It ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask` builds it with the feature
+`boundary`. It depends on `ext`, `types` and `sys`, and for that feature on
+`plugin-sdk`; `rick` (behind the feature) and `tests` link it, and the
+plugin host loads it.
