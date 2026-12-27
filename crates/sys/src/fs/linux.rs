@@ -94,7 +94,7 @@ fn stat_one(dirfd: BorrowedFd<'_>, dev: u64, name: &CStr, dkind: RawKind, ino: u
         AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_DONT_SYNC,
         StatxFlags::BASIC_STATS | StatxFlags::BTIME,
     ) {
-        Ok(stx) => from_statx(os_name, dev, &stx),
+        Ok(stx) => from_statx(os_name, &stx),
         Err(_) => RawEntry {
             attrs: unix::attrs(&os_name, 0o777, dkind, Attrs::empty()),
             name: os_name,
@@ -108,7 +108,7 @@ fn stat_one(dirfd: BorrowedFd<'_>, dev: u64, name: &CStr, dkind: RawKind, ino: u
     }
 }
 
-fn from_statx(name: OsString, dev: u64, stx: &Statx) -> RawEntry {
+fn from_statx(name: OsString, stx: &Statx) -> RawEntry {
     let mode = u32::from(stx.stx_mode);
     let kind = kind_of(FileType::from_raw_mode(mode));
     let time = |t: rustix::fs::StatxTimestamp| unix::timestamp(t.tv_sec, i64::from(t.tv_nsec));
@@ -116,7 +116,11 @@ fn from_statx(name: OsString, dev: u64, stx: &Statx) -> RawEntry {
     RawEntry {
         attrs: unix::attrs(&name, mode, kind, Attrs::empty()),
         name,
-        id: id(dev, stx.stx_ino),
+        // Its own device: a mount in the folder is on another one.
+        id: id(
+            rustix::fs::makedev(stx.stx_dev_major, stx.stx_dev_minor),
+            stx.stx_ino,
+        ),
         kind,
         size: has(StatxFlags::SIZE).then_some(stx.stx_size),
         created: has(StatxFlags::BTIME)
@@ -602,6 +606,25 @@ pub(super) fn shared_extents(path: &Path) -> io::Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The top folder of most file systems has the same inode, so it is the
+    /// device that tells the mounts in a folder apart.
+    #[test]
+    fn a_mount_in_a_listed_folder_has_the_identity_of_its_own() {
+        let mut reader = DirReader::open(Path::new("/")).unwrap_or_else(|e| panic!("{e}"));
+        let entries = reader
+            .next_batch(usize::from(u16::MAX))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let of = |name: &str| {
+            let entry = entries.iter().find(|entry| entry.name == name);
+            entry.unwrap_or_else(|| panic!("/{name}")).id
+        };
+        assert_ne!(of("proc"), of("sys"));
+        for name in ["proc", "sys"] {
+            let alone = unix::stat(&Path::new("/").join(name)).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(of(name), alone.id, "/{name}");
+        }
+    }
 
     #[test]
     fn the_type_of_a_mount_is_found_by_its_device() {
