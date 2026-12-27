@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ext::t;
+use ext::{i18n::label, t};
 use futures::StreamExt as _;
 use types::{Entry, EntryKind, Error, ExtId, Location, ProviderId, VPath};
 use vfs::{Mounts, Overlap};
@@ -22,6 +22,12 @@ pub(crate) fn refusal(sentence: String) -> Error {
         ext: CORE,
         source: sentence.into(),
     }
+}
+
+/// What cannot be done, with `reason` for the user: one of a few fixed
+/// sentences, since each wording is kept for good ([`label`]).
+pub(crate) fn unsupported(reason: String) -> Error {
+    Error::Unsupported(label(reason))
 }
 
 /// Whether `error` is a [`refusal`].
@@ -264,21 +270,5 @@ mod tests {
         let items = ["bucket/d/", "bucket/d/x", "bucket/d\\x"];
         let left = left(ProviderId("store"), &items);
         assert_eq!(left, ["bucket/d/", "bucket/d\\x"]);
-    }
-
-    #[test]
-    fn a_sentence_is_said_without_the_id_or_the_kind_before_it() {
-        let left_out = Error::Extension {
-            ext: ExtId("action-compress"),
-            source: "Everything was extracted but one entry".into(),
-        };
-        assert_eq!(said(&left_out), "Everything was extracted but one entry");
-        let share = Error::Unsupported("the system cannot connect to this kind of share");
-        assert_eq!(
-            said(&share),
-            "the system cannot connect to this kind of share"
-        );
-        assert_eq!(said(&refusal("no".to_owned())), "no");
-        assert_eq!(said(&Error::NotFound), "not found");
     }
 }

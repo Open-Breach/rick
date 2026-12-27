@@ -22,6 +22,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use ext::i18n::label;
 use ext::{Points, t};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -36,10 +37,13 @@ pub const PLUGINS_DIR: &str = "plugins";
 pub const PACKAGE_EXTENSION: &str = "rkp";
 
 /// What the file dialogue of *Install from file…* looks for.
-pub const PACKAGE_FILTER: platform::DialogFilter = platform::DialogFilter {
-    name: "Rick plugin package",
-    extensions: &[PACKAGE_EXTENSION],
-};
+#[must_use]
+pub fn package_filter() -> platform::DialogFilter {
+    platform::DialogFilter {
+        name: label(t!("plugins-package-filter")),
+        extensions: &[PACKAGE_EXTENSION],
+    }
+}
 
 /// The manifest file in a plugin's folder.
 const MANIFEST_FILE: &str = "plugin.toml";
@@ -57,7 +61,7 @@ pub enum PluginError {
     #[error("{}", t!("plugins-not-in-the-folder", path = .0.display().to_string()))]
     Outside(PathBuf),
     /// Reading or writing failed.
-    #[error("{0}: {1}")]
+    #[error("{}: {}", .0.display(), ext::said_io(.1))]
     Io(PathBuf, #[source] io::Error),
 }
 

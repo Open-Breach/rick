@@ -759,7 +759,7 @@ fn record_day(record: Option<&ItemRecord>) -> Option<String> {
         date.day.try_into().ok()?,
     )
     .ok()?;
-    jiff::fmt::strtime::format("%-d %b", date).ok()
+    Some(crate::format::day(date, &t!("integration-record-day")))
 }
 
 /// The line under an item's title on the settings' Integration page: where a

@@ -58,7 +58,9 @@ console pane draws, so a plugin can open a console on a stream of its own
 the user chose or the system's, English as the fallback, and a file in the
 configuration directory overriding any of it; a label the registry keeps
 (a setting's, a connection field's, an info section's) is a `Text` key read
-live, so a language change relabels it too. It contains traits and plain
+live, so a language change relabels it too. `said` words an error for the
+user in that language, the kernel's own kinds, the system's I/O errors and
+the reasons of `platform` and `vfs`, which know no `t!`. It contains traits and plain
 data only, no implementation beyond the registry, the lookup, the emulator
 and the `plugin!` macro that declares a plugin library's entry point, and
 it re-exports `platform` and `runtime` so an extension depends on `ext`

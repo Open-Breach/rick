@@ -3,14 +3,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ext::{async_trait, t};
+use ext::{async_trait, said, t};
 use runtime::JobCtx;
 use types::{Error, FailedAnswer, FailedStep, Failure, Location};
 use vfs::{Failures, LeftOut, Verdict};
 
 use crate::conflict::{Conflicts, name_of};
-use ext::said;
-
 use crate::place::{is_refusal, is_taken, refusal};
 
 /// How many of the items that were left out the user is told by name.
@@ -176,8 +174,8 @@ fn reason(error: &Error) -> String {
             ErrorKind::ReadOnlyFilesystem => t!("ops-reason-read-only"),
             ErrorKind::FileTooLarge => t!("ops-reason-too-large"),
             ErrorKind::InvalidFilename => t!("ops-reason-name"),
-            _ => io.to_string(),
+            _ => said(error),
         },
-        other => said(other),
+        _ => said(error),
     }
 }

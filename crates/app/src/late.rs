@@ -145,7 +145,7 @@ pub(crate) fn refused(id: ExtId, error: &Error) -> Event {
         text: t!(
             "notice-extension-refused",
             name = id.0,
-            error = error.to_string()
+            error = ext::said(error)
         ),
     }
 }

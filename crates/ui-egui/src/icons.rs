@@ -297,6 +297,14 @@ pub const PICKABLE: &[(&str, &str)] = &[
     ("DISC", ph::DISC),
 ];
 
+/// What the icon `name` of [`PICKABLE`] is called in the language in use,
+/// from the message `icon-<name>`: `icon-folder-open`.
+#[must_use]
+pub fn spoken(name: &str) -> String {
+    let key = format!("icon-{}", name.to_ascii_lowercase().replace('_', "-"));
+    ext::t!(&key)
+}
+
 /// The glyph of a Phosphor icon name from [`PICKABLE`]; the folder for a
 /// name that is not in the list.
 #[must_use]
@@ -474,6 +482,17 @@ pub fn in_menu(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_icon_a_place_can_have_is_named() {
+        if !crate::german("icons::tests::every_icon_a_place_can_have_is_named") {
+            return;
+        }
+        for (name, _) in PICKABLE {
+            assert!(!spoken(name).starts_with("icon-"), "{name}");
+        }
+        assert_eq!(spoken("FOLDER_OPEN"), "Offener Ordner");
+    }
 
     /// Every icon the shell uses, so the coverage test draws them all.
     const ALL: &[&str] = &[

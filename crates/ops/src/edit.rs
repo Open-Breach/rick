@@ -20,7 +20,7 @@ use crate::clipboard::{self, ClipMode};
 use crate::conflict::{Conflicts, Landing, Policy};
 use crate::failed::{Failed, attempt};
 use crate::moving::MoveCommand;
-use crate::place::{Place, is_taken, overlapping, refusal, taken};
+use crate::place::{Place, is_taken, overlapping, refusal, taken, unsupported};
 use crate::schedule::{self, Scheduler};
 use crate::track::whole;
 use crate::{State, describe, file_name, inside, location_of, needs_entries};
@@ -189,7 +189,7 @@ async fn free_copy_name(mounts: &Mounts, from: &Location) -> Result<Location, Er
             return Ok(to);
         }
     }
-    Err(Error::Unsupported("too many copies with that name"))
+    Err(unsupported(t!("ops-copy-too-many")))
 }
 
 /// How `job` brings an entry, asking `failures` about what fails in it.

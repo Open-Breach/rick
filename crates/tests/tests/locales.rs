@@ -441,7 +441,7 @@ fn counts_of_a_running_job(
         let counts: Vec<String> = painted
             .into_iter()
             .map(|(text, _)| text)
-            .filter(|text| text.ends_with(" laufen") || text.ends_with(" running"))
+            .filter(|text| text.ends_with(" läuft") || text.ends_with(" running"))
             .collect();
         if counts.len() == 2 {
             break counts;
@@ -541,6 +541,6 @@ fn the_file_list_and_its_menus_are_in_german() {
 
     assert_eq!(
         counts_of_a_running_job(&mut harness),
-        ["1 laufen", "1 laufen"]
+        ["1 läuft", "1 läuft"]
     );
 }

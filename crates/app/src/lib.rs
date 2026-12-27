@@ -83,6 +83,7 @@ mod external;
 mod integration;
 mod late;
 mod places;
+pub mod plugin_text;
 pub mod plugins;
 mod program;
 mod registry;
@@ -113,6 +114,7 @@ pub use registry::{
 };
 pub use session::{LAYOUTS_DIR, SAVE_INTERVAL, SESSION_FILE};
 pub use settings::SETTINGS_FILE;
+pub use shares::volume_name;
 pub use suggest::{ConnectionKind, Pending, Remedy, SuggestedConnection, Suggestion};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -683,9 +685,9 @@ pub const LOCALE_DE: &str = include_str!("../../../locales/de.ftl");
 
 /// The German messages of the plugins in this repository, so that a plugin
 /// that is off, refused or only suggested is named in German too: its own
-/// file reaches the lookup only once it is loaded. The files are the
-/// plugins' own; a loaded plugin that hands in the same text changes
-/// nothing. In English the manifest has the name.
+/// file reaches the lookup only once it is loaded. A loaded plugin,
+/// which may be newer than this Rick, keeps its own words
+/// ([`ext::i18n::add_beneath`]). In English the manifest has the name.
 pub const PLUGIN_LOCALES_DE: &[&str] = &[
     include_str!("../../ext-action-compare/locales/de.ftl"),
     include_str!("../../ext-action-compress/locales/de.ftl"),
@@ -1238,7 +1240,7 @@ impl App {
         // configuration directory, and the language the settings name.
         ext::i18n::add_bundled("en", LOCALE_EN);
         for plugin in PLUGIN_LOCALES_DE {
-            ext::i18n::add_bundled("de", plugin);
+            ext::i18n::add_beneath("de", plugin);
         }
         ext::i18n::add_bundled("de", LOCALE_DE);
         ext::i18n::load_overrides(&config_dir);
@@ -1271,7 +1273,7 @@ impl App {
                 warn!(%error, path = %session_path.display(), "session not read");
                 pending.push(Event::Notify {
                     level: Level::Warning,
-                    text: ext::t!("notice-session-not-read", error = error.to_string()),
+                    text: ext::t!("notice-session-not-read", error = ext::said(&error)),
                 });
                 None
             }
@@ -1286,7 +1288,7 @@ impl App {
                         text: ext::t!(
                             "notice-start-layout-not-read",
                             name = name,
-                            error = error.to_string()
+                            error = ext::said(&error)
                         ),
                     });
                     None
@@ -1820,7 +1822,7 @@ impl App {
                     text: ext::t!(
                         "notice-layout-failed",
                         name = name,
-                        error = error.to_string()
+                        error = ext::said(&error)
                     ),
                 });
                 None
@@ -1854,7 +1856,7 @@ impl App {
                 text: ext::t!(
                     "notice-layout-not-saved",
                     name = name,
-                    error = error.to_string()
+                    error = ext::said(&error)
                 ),
             }),
         }
@@ -1869,7 +1871,7 @@ impl App {
                 text: ext::t!(
                     "notice-layout-not-deleted",
                     name = name,
-                    error = error.to_string()
+                    error = ext::said_io(&error)
                 ),
             });
         }
@@ -1899,7 +1901,7 @@ impl App {
                 text: ext::t!(
                     "notice-layout-not-renamed",
                     name = from,
-                    error = error.to_string()
+                    error = ext::said_io(&error)
                 ),
             });
         } else if self.model.settings.session.start_layout() == Some(from) {
@@ -2397,7 +2399,7 @@ impl App {
                 if let Err(error) = ops::hash::remember(&*self.platform, format) {
                     events.push(Event::Notify {
                         level: Level::Error,
-                        text: ext::t!("notice-hash-format", error = error.to_string()),
+                        text: ext::t!("notice-hash-format", error = ext::said(&error)),
                     });
                 }
             }
@@ -2415,7 +2417,7 @@ impl App {
                         text: ext::t!(
                             "notice-ext-settings-not-saved",
                             name = ext.as_str(),
-                            error = error.to_string()
+                            error = ext::said(&error)
                         ),
                     });
                 }
@@ -2524,7 +2526,7 @@ impl App {
                                     level: Level::Warning,
                                     text: ext::t!(
                                         "notice-no-last-session",
-                                        error = error.to_string()
+                                        error = ext::said(&error)
                                     ),
                                 });
                                 None
@@ -2851,8 +2853,8 @@ impl App {
                 level: Level::Error,
                 text: ext::t!(
                     "notice-format-failed",
-                    name = volume.name,
-                    error = error.to_string()
+                    name = volume_name(&volume, &volume.name),
+                    error = ext::said(&error)
                 ),
             });
         }
@@ -2881,13 +2883,13 @@ impl App {
         // drive that is gone and no listing keeps it busy while it is
         // unmounted.
         self.evacuate(
-            &volume.name,
+            &volume_name(&volume, &volume.name),
             &|location| on_volume(&volume.mount_point, location),
             events,
         );
         self.sync_panes(events);
         let platform = Arc::clone(&self.platform);
-        let name = volume.name.clone();
+        let name = volume_name(&volume, &volume.name);
         let share = volume.can_disconnect();
         let (title, doing) = if share {
             (
@@ -3292,11 +3294,7 @@ impl App {
                 || location.provider.0.to_owned(),
                 |connector| connector.schema().title.get(),
             ),
-            // The provider's own words, without the kernel's prefix.
-            message: match error {
-                Error::Io(io) => io.to_string(),
-                other => other.to_string(),
-            },
+            message: ext::said(error),
             retries,
         };
         self.model.connection_lost(pane, Some(lost));
@@ -3797,7 +3795,7 @@ impl App {
                 text: ext::t!(
                     "run-failed",
                     name = entry.name.clone(),
-                    error = error.to_string()
+                    error = ext::said(error)
                 ),
             });
             return;
@@ -3868,7 +3866,7 @@ impl App {
         {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{}: {error}", entry.name),
+                text: format!("{}: {}", entry.name, ext::said(&error)),
             });
         }
     }
@@ -4059,7 +4057,7 @@ impl App {
         let pinned_before = settings.pinned.clone();
         settings.apply(change);
         if settings.language != self.model.settings.language {
-            ext::i18n::set_language(settings.language.as_deref());
+            self.change_language(settings.language.as_deref());
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
@@ -4313,7 +4311,7 @@ impl App {
         if let Err(error) = self.platform.show(&path) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{}: {error}", ext::t!("properties")),
+                text: format!("{}: {}", ext::t!("properties"), ext::said(&error)),
             });
         }
     }
@@ -4387,7 +4385,7 @@ impl App {
             Err(Error::Cancelled) => {}
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{label}: {error}"),
+                text: format!("{label}: {}", ext::said(&error)),
             }),
         }
         if let Some((shown, path)) = &self.properties_shown
@@ -4541,7 +4539,7 @@ impl App {
                 return;
             }
             Ok(None) => (Level::Warning, ext::t!("reason-nothing-to-paste")),
-            Err(error) => (Level::Error, error.to_string()),
+            Err(error) => (Level::Error, ext::said(&error)),
         };
         events.push(Event::Notify {
             level,
@@ -4831,7 +4829,7 @@ impl App {
             Err(error) => {
                 self.pending.push(Event::Notify {
                     level: Level::Error,
-                    text: format!("{}: {error}", key.location),
+                    text: format!("{}: {}", key.location, ext::said(&error)),
                 });
                 return;
             }
@@ -5439,6 +5437,16 @@ impl App {
         });
     }
 
+    /// Switches the language. Labels are looked up as they are drawn; the
+    /// decorators' columns are texts made once, so they are made again.
+    fn change_language(&mut self, language: Option<&str>) {
+        ext::i18n::set_language(language);
+        let panes: Vec<PaneId> = self.live.keys().copied().collect();
+        for pane in panes {
+            self.schedule_redecorate(pane);
+        }
+    }
+
     /// Drops what the pane's decorators cached and decorates the whole
     /// listing again.
     fn redecorate(&mut self, pane: PaneId, events: &mut Vec<Event>) {
@@ -5527,10 +5535,11 @@ impl App {
                     && !matches!(error, Error::Cancelled)
                 {
                     warn!(index = index.0, %error, "search index failed");
-                    self.model
-                        .index_search
-                        .errors
-                        .push(format!("{}: {error}", index.0));
+                    self.model.index_search.errors.push(format!(
+                        "{}: {}",
+                        index.0,
+                        ext::said(&error)
+                    ));
                 }
                 job.pending = job.pending.saturating_sub(1);
                 if job.pending == 0 {
@@ -5557,7 +5566,7 @@ impl App {
                 if settings != self.model.settings {
                     debug!("settings file changed");
                     if settings.language != self.model.settings.language {
-                        ext::i18n::set_language(settings.language.as_deref());
+                        self.change_language(settings.language.as_deref());
                     }
                     self.pins.sync(&settings.pinned);
                     self.pins.sync_open(&settings);
@@ -5674,7 +5683,7 @@ impl App {
                     }),
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: ext::t!("notice-copy-failed", error = error.to_string()),
+                        text: ext::t!("notice-copy-failed", error = ext::said(&error)),
                     }),
                 }
             }
@@ -5863,7 +5872,7 @@ impl App {
                     (_, Err(error)) => {
                         events.push(Event::Notify {
                             level: Level::Warning,
-                            text: ext::t!("notice-folder-not-listed", error = error.to_string()),
+                            text: ext::t!("notice-folder-not-listed", error = ext::said(&error)),
                         });
                         self.model.tree_done(pane, folder);
                     }
@@ -5963,7 +5972,7 @@ impl App {
                     }
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("{}: {error}", ext::t!("properties")),
+                        text: format!("{}: {}", ext::t!("properties"), ext::said(&error)),
                     }),
                 }
             }
@@ -5988,7 +5997,7 @@ impl App {
                         .collect();
                     for volume in &removed {
                         self.evacuate(
-                            &volume.name,
+                            &volume_name(volume, &volume.name),
                             &|location| on_volume(&volume.mount_point, location),
                             events,
                         );
@@ -6591,7 +6600,7 @@ impl App {
                         ext::t!(
                             "list-failed",
                             location = location.to_string(),
-                            error = error.to_string()
+                            error = ext::said(error)
                         )
                     }),
                 );

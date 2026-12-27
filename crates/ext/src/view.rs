@@ -109,7 +109,7 @@ impl Compare {
     /// Stores the result; the UI shows it on its next frame.
     pub fn finish(&self, result: Result<Diff, types::Error>) {
         *self.result.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(result.map(Arc::new).map_err(|e| e.to_string()));
+            Some(result.map(Arc::new).map_err(|e| crate::said(&e)));
     }
 
     /// The result, once the job has finished: the diff, or why there is

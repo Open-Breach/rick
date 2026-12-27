@@ -9,12 +9,12 @@
 use std::path::{Component, Path};
 use std::sync::{Arc, PoisonError};
 
-use ext::ActionId;
+use ext::{ActionId, t};
 use platform::{ClipboardEntry, ClipboardFiles};
 use types::{Attrs, Entry, EntryId, EntryKind, Error, Location};
 use vfs_local::PROVIDER_ID as LOCAL;
 
-use crate::place::{Destination, Place, outermost};
+use crate::place::{Destination, Place, outermost, unsupported};
 use crate::{State, file_name, local_path, location_of};
 
 /// *Paste*.
@@ -198,13 +198,10 @@ impl State {
     fn locations(&self, files: &ClipboardFiles) -> Result<Vec<Location>, Error> {
         let mounted = self.mounts.ids();
         let named = files.entries.iter().map(|entry| -> Result<_, Error> {
-            let provider =
-                mounted
-                    .iter()
-                    .find(|id| id.0 == entry.provider)
-                    .ok_or(Error::Unsupported(
-                        "the clipboard names an unknown location",
-                    ))?;
+            let provider = mounted
+                .iter()
+                .find(|id| id.0 == entry.provider)
+                .ok_or_else(|| unsupported(t!("ops-clipboard-unknown-location")))?;
             Ok(Location::new(*provider, entry.path.clone()))
         });
         let native = files
@@ -216,7 +213,7 @@ impl State {
             .map(|loc| {
                 let loc = loc?;
                 if loc.provider == LOCAL && !local_path(&loc)?.is_absolute() {
-                    return Err(Error::Unsupported("the clipboard names a relative path"));
+                    return Err(unsupported(t!("ops-clipboard-relative-path")));
                 }
                 Ok(loc)
             })
@@ -248,7 +245,7 @@ impl State {
             (parts.next(), parts.next()),
             (Some(Component::Normal(_)), None)
         ) {
-            return Err(Error::Unsupported("the clipboard names no file or folder"));
+            return Err(unsupported(t!("ops-clipboard-no-item")));
         }
         entry.name = String::from_utf8_lossy(&name).into_owned();
         if (for_link || loc.provider == LOCAL)

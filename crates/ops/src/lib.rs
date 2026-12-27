@@ -104,6 +104,8 @@ use platform::Platform;
 use types::{Entry, EntryKind, Error, ExtId, Location};
 use vfs::Mounts;
 
+use crate::place::unsupported;
+
 pub use clipboard::{ClipMode, Clipboard, ClipboardReader};
 pub use conflict::{ConflictWaker, Conflicts};
 pub use open::{OpenSettings, split_command};
@@ -189,7 +191,7 @@ impl State {
             .resolve(loc)
             .ok()
             .and_then(|p| p.local_path(loc))
-            .ok_or(Error::Unsupported("only local entries can be used here"))
+            .ok_or_else(|| unsupported(t!("ops-only-local")))
     }
 
     /// Whether `entry` is a file the system can open: one with an OS path.
@@ -358,7 +360,7 @@ fn inside(dir: &Location, name: &[u8]) -> Location {
 /// The OS path of a local location; other providers have none.
 fn local_path(loc: &Location) -> Result<PathBuf, Error> {
     if loc.provider != vfs_local::PROVIDER_ID {
-        return Err(Error::Unsupported("only local entries can be used here"));
+        return Err(unsupported(t!("ops-only-local")));
     }
     platform::paths::to_path(&loc.path)
 }

@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use ext::{FieldKind, SettingsSchema, SettingsStore, Value};
+use ext::i18n::label;
+use ext::{FieldKind, SettingsSchema, SettingsStore, Value, t};
 use tracing::warn;
 use types::{Error, ExtId};
 
@@ -148,7 +149,7 @@ impl ExtSettings {
             let options = held.options.get(ext).and_then(|keys| keys.get(key));
             toml_of(&value, options.map_or(&[], Vec::as_slice))
         }
-        .ok_or(Error::Unsupported("a choice the setting does not offer"))?;
+        .ok_or_else(|| Error::Unsupported(label(t!("ext-settings-no-such-choice"))))?;
         let path = file_of(&self.dir, ext);
         let mut table = read_table(&path)?;
         table.insert(key.to_owned(), written);
