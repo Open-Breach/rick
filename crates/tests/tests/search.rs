@@ -1055,10 +1055,14 @@ fn required(name: &str) -> bool {
     std::env::var_os(format!("RICK_REQUIRE_{name}")).is_some()
 }
 
+/// How long a service may take to index a new file: as long as the machine
+/// is busy with something else, which says nothing of the connector.
+const INDEXED_WITHIN: Duration = Duration::from_secs(300);
+
 /// A connector against its real service: present or not as the probe
 /// says, and when present a query answers. With `RICK_SEARCH_FIXTURE` set
 /// to a directory the service indexes, a file written there is found by
-/// name within a minute and a half, with its path; without, a broad query
+/// name within [`INDEXED_WITHIN`], with its path; without, a broad query
 /// must just complete.
 fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
     if !probe {
@@ -1104,7 +1108,15 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
     let stem = format!("ricksearch{stamp}");
     let file = fixture.join(format!("{stem}.txt"));
     fs::write(&file, "indexed by rick's test\n").unwrap_or_else(|e| panic!("{e}"));
-    let deadline = Instant::now() + Duration::from_secs(90);
+    if name == "SPOTLIGHT" {
+        // It takes its time with a new file while the disk is busy, as it is
+        // after a build. Asked for by name the file comes first; the answer
+        // is not waited for, as it says only that the file was taken.
+        let mut import = std::process::Command::new("mdimport");
+        import.arg(&file);
+        std::thread::spawn(move || println!("mdimport: {:?}", import.output()));
+    }
+    let deadline = Instant::now() + INDEXED_WITHIN;
     let started = Instant::now();
     loop {
         let hits = collect(&stem, Some(fixture.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1119,7 +1131,7 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
         }
         assert!(
             Instant::now() < deadline,
-            "{name} did not index {} within 90 s",
+            "{name} did not index {} within {INDEXED_WITHIN:?}",
             file.display()
         );
         std::thread::sleep(Duration::from_secs(1));

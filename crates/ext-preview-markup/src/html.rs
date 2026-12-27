@@ -2,15 +2,15 @@
 //! tags that matter (headings, paragraphs, lists, quotes, code, tables,
 //! links, images, emphasis), everything else passed through as text or
 //! dropped. Sanitising: scripts, styles, frames, forms and their content
-//! are dropped; of the attributes only `href`, `src`, `alt` and `start`
-//! are read, with `alttext` for a formula, and a link target is kept only when it is a web, mail or
-//! relative address.
+//! are dropped; of the attributes only `href`, `src`, `alt`, `start`,
+//! `colspan` and `rowspan` are read, with `alttext` for a formula, and a link
+//! target is kept only when it is a web, mail or relative address.
 
 use ext::{Document, Style};
 
 use crate::document::Builder;
 
-/// Tags whose whole content is dropped.
+/// Tags whose whole content is dropped; of a head, see [`after_head`].
 const DROPPED: &[&str] = &[
     "script",
     "style",
@@ -21,7 +21,6 @@ const DROPPED: &[&str] = &[
     "svg",
     "annotation",
     "annotation-xml",
-    "head",
     "title",
     "form",
     "input",
@@ -62,6 +61,22 @@ const BLOCK_BOUNDARY: &[&str] = &[
     "center",
     "menu",
     "dialog",
+];
+
+/// The other tags that begin a block, none of which stands in a head.
+const CONTENT: &[&str] = &[
+    "p",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "table",
+    "ul",
+    "ol",
+    "pre",
+    "blockquote",
 ];
 
 /// Tags that never have an end tag.
@@ -225,6 +240,16 @@ fn attribute(attrs: &str, name: &str) -> Option<String> {
     None
 }
 
+/// How many columns or rows a cell takes, as attribute `name` says; `None`
+/// where it says nothing that can be read.
+fn span(attrs: &str, name: &str) -> Option<usize> {
+    let value = attribute(attrs, name)?;
+    let value = value.trim_start();
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    // No table has a number of rows with ten digits.
+    value[..digits.min(9)].parse().ok()
+}
+
 /// Whether a link target is one the pane may offer to open.
 fn safe_href(href: &str) -> bool {
     let lower = href.trim().to_ascii_lowercase();
@@ -261,6 +286,27 @@ fn collapse(text: &str) -> String {
     out
 }
 
+/// Where the head that began right before `tokens` ends: at its end tag, or
+/// at the body where that is missing. `None` where neither comes before the
+/// next head, or the body only after a block, as the one of a mail that is
+/// quoted: then what the head holds is read like the rest, and the parts of
+/// it that show nothing are dropped one by one.
+fn after_head(tokens: &[Token]) -> Option<usize> {
+    let at = tokens.iter().position(|token| match token {
+        Token::Tag { name, closing, .. } => name == "head" || name == "body" && !closing,
+        Token::Text(_) => false,
+    })?;
+    let is_block = |token: &Token| {
+        matches!(token, Token::Tag { name, closing: false, .. }
+            if name != "html" && BLOCK_BOUNDARY.contains(&name.as_str())
+                || CONTENT.contains(&name.as_str()))
+    };
+    match &tokens[at] {
+        Token::Tag { name, closing, .. } if name == "head" => closing.then_some(at),
+        _ => (!tokens[..at].iter().any(is_block)).then_some(at),
+    }
+}
+
 /// A picture as the file names it. One in a link that lies beside the file
 /// shows; any other gives the link its text.
 fn image(builder: &mut Builder, alt: &str, source: &str) {
@@ -282,7 +328,7 @@ fn is_local(source: &str) -> bool {
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn render(text: &str) -> Document {
-    let mut builder = Builder::new();
+    let mut builder = Builder::for_markup(text.len());
     let tokens = tokens(text);
     let mut skip_until: Option<String> = None;
     let mut pre: Option<(Option<String>, String)> = None;
@@ -339,6 +385,11 @@ pub fn render(text: &str) -> Document {
                     }
                 }
                 Token::Tag { name, .. } if name == "br" => body.push('\n'),
+                Token::Tag {
+                    name,
+                    closing: true,
+                    ..
+                } if name == "a" => builder.end_link(),
                 Token::Tag { .. } => {}
             }
             continue;
@@ -388,6 +439,9 @@ pub fn render(text: &str) -> Document {
                             .unwrap_or(1);
                         builder.start_list(true, start);
                     }
+                    ("head", false) => {
+                        index += after_head(&tokens[index..]).unwrap_or(0);
+                    }
                     ("ul" | "ol", true) => builder.end_list(),
                     ("li", false) => builder.start_item(),
                     ("li", true) => builder.end_item(),
@@ -403,9 +457,18 @@ pub fn render(text: &str) -> Document {
                     ("thead", true) => builder.end_head(),
                     ("tr", false) => builder.start_row(),
                     ("tr", true) => builder.end_row(),
-                    ("td" | "th", false) => builder.start_cell(name == "th"),
+                    ("td" | "th", false) => {
+                        let columns = span(attrs, "colspan").unwrap_or(1);
+                        // None at all is all that are left.
+                        let rows = match span(attrs, "rowspan") {
+                            Some(0) => usize::MAX,
+                            rows => rows.unwrap_or(1),
+                        };
+                        builder.start_cell(name == "th", columns, rows);
+                    }
                     ("td" | "th", true) => builder.end_cell(),
-                    ("tbody" | "tfoot" | "caption" | "colgroup" | "col", _) => {}
+                    ("tbody" | "tfoot", _) => builder.end_row_group(),
+                    ("caption" | "colgroup" | "col", _) => {}
                     ("b" | "strong", false) => builder.push_style(Style::BOLD),
                     ("b" | "strong", true) => builder.pop_style(Style::BOLD),
                     ("i" | "em" | "cite" | "dfn" | "var", false) => {

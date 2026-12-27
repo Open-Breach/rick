@@ -11,9 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ext::Previewer;
+use ext::{Capabilities, Previewer};
 use model::PaneId;
-use types::{CancelToken, Entry, EntryId, ExtId};
+use types::{CancelToken, Entry, EntryId, ExtId, Location};
+use vfs::Mounts;
 
 /// How many bytes of picture files are drawn at the same time; a larger
 /// file is drawn alone. The size of the file is what is known before it is
@@ -28,15 +29,36 @@ const OFFICE: ExtId = ExtId("preview-office");
 /// The previewer of the 3D models, which reads one STEP file at a time.
 const MODELS: ExtId = ExtId("preview-3d");
 
-/// What draws one file at a time. A second one beside it would only hold a
-/// place that a picture could have, and come before the file the user has
-/// selected.
+/// The previewer of the RAW photos, which reads the picture in the file and
+/// not what the sensor saw.
+const RAW: ExtId = ExtId("preview-raw");
+
+/// The part of a RAW photo that is read for its thumbnail, as a divisor of
+/// its size: a quarter. Of the files of nineteen cameras it was a fifth at
+/// most, for those that hold no small picture beside the large one.
+const RAW_PART: u64 = 4;
+
+/// What draws an entry, where that says something about when it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Alone {
+pub(crate) enum DrawnBy {
     /// LibreOffice.
     Office,
     /// The reader of the STEP files.
     Step,
+    /// The reader of the RAW photos.
+    Raw,
+}
+
+impl DrawnBy {
+    /// Whether it draws one file at a time. A second one beside it would
+    /// only hold a place that a picture could have, and come before the file
+    /// the user has selected.
+    fn is_alone(self) -> bool {
+        match self {
+            Self::Office | Self::Step => true,
+            Self::Raw => false,
+        }
+    }
 }
 
 /// How many thumbnails are drawn at a time: one per core, at least two and
@@ -46,9 +68,15 @@ pub fn workers() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8))
 }
 
-/// What draws `entry` one file at a time, when the best of `previewers`
-/// for it, as far as its name tells, does.
-pub(crate) fn alone(previewers: &[Arc<dyn Previewer>], entry: &Entry) -> Option<Alone> {
+/// What draws `entry`: the best of `previewers` for it, as far as its name
+/// tells. `None` for one that needs no rule of its own. A RAW photo needs
+/// one where its provider in `mounts` gives a part of a file; in an archive
+/// or the trash it is read, and held, from its start.
+pub(crate) fn drawn_by(
+    previewers: &[Arc<dyn Previewer>],
+    mounts: &Mounts,
+    entry: &Entry,
+) -> Option<DrawnBy> {
     let (_, best) = previewers
         .iter()
         .map(|p| (p.score(entry, &[]), p.id()))
@@ -59,10 +87,19 @@ pub(crate) fn alone(previewers: &[Arc<dyn Previewer>], entry: &Entry) -> Option<
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("stp") || ext.eq_ignore_ascii_case("step"))
     };
+    let in_parts = || {
+        let loc = Location::new(entry.id.provider, entry.path.clone());
+        mounts.resolve(&loc).is_ok_and(|provider| {
+            provider.local_path(&loc).is_some()
+                || provider.capabilities(&loc).contains(Capabilities::SEEK)
+        })
+    };
     if best == OFFICE {
-        Some(Alone::Office)
+        Some(DrawnBy::Office)
     } else if best == MODELS && step() {
-        Some(Alone::Step)
+        Some(DrawnBy::Step)
+    } else if best == RAW && in_parts() {
+        Some(DrawnBy::Raw)
     } else {
         None
     }
@@ -80,8 +117,8 @@ pub(crate) struct Ask {
     pub size: u32,
     /// The panes that show it.
     panes: BTreeSet<PaneId>,
-    /// What draws it, if that draws one file at a time.
-    alone: Option<Alone>,
+    /// What draws it, as [`drawn_by`] says.
+    by: Option<DrawnBy>,
 }
 
 impl Ask {
@@ -90,12 +127,15 @@ impl Ask {
     }
 
     /// The bytes it counts against [`BYTES_AT_ONCE`]: a video is not read
-    /// into memory, so it counts nothing.
+    /// into memory, so it counts nothing, and a RAW photo in part.
     fn bytes(&self) -> u64 {
+        let size = self.entry.size.unwrap_or(0);
         if model::is_video(&self.entry) {
             0
+        } else if self.by == Some(DrawnBy::Raw) {
+            size / RAW_PART
         } else {
-            self.entry.size.unwrap_or(0)
+            size
         }
     }
 
@@ -137,9 +177,9 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
-    /// Asks for `entry` at `size` for `pane`; `alone` is what [`alone`]
+    /// Asks for `entry` at `size` for `pane`; `by` is what [`drawn_by`]
     /// says of it.
-    pub fn ask(&mut self, pane: PaneId, entry: Entry, size: u32, alone: Option<Alone>) {
+    pub fn ask(&mut self, pane: PaneId, entry: Entry, size: u32, by: Option<DrawnBy>) {
         let cell = (entry.id, size);
         let mut panes = BTreeSet::from([pane]);
         for running in self.running.values_mut() {
@@ -161,7 +201,7 @@ impl Queue {
             entry,
             size,
             panes,
-            alone,
+            by,
         });
     }
 
@@ -195,19 +235,19 @@ impl Queue {
     }
 
     /// A previewer came that was not asked for what is being drawn: it is
-    /// drawn again, and `alone` says once more what is drawn alone.
-    pub fn again(&mut self, alone: impl Fn(&Entry) -> Option<Alone>) {
+    /// drawn again, and `by` says once more what draws what.
+    pub fn again(&mut self, by: impl Fn(&Entry) -> Option<DrawnBy>) {
         for running in self.running.values_mut().filter(|r| !r.dropped) {
             running.drop_it();
             self.waiting.push(Ask {
                 entry: running.ask.entry.clone(),
                 size: running.ask.size,
                 panes: std::mem::take(&mut running.ask.panes),
-                alone: None,
+                by: None,
             });
         }
         for ask in &mut self.waiting {
-            ask.alone = alone(&ask.entry);
+            ask.by = by(&ask.entry);
         }
     }
 
@@ -218,8 +258,8 @@ impl Queue {
         }
         let bytes: u64 = self.running.values().map(|r| r.ask.bytes()).sum();
         let at = self.waiting.iter().rposition(|ask| {
-            let busy = |alone| self.running.values().any(|r| r.ask.alone == Some(alone));
-            !ask.alone.is_some_and(busy)
+            let busy = |by| self.running.values().any(|r| r.ask.by == Some(by));
+            !ask.by.is_some_and(|by| by.is_alone() && busy(by))
                 && (bytes == 0 || bytes.saturating_add(ask.bytes()) <= BYTES_AT_ONCE)
         })?;
         let ask = self.waiting.remove(at);
@@ -351,7 +391,7 @@ mod tests {
         queue.ask(A, entry(1, "1.docx", 1), 80, None);
         let old = start(&mut queue, 1);
         queue.ask(B, entry(2, "2.docx", 1), 80, None);
-        queue.again(|entry| entry.name.ends_with("docx").then_some(Alone::Office));
+        queue.again(|entry| entry.name.ends_with("docx").then_some(DrawnBy::Office));
         assert_eq!(queue.ended(old[0].0), None, "nobody waits for the old one");
         // Both are LibreOffice's now, which draws one at a time.
         let first = start(&mut queue, 4);
@@ -378,11 +418,85 @@ mod tests {
     }
 
     #[test]
+    fn raw_photos_count_with_the_part_that_is_read() {
+        let mut queue = Queue::default();
+        // As large as those of most cameras, and one larger than any.
+        let size = BYTES_AT_ONCE / 2;
+        for id in 1..10 {
+            let photo = entry(id, &format!("{id}.nef"), size);
+            queue.ask(A, photo, 80, Some(DrawnBy::Raw));
+        }
+        let large = entry(10, "10.nef", 9 * BYTES_AT_ONCE);
+        queue.ask(A, large, 80, Some(DrawnBy::Raw));
+        queue.visible(A, &(1..11).map(cell).collect::<Vec<_>>());
+        let started = start(&mut queue, 9);
+        assert_eq!(started.len(), 8);
+        for (ticket, _) in &started {
+            queue.ended(*ticket);
+        }
+        assert_eq!(names(&start(&mut queue, 9)), ["9.nef"]);
+        // Read by another previewer it may be read whole.
+        queue.again(|_| None);
+        assert_eq!(start(&mut queue, 9).len(), 1);
+    }
+
+    /// A previewer of the name and score given, which opens nothing.
+    struct Named(ExtId, u8);
+
+    #[ext::async_trait]
+    impl Previewer for Named {
+        fn id(&self) -> ExtId {
+            self.0
+        }
+        fn score(&self, entry: &Entry, _sniff: &[u8]) -> u8 {
+            if entry.name.contains("txt") {
+                0
+            } else {
+                self.1
+            }
+        }
+        async fn open(
+            &self,
+            _loc: &Location,
+            _provider: Arc<dyn ext::Provider>,
+            _cancel: CancelToken,
+        ) -> Result<Box<dyn ext::PreviewDoc>, types::Error> {
+            Err(types::Error::NotFound)
+        }
+    }
+
+    #[test]
+    fn a_raw_photo_that_is_read_from_its_start_counts_whole() {
+        struct Pins;
+        impl vfs_rick::Favorites for Pins {
+            fn pinned(&self) -> Vec<Location> {
+                Vec::new()
+            }
+        }
+        let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let mounts = Arc::new(Mounts::new());
+        mounts.mount(Arc::new(vfs_local::LocalProvider::new(fake.clone())));
+        let trash = vfs_rick::RickProvider::new(fake, Arc::new(Pins), Arc::clone(&mounts));
+        mounts.mount(Arc::new(trash));
+        let raw: Arc<dyn Previewer> = Arc::new(Named(RAW, 2));
+        let image: Arc<dyn Previewer> = Arc::new(Named(ExtId("preview-image"), 1));
+        let local = entry(1, "/1.nef", 1);
+        let mut deleted = local.clone();
+        deleted.id = EntryId::new(vfs_rick::PROVIDER_ID, 1);
+        let by = |previewers: &[Arc<dyn Previewer>], entry| drawn_by(previewers, &mounts, entry);
+        let both = [image, raw];
+        assert_eq!(by(&both, &local), Some(DrawnBy::Raw));
+        assert_eq!(by(&both, &deleted), None);
+        assert_eq!(by(&both[..1], &local), None);
+        assert_eq!(by(&both, &entry(1, "/txt", 1)), None);
+    }
+
+    #[test]
     fn documents_go_through_libreoffice_one_at_a_time_beside_the_pictures() {
         let mut queue = Queue::default();
         for (id, name) in [(1, "1.docx"), (2, "2.xlsx"), (3, "3.png")] {
-            let alone = (id != 3).then_some(Alone::Office);
-            queue.ask(A, entry(id, name, 1), 80, alone);
+            let by = (id != 3).then_some(DrawnBy::Office);
+            queue.ask(A, entry(id, name, 1), 80, by);
         }
         queue.visible(A, &(1..4).map(cell).collect::<Vec<_>>());
         let started = start(&mut queue, 8);
@@ -395,13 +509,13 @@ mod tests {
     fn step_files_take_one_place_beside_the_documents_and_the_pictures() {
         let mut queue = Queue::default();
         let files = [
-            (1, "1.stp", Some(Alone::Step)),
-            (2, "2.step", Some(Alone::Step)),
-            (3, "3.docx", Some(Alone::Office)),
+            (1, "1.stp", Some(DrawnBy::Step)),
+            (2, "2.step", Some(DrawnBy::Step)),
+            (3, "3.docx", Some(DrawnBy::Office)),
             (4, "4.png", None),
         ];
-        for (id, name, alone) in files {
-            queue.ask(A, entry(id, name, 1), 80, alone);
+        for (id, name, by) in files {
+            queue.ask(A, entry(id, name, 1), 80, by);
         }
         queue.visible(A, &(1..5).map(cell).collect::<Vec<_>>());
         let started = start(&mut queue, 8);
