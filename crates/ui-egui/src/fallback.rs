@@ -45,8 +45,17 @@ enum Search {
 /// ([`platform::SystemFonts::fallback_fonts`]).
 pub(crate) type Offers = Arc<dyn Fn(&str) -> Vec<FontSource> + Send + Sync>;
 
+/// How many families text is set in.
+const FAMILY_COUNT: usize = 3;
+
 /// The families text is set in; the icons have their own.
-const FAMILIES: [FontFamily; 2] = [FontFamily::Proportional, FontFamily::Monospace];
+fn families() -> [FontFamily; FAMILY_COUNT] {
+    [
+        FontFamily::Proportional,
+        FontFamily::Monospace,
+        FontFamily::Name(crate::fonts::MEDIUM.into()),
+    ]
+}
 
 /// The characters that were drawn in one family.
 #[derive(Default)]
@@ -61,8 +70,9 @@ struct Drawn {
 pub(crate) struct Fallback {
     offers: Offers,
     wake: Wake,
-    /// The text of each of [`FAMILIES`].
-    drawn: [Drawn; 2],
+    /// The text of each of [`families`], and those.
+    drawn: [Drawn; FAMILY_COUNT],
+    families: [FontFamily; FAMILY_COUNT],
     search: Arc<Mutex<Search>>,
     /// The fonts added so far.
     added: Vec<FontSource>,
@@ -74,6 +84,7 @@ impl Fallback {
             offers,
             wake,
             drawn: Default::default(),
+            families: families(),
             search: Arc::default(),
             added: Vec::new(),
         }
@@ -94,7 +105,7 @@ impl Fallback {
                 }
                 for section in &job.sections {
                     let family = &section.format.font_id.family;
-                    let Some(at) = FAMILIES.iter().position(|f| f == family) else {
+                    let Some(at) = self.families.iter().position(|f| f == family) else {
                         continue;
                     };
                     let drawn = &mut self.drawn[at];
@@ -151,7 +162,7 @@ impl Fallback {
         for Found { source, data } in found {
             tracing::debug!(family = %source.family, index = source.index, "fallback font");
             let name = format!("fallback-{}", self.added.len());
-            let families = FAMILIES
+            let families = families()
                 .map(|family| InsertFontFamily {
                     family,
                     priority: FontPriority::Lowest,
@@ -198,12 +209,12 @@ fn has_glyph(c: char) -> bool {
     !none
 }
 
-/// The characters of the texts, one for each of [`FAMILIES`], that no font
+/// The characters of the texts, one for each of [`families`], that no font
 /// of the text's family has, each once. egui's own `has_glyph` does not
 /// tell: it answers no for every character of the font its box is in.
-fn missing(fonts: &FontDefinitions, texts: &[String; 2]) -> String {
+fn missing(fonts: &FontDefinitions, texts: &[String; FAMILY_COUNT]) -> String {
     let mut out = String::new();
-    for (family, text) in FAMILIES.iter().zip(texts) {
+    for (family, text) in families().iter().zip(texts) {
         if text.is_empty() {
             continue;
         }
@@ -435,7 +446,7 @@ mod tests {
     /// A platform that offers the fonts of a [`Machine`].
     fn context(machine: &Arc<Machine>, names: &'static [&'static str]) -> egui::Context {
         let ctx = egui::Context::default();
-        crate::fonts::install(&ctx, &platform::Fonts::default());
+        crate::fonts::install(&ctx, &platform::Fonts::default(), None);
         let machine = Arc::clone(machine);
         ctx.add_plugin(Fallback::new(
             Arc::new(move |_: &str| machine.offers(names)),
@@ -450,7 +461,7 @@ mod tests {
         let ctx = context(&machine, &["cjk"]);
         let in_use = |ctx: &egui::Context| {
             let text = || "日本語한".to_owned();
-            ctx.fonts(|fonts| missing(fonts.definitions(), &[text(), text()]))
+            ctx.fonts(|fonts| missing(fonts.definitions(), &[text(), text(), text()]))
                 .is_empty()
         };
         // What the fonts in use have starts nothing.
@@ -459,7 +470,7 @@ mod tests {
         assert!(!in_use(&ctx));
 
         draw(&ctx, "日本語.txt");
-        assert!(in_use(&ctx), "in both families");
+        assert!(in_use(&ctx), "in every family");
         assert_eq!(machine.asked.load(Ordering::Relaxed), 1);
         // The next character of the same font needs no search.
         draw(&ctx, "한.txt");

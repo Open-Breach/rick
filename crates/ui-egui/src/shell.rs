@@ -1336,7 +1336,9 @@ impl RickUi {
     /// Wraps `app`; `host` is the `UiHost` the app was built with.
     #[must_use]
     pub fn new(app: App, host: Arc<EguiHost>, ctx: &egui::Context) -> Self {
-        crate::fonts::install(ctx, &app.platform().system_fonts());
+        let system = app.platform().system_fonts();
+        let medium = system.ui.as_ref().and_then(platform::fonts::medium);
+        crate::fonts::install(ctx, &system, medium.as_ref());
         ctx.add_plugin(crate::focus::Ring);
         let viewports: Arc<Mutex<Vec<ViewportId>>> = Arc::new(Mutex::new(vec![ViewportId::ROOT]));
         let wake = ctx.clone();
