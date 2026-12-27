@@ -774,3 +774,24 @@ fn what_is_in_the_trash_crosses_whole() {
     );
     assert_eq!(read.unwrap(), all);
 }
+
+#[test]
+fn a_section_of_the_info_panel_crosses_whole() {
+    let row = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let section = ext::PanelSection {
+        title: "Trash".to_owned(),
+        rows: vec![row("From", "/home/ü"), row("", "")],
+    };
+    let given = section.clone();
+    let (host, ..) = sides(calls(move |_, _, answer| {
+        answer.panel("panel", given.clone());
+        Ok(())
+    }));
+    let of = [entry("a")];
+    let read = host.other_side().call(
+        &contract::DECORATOR_PANEL,
+        |args| args.entries("entry", &of),
+        |mut answer| answer.panel("panel"),
+    );
+    assert_eq!(read.unwrap(), section);
+}

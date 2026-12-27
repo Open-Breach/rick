@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use ext::{ColumnDef, DecorateCtx, Decoration, Decorator, PanelSection};
 use plugin_abi::contract::{
-    BATCH, DECORATOR_APPLIES_TO, DECORATOR_DECORATE, DECORATOR_INVALIDATE, DECORATOR_INVALIDATED_BY,
+    BATCH, DECORATOR_APPLIES_TO, DECORATOR_DECORATE, DECORATOR_INVALIDATE,
+    DECORATOR_INVALIDATED_BY, DECORATOR_PANEL,
 };
 use plugin_abi::link::{self, Said};
 use types::{CancelToken, Entry, EntryId, ExtId, Location};
@@ -99,8 +100,19 @@ impl Decorator for Remote {
         pieces.flat_map(|piece| self.piece(piece, ctx)).collect()
     }
 
-    fn panel(&self, _: &Entry) -> Option<PanelSection> {
-        None
+    fn panel(&self, entry: &Entry) -> Option<PanelSection> {
+        let section = self.object.call(
+            &DECORATOR_PANEL,
+            |args| args.entries("entry", std::slice::from_ref(entry)),
+            |mut answer| {
+                let there = answer.given("panel");
+                there.then(|| answer.panel("panel")).transpose()
+            },
+        );
+        section.unwrap_or_else(|fault| {
+            tracing::debug!(plugin = self.id.0, %fault, "no section in the info panel");
+            None
+        })
     }
 
     fn invalidates_on(&self, loc: &Location) -> Vec<Location> {

@@ -761,6 +761,8 @@ protocol 2
   record conflict-side has is_dir: bool
   record conflict-side has size: uint, optional
   record conflict-side has modified: time, optional
+  record panel has title: text
+  record panel has rows: list of record row
   record search-index has object: handle
   record search-index has id: text
   record search-index has under: location, optional
@@ -936,6 +938,9 @@ protocol 2
   call job.answer takes resolution: text of resolution
   call job.answer takes name: text, optional
   call job.answer takes all: bool
+  call decorator.panel answers at once
+  call decorator.panel takes entry: structures RickEntry
+  call decorator.panel gives panel: record panel, optional
   call search.availability answers at once
   call search.availability gives availability: structures RickAvailability
   call search.query is started, and its items wait for credit

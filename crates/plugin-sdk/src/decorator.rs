@@ -6,6 +6,7 @@ use ext::{DecorateCtx, Decorator};
 use plugin_abi::args::{Args, Fault, Pack};
 use plugin_abi::contract::{
     Call, DECORATOR_APPLIES_TO, DECORATOR_DECORATE, DECORATOR_INVALIDATE, DECORATOR_INVALIDATED_BY,
+    DECORATOR_PANEL,
 };
 use plugin_abi::convert::Decorations;
 use plugin_abi::link::{Object, Started};
@@ -21,6 +22,12 @@ impl Object for Decorates {
         args: Args<'_>,
         answer: &mut Pack<'_>,
     ) -> Result<(), Fault> {
+        if call.name == DECORATOR_PANEL.name {
+            if let Some(panel) = self.0.panel(&args.entry("entry")?) {
+                answer.panel("panel", panel);
+            }
+            return Ok(());
+        }
         let at = args.location("at")?;
         if call.name == DECORATOR_APPLIES_TO.name {
             answer.bool("yes", self.0.applies_to(at));

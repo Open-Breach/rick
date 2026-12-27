@@ -1248,6 +1248,11 @@ records! {
         need("id", Type::Text),
         need("columns", Type::List(&Type::Record(&COLUMN))),
     ];
+    /// A section of the info panel.
+    PANEL = "panel" [
+        need("title", Type::Text).from(2),
+        need("rows", Type::List(&Type::Record(&ROW))).from(2),
+    ];
     /// A search index: of the whole machine, or of what lies `under` a
     /// location, which every query's root must lie in. It says *changed* when
     /// its availability did.
@@ -2005,6 +2010,14 @@ calls! {
         name: "decorator.invalidated_by",
         takes: &[need("at", Type::Location)],
         gives: &[need("locations", Type::List(&Type::Location))],
+        ..IMMEDIATE
+    };
+    /// Its section of the info panel for an entry, if it has one.
+    DECORATOR_PANEL = Call {
+        name: "decorator.panel",
+        since: 2,
+        takes: &[need("entry", ENTRIES).from(2)],
+        gives: &[may("panel", Type::Record(&PANEL)).from(2)],
         ..IMMEDIATE
     };
 
