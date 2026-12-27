@@ -825,3 +825,55 @@ fn against_a_store_the_connection_test_is_good() {
     let (good, lines) = test_of(&format!("http://{REFUSING_ADDRESS}"), "");
     assert!(!good, "{lines:?}");
 }
+
+/// The interface keeps whether a connection is open until it is told of a
+/// change, and it is told once for each, when it may ask at once.
+#[test]
+fn a_connection_that_opens_or_closes_is_told_of_once() {
+    use std::sync::Mutex;
+
+    use ext::Connector as _;
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let conns = Arc::new(GcsConnections::new(platform::lend(fake)));
+    let connection = |project: &str| {
+        let settings = [("project", project)];
+        let settings = settings.map(|(key, text)| (key.to_owned(), text.to_owned()));
+        ext::Connection {
+            name: "work".into(),
+            settings: settings.into(),
+        }
+    };
+    // What it answers when it says that it changed.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (tell, asked) = (Arc::clone(&told), Arc::downgrade(&conns));
+    conns.on_change(Arc::new(move || {
+        let open = asked
+            .upgrade()
+            .is_some_and(|conns| conns.is_connected("work"));
+        tell.lock().unwrap_or_else(|e| panic!("{e}")).push(open);
+    }));
+    let said = || std::mem::take(&mut *told.lock().unwrap_or_else(|e| panic!("{e}")));
+    let open = || {
+        let client = runtime::block_on(conns.client("work"));
+        client.map_or_else(|e| panic!("{e}"), drop);
+    };
+
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && !conns.is_connected("work"));
+    // Opened by whoever needs it first, a listing for one.
+    open();
+    open();
+    assert_eq!(said(), [true]);
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && conns.is_connected("work"));
+    conns.disconnect("work");
+    conns.disconnect("work");
+    assert_eq!(said(), [false]);
+    // One that is another now is closed, and one that is gone.
+    open();
+    conns.update(vec![connection("two")]);
+    assert_eq!(said(), [true, false]);
+    open();
+    conns.update(Vec::new());
+    assert_eq!(said(), [true, false]);
+}
