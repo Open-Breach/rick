@@ -121,7 +121,7 @@ the pull request that brought the change.
   Rick uses the libheif of your system for it and does not bring one: where
   it or its HEVC decoder is missing, the pane says which and gives the
   command that installs it. A plugin of its own, under *Extensions*
-  (#PRNUM).
+  (#453).
 - **Saved e-mails in the preview**: an EML file shows subject, sender,
   recipients and date, then the message with the pictures it holds, then
   its attachments with type and size. Nothing is loaded from the web,
