@@ -190,8 +190,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with: { ref: "${{ env.CHECKOUT_REF }}" }
+        with: { ref: "${{ env.CHECKOUT_REF }}", fetch-depth: 0 }
       - uses: EmbarkStudios/cargo-deny-action@v2
+      # A plugin that changed since the last release has a new version, or
+      # the next release would not publish it. The history is for the tag.
+      - run: .github/scripts/plugin-versions.sh
   tier2:
     name: tier 2
     # The one check main requires: green when every job above succeeded or

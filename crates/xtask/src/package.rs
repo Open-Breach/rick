@@ -12,11 +12,16 @@
 //! (`docs/spec.md` 7.4 in Open-Breach/trebuchet), with `meta.points`,
 //! `meta.triggers` and, where the plugin names one, `meta.icon` from each `plugin.toml`.
 //!
+//! A plugin whose version the registry has already is left out: a release
+//! publishes a plugin when it changed (specs/plugin-boundary.md §8). What the
+//! registry has is its index, read by [`Published`]. `separate.txt` names
+//! every separate plugin, left out or not, one a line.
+//!
 //! The same bundle gives the same bytes: the entries of an archive are
 //! written in the order of their names, with one fixed timestamp and one
 //! fixed mode, and the manifest's keys and entries have a fixed order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -74,6 +79,51 @@ pub fn is_separate(mark: &serde_json::Value, os: &str) -> Result<bool> {
     }
 }
 
+/// The file that names the separate plugins of the bundle.
+pub const SEPARATE_FILE: &str = "separate.txt";
+
+/// The builds the registry has of releases before this one: for each plugin
+/// the versions on one platform.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Published(BTreeMap<String, BTreeSet<String>>);
+
+impl Published {
+    /// Reads `index`, the registry's `index.json` (`docs/spec.md` 7.2 in
+    /// Open-Breach/trebuchet), for `platform`, without the builds of the
+    /// release `rick`: one that is made again packages the same plugins.
+    ///
+    /// # Errors
+    ///
+    /// Text that is not the index, which would have every plugin published
+    /// again.
+    pub fn read(index: &str, platform: &str, rick: &str) -> Result<Self> {
+        let index: serde_json::Value = serde_json::from_str(index)?;
+        if index["schema"] != 1 {
+            return Err(format!("the registry's index has schema {}", index["schema"]).into());
+        }
+        let mut published = BTreeMap::<_, BTreeSet<_>>::new();
+        let list = |value: &serde_json::Value| value.as_array().cloned().unwrap_or_default();
+        for plugin in list(&index["apps"][APP]["plugins"]) {
+            for build in list(&plugin["builds"]) {
+                if let (Some(id), Some(version)) =
+                    (plugin["id"].as_str(), build["version"].as_str())
+                    && build["platform"] == platform
+                    && build["app_version"] != rick
+                {
+                    let versions = published.entry(id.to_owned()).or_default();
+                    versions.insert(version.to_owned());
+                }
+            }
+        }
+        Ok(Self(published))
+    }
+
+    /// Whether the registry has the plugin `id` in `version`.
+    fn has(&self, id: &str, version: &str) -> bool {
+        self.0.get(id).is_some_and(|all| all.contains(version))
+    }
+}
+
 /// One package as the manifest lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
@@ -93,6 +143,8 @@ struct Plugin {
     icon: String,
     version: String,
     api_version: i64,
+    /// The protocol it speaks and the oldest it works with.
+    protocols: (i64, i64),
     rick: String,
     /// The library's crate, as its file name spells it: `ext_git`.
     stem: String,
@@ -151,7 +203,11 @@ fn read_plugin(dir: &Path, os: &str) -> Result<Plugin> {
             Some((field("section")?.to_owned(), field("title")?.to_owned()))
         })
         .collect();
+    let number = |key| table.get(key).and_then(toml::Value::as_integer);
+    let protocol =
+        number("protocol").ok_or_else(|| format!("{}: no `protocol`", file.display()))?;
     Ok(Plugin {
+        protocols: (protocol, number("protocol_min").unwrap_or(protocol)),
         id: text(&table, "id", &file)?,
         name: text(&table, "name", &file)?,
         description: table
@@ -165,9 +221,7 @@ fn read_plugin(dir: &Path, os: &str) -> Result<Plugin> {
             .unwrap_or_default()
             .to_owned(),
         version: text(&table, "version", &file)?,
-        api_version: table
-            .get("api_version")
-            .and_then(toml::Value::as_integer)
+        api_version: number("api_version")
             .ok_or_else(|| format!("{}: no `api_version`", file.display()))?,
         rick: text(&table, "rick", &file)?,
         stem: stem.to_owned(),
@@ -283,6 +337,8 @@ fn entry(plugin: &Plugin, file: &str, size: u64, sha256: &str) -> serde_json::Va
         "description": plugin.description,
         "version": plugin.version,
         "api_version": plugin.api_version,
+        "protocol": plugin.protocols.0,
+        "protocol_min": plugin.protocols.1,
         "meta": meta,
         "file": file,
         "size": size,
@@ -293,9 +349,10 @@ fn entry(plugin: &Plugin, file: &str, size: u64, sha256: &str) -> serde_json::Va
 /// Writes into `out` (created) one package per plugin folder of
 /// `plugins_dir` whose library is one of `separate` (crate names as a
 /// library's file name spells them, `ext_git`), and the manifest
-/// `plugins-<platform>.json` beside them. `os` is the bundle's operating
-/// system and `rick` the version of Rick it must have been built for.
-/// Returns the packages in the manifest's order, by id.
+/// `plugins-<platform>.json` beside them; none for a plugin that is
+/// `published` in its version. [`SEPARATE_FILE`] names them all. `os` is the
+/// bundle's operating system and `rick` the version of Rick it must have been
+/// built for. Returns the packages in the manifest's order, by id.
 ///
 /// # Errors
 ///
@@ -309,6 +366,7 @@ pub fn write(
     os: &str,
     rick: &str,
     separate: &BTreeSet<String>,
+    published: &Published,
 ) -> Result<Vec<Package>> {
     std::fs::create_dir_all(out)?;
     let mut folders: Vec<PathBuf> = std::fs::read_dir(plugins_dir)
@@ -321,6 +379,7 @@ pub fn write(
 
     let mut packages = Vec::new();
     let mut entries = Vec::new();
+    let mut names = String::new();
     for folder in folders {
         let plugin = read_plugin(&folder, os)?;
         if !separate.contains(&plugin.stem) {
@@ -337,6 +396,11 @@ pub fn write(
             )
             .into());
         }
+        names.push_str(&plugin.id);
+        names.push('\n');
+        if published.has(&plugin.id, &plugin.version) {
+            continue;
+        }
         let file = format!("{}-{}-{platform}.rkp", plugin.id, plugin.version);
         let (size, sha256) = pack(&folder, &plugin.id, &out.join(&file))?;
         entries.push(entry(&plugin, &file, size, &sha256));
@@ -347,6 +411,7 @@ pub fn write(
         });
     }
 
+    std::fs::write(out.join(SEPARATE_FILE), names)?;
     let manifest = serde_json::json!({
         "app": APP,
         "app_version": rick,
@@ -403,7 +468,7 @@ mod tests {
         );
         let manifest = format!(
             "id = \"{id}\"\nname = \"The {id} plugin\"\ndescription = \"What {id} does.\"\n\
-             version = \"1.2.3\"\napi_version = 23\npoints = [\"decorator\", \"action\"]\n\
+             version = \"1.2.3\"\napi_version = 23\nprotocol = 3\nprotocol_min = 2\npoints = [\"decorator\", \"action\"]\n\
              platforms = [\"linux\", \"macos\", \"windows\"]\nrick = \"{rick}\"\n\
              toolchain = \"rustc\"\n{more}\n[library]\n{OS} = \"{library}\"\n"
         );
@@ -501,10 +566,26 @@ mod tests {
         let plugins = bundle(&scratch.0);
         let first = scratch.0.join("first");
         let second = scratch.0.join("second");
-        let made = write(&plugins, &first, "linux-x64", OS, "9.9.9", &separate())
-            .unwrap_or_else(|e| panic!("{e}"));
-        let again = write(&plugins, &second, "linux-x64", OS, "9.9.9", &separate())
-            .unwrap_or_else(|e| panic!("{e}"));
+        let made = write(
+            &plugins,
+            &first,
+            "linux-x64",
+            OS,
+            "9.9.9",
+            &separate(),
+            &Published::default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let again = write(
+            &plugins,
+            &second,
+            "linux-x64",
+            OS,
+            "9.9.9",
+            &separate(),
+            &Published::default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(made, again);
         let names: Vec<&str> = made.iter().map(|package| package.file.as_str()).collect();
         // Git and S3; the trash is in the default set, and ZFS is separate
@@ -521,7 +602,7 @@ mod tests {
         let written = std::fs::read_dir(&first)
             .unwrap_or_else(|e| panic!("{e}"))
             .count();
-        assert_eq!(written, 3, "two packages and the manifest");
+        assert_eq!(written, 4, "two packages, the manifest and the names");
     }
 
     #[test]
@@ -529,8 +610,16 @@ mod tests {
         let scratch = Scratch::new("folder");
         let plugins = bundle(&scratch.0);
         let out = scratch.0.join("packages");
-        write(&plugins, &out, "linux-x64", OS, "9.9.9", &separate())
-            .unwrap_or_else(|e| panic!("{e}"));
+        write(
+            &plugins,
+            &out,
+            "linux-x64",
+            OS,
+            "9.9.9",
+            &separate(),
+            &Published::default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         let file =
             File::open(out.join("git-1.2.3-linux-x64.rkp")).unwrap_or_else(|e| panic!("{e}"));
         let mut archive = zip::ZipArchive::new(file).unwrap_or_else(|e| panic!("{e}"));
@@ -581,8 +670,16 @@ mod tests {
         let scratch = Scratch::new("manifest");
         let plugins = bundle(&scratch.0);
         let out = scratch.0.join("packages");
-        let made = write(&plugins, &out, "linux-x64", OS, "9.9.9", &separate())
-            .unwrap_or_else(|e| panic!("{e}"));
+        let made = write(
+            &plugins,
+            &out,
+            "linux-x64",
+            OS,
+            "9.9.9",
+            &separate(),
+            &Published::default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         let text = std::fs::read_to_string(out.join(manifest_name("linux-x64")))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(text.ends_with("}\n"), "{text}");
@@ -611,6 +708,8 @@ mod tests {
                     "description",
                     "version",
                     "api_version",
+                    "protocol",
+                    "protocol_min",
                     "meta",
                     "file",
                     "size",
@@ -620,6 +719,10 @@ mod tests {
             assert_eq!(entry["id"], package.id.as_str());
             assert_eq!(entry["version"], "1.2.3");
             assert_eq!(entry["api_version"], 23);
+            assert_eq!(
+                (&entry["protocol"], &entry["protocol_min"]),
+                (&3.into(), &2.into())
+            );
             // The file is there, as large as the entry says and with its
             // hash.
             let file = entry["file"].as_str().unwrap_or_else(|| panic!("{entry}"));
@@ -648,14 +751,86 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_the_registry_has_in_its_version_is_not_packaged_again() {
+        let scratch = Scratch::new("published");
+        let plugins = bundle(&scratch.0);
+        // What the registry has of Git and S3, each with the builds of its
+        // versions and platforms.
+        let index = |git: &[(&str, &str)], s3: &[(&str, &str)]| {
+            let builds = |of: &[(&str, &str)]| {
+                let build = |(version, platform): &(&str, &str)| serde_json::json!({"version": version, "platform": platform, "app_version": "9.9.8"});
+                of.iter().map(build).collect::<Vec<_>>()
+            };
+            let plugins = serde_json::json!([
+                { "id": "git", "builds": builds(git) },
+                { "id": "vfs-s3", "builds": builds(s3) },
+            ]);
+            serde_json::json!({ "schema": 1, "apps": { "rick": { "plugins": plugins } } })
+                .to_string()
+        };
+        let made = |index: &str, out: &str| {
+            let published =
+                Published::read(index, "linux-x64", "9.9.9").unwrap_or_else(|e| panic!("{e}"));
+            let out = scratch.0.join(out);
+            let made = write(
+                &plugins,
+                &out,
+                "linux-x64",
+                OS,
+                "9.9.9",
+                &separate(),
+                &published,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            // Every separate plugin is named, whatever is packaged.
+            let names = std::fs::read_to_string(out.join(SEPARATE_FILE));
+            assert_eq!(names.ok().as_deref(), Some("git\nvfs-s3\n"));
+            let manifest = std::fs::read(out.join(manifest_name("linux-x64")))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&manifest).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(
+                manifest["plugins"].as_array().map(Vec::len),
+                Some(made.len())
+            );
+            let files = std::fs::read_dir(&out).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(files.count(), made.len() + 2);
+            made.into_iter()
+                .map(|package| package.id)
+                .collect::<Vec<_>>()
+        };
+        let here = [("1.2.3", "linux-x64")];
+        // Another version, or this one for another platform, is not it.
+        let other = [("1.2.2", "linux-x64"), ("1.2.3", "macos-arm64")];
+        assert_eq!(made(&index(&here, &other), "s3-changed"), ["vfs-s3"]);
+        assert_eq!(made(&index(&here, &here), "nothing-changed"), [""; 0]);
+        assert_eq!(made(&index(&other, &[]), "both"), ["git", "vfs-s3"]);
+        // The release made once more: what it published itself is made again.
+        let own = index(&here, &here).replace("9.9.8", "9.9.9");
+        assert_eq!(made(&own, "again"), ["git", "vfs-s3"]);
+        // A file that is no index stops the release.
+        assert!(Published::read("{}", "linux-x64", "9.9.9").is_err());
+        assert!(Published::read("<html>", "linux-x64", "9.9.9").is_err());
+        assert!(Published::read(r#"{"schema": 2}"#, "linux-x64", "9.9.9").is_err());
+    }
+
+    #[test]
     fn a_bundle_of_another_rick_or_a_misnamed_folder_is_refused() {
         let scratch = Scratch::new("refused");
         let plugins = scratch.0.join("plugins");
         plugin(&plugins, "git", "ext_git", "0.4.1", "");
         let out = scratch.0.join("packages");
-        let error = write(&plugins, &out, "linux-x64", OS, "9.9.9", &separate())
-            .err()
-            .map(|e| e.to_string());
+        let error = write(
+            &plugins,
+            &out,
+            "linux-x64",
+            OS,
+            "9.9.9",
+            &separate(),
+            &Published::default(),
+        )
+        .err()
+        .map(|e| e.to_string());
         assert!(
             error
                 .as_deref()
@@ -667,9 +842,17 @@ mod tests {
         let plugins = scratch.0.join("plugins");
         let git = plugin(&plugins, "git", "ext_git", "9.9.9", "");
         std::fs::rename(&git, plugins.join("gitt")).unwrap_or_else(|e| panic!("{e}"));
-        let error = write(&plugins, &out, "linux-x64", OS, "9.9.9", &separate())
-            .err()
-            .map(|e| e.to_string());
+        let error = write(
+            &plugins,
+            &out,
+            "linux-x64",
+            OS,
+            "9.9.9",
+            &separate(),
+            &Published::default(),
+        )
+        .err()
+        .map(|e| e.to_string());
         assert!(
             error
                 .as_deref()

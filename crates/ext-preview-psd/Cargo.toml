@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-psd"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for Photoshop files: the merged picture of a PSD or PSB, its facts and the names of its layers."
 edition.workspace = true
 license.workspace = true

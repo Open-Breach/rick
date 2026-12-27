@@ -1,6 +1,6 @@
 [package]
 name = "ext-action-compress"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's compress and extract actions: zip, tar.gz, tar.zst, 7z and more next to the selection; extract here, into a folder named after the archive or to a chosen folder; as a plugin."
 edition.workspace = true
 license.workspace = true

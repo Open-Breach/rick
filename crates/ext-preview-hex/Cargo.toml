@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-hex"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview extension for anything no other previewer claims: a hex dump with an ASCII column, virtualised, as a plugin."
 edition.workspace = true
 license.workspace = true

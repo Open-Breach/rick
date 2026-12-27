@@ -13,8 +13,9 @@
 #   - the media previewer plays two videos through the system's GStreamer,
 #     one in Motion JPEG and one in H.264, whose decoder the package has
 #     to have brought;
-#   - where this build's plugin packages are at hand, each installs into
-#     the per-user folder and loads from there;
+#   - in the job that made the archive, the plugin packages of this build
+#     and those of the registry for the plugins that did not change install
+#     into the per-user folder and load from there;
 #   - once the `rick-plugin-<id>` packages are installed, every separate
 #     plugin loads from beside the binary.
 #
@@ -253,15 +254,14 @@ done
 
 # The plugin packages, installed the way Install from file… does it: each
 # is unpacked into the per-user plugins folder, its folder whole, and every
-# separate plugin then loads, which it can only do from there. A package
-# fits the build it was made with and no other, so this runs where the
-# build's own packages are at hand: in the job whose build is also the
-# archive, for its deb and for the archive.
-mapfile -t packages < <(find "$dist" -maxdepth 1 -name "*-$platform.rkp" | sort)
-if [ "${#packages[@]}" -eq 0 ]; then
+# separate plugin then loads, which it can only do from there: those of this
+# build, and the registry's for the plugins that did not change. This runs
+# where the build's own packages are at hand: in the job whose build is also
+# the archive, for its deb and for the archive.
+mapfile -t packages < <(find "$dist" "$programs/published" -maxdepth 1 -name "*-$platform.rkp" | sort)
+if [ ! -f "$dist/plugins-$platform.json" ]; then
   echo "no plugin packages of this build here: installing one into the per-user folder is not checked for $target"
 else
-  [ -f "$dist/plugins-$platform.json" ] || fail "plugin packages without their list, plugins-$platform.json"
   case "$format" in
     deb)
       export DEBIAN_FRONTEND=noninteractive

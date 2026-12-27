@@ -1,6 +1,6 @@
 [package]
 name = "ext-svn"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Subversion extension: status badges, folder roll-ups and the revision in the info panel as a Decorator, and the SVN action group, through the svn command line."
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-sheet"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for spreadsheets: XLSX, XLSM, XLS and ODS workbooks as a table, one sheet at a time, without LibreOffice."
 edition.workspace = true
 license.workspace = true

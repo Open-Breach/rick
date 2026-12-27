@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-mail"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for e-mail messages: EML with its headers, its text and the pictures in it, and a list of its attachments."
 edition.workspace = true
 license.workspace = true

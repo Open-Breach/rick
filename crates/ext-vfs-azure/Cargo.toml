@@ -1,6 +1,6 @@
 [package]
 name = "ext-vfs-azure"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Azure Blob provider: storage accounts as locations, containers as top-level folders and blob name prefixes as folders below them, with Copy Blob on the service for moves and copies inside an account."
 edition.workspace = true
 license.workspace = true

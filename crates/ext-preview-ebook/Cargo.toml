@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-ebook"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for e-books: EPUB with its cover, its facts and its chapters, one at a time."
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "ext-ssh"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's SSH plugin: remote hosts browsed through shell commands over SSH exec channels, the hosts of ~/.ssh/config and Rick's own in the Network section, and the console actions."
 edition.workspace = true
 license.workspace = true
