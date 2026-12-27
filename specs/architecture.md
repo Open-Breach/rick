@@ -78,6 +78,7 @@ One Cargo workspace, one crate per concern, grouped by layer. Kernel crates carr
 - `ext-preview-sheet` — XLSX, XLSM, XLS and ODS as a table, sheet by sheet, without LibreOffice (readers of its own, a sheet at a time).
 - `ext-preview-icons` — ICO, CUR, ICNS and XPM: every variant of an icon container as a page, magnified pixel-sharp (`ico`, `icns`, an XPM parser of its own).
 - `ext-preview-font` — TTF, OTF, TTC, OTC, WOFF and WOFF2 as a sample of their characters, the fonts of a collection as pages, without installing them (`skrifa`, `tiny-skia`, `wuff`).
+- `ext-preview-ebook` — EPUB, version 2 and 3: the cover and the chapters of a book, on top of the HTML reader of `ext-preview-markup` (`zip`, `quick-xml`).
 - `ext-preview-pdf` — pdfium-render; pdfium is a dynamic library that every build and release places beside the binary, found as *Third-party libraries* describes (a setting, no environment variable).
 - `ext-preview-office` — LibreOffice headless to PDF, then the PDF path.
 - `ext-preview-media` — audio and video via GStreamer, ID3 and stream info.

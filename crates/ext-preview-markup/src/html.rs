@@ -3,7 +3,7 @@
 //! links, images, emphasis), everything else passed through as text or
 //! dropped. Sanitising: scripts, styles, frames, forms and their content
 //! are dropped; of the attributes only `href`, `src`, `alt` and `start`
-//! are read, and a link target is kept only when it is a web, mail or
+//! are read, with `alttext` for a formula, and a link target is kept only when it is a web, mail or
 //! relative address.
 
 use ext::{Document, Style};
@@ -12,9 +12,30 @@ use crate::document::Builder;
 
 /// Tags whose whole content is dropped.
 const DROPPED: &[&str] = &[
-    "script", "style", "iframe", "object", "embed", "noscript", "template", "svg", "math", "head",
-    "title", "form", "input", "button", "select", "textarea", "canvas", "video", "audio",
+    "script",
+    "style",
+    "iframe",
+    "embed",
+    "noscript",
+    "template",
+    "svg",
+    "annotation",
+    "annotation-xml",
+    "head",
+    "title",
+    "form",
+    "input",
+    "button",
+    "select",
+    "textarea",
+    "canvas",
+    "video",
+    "audio",
 ];
+
+/// Tags whose content is no markup: it goes on to the end tag, whatever
+/// stands in it.
+const RAW: &[&str] = &["script", "style"];
 
 /// Tags that end the paragraph before and after them.
 const BLOCK_BOUNDARY: &[&str] = &[
@@ -43,11 +64,18 @@ const BLOCK_BOUNDARY: &[&str] = &[
     "dialog",
 ];
 
+/// Tags that never have an end tag.
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
 /// One token of the markup.
 #[derive(Debug, PartialEq, Eq)]
 enum Token<'a> {
     Text(&'a str),
-    /// `<name attrs>`; `closing` for `</name>`, `void` for `<name/>`.
+    /// `<name attrs>`; `closing` for `</name>`. `<name/>` is both, one after
+    /// the other, as XHTML has it.
     Tag {
         name: String,
         attrs: &'a str,
@@ -89,7 +117,17 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
             Some(inner) => (true, inner),
             None => (false, inner),
         };
-        let inner = inner.trim().trim_end_matches('/').trim();
+        let inner = inner.trim();
+        // The slash of `<a href=docs/>` is the address's.
+        let (inner, empty) = match inner.strip_suffix('/') {
+            Some(before)
+                if !before.contains(char::is_whitespace)
+                    || before.ends_with(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')) =>
+            {
+                (before.trim_end(), !closing)
+            }
+            _ => (inner, false),
+        };
         let name_end = inner
             .find(|c: char| c.is_whitespace())
             .unwrap_or(inner.len());
@@ -99,13 +137,49 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
             out.push(Token::Text(&from_tag[..=close]));
             continue;
         }
+        if !closing && !empty && RAW.contains(&name.as_str()) {
+            rest = &rest[find_end_tag(rest, &name)..];
+        }
+        let end = (empty && !VOID.contains(&name.as_str())).then(|| Token::Tag {
+            name: name.clone(),
+            attrs: "",
+            closing: true,
+        });
         out.push(Token::Tag {
             name,
             attrs: &inner[name_end..],
             closing,
         });
+        out.extend(end);
     }
     out
+}
+
+/// Whether the formula whose content is at the start of `tokens` stands
+/// there again as a picture, as wikis write it.
+fn is_pictured(tokens: &[Token], described: &str) -> bool {
+    let is_end =
+        |token: &Token| matches!(token, Token::Tag { name, closing: true, .. } if name == "math");
+    let after = tokens.iter().skip_while(|token| !is_end(token));
+    let next = after.into_iter().find(|token| match token {
+        Token::Tag { closing, .. } => !closing,
+        Token::Text(text) => !text.trim().is_empty(),
+    });
+    matches!(next, Some(Token::Tag { name, attrs, .. }) if name == "img"
+        && attribute(attrs, "alt").is_some_and(|alt| collapse(&alt) == described))
+}
+
+/// The index of the end tag `</name` in `text`; the end of `text` without
+/// one.
+fn find_end_tag(text: &str, name: &str) -> usize {
+    text.match_indices("</")
+        .map(|(at, _)| at)
+        .find(|at| {
+            text.as_bytes()[at + 2..]
+                .get(..name.len())
+                .is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
+        })
+        .unwrap_or(text.len())
 }
 
 /// The index of the `>` that ends the tag at the start of `text`, quotes
@@ -187,6 +261,23 @@ fn collapse(text: &str) -> String {
     out
 }
 
+/// A picture as the file names it. One in a link that lies beside the file
+/// shows; any other gives the link its text.
+fn image(builder: &mut Builder, alt: &str, source: &str) {
+    if source.is_empty() {
+        builder.text(alt);
+    } else if is_local(source) {
+        builder.picture(alt, source);
+    } else {
+        builder.image(alt, source);
+    }
+}
+
+/// Whether an address names a file beside the document, not one elsewhere.
+fn is_local(source: &str) -> bool {
+    !source.starts_with("//") && !source.split(['/', '?', '#']).any(|part| part.contains(':'))
+}
+
 /// Renders HTML `text`.
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -200,8 +291,25 @@ pub fn render(text: &str) -> Document {
         let token = &tokens[index];
         index += 1;
         if let Some(until) = &skip_until {
-            if matches!(token, Token::Tag { name, closing: true, .. } if name == until) {
-                skip_until = None;
+            match token {
+                Token::Tag {
+                    name,
+                    closing: true,
+                    ..
+                } if name == until => skip_until = None,
+                // Books wrap a picture that fills the page in a drawing.
+                Token::Tag {
+                    name,
+                    attrs,
+                    closing: false,
+                } if name == "image" && until == "svg" => {
+                    let source =
+                        attribute(attrs, "xlink:href").or_else(|| attribute(attrs, "href"));
+                    if let Some(source) = source {
+                        image(&mut builder, "", source.trim());
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -246,8 +354,21 @@ pub fn render(text: &str) -> Document {
                 closing,
             } => {
                 let name = name.as_str();
+                // A formula is its description, or else what stands in it.
+                if name == "math"
+                    && !closing
+                    && let Some(described) = attribute(attrs, "alttext")
+                    && !described.trim().is_empty()
+                {
+                    let described = collapse(&described);
+                    if !is_pictured(&tokens[index..], &described) {
+                        builder.text(&described);
+                    }
+                    skip_until = Some(name.to_owned());
+                    continue;
+                }
                 if DROPPED.contains(&name) {
-                    if !closing && !matches!(name, "input") {
+                    if !closing && !VOID.contains(&name) {
                         skip_until = Some(name.to_owned());
                     }
                     continue;
@@ -304,11 +425,7 @@ pub fn render(text: &str) -> Document {
                     ("img", _) => {
                         let alt = attribute(attrs, "alt").unwrap_or_default();
                         let src = attribute(attrs, "src").unwrap_or_default();
-                        if !src.is_empty() {
-                            builder.image(&alt, src.trim());
-                        } else if !alt.is_empty() {
-                            builder.text(&alt);
-                        }
+                        image(&mut builder, &alt, src.trim());
                     }
                     (tag, _) if BLOCK_BOUNDARY.contains(&tag) => builder.end_paragraph(),
                     _ => {}
@@ -364,5 +481,28 @@ mod tests {
         assert!(!safe_href("  JavaScript:alert(1)"));
         assert!(!safe_href(""));
         assert_eq!(collapse("a \n\t b  c"), "a b c");
+    }
+
+    #[test]
+    fn scripts_and_styles_are_no_markup() {
+        for text in [
+            "<h1>One</h1><script>if (a<b) { x('d') } // it's</script><p>after</p>",
+            "<style>/* <b don't */</STYLE><h1>One</h1><p>after</p>",
+            "<script src='x'/><h1>One</h1><p>after</p>",
+        ] {
+            assert_eq!(render(text).text(), "One\n\nafter", "{text}");
+        }
+        assert_eq!(render("<p>a</p><script>b</scrip>").text(), "a");
+    }
+
+    #[test]
+    fn a_formula_is_its_description_or_its_text() {
+        let text = r#"<p>So <math alttext="E = mc²"><mi>E</mi></math> and <math><mi>a</mi><mo>+</mo><mi>b</mi><annotation>a+b</annotation></math>.</p>"#;
+        assert_eq!(render(text).text(), "So E = mc² and a+b.");
+        let text = r#"<p>So <math alttext=""><mi>q</mi></math></p>"#;
+        assert_eq!(render(text).text(), "So q");
+        // A wiki has it as a picture as well.
+        let text = r#"<p>So <span><math alttext="E"><mi>E</mi></math></span><img src="e.svg" alt="E">.</p>"#;
+        assert_eq!(render(text).text(), "So E.");
     }
 }

@@ -616,6 +616,7 @@ fn every_plugin_declares_the_icon_and_the_section_it_had() {
         "ext-preview-office" => icons::FILE_DOC,
         "ext-preview-sheet" => icons::FILE_XLS,
         "ext-preview-font" => icons::TEXT_CASE,
+        "ext-preview-ebook" => icons::named("BOOK"),
         "ext-preview-3d" => icons::CUBE,
         "ext-action-terminal" => icons::TERMINAL,
         "ext-ssh" => icons::NETWORK,
