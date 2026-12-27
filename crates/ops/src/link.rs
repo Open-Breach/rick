@@ -19,7 +19,7 @@ use vfs::Mounts;
 
 use crate::conflict::name_of;
 use crate::moving::Seen;
-use crate::place::{is_refusal, refusal};
+use crate::place::{is_refusal, refusal, unsupported};
 use crate::track::{Track, nothing, whole};
 use crate::{State, describe, file_name, inside, is_trash, location_of, needs_entries};
 
@@ -71,7 +71,7 @@ fn plan(
     let naming = async {
         for item in items {
             if kind == LinkKind::Junction && item.kind != EntryKind::Dir {
-                return Err(Error::Unsupported("a junction points to a folder"));
+                return Err(unsupported(t!("ops-link-junction-to-folder")));
             }
             let name = String::from_utf8_lossy(&link_name(item, kind)).into_owned();
             let mut at = inside(folder, name.as_bytes());
@@ -80,7 +80,7 @@ fn plan(
             while places.contains(&at) || provider.stat(&at).await.is_ok() {
                 n += 1;
                 if n > 9_999 {
-                    return Err(Error::Unsupported("too many links with that name"));
+                    return Err(unsupported(t!("ops-link-too-many")));
                 }
                 at = inside(folder, types::numbered_name(&name, n).as_bytes());
             }
@@ -92,7 +92,7 @@ fn plan(
     // A paste runs when the clipboard was read, and the caller may be
     // inside the runtime then, where blocking on it is refused.
     std::thread::scope(|scope| scope.spawn(|| runtime::block_on(naming)).join())
-        .unwrap_or(Err(Error::Unsupported("the links could not be named")))?;
+        .unwrap_or_else(|_| Err(unsupported(t!("ops-link-not-named"))))?;
     Ok(links)
 }
 
@@ -335,7 +335,7 @@ impl Action for CreateLink {
         };
         let folder_text = values.text("folder").trim().to_owned();
         if folder_text.is_empty() {
-            return Err(Error::Unsupported("name the folder for the link"));
+            return Err(unsupported(t!("ops-link-no-folder")));
         }
         let folder = Location::new(
             ctx.location.provider,
@@ -348,7 +348,7 @@ impl Action for CreateLink {
                 0
             })
             .copied()
-            .ok_or(Error::Unsupported("this location takes no links"))?;
+            .ok_or_else(|| unsupported(t!("ops-link-not-here")))?;
         let links = plan(&self.0.mounts, &ctx.selection, &folder, kind)?;
         let command = LinkCommand {
             mounts: Arc::clone(&self.0.mounts),

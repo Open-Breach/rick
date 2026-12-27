@@ -176,7 +176,7 @@ impl Kind {
 
 /// A plugin's name as its row shows it: its own in the language in use,
 /// or its id when the manifest gave none.
-fn name_of(plugin: &Plugin) -> String {
+pub(crate) fn name_of(plugin: &Plugin) -> String {
     if plugin.name.is_empty() {
         plugin.id.clone()
     } else {
@@ -191,7 +191,10 @@ fn name_of(plugin: &Plugin) -> String {
 /// gives the plugin's own reason. `None` for a plugin that is in order.
 fn attention(app: &App, plugin: &Plugin) -> Option<String> {
     if let PluginStatus::Refused(reason) = &plugin.status {
-        return Some(t!("extensions-refused", reason = reason.as_str()));
+        return Some(t!(
+            "extensions-refused",
+            reason = plugin_text::refusal(reason)
+        ));
     }
     if plugin.status == PluginStatus::Untrusted && enabled(app, plugin) {
         return Some(t!("extensions-untrusted"));
@@ -268,7 +271,7 @@ fn status(plugin: &Plugin) -> String {
     match &plugin.status {
         PluginStatus::Loaded => t!("extensions-status-loaded"),
         PluginStatus::Disabled => t!("extensions-status-disabled"),
-        PluginStatus::Refused(reason) => reason.clone(),
+        PluginStatus::Refused(reason) => plugin_text::refusal(reason),
         PluginStatus::Untrusted => t!("extensions-status-untrusted"),
         PluginStatus::Installed => t!("extensions-status-installed"),
     }
@@ -448,8 +451,8 @@ impl ExtensionsDialog {
 
     /// Does what the frame asked for.
     fn act(&mut self, asked: Option<Ask>, app: &App, requests: &mut Vec<Request>) {
-        let toast = |requests: &mut Vec<Request>, error: &dyn std::fmt::Display| {
-            requests.push(Request::Toast(Level::Error, error.to_string()));
+        let toast = |requests: &mut Vec<Request>, error: &types::Error| {
+            requests.push(Request::Toast(Level::Error, ext::said(error)));
         };
         match asked {
             None => {}
@@ -524,7 +527,7 @@ impl ExtensionsDialog {
         }
         let platform = Arc::clone(app.platform());
         let title = t!("extensions-install-title");
-        let filters = [app::plugins::PACKAGE_FILTER];
+        let filters = [app::plugins::package_filter()];
         let (tx, rx) = runtime::oneshot::channel();
         runtime::handle().spawn(async move {
             let _ = tx.send(platform.pick_files(&title, &filters).await);
@@ -1316,7 +1319,12 @@ fn offers(plugin: &Available) -> String {
     if plugin.points.contains(Points::PROVIDER) {
         parts.push(detail(
             t!("extensions-provider"),
-            plugin.connections.join(", "),
+            plugin
+                .connections
+                .iter()
+                .map(|title| plugin_text::connection(&plugin.id, title))
+                .collect::<Vec<_>>()
+                .join(", "),
         ));
     }
     if plugin.points.contains(Points::PREVIEWER) {
@@ -1615,7 +1623,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
 }
 
 /// The card over the info card. A plugin with an update gets the update's:
-/// the host's reason as it stands, *Built for an older Rick*, with
+/// the host's reason alone, *Built for an older Rick*, with
 /// **Update** — or, for a plugin that is loaded, the version that is
 /// there to have. Any other plugin that needs attention gets the
 /// attention card, and one that waits to be allowed gets it over its
@@ -1645,7 +1653,10 @@ fn update_or_attention(
         return;
     };
     let (title, text) = match &plugin.status {
-        PluginStatus::Refused(reason) => (t!("extensions-needs-attention"), reason.clone()),
+        PluginStatus::Refused(reason) => (
+            t!("extensions-needs-attention"),
+            plugin_text::refusal(reason),
+        ),
         _ => (
             t!("extensions-update-available"),
             t!(

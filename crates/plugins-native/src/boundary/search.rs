@@ -55,7 +55,7 @@ impl SearchIndex for Remote {
             Ok(answer) => answer.unwrap_or(Availability::Hidden),
             Err(fault) => {
                 tracing::warn!(plugin = self.id.0, %fault, "a search index does not answer");
-                Availability::Disabled(fault.to_string())
+                Availability::Disabled(fault.said())
             }
         };
         *lock(&self.kept) = Some((at, answer.clone()));

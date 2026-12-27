@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ext::i18n::label;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, Field,
     Form, FormLater, JobRunner, PreviewRow, Shortcut, Text, UiHost, Values, t,
@@ -190,7 +191,7 @@ pub fn run_first(datasets: &Datasets, batch: &Batch) -> FirstRun {
         let outcome = datasets
             .zfs()
             .run(command)
-            .map_err(|e| ZfsError::Other(e.to_string()))
+            .map_err(|e| ZfsError::Other(ext::said(&e)))
             .and_then(classify);
         match outcome {
             Ok(_) => {}
@@ -267,7 +268,7 @@ pub fn run_elevated(
                 return Err(refused(batch.needs()));
             }
             Err(error) => {
-                let _ = writeln!(failed, "{error}");
+                let _ = writeln!(failed, "{}", ext::said(&error));
             }
         }
     }
@@ -449,7 +450,7 @@ impl Action for Create {
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let dataset = live_dataset(&self.0, &ctx)
-            .ok_or(Error::Unsupported("the folder is in no ZFS dataset"))?;
+            .ok_or_else(|| Error::Unsupported(label(t!("zfs-no-dataset"))))?;
         let form = name_form(
             t!("zfs-create-snapshot-of", dataset = dataset.clone()),
             t!("zfs-create"),
@@ -515,10 +516,10 @@ impl Action for Rename {
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let Some((dataset, names)) = selected_snapshots(&ctx) else {
-            return Err(Error::Unsupported("not in a snapshot list"));
+            return Err(Error::Unsupported(label(t!("zfs-not-in-snapshot-list"))));
         };
         let [old] = names.as_slice() else {
-            return Err(Error::Unsupported("select one snapshot"));
+            return Err(Error::Unsupported(label(t!("zfs-one-snapshot"))));
         };
         let form = name_form(
             t!("zfs-rename-snapshot"),
@@ -586,10 +587,10 @@ impl Action for Destroy {
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let Some((dataset, names)) = selected_snapshots(&ctx) else {
-            return Err(Error::Unsupported("not in a snapshot list"));
+            return Err(Error::Unsupported(label(t!("zfs-not-in-snapshot-list"))));
         };
         if names.is_empty() {
-            return Err(Error::Unsupported("select snapshots"));
+            return Err(Error::Unsupported(label(t!("zfs-some-snapshots"))));
         }
         let full: Vec<String> = names.iter().map(|n| format!("{dataset}@{n}")).collect();
         if !ui.confirm(

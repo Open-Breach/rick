@@ -57,6 +57,7 @@ s3-upload-short = { $key }: Der Dienst hat { $kept } von { $sent } Bytes aus { $
    *[other] { $parts } Teilen
 } behalten ({ $list })
 s3-upload-ended = das Hochladen endete ohne Rückmeldung
+s3-too-many-parts = ein Objekt hat höchstens 10.000 Teile
 
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-vfs-s3-name = S3

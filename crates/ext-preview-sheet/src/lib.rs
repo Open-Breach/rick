@@ -210,7 +210,9 @@ impl Previewer for SheetPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("workbook larger than 128 MiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-sheet-file-too-large"
+            ))));
         }
         let mut doc = ext::blocking(move || SheetDoc::open(bytes, &cancel)).await?;
         // The same format; the name says that it may have macros.

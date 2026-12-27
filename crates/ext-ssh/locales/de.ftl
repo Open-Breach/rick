@@ -79,8 +79,10 @@ ssh-method-agent = Agent
 ssh-method-identity-files = Identitätsdateien
 ssh-method-password = Passwort
 ssh-command-failed = der Befehl endete mit Status { $status }
+ssh-no-stat = auf dem Rechner gibt es kein stat, das das SSH-Plugin kennt; es geht nur mit Unix-artigen Systemen
 ssh-upload-channel-gone = der Kanal für das Hochladen ist nicht mehr da
 
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-ssh-name = SSH
 plugin-ssh-description = Zeigt entfernte Rechner über SSH als Ordner: die Hosts aus ~/.ssh/config und deine eigenen im Abschnitt „Netzwerk“, mit einer Konsole auf dem Host.
+plugin-ssh-connection = SSH-Server

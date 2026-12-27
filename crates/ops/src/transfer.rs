@@ -20,7 +20,7 @@ use crate::conflict::Conflicts;
 use crate::edit::spawn_copies;
 use crate::inside;
 use crate::moving::MoveCommand;
-use crate::place::{Destination, Place, local, outermost};
+use crate::place::{Destination, Place, local, outermost, unsupported};
 use crate::schedule::Scheduler;
 
 /// Move or copy.
@@ -92,7 +92,7 @@ pub fn transfer(
     kind: TransferKind,
 ) -> Result<ActionOutcome, Error> {
     if sources.is_empty() {
-        return Err(Error::Unsupported("nothing to transfer"));
+        return Err(unsupported(t!("ops-nothing-to-transfer")));
     }
     let sources = &*outermost(sources.to_vec(), Location::clone);
     let mut pairs = Vec::with_capacity(sources.len());
@@ -100,7 +100,7 @@ pub fn transfer(
         let name = source
             .path
             .file_name()
-            .ok_or(Error::Unsupported("a root cannot be moved or copied"))?;
+            .ok_or_else(|| unsupported(t!("ops-root-not-transferred")))?;
         pairs.push((source.clone(), inside(to, name)));
     }
     let what = describe(sources);

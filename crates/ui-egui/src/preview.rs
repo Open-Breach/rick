@@ -769,7 +769,7 @@ impl Slot {
                             self.part = Some(ctx.cumulative_pass_nr());
                             self.take_facts(&*doc);
                         }
-                        Err(error) => self.error = Some(error.to_string()),
+                        Err(error) => self.error = Some(ext::said(&error)),
                     }
                 }
                 self.doc = Some(doc);
@@ -945,7 +945,7 @@ impl Slot {
                     Ok(Frame::External(_)) => {
                         self.error = Some(t!("preview-external-textures"));
                     }
-                    Err(error) if before.is_none() => self.error = Some(error.to_string()),
+                    Err(error) if before.is_none() => self.error = Some(ext::said(&error)),
                     Err(_) => {}
                 }
                 if let Some((sections, status)) = before {
@@ -1163,7 +1163,7 @@ impl Previews {
         slot.capped = None;
         slot.download = None;
         slot.placeholder = None;
-        slot.error = Some(error.to_string());
+        slot.error = Some(ext::said(error));
     }
 
     /// No previewer claims `pane`'s selection, about `entry`: the pane
@@ -2318,6 +2318,19 @@ fn append_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The card says a previewer's own sentence, without its id before it.
+    #[test]
+    fn a_preview_that_failed_says_the_sentence_alone() {
+        let error = Error::Extension {
+            ext: ExtId("preview-sheet"),
+            source: "the workbook is encrypted".into(),
+        };
+        let mut previews = Previews::default();
+        previews.failed(PaneId(7), &error, None);
+        let said = previews.get(PaneId(7)).and_then(Slot::error);
+        assert_eq!(said, Some("the workbook is encrypted"));
+    }
 
     #[test]
     fn a_download_reported_before_the_pane_saw_its_file_is_still_shown() {

@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
+use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, said, t};
 use types::{CancelToken, Error};
 
 use crate::client::{AzureClient, AzureError};
@@ -33,15 +33,6 @@ pub(crate) fn labels() -> [String; 3] {
         t!("azure-test-credentials"),
         t!("azure-test-list-containers"),
     ]
-}
-
-/// What an error says, without the kind of error before it.
-fn said(error: &Error) -> String {
-    match error {
-        Error::Extension { source, .. } => source.to_string(),
-        Error::Io(inner) => inner.to_string(),
-        other => other.to_string(),
-    }
 }
 
 /// The checks with these outcomes, a detail by the one that did not pass.

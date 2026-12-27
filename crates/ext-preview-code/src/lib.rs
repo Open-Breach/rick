@@ -335,9 +335,19 @@ pub fn pretty_print(text: &str, formatter: Formatter) -> Pretty {
                     .take(line - 1)
                     .map(str::len)
                     .sum();
+                tracing::debug!(%error, "code: JSON not parsed");
+                let reason = if error.is_eof() {
+                    t!("preview-code-json-ends", line = line)
+                } else {
+                    t!(
+                        "preview-code-json-syntax",
+                        line = line,
+                        column = error.column()
+                    )
+                };
                 Pretty {
                     text: text.to_owned(),
-                    error: Some((error.to_string(), offset)),
+                    error: Some((reason, offset)),
                 }
             }
         },

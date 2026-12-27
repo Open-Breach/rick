@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::{Level, Prompts, t};
-use model::{PaneId, TabId, UnmountedVolume, Volume};
+use model::{PaneId, TabId, UnmountedVolume, Volume, VolumeKind};
 use platform::{Platform, ShareAddress, ShareAnswer, ShareQuestion};
 use runtime::JobCtx;
 use tracing::debug;
@@ -53,7 +53,7 @@ impl App {
     /// Hands the address of a share to the system and opens the folder it
     /// is at in the pane.
     pub(super) fn connect_share(&mut self, pane: PaneId, address: ShareAddress) {
-        let name = address.label();
+        let name = address_name(&address);
         let prompts = Arc::clone(&self.prompts);
         self.reach_folder(
             pane,
@@ -136,6 +136,41 @@ impl App {
     }
 }
 
+/// What a row of `volume` says for `name`, the volume's own name or that
+/// with its mount point after it ([`Volume::names_among`]): *projects on
+/// nas* in the language in use. The platform names a connected share so,
+/// in English; every other volume has a name somebody gave it, which
+/// stands as it is.
+#[must_use]
+pub fn volume_name(volume: &Volume, name: &str) -> String {
+    let own = volume.mount_point.file_name();
+    if volume.kind != VolumeKind::Network || own.is_some_and(|own| *own == *volume.name) {
+        return name.to_owned();
+    }
+    match (
+        share_name(&volume.name),
+        name.strip_prefix(volume.name.as_str()),
+    ) {
+        (Some(share), Some(after)) => format!("{share}{after}"),
+        _ => name.to_owned(),
+    }
+}
+
+/// What `address` is called for the user, as [`volume_name`] says a share
+/// that is connected.
+fn address_name(address: &ShareAddress) -> String {
+    let label = address.label();
+    share_name(&label).unwrap_or(label)
+}
+
+/// The platform's `projects on nas` in the language in use; `None` for any
+/// other name. A host's name has no space in it.
+fn share_name(label: &str) -> Option<String> {
+    let (share, host) = label.rsplit_once(" on ")?;
+    (!share.is_empty() && !host.contains(char::is_whitespace))
+        .then(|| t!("volume-share-on", share = share, host = host))
+}
+
 /// Whether `drive` is one of `volumes`.
 fn is_mounted(drive: &UnmountedVolume, volumes: &[Volume]) -> bool {
     volumes
@@ -152,7 +187,7 @@ fn answer(
     question: ShareQuestion,
     cancel: &CancelToken,
 ) -> Option<ShareAnswer> {
-    let name = address.label();
+    let name = address_name(address);
     let asked = async {
         match question {
             ShareQuestion::Password { user, guest, again } => {

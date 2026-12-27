@@ -54,6 +54,7 @@ s3-bucket-as-host = bucket { $bucket } as a host name: { $error }
 # An upload that did not arrive whole.
 s3-upload-short = { $key }: the service kept { $kept } of { $sent } bytes from { $parts } parts ({ $list })
 s3-upload-ended = the upload ended without a word
+s3-too-many-parts = an object has at most 10 000 parts
 
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-vfs-s3-name = S3

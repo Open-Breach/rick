@@ -1,5 +1,7 @@
 //! FLAC: the metadata blocks before the audio.
 
+use ext::t;
+
 use super::{Probe, be32, mp3, seconds, vorbis};
 
 /// The signature before the metadata blocks.
@@ -19,7 +21,7 @@ pub(super) fn stream_info(body: &[u8], probe: &mut Probe) {
     let samples = (u64::from(high & 0xF) << 32) | u64::from(low);
     probe.sample_rate = Some(rate);
     probe.channels = u16::try_from(((high >> 9) & 0x7) + 1).ok();
-    probe.audio_codec = Some(format!("FLAC {depth}-bit"));
+    probe.audio_codec = Some(t!("preview-media-flac-depth", bits = depth));
     if samples > 0 {
         probe.duration = seconds(samples, rate);
     }

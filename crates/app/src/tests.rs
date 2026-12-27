@@ -4775,7 +4775,7 @@ fn a_text_that_comes_later_is_shown_when_it_is_there() {
                 assert!(arrives.send(Ok(("Log".into(), text.into()))).is_ok());
             }
             Some(Err(error)) => {
-                notices.push(format!("Ask later: {}", ops::said(&error)));
+                notices.push(format!("Ask later: {}", ext::said(&error)));
                 assert!(arrives.send(Err(error)).is_ok());
             }
             None => drop(arrives),
@@ -8625,6 +8625,41 @@ mod install {
     }
 
     #[test]
+    fn a_download_that_leads_nowhere_or_does_not_fit_has_its_own_words() {
+        use plugins_registry::Error;
+        ext::i18n::add_bundled("en", crate::LOCALE_EN);
+        // The reason is `plugins-registry`'s own: reworded there, it would
+        // stay English without a word.
+        let server = Server::start();
+        let url = server.url("downloads/loop.rkp");
+        server.redirect("downloads/loop.rkp", &url);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let to = dir.path().join("loop.rkp");
+        let answer = runtime::block_on(plugins_registry::download(
+            &url,
+            &to,
+            "0.4.0",
+            None,
+            &mut |_| {},
+        ));
+        let Err(Error::Fetch(reason)) = answer else {
+            panic!("a loop: {answer:?}");
+        };
+        let said = crate::registry::led_nowhere(&reason);
+        assert_eq!(said, Some(format!("{url}: more than 10 redirects")));
+        assert_eq!(crate::registry::led_nowhere("HTTP 404"), None);
+
+        let full = Error::Io {
+            path: "loop.rkp".into(),
+            source: std::io::ErrorKind::StorageFull.into(),
+        };
+        assert_eq!(
+            ext::said(&crate::registry::failure(&full)),
+            "loop.rkp: no space is left on the drive"
+        );
+    }
+
+    #[test]
     fn an_address_that_is_not_https_is_refused_and_a_download_that_fails_says_so() {
         let (server, signer) = (Server::start(), Signer::new(1));
         server.publish(&signer, &index(&server, &package("1.2.0")));
@@ -9155,6 +9190,60 @@ mod suggest {
             Some(install("preview-3d", 2048))
         );
         assert_eq!(kinds(&h.app, ConnectionSection::Network).len(), 1);
+    }
+
+    /// The language is the process's, and the other tests read English in
+    /// it: this one runs again in a process of its own and chooses German
+    /// there.
+    #[test]
+    fn a_plugin_that_is_off_and_an_error_are_said_in_german() {
+        const TEST: &str = "tests::suggest::a_plugin_that_is_off_and_an_error_are_said_in_german";
+        const MARK: &str = "RICK_TEST_GERMAN";
+        if std::env::var_os(MARK).is_none() {
+            let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
+            let output = std::process::Command::new(&exe)
+                .args([TEST, "--exact", "--nocapture"])
+                .env(MARK, "1")
+                .output()
+                .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let mut pdf = row("preview-pdf", "PDF preview", PluginStatus::Disabled);
+        pdf.previews = vec!["pdf".to_owned()];
+        let settings = "language = \"de\"\n[plugins]\ndisabled = [\"preview-pdf\"]\n";
+        let mut h = rick(&fake(), settings, vec![pdf]);
+        let suggestion = h.app.suggestion_for_file("a.pdf");
+        assert_eq!(
+            suggestion.map(|found| (found.name, found.description)),
+            Some((
+                "PDF-Vorschau".to_owned(),
+                "Zeigt PDF-Dateien Seite für Seite mit pdfium, mit Suche im Text.".to_owned()
+            ))
+        );
+
+        h.take_events();
+        h.send(Command::SwitchLayout(Some("Arbeit".to_owned())));
+        let events = h.take_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notify { text, .. } if text == "Layout Arbeit: nicht gefunden"
+            )),
+            "{events:?}"
+        );
+        assert_eq!(crate::plugins::package_filter().name, "Rick-Plugin-Paket");
+        let turning = crate::registry::led_nowhere("https://a.example: more than 10 redirects");
+        assert_eq!(
+            turning.as_deref(),
+            Some("https://a.example: mehr als 10 Weiterleitungen")
+        );
     }
 
     #[test]
@@ -10022,6 +10111,32 @@ mod shares {
                 if text.contains("/dev/nvme0n1p3"))
         }));
     }
+}
+
+/// A plugin whose file is missing in the list keeps its English name until it
+/// is loaded.
+#[test]
+fn every_plugins_german_file_is_bundled() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or_else(|| panic!("the crates folder"));
+    let mut found = 0;
+    for folder in fs::read_dir(crates).unwrap_or_else(|e| panic!("{e}")) {
+        let folder = folder.unwrap_or_else(|e| panic!("{e}"));
+        if !folder.file_name().to_string_lossy().starts_with("ext-") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(folder.path().join("locales/de.ftl")) else {
+            continue;
+        };
+        found += 1;
+        assert!(
+            crate::PLUGIN_LOCALES_DE.contains(&text.as_str()),
+            "{} is not in PLUGIN_LOCALES_DE",
+            folder.path().display()
+        );
+    }
+    assert_eq!(found, crate::PLUGIN_LOCALES_DE.len());
 }
 
 /// What the decorators are handed, and what follows when one says that it

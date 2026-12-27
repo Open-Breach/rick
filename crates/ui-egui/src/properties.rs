@@ -216,7 +216,7 @@ impl PropertiesDialog {
             Some(Ask::Close) => close = true,
             Some(Ask::Copy(text)) => {
                 if let Err(error) = app.platform().set_text(&text) {
-                    requests.push(Request::Toast(Level::Error, error.to_string()));
+                    requests.push(Request::Toast(Level::Error, ext::said(&error)));
                 }
             }
             Some(Ask::System) => {

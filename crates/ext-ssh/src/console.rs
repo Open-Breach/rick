@@ -79,8 +79,10 @@ impl SshConsole {
                         {
                             let mut screen = lock(&console.screen);
                             let mut parser = ext::terminal::vte::Parser::new();
-                            parser
-                                .advance(&mut *screen, format!("{alias}: {error}\r\n").as_bytes());
+                            parser.advance(
+                                &mut *screen,
+                                format!("{alias}: {}\r\n", ext::said(&error)).as_bytes(),
+                            );
                         }
                         *lock(&console.exit) = Some(-1);
                         console.changed();

@@ -368,10 +368,8 @@ fn a_failed_job_s_error_unfolds_in_the_drawer_and_stays_as_a_notice() {
     }
     steps(&mut harness);
     // The error as the job reports it.
-    let error = Error::Io(std::io::Error::other(LONG_ERROR)).to_string();
-    assert!(error.ends_with(LONG_ERROR));
-    let whole = format!("Sync photos: {error}");
-    let row = format!("Sync photos · {error}");
+    let whole = format!("Sync photos: {LONG_ERROR}");
+    let row = format!("Sync photos · {LONG_ERROR}");
 
     // Where the user acted: a notice with the job's name and the whole
     // error, wrapped over several lines and not cut.

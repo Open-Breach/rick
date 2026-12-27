@@ -233,16 +233,53 @@ const SEARCH: Category = Category::Search;
 const PREVIEW: Category = Category::Preview;
 const LIST: Category = Category::List;
 
-/// A shortcut as the user reads it in a menu or a hint: the canonical
-/// text with `Mod` written as the platform's key, *Ctrl* or *Cmd*
-/// (SPEC.md *Keyboard shortcuts*). The keymap file keeps `Mod`.
+/// A shortcut as the user reads it in a menu or a hint: the names of its
+/// keys in the chosen language, with `Mod` written as the platform's key,
+/// *Ctrl* or *Cmd* (SPEC.md *Keyboard shortcuts*). The keymap file keeps
+/// [`Shortcut::text`], with `Mod` and the English names.
 #[must_use]
 pub fn spelled(shortcut: Shortcut) -> String {
-    let text = shortcut.text();
-    match text.strip_prefix("Mod+") {
-        Some(rest) => format!("{}+{rest}", platform::MOD_KEY),
-        None => text,
+    names(shortcut).join("+")
+}
+
+/// The names of a shortcut's keys as [`spelled`] joins them, the modifiers
+/// first.
+pub(crate) fn names(shortcut: Shortcut) -> Vec<String> {
+    let mut names = Vec::new();
+    if shortcut.modifiers.contains(Modifiers::MOD) {
+        names.push(match platform::MOD_KEY {
+            "Ctrl" => t!("key-ctrl"),
+            other => other.to_owned(),
+        });
     }
+    if shortcut.modifiers.contains(Modifiers::SHIFT) {
+        names.push(t!("key-shift"));
+    }
+    if shortcut.modifiers.contains(Modifiers::ALT) {
+        names.push(t!("key-alt"));
+    }
+    names.push(match shortcut.key {
+        Key::Char('+') => t!("key-plus"),
+        Key::Char('-') => t!("key-minus"),
+        Key::Char(c) => c.to_ascii_uppercase().to_string(),
+        Key::F(n) => format!("F{n}"),
+        Key::Enter => t!("key-enter"),
+        Key::Escape => t!("key-escape"),
+        Key::Tab => t!("key-tab"),
+        Key::Backspace => t!("key-backspace"),
+        Key::Delete => t!("key-delete"),
+        Key::Insert => t!("key-insert"),
+        Key::Home => t!("key-home"),
+        Key::End => t!("key-end"),
+        Key::PageUp => t!("key-page-up"),
+        Key::PageDown => t!("key-page-down"),
+        Key::Up => t!("key-up"),
+        Key::Down => t!("key-down"),
+        Key::Left => t!("key-left"),
+        Key::Right => t!("key-right"),
+        Key::Space => t!("key-space"),
+    });
+    names
 }
 
 /// Every intent the UI handles itself, with the spec's default bindings.
@@ -1357,6 +1394,7 @@ mod tests {
 
     #[test]
     fn settings_rebind_and_unbind() {
+        crate::english();
         let registry = Registry::new();
         let mut settings = Settings::default();
         let map = KeyMap::new(&registry, &settings);
@@ -1388,6 +1426,7 @@ mod tests {
 
     #[test]
     fn a_hint_spells_mod_as_the_platform_s_key() {
+        crate::english();
         let key = |text: &str| -> Shortcut { text.parse().unwrap_or_else(|e| panic!("{e}")) };
         let name = platform::MOD_KEY;
         assert!(name == "Ctrl" || name == "Cmd", "{name}");
@@ -1398,6 +1437,47 @@ mod tests {
         assert_eq!(spelled(key("Alt+Left")), "Alt+Left");
         assert_eq!(spelled(key("F2")), "F2");
         assert_eq!(key("Mod+N").text(), "Mod+N");
+        // In English every other key is spelled as the keymap writes it.
+        for text in [
+            "Shift+Alt+Up",
+            "Down",
+            "Right",
+            "Plus",
+            "Alt+Minus",
+            "Enter",
+            "Escape",
+            "Tab",
+            "Backspace",
+            "Delete",
+            "Insert",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "Space",
+        ] {
+            assert_eq!(spelled(key(text)), text);
+        }
+    }
+
+    #[test]
+    fn a_hint_has_the_german_names_of_the_keys() {
+        if !crate::german("keys::tests::a_hint_has_the_german_names_of_the_keys") {
+            return;
+        }
+        let key = |text: &str| -> Shortcut { text.parse().unwrap_or_else(|e| panic!("{e}")) };
+        let name = match platform::MOD_KEY {
+            "Ctrl" => "Strg",
+            other => other,
+        };
+        let home = key("Mod+Shift+Home");
+        assert_eq!(names(home), [name, "Umschalt", "Pos1"]);
+        assert_eq!(spelled(home), format!("{name}+Umschalt+Pos1"));
+        assert_eq!(spelled(key("Alt+Left")), "Alt+Links");
+        assert_eq!(names(key("Shift+PageUp")), ["Umschalt", "Bild auf"]);
+        assert_eq!(spelled(key("Backspace")), "Rücktaste");
+        // The keymap keeps the names it is read by.
+        assert_eq!(home.text(), "Mod+Shift+Home");
     }
 
     /// An action for the table: an id, a default chord, a label.

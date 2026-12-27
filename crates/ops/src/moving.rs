@@ -1065,7 +1065,7 @@ impl Left {
             Some(first) if self.more == 0 => Err(first),
             Some(first) => Err(refusal(t!(
                 "ops-undo-and-more",
-                first = crate::said(&first),
+                first = ext::said(&first),
                 count = self.more
             ))),
         }

@@ -79,8 +79,10 @@ ssh-method-agent = agent
 ssh-method-identity-files = identity files
 ssh-method-password = password
 ssh-command-failed = the command exited with status { $status }
+ssh-no-stat = the host has no stat the SSH plugin knows; Unix-like hosts only
 ssh-upload-channel-gone = the upload channel is gone
 
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-ssh-name = SSH
 plugin-ssh-description = Browses remote hosts over SSH as folders: the hosts of ~/.ssh/config and your own in the Network section, with a console on the host.
+plugin-ssh-connection = SSH server

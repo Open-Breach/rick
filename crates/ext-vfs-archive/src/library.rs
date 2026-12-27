@@ -28,8 +28,8 @@ use crate::ID;
 /// The setting's key in `vfs-archive.toml`: the path of the library.
 pub const LIBRARY_SETTING: &str = "sevenzip_library";
 
-/// The library's name, as the file dialogue's filter calls it; the pane's
-/// message has it in the user's language.
+/// The library's name in English; the pane's message and the filter of its
+/// file dialogue have it in the user's language.
 pub const LIBRARY_NAME: &str = "7-Zip library";
 
 /// The settings the plugin declares: the library path, a text field.
@@ -118,7 +118,7 @@ impl MissingLibrary {
             install: self.hint.clone(),
             setting: (ID, LIBRARY_SETTING),
             filters: vec![DialogFilter {
-                name: LIBRARY_NAME,
+                name: ext::i18n::label(t!("vfs-archive-library-name")),
                 extensions: &["so", "dylib", "dll"],
             }],
             detail: t!(
