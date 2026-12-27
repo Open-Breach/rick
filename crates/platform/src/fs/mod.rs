@@ -753,6 +753,29 @@ mod tests {
         assert_eq!(stat(dir.path()).map(|e| e.kind).ok(), Some(RawKind::Dir));
     }
 
+    /// Windows takes more than 260 characters only with the `\\?\` prefix.
+    #[test]
+    fn a_long_path_is_listed_looked_up_copied_and_measured() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let deep = (0..4).fold(dir.path().to_path_buf(), |path, _| {
+            path.join("a".repeat(100))
+        });
+        fs::create_dir_all(&deep).unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (deep.join("from.txt"), deep.join("to.txt"));
+        fs::write(&from, b"data").unwrap_or_else(|e| panic!("{e}"));
+
+        let found = stat(&from).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((found.kind, found.size), (RawKind::File, Some(4)));
+        assert!(same_file(&from, &from).unwrap_or_else(|e| panic!("{e}")));
+        allocated_size(&from).unwrap_or_else(|e| panic!("{e}"));
+        copy_file(&from, &to, false, &mut |_, _| true).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(fs::read(&to).unwrap_or_else(|e| panic!("{e}")), b"data");
+        let mut reader = DirReader::open(&deep).unwrap_or_else(|e| panic!("{e}"));
+        let listed = reader.next_batch(10).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|entry| entry.id == found.id));
+    }
+
     #[test]
     fn copy_preserves_content_and_reports_progress() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));

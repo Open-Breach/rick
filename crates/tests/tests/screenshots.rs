@@ -4541,7 +4541,7 @@ fn screenshots_of_the_available_plugins() {
         shoot(&mut harness, &format!("extensions-installed-{mode}"));
     }
     // The *Available* list, on its first plugin.
-    choose(&mut harness, "Available 10");
+    choose(&mut harness, "Available 11");
     settle(&mut harness);
     for (theme, mode) in modes {
         set(&mut harness, theme);

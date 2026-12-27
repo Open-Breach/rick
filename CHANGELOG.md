@@ -387,6 +387,9 @@ the pull request that brought the change.
 - A folder and something in it, both selected, are downloaded once (#410).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
   Until Rick can show them they appear in the hex view (#412).
+- Files and folders whose path is longer than 260 characters work on
+  Windows: such a folder opens, and such a file can be looked up, previewed
+  and copied. Rick said "not found" before (#445).
 
 ### Security
 
