@@ -231,7 +231,7 @@ the pull request that brought the change.
 - On Linux a folder that holds several mounts, such as `/`, shows each of
   them. Rick took them for one, listed it several times and left the others
   out, and moved what was dropped on one where it copies to another drive
-  (#NNN).
+  (#454).
 - The preview of an HTML file whose head has no end tag shows the page; it
   was empty (#447).
 - Table cells that span several columns or rows no longer move the cells
