@@ -111,6 +111,11 @@ the pull request that brought the change.
   beside it. *File info* has the schema, the compression and the writer of
   a Parquet file, and *Copy* takes the shown rows as a table. A plugin of
   its own, under *Extensions* (#440).
+- **Camera RAW photos in the preview**: CR2, CR3, NEF, ARW and DNG show the
+  picture the camera put inside, upright, with camera, lens, exposure and
+  date in *File info*. The footer says that it is the embedded picture and
+  gives both sizes. The Icons view shows them too, and only the parts
+  needed are read. A plugin of its own, under *Extensions* (#PR).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
