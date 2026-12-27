@@ -1,5 +1,6 @@
 //! Temporary (issue 390): the start of the benchmark `startup`, many times
 //! in one process, for a profiler, and its parts on their own.
+#![allow(clippy::unwrap_used, clippy::unchecked_time_subtraction)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,11 +36,8 @@ fn main() {
             println!("{name}: {} {} bytes", font.family, font.bytes.len());
         }
     }
-    let medium = time("read the medium font", || {
-        system.ui.as_ref().and_then(platform::fonts::medium)
-    });
     time("make the definitions", || {
-        ui_egui::fonts::definitions(&system, medium.as_ref())
+        ui_egui::fonts::definitions(&system)
     });
     for (name, fonts) in [
         ("bundled", platform::Fonts::default()),
@@ -47,7 +45,7 @@ fn main() {
     ] {
         time(&format!("a frame of text, {name} fonts"), || {
             let ctx = egui::Context::default();
-            ui_egui::fonts::install(&ctx, &fonts, None);
+            ui_egui::fonts::install(&ctx, &fonts);
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.label("The quick brown fox jumps over the lazy dog 0123456789");
             })

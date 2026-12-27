@@ -861,7 +861,7 @@ mod tests {
             speed: None,
         };
         let ctx = egui::Context::default();
-        crate::fonts::install(&ctx, &platform::Fonts::default(), None);
+        crate::fonts::install(&ctx, &platform::Fonts::default());
         let mut job = egui::text::LayoutJob::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let scheme = theme::scheme(ui);

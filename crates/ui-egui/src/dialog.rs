@@ -1837,7 +1837,7 @@ mod tests {
     #[test]
     fn a_headers_glyph_is_an_icons_name() {
         let ctx = egui::Context::default();
-        crate::fonts::install(&ctx, &platform::Fonts::default(), None);
+        crate::fonts::install(&ctx, &platform::Fonts::default());
         let head = Header::new(HeaderIcon::Glyph("CODE"));
         let mut drawn = ctx.run_ui(egui::RawInput::default(), |ui| {
             header(ui, "Clone", Some(&head), false);
