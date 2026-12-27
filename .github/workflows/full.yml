@@ -62,7 +62,7 @@ jobs:
     # The Windows runner spends about 15 minutes on the steps and several
     # more saving the cache, which the shared libraries and the plugin
     # libraries made larger.
-    timeout-minutes: 45
+    timeout-minutes: 60
     # Issue 18: the media previewer's playback is built only where the
     # GStreamer development files are (Linux, from the system packages);
     # macOS and Windows build it without, and the release workflow bundles
