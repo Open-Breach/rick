@@ -1,5 +1,6 @@
 //! The user's desktop, as far as a plugin may use it.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use plugin_abi::args::{Args, Fault, Pack, bad, missing};
 use plugin_abi::contract::{
     Call, DESKTOP_CLIPBOARD_TEXT, DESKTOP_DELETE_TRASHED, DESKTOP_EMPTY_TRASH, DESKTOP_GET_SECRET,
     DESKTOP_LIST_TRASH, DESKTOP_OPEN_TERMINAL, DESKTOP_RESTORE_TRASHED, DESKTOP_RUN_DETACHED,
-    DESKTOP_STORE_SECRET, DESKTOP_TRASH, DESKTOP_VOLUMES,
+    DESKTOP_RUN_ELEVATED, DESKTOP_STORE_SECRET, DESKTOP_TRASH, DESKTOP_VOLUMES,
 };
 use plugin_abi::link::Object;
 
@@ -69,12 +70,19 @@ impl Object for Desktop {
         if call.name == DESKTOP_EMPTY_TRASH.name {
             return Ok(self.0.empty_trash()?);
         }
+        if call.name == DESKTOP_RUN_ELEVATED.name {
+            let (program, given) = program(&args)?;
+            let output = self.0.run_elevated(&program, &given)?;
+            if let Some(code) = output.code {
+                answer.int("code", code.into());
+            }
+            answer.raw_bytes("stdout", output.stdout);
+            answer.raw_bytes("stderr", output.stderr);
+            return Ok(());
+        }
         let dir = args.path("dir").ok_or_else(|| bad("no folder"))?;
         if call.name == DESKTOP_RUN_DETACHED.name {
-            let program = args.system_path("program");
-            let program = program.ok_or_else(|| missing("program"))?;
-            let given = args.system_paths("args")?;
-            let given: Vec<_> = given.into_iter().map(PathBuf::into_os_string).collect();
+            let (program, given) = program(&args)?;
             return Ok(self.0.run_detached(&program, &given, &to_path(&dir)?)?);
         }
         if call.name != DESKTOP_OPEN_TERMINAL.name {
@@ -88,4 +96,12 @@ impl Object for Desktop {
         let command = args.given("command").then_some(&*command);
         Ok(self.0.open_terminal(&to_path(&dir)?, command)?)
     }
+}
+
+/// The program to start, and its arguments.
+fn program(args: &Args<'_>) -> Result<(PathBuf, Vec<OsString>), Fault> {
+    let program = args.system_path("program");
+    let given = args.system_paths("args")?;
+    let given = given.into_iter().map(PathBuf::into_os_string).collect();
+    Ok((program.ok_or_else(|| missing("program"))?, given))
 }

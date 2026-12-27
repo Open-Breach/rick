@@ -1448,6 +1448,30 @@ fn a_list_of_paths_crosses_whole_or_not_at_all() {
     assert_eq!(none.unwrap(), Vec::<std::path::PathBuf>::new());
 }
 
+/// What a program wrote crosses as the bytes it wrote, whatever they are,
+/// and one that was killed has no code.
+#[test]
+fn the_output_of_a_program_crosses_as_it_is() {
+    let keys = contract::DESKTOP_RUN_ELEVATED.gives;
+    for code in [Some(0), Some(-1), Some(64), None] {
+        let read = across(
+            keys,
+            |answer| {
+                if let Some(code) = code {
+                    answer.int("code", code);
+                }
+                answer.raw_bytes("stdout", &b""[..]);
+                answer.raw_bytes("stderr", &b"\xff\0\n"[..]);
+            },
+            |args| {
+                let bytes = |name| args.bytes(name).to_vec();
+                Ok((args.int("code"), bytes("stdout"), bytes("stderr")))
+            },
+        );
+        assert_eq!(read.unwrap(), (code, Vec::new(), b"\xff\0\n".to_vec()));
+    }
+}
+
 /// A command answers a text or an outcome; one that says neither is told
 /// apart from both.
 #[test]

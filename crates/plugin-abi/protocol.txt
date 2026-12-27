@@ -889,6 +889,12 @@ protocol 2
   call desktop.run_detached takes program: path
   call desktop.run_detached takes args: list of path
   call desktop.run_detached takes dir: path
+  call desktop.run_elevated answers when it is done, from a worker
+  call desktop.run_elevated takes program: path
+  call desktop.run_elevated takes args: list of path
+  call desktop.run_elevated gives code: int, optional
+  call desktop.run_elevated gives stdout: bytes
+  call desktop.run_elevated gives stderr: bytes
   call desktop.clipboard_text answers when it is done, from a worker
   call desktop.clipboard_text gives text: text, optional, secret
   call desktop.trash answers when it is done, from a worker

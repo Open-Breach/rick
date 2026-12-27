@@ -40,9 +40,10 @@
 //! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
 //!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
 //!   knows Rick's folder and the user's, lists the volumes, starts a program,
-//!   reads and stores secrets, looks after the trash, opens the user's
-//!   terminal and reads the text on the user's clipboard, which may take a
-//!   while. The other services answer *not supported*;
+//!   runs one as the administrator, reads and stores secrets, looks after
+//!   the trash, opens the user's terminal and reads the text on the user's
+//!   clipboard, which may take a while. The other services answer *not
+//!   supported*;
 //! - a question asked through [`Registry::prompts`](ext::Registry::prompts)
 //!   is shown by Rick. One that cannot be asked is answered as dismissed.
 //!
