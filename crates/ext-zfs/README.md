@@ -22,7 +22,11 @@ naming the snapshot. A Decorator adds a ZFS
 section with the dataset, its snapshots and its main properties to the
 info panel. Every call to ZFS goes through the `Zfs` runner trait, which
 tests replace with a scripted fake. Specified in `specs/ext-zfs.md`. It
-is a plugin (`plugins/zfs/`, manifest platform Linux) that depends on
-`ext`, `types` and `sys` only; `rick` (which builds the helper from it and
-compiles the plugin in behind `zfs`) and `tests` link it, and the plugin
-host loads it.
+is a plugin (`plugins/zfs/`, manifest platform Linux) that ships behind the
+C interface (specs/plugin-boundary.md): `cargo xtask boundary` builds it
+with the feature `boundary`. The helper comes with Rick and the plugin by
+itself, so the helper's command line is a contract between the two that only
+grows; it is written down in `rick-zfs.txt`, which the tests hold the code
+to. The crate may depend on `ext`, `types` and `sys`, and with `boundary` on
+`plugin-sdk`; `rick` (which builds the helper from it and compiles the
+plugin in behind `zfs`) and `tests` link it, and the plugin host loads it.

@@ -8,9 +8,9 @@
 //! contributes nothing visible.
 //!
 //! The crate builds as a `cdylib` that the plugin host loads from
-//! `plugins/zfs/` through the entry point [`ext::plugin!`] declares, and as
-//! an `rlib` for the binary's opt-in `zfs` feature and the tests. Its
-//! manifest names Linux as its only platform.
+//! `plugins/zfs/`, shipped behind the C interface (the feature `boundary`),
+//! and as an `rlib` for the binary's opt-in `zfs` feature, its helper and
+//! the tests. Its manifest names Linux as its only platform.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
 // allowance (QUESTIONS.md 82).
@@ -143,7 +143,13 @@ impl Extension for ZfsExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(ZfsExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(ZfsExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;
