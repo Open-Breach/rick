@@ -1106,7 +1106,7 @@ mod tests {
     fn the_pairs_meet_wcag_contrast() {
         for scheme in [&Scheme::LIGHT, &Scheme::DARK] {
             let s = scheme;
-            let text_pairs: [(&str, Color32, Color32); 29] = [
+            let text_pairs: [(&str, Color32, Color32); 30] = [
                 ("primary on window", s.text_primary, s.bg_window),
                 ("primary on panel", s.text_primary, s.bg_panel),
                 ("primary on pane", s.text_primary, s.bg_pane),
@@ -1151,6 +1151,11 @@ mod tests {
                 ("warning on dialog", s.status_warning, s.dialog_bg),
                 ("danger on card", s.status_danger, s.bg_card),
                 ("trash pills", s.trash_low_text, s.trash_low_bg),
+                (
+                    "trash pill on the current place",
+                    s.trash_low_text,
+                    s.bg_pane,
+                ),
                 ("button text", Scheme::ON_BUTTON, s.accent_button),
             ];
             for (what, fg, bg) in text_pairs {
@@ -1190,6 +1195,23 @@ mod tests {
             for (what, fg, bg) in control_pairs {
                 let ratio = contrast(fg, bg);
                 assert!(ratio >= 3.0, "{}: {what} {ratio:.2}", s.name);
+            }
+        }
+    }
+
+    /// On the fill of the current place in the side panel the greys of a
+    /// drive's track and of the small Trash pill can hardly be seen, and
+    /// `bg/pane` can (specs/gui-side-panel.md *Current place*).
+    #[test]
+    fn the_ground_on_the_current_place_stands_out_from_it() {
+        for s in [&Scheme::LIGHT, &Scheme::DARK] {
+            let marked = s.bg_selected_inactive;
+            for grey in [s.bg_track, s.trash_low_bg] {
+                assert!(contrast(grey, marked) < 1.1, "{}", s.name);
+            }
+            assert!(contrast(s.bg_pane, marked) >= 1.2, "{}", s.name);
+            for usage in [s.accent_usage, s.status_warning, s.status_danger] {
+                assert!(contrast(usage, s.bg_pane) >= 3.0, "{}", s.name);
             }
         }
     }

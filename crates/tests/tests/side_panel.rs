@@ -2524,10 +2524,29 @@ fn families_of(harness: &Harness<'_, RickUi>, text: &str) -> Vec<egui::FontFamil
         .collect()
 }
 
+/// The fills of the shapes of `height` in the panel's row `at`.
+fn fills_of(harness: &Harness<'_, RickUi>, at: egui::Rect, height: f32) -> Vec<egui::Color32> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(r)
+                if at.contains(r.rect.center()) && (r.rect.height() - height).abs() < 0.1 =>
+            {
+                Some(r.fill)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The marked row's label is in medium weight, as the section headers and
-/// the last part of the path are (specs/gui-side-panel.md *Current place*).
+/// the last part of the path are, and what is grey on the other rows is
+/// `bg/pane` on it, where the greys would not show (specs/gui-side-panel.md
+/// *Current place*).
 #[test]
-fn the_marked_row_is_in_medium_weight() {
+fn the_marked_row_is_in_medium_weight_and_its_greys_show() {
     let dir = tree();
     fs::write(dir.path().join("gone.txt"), "gone").unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
@@ -2543,18 +2562,41 @@ fn the_marked_row_is_in_medium_weight() {
     assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
         !panel_rects(h, "STICK").is_empty() && !h.state().app().model().trash.items.is_empty()
     }));
+    let scheme = ui_egui::theme::scheme_of(&harness.ctx);
     let medium = ui_egui::fonts::medium(13.0).family;
     let regular = egui::FontFamily::Proportional;
+    // The whole row, as the panel announces it.
+    let row = |harness: &Harness<'_, RickUi>, name: &str| panel_rects(harness, name)[0];
     assert_eq!(
         families_of(&harness, "This machine"),
         std::slice::from_ref(&medium)
     );
 
     let stick = local(stick.path());
-    for (to, stick_font, trash_font) in [
-        (local(dir.path()), &regular, &regular),
-        (stick, &medium, &regular),
-        (Virtual::Trash.location(), &regular, &medium),
+    // The place the pane is in, and the grey of the drive's track and of
+    // the Trash pill.
+    for (to, stick_font, track, trash_font, pill) in [
+        (
+            local(dir.path()),
+            &regular,
+            scheme.bg_track,
+            &regular,
+            scheme.trash_low_bg,
+        ),
+        (
+            stick,
+            &medium,
+            scheme.bg_pane,
+            &regular,
+            scheme.trash_low_bg,
+        ),
+        (
+            Virtual::Trash.location(),
+            &regular,
+            scheme.bg_track,
+            &medium,
+            scheme.bg_pane,
+        ),
     ] {
         let at = pane(&harness);
         let place = to.path.clone();
@@ -2570,6 +2612,11 @@ fn the_marked_row_is_in_medium_weight() {
             std::slice::from_ref(trash_font),
             "{place:?}"
         );
+        // The whole track lies under the part that is filled.
+        let bar = fills_of(&harness, row(&harness, "STICK"), 4.0);
+        assert_eq!(bar.first(), Some(&track), "{place:?}");
+        let trash = fills_of(&harness, row(&harness, "Trash"), 20.0);
+        assert_eq!(trash, [pill], "{place:?}");
     }
 }
 

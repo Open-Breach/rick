@@ -120,6 +120,15 @@ impl Tone {
             _ => egui::FontId::proportional(TEXT_BODY),
         }
     }
+
+    /// `grey`, a token that is told from the panel but not from the fill of
+    /// the current place, as the row shows it: `bg/pane` there.
+    fn ground(self, scheme: &Scheme, grey: egui::Color32) -> egui::Color32 {
+        match self {
+            Self::Current => scheme.bg_pane,
+            _ => grey,
+        }
+    }
 }
 
 /// A row's content: a 16 px glyph, its label and what sits at the right.
@@ -246,7 +255,14 @@ fn paint_row(
                 ),
                 egui::pos2(right_edge, rect.center().y + PILL_HEIGHT / 2.0),
             );
-            painter.rect_filled(pill, PILL_HEIGHT / 2.0, *bg);
+            // The grey one only: the tinted ones show on every ground. A
+            // lifted row has the fill of a card, where the grey shows.
+            let bg = if *bg == scheme.trash_low_bg && !lifted {
+                content.tone.ground(scheme, *bg)
+            } else {
+                *bg
+            };
+            painter.rect_filled(pill, PILL_HEIGHT / 2.0, bg);
             painter.galley(
                 egui::pos2(pill.left() + PILL_PAD, rect.center().y - size.y / 2.0),
                 galley,
@@ -2068,7 +2084,8 @@ fn places(
             right: trash_pill(app, place, theme::scheme(ui)),
             tone: Tone::of(here == Some(&Current::Place(place.location.clone()))),
         };
-        paint_row(ui, outer, &response, &content, held == Some(index));
+        let lifted = held == Some(index);
+        paint_row(ui, outer, &response, &content, lifted);
         let mut extra = |ui: &mut egui::Ui, requests: &mut Vec<Request>| {
             menus::divider(ui);
             if menus::item(ui, Some(icons::EDIT), &t!("panel-edit")).clicked() {
@@ -2675,6 +2692,7 @@ fn drive_card(
     // The room the percentage takes before the bar, in Compact.
     let percent_gap = if read_only { 0.0 } else { ICON_GAP };
     let fraction = volume.utilisation().unwrap_or(0.0);
+    let track = tone.ground(scheme, scheme.bg_track);
     let bar;
     if compact {
         // One line: name, the bar, the percentage.
@@ -2699,7 +2717,7 @@ fn drive_card(
         if read_only {
             read_only_bar(ui, bar);
         } else {
-            utilisation_bar(ui, bar, fraction);
+            utilisation_bar(ui, bar, fraction, track);
         }
         let name = truncated(
             ui,
@@ -2743,7 +2761,7 @@ fn drive_card(
         if read_only {
             read_only_bar(ui, bar);
         } else {
-            utilisation_bar(ui, bar, fraction);
+            utilisation_bar(ui, bar, fraction, track);
         }
     }
     if read_only {
