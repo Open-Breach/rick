@@ -27,6 +27,8 @@
 
 mod cr3;
 mod error;
+#[path = "../../ext-preview-image/src/exif_words.rs"]
+mod exif_words;
 pub mod fixtures;
 mod found;
 mod jpeg;

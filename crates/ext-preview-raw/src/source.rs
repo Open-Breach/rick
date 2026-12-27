@@ -4,7 +4,7 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ext::{Capabilities, Provider, ReadHandle};
+use ext::{Capabilities, Provider, ReadHandle, t};
 use tokio::io::AsyncReadExt as _;
 use types::{CancelToken, Error, Location};
 
@@ -142,7 +142,9 @@ impl Source {
                     .ok()
                     .and_then(|at| at.checked_add(len))
                     .filter(|end| *end <= MAX_PREFIX)
-                    .ok_or(Error::Unsupported("RAW file larger than 512 MiB"))?;
+                    .ok_or_else(|| {
+                        Error::Unsupported(ext::i18n::label(t!("preview-raw-file-too-large")))
+                    })?;
                 if bytes.len() < end {
                     wait(&self.cancel, async {
                         let mut from = match reader.take() {

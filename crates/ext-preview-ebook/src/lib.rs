@@ -171,7 +171,9 @@ impl Previewer for EbookPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("book larger than 256 MiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-ebook-file-too-large"
+            ))));
         }
         let name = loc.path.file_name().map_or_default(|name| {
             let name = String::from_utf8_lossy(name).into_owned();

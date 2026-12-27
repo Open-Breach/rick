@@ -26,6 +26,11 @@ preview-icons-hotspot-at = hotspot { $x }, { $y }
 preview-icons-none-decodable = no variant of the { $format } can be decoded: { $reasons }
 preview-icons-holds-none = it holds none
 
+preview-icons-too-large = icon container larger than 64 MiB
+preview-icons-not-a-container = not an icon container
+preview-icons-damaged = the icon file is damaged, incomplete or of an unknown kind
+preview-icons-variant-damaged = damaged or of an unknown kind
+
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-preview-icons-name = Icon preview
 plugin-preview-icons-description = Previews icon files, ICO, CUR, ICNS and XPM, with every size in the file as a page.

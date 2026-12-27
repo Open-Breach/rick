@@ -47,6 +47,8 @@ preview-sheet-reason-too-many-formats = mehr als 1.000.000 Zellformate
 preview-sheet-reason-beginning-unread = ihr Anfang ist nicht lesbar
 preview-sheet-reason-no-part = der Teil { $name } fehlt
 
+preview-sheet-file-too-large = die Arbeitsmappe ist größer als 128 MiB
+
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-preview-sheet-name = Tabellen-Vorschau
 plugin-preview-sheet-description = Zeigt Tabellendokumente, XLSX, XLSM, XLS und ODS, als Tabelle, ein Blatt nach dem anderen, ohne LibreOffice.

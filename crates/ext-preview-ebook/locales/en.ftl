@@ -47,6 +47,8 @@ preview-ebook-reason-missing = { $file } is missing
 preview-ebook-reason-package-too-large = its package file is over 8 MiB
 preview-ebook-reason-unread = reading it failed
 
+preview-ebook-file-too-large = book larger than 256 MiB
+
 # The plugin itself, under Extensions and in the settings.
 plugin-preview-ebook-name = E-book preview
 plugin-preview-ebook-description = Previews EPUB books: the cover, the facts and the chapters, one at a time.

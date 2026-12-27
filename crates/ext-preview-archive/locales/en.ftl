@@ -53,6 +53,10 @@ preview-archive-first-entries-shown = first { $count } entries shown
 preview-archive-entry-encrypted = (encrypted)
 preview-archive-and-more = … and { $count } more
 
+preview-archive-too-large = archive on a remote provider larger than 256 MiB
+preview-archive-not-an-archive = not an archive this previewer lists
+preview-archive-damaged = the archive is damaged, incomplete or of an unknown kind
+
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-preview-archive-name = Archive preview
 plugin-preview-archive-description = Lists what is inside archives and disk images, zip, the tar family, 7z, RAR, ISO and more, without extracting or mounting them.

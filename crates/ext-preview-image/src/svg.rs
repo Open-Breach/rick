@@ -235,24 +235,44 @@ fn root(text: &str) -> Option<Root> {
     })
 }
 
-/// The parser's message for the footer, with line and column when the
-/// error has a position.
+/// Why there is no picture, for the footer, with line and column when the
+/// XML does not parse. The parser's own words are in the log.
 fn describe(error: &usvg::Error) -> String {
     match error {
         usvg::Error::ParsingFailed(parse) => {
+            use usvg::roxmltree::Error as Xml;
+
             let pos = parse.pos();
-            let message = parse.to_string();
-            let message = message
-                .strip_suffix(&format!(" at {pos}"))
-                .unwrap_or(&message);
+            let reason = match parse {
+                Xml::UnexpectedCloseTag(expected, found, _) => t!(
+                    "preview-image-xml-tag",
+                    expected = expected.as_str(),
+                    found = found.as_str()
+                ),
+                Xml::UnknownNamespace(prefix, _) => {
+                    t!("preview-image-xml-namespace", prefix = prefix.as_str())
+                }
+                Xml::UnexpectedEndOfStream => t!("preview-image-xml-ends"),
+                Xml::UnclosedRootNode => t!("preview-image-xml-unclosed"),
+                _ => t!("preview-image-xml-malformed"),
+            };
             t!(
                 "preview-image-not-rendered-at",
-                reason = message,
+                reason = reason,
                 line = pos.row,
                 column = pos.col
             )
         }
-        other => t!("preview-image-not-rendered", reason = other.to_string()),
+        other => {
+            let reason = match other {
+                usvg::Error::NotAnUtf8Str => t!("preview-image-svg-utf8"),
+                usvg::Error::MalformedGZip => t!("preview-image-svg-gzip"),
+                usvg::Error::ElementsLimitReached => t!("preview-image-svg-elements"),
+                usvg::Error::InvalidSize => t!("preview-image-svg-size"),
+                other => other.to_string(),
+            };
+            t!("preview-image-not-rendered", reason = reason)
+        }
     }
 }
 
@@ -294,8 +314,6 @@ impl SvgDoc {
     /// size limit. A document usvg rejects is not an error here: it opens
     /// on the source view with the message in the footer.
     pub fn new(name: &str, bytes: &[u8]) -> Result<Self, Error> {
-        let invalid =
-            |e: String| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
         let file_size = bytes.len();
         let mut decompressed = None;
         let xml: Vec<u8> = if bytes.starts_with(&GZIP_MAGIC) {
@@ -303,9 +321,11 @@ impl SvgDoc {
             flate2::read::GzDecoder::new(bytes)
                 .take(super::MAX_BYTES as u64 + 1)
                 .read_to_end(&mut out)
-                .map_err(|e| invalid(format!("SVGZ: {e}")))?;
+                .map_err(super::damaged)?;
             if out.len() > super::MAX_BYTES {
-                return Err(Error::Unsupported("SVGZ inflates beyond 512 MiB"));
+                return Err(Error::Unsupported(ext::i18n::label(t!(
+                    "preview-image-svgz-too-large"
+                ))));
             }
             decompressed = Some(out.len());
             out

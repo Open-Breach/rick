@@ -396,9 +396,9 @@ impl Player {
                     break;
                 }
                 Err(_) => {
-                    let error = self.poll_bus_for_error().unwrap_or_else(|| {
-                        GstError::Pipeline("the pipeline failed to preroll".to_owned())
-                    });
+                    let error = self
+                        .poll_bus_for_error()
+                        .unwrap_or_else(|| GstError::Pipeline(t!("preview-media-not-prepared")));
                     let _ = self.pipeline.set_state(gst::State::Null);
                     return Err(error);
                 }
