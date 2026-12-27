@@ -100,6 +100,17 @@ the pull request that brought the change.
   ISBN, and in the Icons view a book shows its cover. A book with DRM says
   that its text is protected. The file list still opens an EPUB as an
   archive (#437).
+- **Photoshop files in the preview**: PSD and PSB show the picture as
+  Photoshop saved it, with its transparency, and *File info* the size,
+  colour mode, depth, resolution and the names of the layers. A file
+  saved without *Maximize Compatibility* says so and shows its small
+  thumbnail. A plugin of its own, under *Extensions* (#439).
+- **Databases in the preview**: a SQLite database shows its tables and
+  views, picked in the toolbar, and a Parquet file its rows, each the first
+  10,000. The file is only read: it is not locked, and nothing is written
+  beside it. *File info* has the schema, the compression and the writer of
+  a Parquet file, and *Copy* takes the shown rows as a table. A plugin of
+  its own, under *Extensions* (#440).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 

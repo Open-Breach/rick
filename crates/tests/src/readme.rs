@@ -186,6 +186,14 @@ pub fn extensions() -> Vec<(&'static str, Arc<dyn Extension>)> {
             Arc::new(ext_preview_ebook::EbookPreview::new()),
         ),
         (
+            "ext-preview-psd",
+            Arc::new(ext_preview_psd::PsdPreview::new()),
+        ),
+        (
+            "ext-preview-data",
+            Arc::new(ext_preview_data::DataPreview::new()),
+        ),
+        (
             "ext-preview-hex",
             Arc::new(ext_preview_hex::HexPreview::new()),
         ),
@@ -329,6 +337,9 @@ const KINDS: &[PreviewerKinds] = &[
     ("ext-preview-sheet", Kind::Documents, &[]),
     ("ext-preview-font", Kind::Documents, &[]),
     ("ext-preview-ebook", Kind::Documents, &[]),
+    ("ext-preview-psd", Kind::Media, &[]),
+    // Data formats (specs/readme.md, *File types*).
+    ("ext-preview-data", Kind::Programming, &[]),
 ];
 
 /// The kind of the type `name` that the previewer of the crate
@@ -510,6 +521,8 @@ const TYPE_NAMES: &[(&[&str], &str)] = &[
     (&["tar.lz4", "tlz4"], "TAR.LZ4"),
     (&["img", "ima", "raw"], "IMG"),
     (&["qcow2", "qcow"], "QCOW2"),
+    (&["sqlite", "sqlite3", "db", "db3"], "SQLite"),
+    (&["parquet"], "Parquet"),
 ];
 
 /// The short name of the file type a previewer claims as `extension`: the

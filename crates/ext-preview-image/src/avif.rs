@@ -1088,6 +1088,7 @@ mod tests {
     /// frame that names its own size: 3 KB once took 1.8 GB.
     #[test]
     fn a_size_hidden_behind_a_small_one_is_found() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
         let data = &coded(PLAIN)[0];
         let refused = |data: &[u8]| {
             let file = single(data, None, false).unwrap_or_else(|| panic!("no file"));

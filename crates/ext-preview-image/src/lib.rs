@@ -1635,6 +1635,7 @@ mod tests {
             let brand = boxed(*b"ftyp", &[b"avif", &full, b"avif"]);
             [brand, boxed(*b"meta", &[&full, &meta.concat()])].concat()
         };
+        english();
         let many = avif::decode(&file(127, 127)).err();
         assert_eq!(many.as_deref(), Some("the AVIF has too many tiles: 16384"));
         // So few are looked for, and the tile has no data.

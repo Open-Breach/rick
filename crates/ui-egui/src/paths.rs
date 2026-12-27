@@ -475,6 +475,7 @@ mod crumb_tests {
 
     #[test]
     fn rick_locations_start_with_their_view() {
+        crate::english();
         let trash = Location::new(ProviderId::RICK, "trash");
         let c = crumbs(&trash);
         assert_eq!(c.len(), 1);
