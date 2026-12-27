@@ -1,0 +1,117 @@
+//! The embedded JPEGs: their size, and their pixels at the size that is
+//! wanted.
+
+use std::io::Cursor;
+
+use image::RgbaImage;
+use image::imageops;
+use jpeg_decoder::{Decoder, PixelFormat};
+use types::Error;
+
+use crate::source::Source;
+
+/// How many segments may come before the size of the picture.
+const MAX_SEGMENTS: usize = 64;
+
+/// How many passes a JPEG may be made of. A progressive one has about ten,
+/// and each costs time by the size of the picture, however few its bytes.
+const MAX_SCANS: usize = 64;
+
+/// Width and height of the JPEG at `at`, or `None` where there is none that
+/// can be shown: the raw data of the sensor is packed as a JPEG too, a
+/// lossless one or one of more than eight bits.
+pub(crate) fn size(source: &mut Source, mut at: u64) -> Result<Option<(u32, u32)>, Error> {
+    if source.header(at, 2)?.as_deref() != Some(&[0xff, 0xd8]) {
+        return Ok(None);
+    }
+    at += 2;
+    for _ in 0..MAX_SEGMENTS {
+        let Some(head) = source.header(at, 4)? else {
+            return Ok(None);
+        };
+        match head[..] {
+            // A filling byte before the marker.
+            [0xff, 0xff, ..] => at += 1,
+            [0xff, 0xc0..=0xc2, ..] => {
+                let Some(frame) = source.header(at + 4, 6)? else {
+                    return Ok(None);
+                };
+                let [bits, h1, h0, w1, w0, colours] = frame[..] else {
+                    return Ok(None);
+                };
+                let (width, height) = (
+                    u32::from(u16::from_be_bytes([w1, w0])),
+                    u32::from(u16::from_be_bytes([h1, h0])),
+                );
+                let shown = bits == 8 && matches!(colours, 1 | 3) && width > 0 && height > 0;
+                return Ok(shown.then_some((width, height)));
+            }
+            // Tables and notes, which say how long they are. Anything else
+            // is another kind of JPEG, or none.
+            [0xff, 0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe, high, low] => {
+                at += 2 + u64::from(u16::from_be_bytes([high, low]));
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+/// Decodes a JPEG at the smallest of the sizes the format gives for free
+/// that still covers `want`, and says whether that is its own size.
+pub(crate) fn decode(bytes: &[u8], want: (u32, u32)) -> Option<(RgbaImage, bool)> {
+    let scans = bytes.windows(2).filter(|pair| *pair == [0xff, 0xda]);
+    if scans.count() > MAX_SCANS {
+        return None;
+    }
+    let mut decoder = Decoder::new(Cursor::new(bytes));
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    // What was measured is what is decoded.
+    if u64::from(info.width) * u64::from(info.height) > crate::found::MAX_PIXELS {
+        return None;
+    }
+    let side = |side: u32| u16::try_from(side.max(1)).unwrap_or(u16::MAX);
+    let (width, height) = decoder.scale(side(want.0), side(want.1)).ok()?;
+    let pixels = decoder.decode().ok()?;
+    let rgba = match info.pixel_format {
+        PixelFormat::RGB24 => {
+            let pixels = pixels.as_chunks::<3>().0.iter();
+            pixels.flat_map(|&[r, g, b]| [r, g, b, 255]).collect()
+        }
+        PixelFormat::L8 => pixels.iter().flat_map(|&l| [l, l, l, 255]).collect(),
+        PixelFormat::L16 | PixelFormat::CMYK32 => return None,
+    };
+    let image = RgbaImage::from_raw(width.into(), height.into(), rgba)?;
+    Some((image, (width, height) == (info.width, info.height)))
+}
+
+/// Fits a picture inside `width` by `height`, never larger than it is.
+pub(crate) fn fit(image: &RgbaImage, (width, height): (u32, u32)) -> RgbaImage {
+    let (w, h) = image.dimensions();
+    if w <= width && h <= height {
+        return image.clone();
+    }
+    let scale = (f64::from(width) / f64::from(w)).min(f64::from(height) / f64::from(h));
+    let side = |side: u32| {
+        // Below `side`, so the cast is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let side = (f64::from(side) * scale).round().max(1.0) as u32;
+        side
+    };
+    imageops::thumbnail(image, side(w), side(h))
+}
+
+/// Turns a picture as the EXIF orientation, 1 to 8, says.
+pub(crate) fn turn(image: RgbaImage, orientation: u32) -> RgbaImage {
+    match orientation {
+        2 => imageops::flip_horizontal(&image),
+        3 => imageops::rotate180(&image),
+        4 => imageops::flip_vertical(&image),
+        5 => imageops::flip_horizontal(&imageops::rotate90(&image)),
+        6 => imageops::rotate90(&image),
+        7 => imageops::flip_horizontal(&imageops::rotate270(&image)),
+        8 => imageops::rotate270(&image),
+        _ => image,
+    }
+}

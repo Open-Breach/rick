@@ -2644,6 +2644,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-preview-raw"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "image",
+ "jpeg-decoder",
+ "kamadak-exif",
+ "platform",
+ "runtime",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "types",
+ "vfs-local",
+]
+
+[[package]]
 name = "ext-preview-sheet"
 version = "0.6.2"
 dependencies = [
