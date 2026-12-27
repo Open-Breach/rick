@@ -2340,6 +2340,7 @@ dependencies = [
  "ext",
  "gix",
  "platform",
+ "plugin-sdk",
  "runtime",
  "sys",
  "tempfile",
@@ -2741,6 +2742,7 @@ version = "0.6.2"
 dependencies = [
  "ext",
  "platform",
+ "plugin-sdk",
  "roxmltree 0.21.2",
  "runtime",
  "sys",

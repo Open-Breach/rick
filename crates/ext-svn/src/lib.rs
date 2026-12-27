@@ -13,8 +13,9 @@
 //! reads the status is done.
 //!
 //! The crate builds as a `cdylib` that the plugin host loads from
-//! `plugins/svn/` through the entry point [`ext::plugin!`] declares, and
-//! as an `rlib` for the binary's opt-in `svn` feature and the tests.
+//! `plugins/svn/`, shipped behind the C interface (the feature
+//! `boundary`), and as an `rlib` for the binary's opt-in `svn` feature and
+//! the tests.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
 // allowance (QUESTIONS.md 82).
@@ -126,7 +127,13 @@ impl Extension for SvnExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(SvnExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(SvnExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Batches waiting for a working copy's status to be read, with the
 /// context to publish them through.

@@ -13,9 +13,9 @@
 //! [`DecorateCtx::publish`] when the job that reads the status is done.
 //!
 //! This is the reference plugin: the crate builds as a `cdylib` that the
-//! plugin host loads from `plugins/git/` through the entry point
-//! [`ext::plugin!`] declares, and as an `rlib` for the binary's opt-in
-//! `git` feature.
+//! plugin host loads from `plugins/git/`, shipped behind the C interface
+//! (the feature `boundary`), and as an `rlib` for the binary's opt-in `git`
+//! feature.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
 // allowance (QUESTIONS.md 82).
@@ -129,7 +129,13 @@ impl Extension for GitExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(GitExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(GitExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Batches waiting for a work tree's status to be read, with the context to
 /// publish them through.

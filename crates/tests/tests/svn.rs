@@ -14,13 +14,15 @@ use std::time::{Duration, Instant};
 use app::{App, Command, Config, Event};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use ext::{ActionId, CellValue, Invocation, Level, UiHost};
+use ext::{ActionId, CellValue, Extension, Invocation, Level, UiHost};
 use ext_svn::{STATUS_COLUMN, SvnExtension};
 use model::PaneId;
 use platform::{ConfigDir, Fake};
 use tests::local;
 use types::EntryId;
 use ui_egui::{EguiHost, RickUi};
+
+use crate::boundary::shipped_on;
 
 /// Whether `svn` and `svnadmin` are there; without them the tests skip
 /// with a note, unless `RICK_REQUIRE_SVN` is set.
@@ -133,11 +135,23 @@ struct Driver {
 impl Driver {
     fn new(start: &Path) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        Self::with(start, fake, Arc::new(SvnExtension::new()))
+    }
+
+    /// With the plugin's library as it ships.
+    fn shipped(start: &Path) -> Self {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let plugin = shipped_on("ext_svn", Some(Arc::clone(&fake)));
+        let plugin = plugin.unwrap_or_else(|| panic!("not for this platform"));
+        Self::with(start, fake, plugin)
+    }
+
+    fn with(start: &Path, fake: Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
         let ui = Arc::new(Scripted::default());
         let app = App::new(Config {
             platform: fake.clone(),
             ui: ui.clone(),
-            extensions: vec![Arc::new(SvnExtension::new())],
+            extensions: vec![extension],
             config_dir: Some(fake.config_dir()),
             start: Some(local(start)),
         });
@@ -235,16 +249,40 @@ impl Driver {
     }
 }
 
+/// The value of a row of the info panel's section for `name`.
+fn panel_row(d: &Driver, name: &str, row: &str) -> Option<String> {
+    let id = d.id_of(name);
+    let entries = d.tab().listing.entries();
+    let entry = entries.iter().find(|e| e.id == id);
+    let decorators = d.app.registry().decorators();
+    let panel = decorators[0].panel(entry.unwrap_or_else(|| panic!("no entry {name}")));
+    let rows = panel.unwrap_or_else(|| panic!("no panel for {name}")).rows;
+    rows.into_iter()
+        .find(|(name, _)| name == row)
+        .map(|(_, value)| value)
+}
+
 /// Every action of the group runs through the app on a temporary working
 /// copy and leaves it as `svn` would.
 #[test]
 fn every_svn_action_runs_headlessly() {
+    runs_every_action(Driver::new);
+}
+
+/// The same with the plugin's library as it ships, behind the C interface
+/// (specs/plugin-boundary.md).
+#[test]
+fn every_svn_action_of_the_shipped_plugin_runs_headlessly() {
+    runs_every_action(Driver::shipped);
+}
+
+fn runs_every_action(driver: fn(&Path) -> Driver) {
     if !svn_available() {
         return;
     }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let work = working_copy(dir.path());
-    let mut d = Driver::new(&work);
+    let mut d = driver(&work);
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some(""));
 
     // Commit: a change becomes a revision and the badge goes away; an
@@ -287,12 +325,15 @@ fn every_svn_action_runs_headlessly() {
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some(""));
     assert_eq!(d.status_text("later.txt").as_deref(), Some("Unversioned"));
 
-    // Update brings in what another working copy committed.
+    // Update, which the info panel follows, brings in what another working copy committed.
     let other = other_checkout(dir.path());
     fs::write(other.join("from-other.txt"), "hi\n").unwrap_or_else(|e| panic!("{e}"));
     svn(&other, &["add", "-q", "from-other.txt"]);
     svn(&other, &["commit", "-q", "-m", "from other"]);
+    let before = panel_row(&d, "tracked.txt", "Revision");
     d.run("svn.update", &[]);
+    let after = panel_row(&d, "tracked.txt", "Revision");
+    assert!(before.is_some() && before != after, "{before:?} {after:?}");
     assert!(work.join("from-other.txt").exists());
     assert_eq!(d.status_text("from-other.txt").as_deref(), Some(""));
 
