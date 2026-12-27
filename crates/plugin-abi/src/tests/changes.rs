@@ -493,6 +493,23 @@ fn a_copy_says_how_far_it_is_and_cleans_up_when_it_is_cancelled() {
 }
 
 #[test]
+fn what_was_cancelled_before_it_began_is_not_asked_for() {
+    let (proxy, seen) = desk(Desk::default());
+    let (a, b) = (shelf_at("/a"), shelf_at("/b"));
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    ext::runtime::block_on(async {
+        let options = CopyOptions::default();
+        let copied = proxy.copy(&a, &b, options, sink().0, cancel.clone());
+        assert!(matches!(copied.await, Err(Error::Cancelled)));
+        let items = [a.clone()];
+        let moved = proxy.transfer(&items, &b, TransferMode::Move, sink().0, cancel);
+        assert!(matches!(moved.await, Err(Error::Cancelled)));
+    });
+    assert!(seen.said().is_empty(), "{:?}", seen.said());
+}
+
+#[test]
 fn a_transfer_is_done_there_or_left_to_rick() {
     let (proxy, seen) = desk(Desk::default());
     let items = [shelf_at("/a"), shelf_at("/b")];

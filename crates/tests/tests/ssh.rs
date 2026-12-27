@@ -1009,14 +1009,14 @@ fn previews_a_prefix(plugin: Plugin) {
         pane,
         change: SelectionChange::Set(vec![log]),
     });
-    d.settle();
-    assert!(
-        d.events
+    // The preview itself: a quiet moment may come before it.
+    let ready = d.run_until(Duration::from_mins(1), |_, events| {
+        events
             .iter()
-            .any(|e| matches!(e, Event::PreviewReady { pane: p, .. } if *p == pane)),
-        "{:?}",
-        d.events
-    );
+            .any(|e| matches!(e, Event::PreviewReady { pane: p, .. } if *p == pane))
+    });
+    assert!(ready, "{:?}", d.events);
+    d.settle();
     let prefix = d.events.iter().find_map(|e| match e {
         Event::PreviewPrefix { served, total, .. } => Some((*served, *total)),
         _ => None,

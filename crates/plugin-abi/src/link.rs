@@ -1425,7 +1425,8 @@ impl Remote {
     }
 
     /// The same for a call that says how far it is, which goes to
-    /// `progress`.
+    /// `progress`. What was cancelled before it began is not asked for: the
+    /// other side might be done before it hears of the cancel.
     ///
     /// # Errors
     ///
@@ -1437,6 +1438,9 @@ impl Remote {
         progress: ProgressSink,
         fill: impl FnOnce(&mut Pack<'a>),
     ) -> Result<(), Fault> {
+        if cancel.is_cancelled() {
+            return Err(Fault::Failed(Error::Cancelled));
+        }
         let asked = self.asked(call, fill, |_| Ok(()), Some(progress))?;
         to_the_end(asked, cancel).await
     }
