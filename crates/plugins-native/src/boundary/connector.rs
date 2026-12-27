@@ -197,7 +197,7 @@ impl Connector for Remote {
                 let mut why = if cancel.is_cancelled() {
                     (CheckOutcome::NotRun, String::new())
                 } else {
-                    (CheckOutcome::Failed, fault.to_string())
+                    (CheckOutcome::Failed, fault.said())
                 };
                 let checks = self.checks().into_iter().map(|label| {
                     let (outcome, detail) =
