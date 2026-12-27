@@ -34,8 +34,10 @@ pub enum DataError {
 }
 
 impl DataError {
+    /// Damage of which a reader said something in words of its own.
     pub(crate) fn damaged(reason: impl std::fmt::Display) -> Self {
-        Self::Damaged(reason.to_string())
+        tracing::debug!(%reason, "data: damaged");
+        Self::Damaged(t!("preview-data-reason-structure"))
     }
 
     /// Only what is wrong, for a line that says of what.

@@ -966,6 +966,8 @@ fn a_truncated_database_says_so() {
     for length in [16, 60, 100, 4096, whole.len() - 4096] {
         let error = refused(&whole[..length]);
         assert!(error.starts_with("the file is "), "{length}: {error}");
+        // In words that are translated, not in those of SQLite.
+        assert!(!error.contains("malformed"), "{length}: {error}");
     }
 }
 

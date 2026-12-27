@@ -349,7 +349,7 @@ fn failed(error: rusqlite::Error) -> DataError {
         // Only the token interrupts.
         ErrorCode::OperationInterrupted => DataError::Cancelled,
         ErrorCode::NotADatabase => DataError::NoDatabase,
-        ErrorCode::DatabaseCorrupt | ErrorCode::SystemIoFailure => DataError::Damaged(message),
+        ErrorCode::DatabaseCorrupt | ErrorCode::SystemIoFailure => DataError::damaged(message),
         ErrorCode::OutOfMemory => DataError::TooLarge("preview-data-reason-memory"),
         ErrorCode::TooBig => DataError::TooLarge("preview-data-reason-value"),
         _ => DataError::NotShown(message),
