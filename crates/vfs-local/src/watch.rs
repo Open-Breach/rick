@@ -209,10 +209,13 @@ impl State {
                 for path in paths {
                     // It can be there anew: FSEvents tells of both at once,
                     // and the creation first.
-                    if self.look(&path.reported).await.is_some() {
-                        self.changed(&path, false).await;
-                    } else {
+                    let is_there = self.look(&path.reported).await.is_some();
+                    // Names that share a row (Windows): it is the others' now.
+                    if !is_there || self.shares_its_row(&path.key) {
                         self.removed(&path.key).await;
+                    }
+                    if is_there {
+                        self.changed(&path, false).await;
                     }
                 }
             }
@@ -287,6 +290,13 @@ impl State {
             .range((file, Arc::from(Path::new("")))..)
             .take_while(move |(of, _)| *of == file)
             .map(|(_, path)| path)
+    }
+
+    /// Whether the row of `path` is that of another known name too.
+    fn shares_its_row(&self, path: &Path) -> bool {
+        self.ids
+            .get(path)
+            .is_some_and(|known| !known.is_linked() && self.names_of(known.file).nth(1).is_some())
     }
 
     /// Records what is known of `path`, and says which other id its row had:
@@ -915,6 +925,27 @@ mod tests {
                 let selected = told.selected.map(|id| told.rows[&id].as_str());
                 assert_eq!(selected, Some("a"), "{:?}", told.changes);
             }
+        }
+    }
+
+    /// Windows does not say of a listed file that it has other names, so two
+    /// names in one folder have one row, that of the last one listed.
+    #[test]
+    fn a_row_that_two_names_share_goes_to_the_other_as_one_is_replaced() {
+        for shown in ["a", "b"] {
+            let mut told = Told::new(&["a", "c"]);
+            told.tell(EventKind::Access(AccessKind::Any), &["c"]);
+            let known = told.state.ids[told.at("a").as_path()];
+            told.link("a", "b");
+            told.state.know(&told.folder.join("b"), known);
+            told.rows.insert(known.id, shown.to_owned());
+            fs::write(told.at("t"), "new").unwrap_or_else(|e| panic!("{e}"));
+            told.rename("t", "b");
+            let name = |mode| EventKind::Modify(ModifyKind::Name(mode));
+            told.tell(REMOVE, &["b"]);
+            told.tell(name(RenameMode::From), &["t"]);
+            told.tell(name(RenameMode::To), &["b"]);
+            told.as_listed();
         }
     }
 
