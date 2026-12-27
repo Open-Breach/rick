@@ -235,7 +235,7 @@ the pull request that brought the change.
 ### Fixed
 
 - On Linux and macOS a folder and a search show each name of a file that has
-  several (hard links). Rick showed one of them in place of all (#NNN).
+  several (hard links). Rick showed one of them in place of all (#456).
 - The preview of an HTML file whose head has no end tag shows the page; it
   was empty (#447).
 - Table cells that span several columns or rows no longer move the cells
