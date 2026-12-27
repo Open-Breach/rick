@@ -1,8 +1,8 @@
 //! Change notification: `notify` events translated into `FsChange`.
 //!
 //! `notify` reports paths; `FsChange` speaks in entries and ids. The watch
-//! keeps a map from path to id, seeded from a listing on the first event, so
-//! a removal can name the id of what disappeared and a rename can pair the
+//! keeps a map from path to id, seeded from a listing as it starts, so a
+//! removal can name the id of what disappeared and a rename can pair the
 //! old id with the new entry. Anything it cannot translate becomes
 //! `FsChange::Rescan`.
 //!
@@ -56,6 +56,11 @@ pub(crate) fn stream(loc: &Location) -> Result<ChangeStream, Error> {
     }
     let state = State::new(watcher, rx, dir, loc.path.clone(), aliases);
     Ok(stream::unfold(state, |mut state| async move {
+        // Not only once something has changed: a file that was replaced has
+        // another id by then, and the id of its row could not be told.
+        if !state.seeded {
+            state.seed().await;
+        }
         loop {
             if let Some(change) = state.queue.pop_front() {
                 return Some((change, state));
@@ -202,7 +207,13 @@ impl State {
             }
             EventKind::Remove(_) => {
                 for path in paths {
-                    self.removed(&path.key).await;
+                    // It can be there anew: FSEvents tells of both at once,
+                    // and the creation first.
+                    if self.look(&path.reported).await.is_some() {
+                        self.changed(&path, false).await;
+                    } else {
+                        self.removed(&path.key).await;
+                    }
                 }
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
@@ -237,13 +248,16 @@ impl State {
     async fn seed(&mut self) {
         self.seeded = true;
         let (dir, dir_vpath) = (self.dir.clone(), self.dir_vpath.clone());
+        // Gone with this future: nobody waits for the rest of the folder.
+        let waiting = Arc::new(());
+        let waits = Arc::downgrade(&waiting);
         let listed = runtime::handle()
             .spawn_blocking(move || -> std::io::Result<_> {
                 let mut reader = DirReader::open(&dir)?;
                 let mut out = Vec::new();
                 loop {
                     let batch = reader.next_batch(BATCH)?;
-                    if batch.is_empty() {
+                    if batch.is_empty() || waits.strong_count() == 0 {
                         break;
                     }
                     for raw in batch {
@@ -255,6 +269,7 @@ impl State {
                 Ok(out)
             })
             .await;
+        drop(waiting);
         match listed {
             Ok(Ok(listed)) => {
                 for (path, known) in listed {
@@ -274,17 +289,17 @@ impl State {
             .map(|(_, path)| path)
     }
 
-    /// Records what is known of `path`. The id of one of several names is of
-    /// that path alone: its row goes with it once the path is another file.
-    fn know(&mut self, path: &Path, known: Known) {
+    /// Records what is known of `path`, and says which other id its row had:
+    /// the file has got its second name since, or lost it, or was replaced by
+    /// another file. Not if that is the row of another name by now.
+    fn know(&mut self, path: &Path, known: Known) -> Option<EntryId> {
         let path: Arc<Path> = path.into();
         let before = self.ids.insert(path.clone(), known);
+        let mut old = before.filter(|before| before.id != known.id);
         if let Some(before) = before.filter(|before| before.file != known.file) {
             self.names.remove(&(before.file, path.clone()));
             self.unsettle(before.file);
-            if before.is_linked() {
-                self.queue.push_back(FsChange::Removed(before.id));
-            }
+            old = old.filter(|old| self.names_of(old.id).next().is_none());
         }
         if !known.is_linked() {
             self.settled.remove(&known.file);
@@ -294,6 +309,7 @@ impl State {
             }
         }
         self.names.insert((known.file, path));
+        old.map(|old| old.id)
     }
 
     /// The known name of `file` that differs from `path` in its case only.
@@ -331,11 +347,12 @@ impl State {
         looked.ok()?
     }
 
-    /// `look` at a child, whose id is known from here on.
-    async fn stat(&mut self, path: &Child) -> Option<(Entry, RawEntry)> {
+    /// `look` at a child, whose id is known from here on, and what `know`
+    /// says of its row.
+    async fn stat(&mut self, path: &Child) -> Option<(Entry, RawEntry, Option<EntryId>)> {
         let (entry, raw) = self.look(&path.reported).await?;
-        self.know(&path.key, Known::of(entry.id, &raw));
-        Some((entry, raw))
+        let old = self.know(&path.key, Known::of(entry.id, &raw));
+        Some((entry, raw, old))
     }
 
     /// Puts the rows of a `file` with several names right, once. It may be
@@ -368,7 +385,7 @@ impl State {
 
     async fn changed(&mut self, path: &Child, created: bool) {
         let before = self.ids.get(path.key.as_path()).copied();
-        let Some((entry, raw)) = self.stat(path).await else {
+        let Some((entry, raw, old)) = self.stat(path).await else {
             if before.is_some() && !created {
                 self.removed(&path.key).await;
             }
@@ -385,13 +402,9 @@ impl State {
             return;
         }
         let alone = self.names_of(now.file).nth(1).is_none();
-        // The id of the row if it is another: the file has got its second
-        // name since, or lost it.
-        let from = match before {
-            Some(before) if before.file == now.file && before.id != now.id => Some(before.id),
-            _ if now.is_linked() && alone && !self.settled.contains(&now.file) => Some(now.file),
-            _ => None,
-        };
+        // The first look at a file that has several names by now.
+        let is_new = now.is_linked() && alone && !self.settled.contains(&now.file);
+        let from = old.or(is_new.then_some(now.file));
         self.queue.push_back(match from {
             Some(from) => FsChange::Renamed { from, to: entry },
             None if created || before.is_none() => FsChange::Created(entry),
@@ -402,23 +415,31 @@ impl State {
         }
     }
 
+    /// The name whose row had the `id` is no more. The row is that of another
+    /// name of the file by now if that is known with the same id.
+    async fn gone(&mut self, id: EntryId) {
+        let other = self.names_of(id).next().cloned();
+        if let Some(other) = other
+            && let Some((entry, raw)) = self.look(&other).await
+            && raw.id == id.key
+        {
+            let from = self.ids[&other].id;
+            self.know(&other, Known::of(entry.id, &raw));
+            if from != id {
+                self.queue.push_back(FsChange::Removed(id));
+            }
+            self.queue.push_back(FsChange::Renamed { from, to: entry });
+        } else {
+            self.queue.push_back(FsChange::Removed(id));
+        }
+    }
+
     async fn removed(&mut self, path: &Path) {
         let Some(known) = self.forget(path) else {
             self.queue.push_back(FsChange::Rescan);
             return;
         };
-        self.queue.push_back(FsChange::Removed(known.id));
-        // The row was that of another name too if each was the only one as
-        // it was looked at.
-        let other = self.names_of(known.file).next().cloned();
-        if let Some(other) = other.filter(|_| !known.is_linked())
-            && let Some((entry, raw)) = self.look(&other).await
-            && raw.id == known.file.key
-        {
-            let from = self.ids[&other].id;
-            self.know(&other, Known::of(entry.id, &raw));
-            self.queue.push_back(FsChange::Renamed { from, to: entry });
-        }
+        self.gone(known.id).await;
         if known.is_linked() {
             self.settle(known.file, path).await;
             self.unsettle(known.file);
@@ -427,9 +448,9 @@ impl State {
 
     /// The entry at `to` was at the path `from`, with the id that was known.
     async fn renamed(&mut self, from: Option<(PathBuf, Option<EntryId>)>, to: &Child) {
-        let Some((entry, raw)) = self.stat(to).await else {
+        let Some((entry, raw, old)) = self.stat(to).await else {
             if let Some((_, Some(id))) = from {
-                self.queue.push_back(FsChange::Removed(id));
+                self.gone(id).await;
             }
             return;
         };
@@ -441,10 +462,17 @@ impl State {
             Some(EntryId::new(PROVIDER_ID, raw.id_at(path.as_bytes())))
         };
         let from = from.and_then(|(path, id)| id.or_else(|| id_at(path)));
-        self.queue.push_back(match from {
-            Some(from) => FsChange::Renamed { from, to: entry },
-            None => FsChange::Created(entry),
-        });
+        if from.is_none() && old.is_none() {
+            self.queue.push_back(FsChange::Created(entry));
+        } else {
+            // One row for the two there may be, selected if either was.
+            let renamed = [from, old].into_iter().flatten();
+            let to = |from| FsChange::Renamed {
+                from,
+                to: entry.clone(),
+            };
+            self.queue.extend(renamed.map(to));
+        }
         if now.is_linked() {
             self.settle(now.file, &to.key).await;
         }
@@ -547,6 +575,7 @@ mod tests {
         folder: PathBuf,
         state: State,
         rows: HashMap<EntryId, String>,
+        selected: Option<EntryId>,
         changes: Vec<FsChange>,
     }
 
@@ -571,6 +600,7 @@ mod tests {
                 folder,
                 state,
                 rows: HashMap::new(),
+                selected: None,
                 changes: Vec::new(),
             };
             told.rows = told.listed();
@@ -615,9 +645,13 @@ mod tests {
                     }
                     FsChange::Removed(id) => {
                         self.rows.remove(&id);
+                        self.selected = self.selected.filter(|selected| *selected != id);
                     }
                     FsChange::Renamed { from, to } => {
                         self.rows.remove(&from);
+                        if self.selected == Some(from) {
+                            self.selected = Some(to.id);
+                        }
                         self.rows.insert(to.id, to.name);
                     }
                     FsChange::Rescan => panic!("a list made anew"),
@@ -845,6 +879,64 @@ mod tests {
         told.names(&[]);
     }
 
+    /// What most editors do: the new content is written to another file,
+    /// which is renamed over the old one. `kinds` is how that is told of.
+    #[test]
+    fn a_file_that_is_replaced_keeps_one_row_and_its_selection() {
+        let name = |mode| EventKind::Modify(ModifyKind::Name(mode));
+        let any = name(RenameMode::Any);
+        let inotify: &[(EventKind, &[&str])] = &[
+            (name(RenameMode::From), &["t"]),
+            (name(RenameMode::To), &["a"]),
+            (name(RenameMode::Both), &["t", "a"]),
+        ];
+        let windows: &[(EventKind, &[&str])] = &[
+            (REMOVE, &["a"]),
+            (name(RenameMode::From), &["t"]),
+            (name(RenameMode::To), &["a"]),
+        ];
+        let mac: &[(EventKind, &[&str])] = &[(any, &["t"]), (any, &["a"])];
+        let mac_late: &[(EventKind, &[&str])] = &[(any, &["a"]), (any, &["t"])];
+        for kinds in [inotify, windows, mac, mac_late] {
+            // Whether the other file is in the list by then.
+            for listed in [true, false] {
+                let mut told = Told::new(&["a", "b"]);
+                told.tell(EventKind::Access(AccessKind::Any), &["a"]);
+                told.selected = Some(told.state.ids[told.at("a").as_path()].id);
+                fs::write(told.at("t"), "new").unwrap_or_else(|e| panic!("{e}"));
+                if listed {
+                    told.tell(CREATE, &["t"]);
+                }
+                told.rename("t", "a");
+                for (kind, paths) in kinds {
+                    told.tell(*kind, paths);
+                }
+                told.as_listed();
+                let selected = told.selected.map(|id| told.rows[&id].as_str());
+                assert_eq!(selected, Some("a"), "{:?}", told.changes);
+            }
+        }
+    }
+
+    /// `FSEvents` tells of a file that is deleted and made again at once as
+    /// one change, and `notify` makes a creation and then a removal of it.
+    #[test]
+    fn a_file_that_is_deleted_and_made_again_stays_listed() {
+        for kinds in [[CREATE, REMOVE], [REMOVE, CREATE]] {
+            let mut told = Told::new(&["a", "b"]);
+            told.tell(EventKind::Access(AccessKind::Any), &["a"]);
+            // The new one is made first, so that it is another file for sure.
+            fs::write(told.folder.with_extension("new"), "new").unwrap_or_else(|e| panic!("{e}"));
+            told.remove("a");
+            fs::rename(told.folder.with_extension("new"), told.at("a"))
+                .unwrap_or_else(|e| panic!("{e}"));
+            for kind in kinds {
+                told.tell(kind, &["a"]);
+            }
+            told.as_listed();
+        }
+    }
+
     /// Two files that swap their names, told of as `FSEvents` tells it: each
     /// path has changed.
     #[test]
@@ -914,6 +1006,7 @@ mod tests {
             let known = state.ids.get(watched.join("a.txt").as_path());
             assert_eq!(known.map(|known| known.id), Some(id));
 
+            fs::remove_file(real.join("a.txt")).unwrap_or_else(|e| panic!("{e}"));
             let gone = notify::Event::new(EventKind::Remove(RemoveKind::File))
                 .add_path(real.join("a.txt"));
             state.translate(Ok(gone)).await;

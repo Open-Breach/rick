@@ -721,3 +721,46 @@ fn a_dragged_pane_is_followed_by_its_own_snapshot_and_the_closed_hand() {
     assert_ne!(cursor(&harness), egui::CursorIcon::Grabbing);
     assert!(harness.query_by_label("Dragging pane sub").is_none());
 }
+
+/// A program that saves writes the new content to another file and renames
+/// that over the old one. The list has the file once, still selected.
+#[test]
+fn a_file_that_is_saved_by_replacing_it_is_listed_once() {
+    let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = tmp.path().join("folder");
+    fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+    for name in ["notes.txt", "other.txt"] {
+        fs::write(folder.join(name), "old").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = harness(&folder, egui::vec2(1200.0, 700.0));
+    settle(&mut harness);
+    click(&mut harness, "notes.txt");
+    settle(&mut harness);
+    // The new file from the folder itself, and from another one.
+    for (from, content) in [
+        (folder.join("new.txt"), "the first save"),
+        (tmp.path().join("new.txt"), "the second save, longer"),
+    ] {
+        fs::write(&from, content).unwrap_or_else(|e| panic!("{e}"));
+        fs::rename(&from, folder.join("notes.txt")).unwrap_or_else(|e| panic!("{e}"));
+        let is_shown = |harness: &Harness<'_, RickUi>| {
+            let size = u64::try_from(content.len()).ok();
+            tab(harness)
+                .listing
+                .rows()
+                .any(|e| e.name == "notes.txt" && e.size == size)
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !is_shown(&harness) || names(&harness).len() != 2 {
+            assert!(Instant::now() < deadline, "{:?}", names(&harness));
+            harness.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(names(&harness), ["notes.txt", "other.txt"]);
+    }
+    // Windows says of the old file that it is deleted, not replaced.
+    if !platform::fs::HAS_WINDOWS_LINKS {
+        let selected: Vec<_> = tab(&harness).selected().map(|e| e.name.clone()).collect();
+        assert_eq!(selected, ["notes.txt"]);
+    }
+}
