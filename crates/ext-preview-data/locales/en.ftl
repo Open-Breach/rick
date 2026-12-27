@@ -34,6 +34,7 @@ preview-data-column-count = { $count ->
     [one] { $shown } column
    *[other] { $shown } columns
 }
+preview-data-first-columns = first { $shown } of { $total } columns
 preview-data-rows = { $count ->
     [one] { $shown } row
    *[other] { $shown } rows

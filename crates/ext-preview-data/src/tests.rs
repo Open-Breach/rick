@@ -859,6 +859,14 @@ fn a_column_gives_back_what_it_held() {
     );
 }
 
+#[test]
+fn columns_that_are_left_out_are_announced() {
+    let doc = whole(&numbers(2001, 1, WriterProperties::default()));
+    assert_eq!(doc.status()[1], "first 2,000 of 2,001 columns");
+    assert_eq!(grid(&doc).header().len(), 2000);
+    assert_eq!(info(&doc)["Columns"], "2,001");
+}
+
 /// Pages of one row each, with their values as they are.
 fn small_pages() -> WriterProperties {
     WriterProperties::builder()

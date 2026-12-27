@@ -561,7 +561,15 @@ impl PreviewDoc for DataDoc {
             }
             Kind::Parquet(parquet) => vec![
                 "Parquet".to_owned(),
-                count("preview-data-column-count", parquet.columns as u64),
+                if parquet.columns > table::MAX_COLUMNS {
+                    t!(
+                        "preview-data-first-columns",
+                        shown = grouped(table::MAX_COLUMNS as u64),
+                        total = grouped(parquet.columns as u64)
+                    )
+                } else {
+                    count("preview-data-column-count", parquet.columns as u64)
+                },
             ],
         };
         // An empty database has no table that could have rows.
