@@ -155,7 +155,7 @@ struct Driver {
 impl Driver {
     fn new(start: &Path) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        Self::with(start, fake, Arc::new(GitExtension::new()))
+        Self::with(start, &fake, Arc::new(GitExtension::new()))
     }
 
     /// With the plugin's library as it ships.
@@ -163,10 +163,10 @@ impl Driver {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
         let plugin = shipped_on("ext_git", Some(Arc::clone(&fake)));
         let plugin = plugin.unwrap_or_else(|| panic!("not for this platform"));
-        Self::with(start, fake, plugin)
+        Self::with(start, &fake, plugin)
     }
 
-    fn with(start: &Path, fake: Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
+    fn with(start: &Path, fake: &Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
         let ui = Arc::new(Scripted::default());
         let app = App::new(Config {
             platform: fake.clone(),
