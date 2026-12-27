@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app::{App, Command, Event, RegistryCommand};
 use egui::{ViewportBuilder, ViewportCommand, ViewportId};
 use egui_dock::{DockArea, TabViewer};
-use ext::{ActionCtx, ActionId, ActionRole, Invocation, Level};
+use ext::{ActionCtx, ActionId, ActionRole, FsChange, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
@@ -148,6 +148,19 @@ pub struct TabUi {
 }
 
 impl TabUi {
+    /// The row with the id `from` has the id `to` now: another file has
+    /// taken the place of the one it was, or has got its second name.
+    fn follow(&mut self, ctx: &egui::Context, from: EntryId, to: EntryId) {
+        for id in [&mut self.cursor, &mut self.anchor].into_iter().flatten() {
+            if *id == from {
+                *id = to;
+            }
+        }
+        if let Some(edit) = &mut self.edit {
+            edit.follow(ctx, from, to);
+        }
+    }
+
     /// The breadcrumbs of `location`, computed when it is not the one
     /// cached.
     pub fn crumbs_of(&mut self, location: &Location) -> &[paths::Crumb] {
@@ -2082,11 +2095,21 @@ impl RickUi {
         }
     }
 
+    /// The tabs go on in the row that another one has become.
+    fn follow(&mut self, change: &FsChange) {
+        if let FsChange::Renamed { from, to } = change {
+            for tab_ui in self.tabs.values_mut() {
+                tab_ui.follow(&self.ctx, *from, to.id);
+            }
+        }
+    }
+
     fn absorb(&mut self, events: Vec<Event>) {
         // A failed job and its notice come in one batch.
         self.failed_in = None;
         for event in events {
             match event {
+                Event::Changed { change, .. } => self.follow(&change),
                 Event::Thumbnail { id, size, frame } => {
                     self.thumbnails.arrived(&self.ctx, id, size, frame);
                 }

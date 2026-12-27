@@ -62,6 +62,25 @@ impl RowEdit {
         self.shake_until.is_some_and(|until| until > now)
     }
 
+    /// Goes on in the row with the id `to` if it was in the one with `from`,
+    /// with the keyboard and the text cursor where they are.
+    pub(crate) fn follow(&mut self, ctx: &egui::Context, from: EntryId, to: EntryId) {
+        if from == to || self.kind != EditKind::Rename(from) {
+            return;
+        }
+        let before = edit_id(self.kind);
+        self.kind = EditKind::Rename(to);
+        let id = edit_id(self.kind);
+        if let Some(state) = egui::TextEdit::load_state(ctx, before) {
+            state.store(ctx, id);
+        }
+        ctx.memory_mut(|memory| {
+            if memory.has_focus(before) {
+                memory.request_focus(id);
+            }
+        });
+    }
+
     fn refuse(&mut self, now: f64) {
         self.shake_until = Some(now + SHAKE_FOR);
         self.focus = true;

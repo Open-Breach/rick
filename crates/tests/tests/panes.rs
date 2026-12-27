@@ -736,12 +736,16 @@ fn a_file_that_is_saved_by_replacing_it_is_listed_once() {
     settle(&mut harness);
     click(&mut harness, "notes.txt");
     settle(&mut harness);
-    // The new file from the folder itself, and from another one.
-    for (from, content) in [
+    // The new file from the folder itself, and from another one. Both are
+    // there before the old one goes, or the second could get its id.
+    let saves = [
         (folder.join("new.txt"), "the first save"),
         (tmp.path().join("new.txt"), "the second save, longer"),
-    ] {
-        fs::write(&from, content).unwrap_or_else(|e| panic!("{e}"));
+    ];
+    for (from, content) in &saves {
+        fs::write(from, content).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for (from, content) in saves {
         fs::rename(&from, folder.join("notes.txt")).unwrap_or_else(|e| panic!("{e}"));
         let is_shown = |harness: &Harness<'_, RickUi>| {
             let size = u64::try_from(content.len()).ok();
@@ -758,9 +762,49 @@ fn a_file_that_is_saved_by_replacing_it_is_listed_once() {
         }
         assert_eq!(names(&harness), ["notes.txt", "other.txt"]);
     }
-    // Windows says of the old file that it is deleted, not replaced.
-    if !platform::fs::HAS_WINDOWS_LINKS {
-        let selected: Vec<_> = tab(&harness).selected().map(|e| e.name.clone()).collect();
-        assert_eq!(selected, ["notes.txt"]);
+    let selected = |harness: &Harness<'_, RickUi>| -> Vec<_> {
+        tab(harness).selected().map(|e| e.name.clone()).collect()
+    };
+    assert_eq!(selected(&harness), ["notes.txt"]);
+    // The keyboard goes on from there.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    assert_eq!(selected(&harness), ["other.txt"]);
+}
+
+/// A file that is replaced while its name is edited: the field stays, with
+/// what has been typed, and names the new file.
+#[test]
+fn a_file_that_is_replaced_while_it_is_renamed_keeps_the_field() {
+    let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folder = tmp.path().join("folder");
+    fs::create_dir(&folder).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(folder.join("notes.txt"), "old").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(&folder, egui::vec2(1200.0, 700.0));
+    settle(&mut harness);
+    click(&mut harness, "notes.txt");
+    harness.key_press(egui::Key::F2);
+    harness.step();
+    harness.step();
+    harness.event(egui::Event::Text("mi".to_owned()));
+    harness.step();
+    let before = tab(&harness).rows().next().map(|e| e.id);
+    let from = tmp.path().join("new.txt");
+    fs::write(&from, "new").unwrap_or_else(|e| panic!("{e}"));
+    fs::rename(&from, folder.join("notes.txt")).unwrap_or_else(|e| panic!("{e}"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while tab(&harness).rows().next().map(|e| e.id) == before {
+        assert!(Instant::now() < deadline, "the new file is not listed");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
     }
+    harness.step();
+    harness.event(egui::Event::Text("ne".to_owned()));
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    settle(&mut harness);
+    assert!(folder.join("mine.txt").exists(), "{:?}", names(&harness));
+    let new = fs::read_to_string(folder.join("mine.txt")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(new, "new");
 }
