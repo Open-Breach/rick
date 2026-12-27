@@ -17,7 +17,7 @@ use std::ffi::{CStr, OsStr, c_char, c_int, c_void};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use libloading::Library;
 
@@ -255,6 +255,10 @@ impl Later {
     }
 }
 
+/// The library that was loaded last, which need not be in memory any more.
+/// macOS finds one in memory by its whole path alone, not by its name.
+static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 /// Whether the library of this path or name is loaded already.
 fn in_memory(library: &Path) -> bool {
     #[cfg(unix)]
@@ -298,11 +302,14 @@ impl Heif {
     pub fn load(path: &Path) -> Result<Arc<Self>, HeifError> {
         // The decoders of a second one would find the first under the name
         // both have, and end the program at the first photo.
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
         let first = path
             .file_name()
             .into_iter()
             .chain(LIBRARY_FILES.iter().map(OsStr::new))
-            .any(|name| in_memory(Path::new(name)));
+            .map(Path::new)
+            .chain(last.as_deref())
+            .any(in_memory);
         if first && path.is_file() && !in_memory(path) {
             return Err(HeifError::Second {
                 path: path.to_owned(),
@@ -342,6 +349,8 @@ impl Heif {
                 path: path.to_owned(),
                 symbol,
             })?;
+        *last = Some(path.to_owned());
+        drop(last);
         // SAFETY: it is libheif, as it has all of its functions.
         let later = unsafe { Later::of(&library) };
         let heif = Self {

@@ -708,6 +708,7 @@ pub const PLUGIN_LOCALES_DE: &[&str] = &[
     include_str!("../../ext-preview-data/locales/de.ftl"),
     include_str!("../../ext-preview-ebook/locales/de.ftl"),
     include_str!("../../ext-preview-font/locales/de.ftl"),
+    include_str!("../../ext-preview-heic/locales/de.ftl"),
     include_str!("../../ext-preview-hex/locales/de.ftl"),
     include_str!("../../ext-preview-icons/locales/de.ftl"),
     include_str!("../../ext-preview-image/locales/de.ftl"),
