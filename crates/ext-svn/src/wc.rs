@@ -144,7 +144,7 @@ pub enum SvnError {
         stderr: String,
     },
     /// The `svn` command could not be run.
-    #[error("{}", t!("svn-not-run", error = .0.to_string()))]
+    #[error("{}", t!("svn-not-run", error = ext::said_io(.0)))]
     Io(#[from] std::io::Error),
     /// `svn` printed XML that could not be read.
     #[error("{}", t!("svn-output-not-understood", error = .0.as_str()))]

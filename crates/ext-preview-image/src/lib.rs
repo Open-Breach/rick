@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod avif;
+mod exif_words;
 pub mod svg;
 
 use std::io::Cursor;
@@ -184,8 +185,9 @@ impl Header {
     /// `Error::Unsupported` when the bytes are not an image this previewer
     /// decodes.
     pub fn read(bytes: &[u8]) -> Result<Self, Error> {
-        let format =
-            format_of(bytes).ok_or(Error::Unsupported("not an image this previewer decodes"))?;
+        let format = format_of(bytes).ok_or_else(|| {
+            Error::Unsupported(ext::i18n::label(t!("preview-image-not-an-image")))
+        })?;
         let (mut orientation, exif, exif_all) = read_exif(bytes);
         let stored = if format == ImageFormat::Avif {
             let header = avif::Header::read(bytes).map_err(invalid)?;
@@ -194,7 +196,7 @@ impl Header {
         } else {
             image::ImageReader::with_format(Cursor::new(bytes), format)
                 .into_dimensions()
-                .map_err(invalid)?
+                .map_err(undecodable)?
         };
         Ok(Self {
             format,
@@ -217,8 +219,29 @@ impl Header {
 }
 
 /// An error of the file's contents.
-fn invalid(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
-    Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+fn invalid(message: String) -> Error {
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    ))
+}
+
+/// The error for an image that does not decode; `reason`, in the words of
+/// the decoder, is for the log.
+fn damaged(reason: impl std::fmt::Display) -> Error {
+    tracing::debug!(%reason, "image: not decoded");
+    invalid(t!("preview-image-damaged"))
+}
+
+/// The error for what the decoders of `image` refuse: a damaged file, or
+/// one that needs more memory than they may take.
+fn undecodable(error: image::ImageError) -> Error {
+    if let image::ImageError::Limits(_) = error {
+        tracing::debug!(%error, "image: not decoded");
+        invalid(t!("preview-image-too-much-memory"))
+    } else {
+        damaged(error)
+    }
 }
 
 /// A value longer than this is cut with an ellipsis in the EXIF section.
@@ -323,8 +346,8 @@ fn shown_field(field: &exif::Field, exif: &exif::Exif) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// A field's value as text: with its unit, trimmed, and without the quotes
-/// `kamadak-exif` puts around ASCII strings.
+/// A field's value as text: with its unit, trimmed, without the quotes
+/// `kamadak-exif` puts around ASCII strings, and in the language in use.
 fn shown_value(field: &exif::Field, exif: &exif::Exif) -> String {
     let text = field.display_value().with_unit(exif).to_string();
     let text = text.trim();
@@ -332,7 +355,7 @@ fn shown_value(field: &exif::Field, exif: &exif::Exif) -> String {
         .strip_prefix('"')
         .and_then(|t| t.strip_suffix('"'))
         .unwrap_or(text);
-    unquoted.trim().to_owned()
+    exif_words::worded("preview-image-exif", field, unquoted.trim())
 }
 
 /// An opened image.
@@ -428,22 +451,22 @@ fn decode(
         ImageFormat::Avif => Ok((vec![avif::decode(bytes).map_err(invalid)?], true)),
         ImageFormat::Jpeg => {
             let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-            decoder.read_info().map_err(|e| invalid(e.to_string()))?;
-            let info = decoder.info().ok_or_else(|| invalid("no JPEG header"))?;
+            decoder.read_info().map_err(damaged)?;
+            let info = decoder.info().ok_or_else(|| damaged("no JPEG header"))?;
             let (w, h) = decoder
                 .scale(
                     u16::try_from(want_w.max(1)).unwrap_or(u16::MAX),
                     u16::try_from(want_h.max(1)).unwrap_or(u16::MAX),
                 )
-                .map_err(|e| invalid(e.to_string()))?;
-            let pixels = decoder.decode().map_err(|e| invalid(e.to_string()))?;
+                .map_err(damaged)?;
+            let pixels = decoder.decode().map_err(damaged)?;
             let full = (w, h) == (info.width, info.height);
             let rgba = to_rgba(
                 decoder.info().map_or(info.pixel_format, |i| i.pixel_format),
                 &pixels,
             );
             let image = RgbaImage::from_raw(u32::from(w), u32::from(h), rgba)
-                .ok_or_else(|| invalid("JPEG size mismatch"))?;
+                .ok_or_else(|| damaged("JPEG size mismatch"))?;
             Ok((vec![image], full))
         }
         ImageFormat::Bmp
@@ -453,35 +476,35 @@ fn decode(
             // Uncompressed pixels: sample every n-th one straight from the
             // file, so a 50 MB bitmap shows in a few milliseconds; a larger
             // request decodes it whole.
-            let header = bmp_header(bytes).ok_or_else(|| invalid("BMP header"))?;
+            let header = bmp_header(bytes).ok_or_else(|| damaged("BMP header"))?;
             let step = (header.width / want_w.max(1))
                 .max(header.height / want_h.max(1))
                 .max(2);
             if let Some(image) = bmp_subsampled(bytes, &header, step) {
                 Ok((vec![image], false))
             } else {
-                let image = image::load_from_memory_with_format(bytes, format)
-                    .map_err(|e| invalid(e.to_string()))?;
+                let image =
+                    image::load_from_memory_with_format(bytes, format).map_err(undecodable)?;
                 Ok((vec![image.into_rgba8()], true))
             }
         }
         ImageFormat::Gif => {
-            let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
-                .map_err(|e| invalid(e.to_string()))?;
+            let decoder =
+                image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(undecodable)?;
             let frames: Vec<RgbaImage> = decoder
                 .into_frames()
                 .take(if every { usize::MAX } else { 1 })
                 .map(|frame| frame.map(image::Frame::into_buffer))
                 .collect::<Result<_, _>>()
-                .map_err(|e| invalid(e.to_string()))?;
+                .map_err(undecodable)?;
             if frames.is_empty() {
-                return Err(invalid("GIF without frames"));
+                return Err(damaged("GIF without frames"));
             }
             Ok((frames, true))
         }
         _ => {
-            let image: DynamicImage = image::load_from_memory_with_format(bytes, format)
-                .map_err(|e| invalid(e.to_string()))?;
+            let image: DynamicImage =
+                image::load_from_memory_with_format(bytes, format).map_err(undecodable)?;
             Ok((vec![image.into_rgba8()], true))
         }
     }
@@ -785,7 +808,9 @@ impl Previewer for ImagePreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("image larger than 512 MiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-image-too-large"
+            ))));
         }
         let name = loc
             .path

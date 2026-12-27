@@ -586,7 +586,7 @@ impl Lookup {
             install: install_hint(),
             setting: (ID, SOFFICE_SETTING),
             filters: vec![DialogFilter {
-                name: "LibreOffice program",
+                name: ext::i18n::label(t!("preview-office-soffice-filter")),
                 extensions: &["exe", ""],
             }],
             detail: format!(
@@ -764,7 +764,7 @@ pub fn convert(
         .map_err(|e| {
             extension_error(ConvertError::Failed(t!(
                 "preview-office-not-started",
-                error = e.to_string()
+                error = ext::said_io(&e)
             )))
         })?;
     let deadline = Instant::now() + CONVERT_TIMEOUT;
@@ -1108,7 +1108,7 @@ impl Previewer for OfficePreviewer {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         let too_big = bytes.len() > MAX_BYTES;
         let (kind, _) = detect(&entry.name, &bytes[..bytes.len().min(4096)])
-            .ok_or(Error::Unsupported("not an office document"))?;
+            .ok_or_else(|| Error::Unsupported(ext::i18n::label(t!("preview-office-not-office"))))?;
         let size = entry.size;
         let modified = entry.modified;
         let name = entry.name.clone();
@@ -1174,7 +1174,7 @@ impl Previewer for OfficePreviewer {
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(error) => {
                     tracing::warn!(%error, "office conversion failed");
-                    (Rendering::None(error.to_string()), false)
+                    (Rendering::None(ext::said(&error)), false)
                 }
             };
             Ok(OfficeDoc::new(kind, meta, rendering, size, cached))

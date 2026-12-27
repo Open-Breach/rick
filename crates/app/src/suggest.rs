@@ -45,7 +45,7 @@ use model::{PaneId, TabId};
 use plugins_registry::Offer;
 use types::{Entry, Location};
 
-use crate::{App, ListKey, Plugin, PluginStatus};
+use crate::{App, ListKey, Plugin, PluginStatus, plugin_text};
 
 /// A kind of connection a plugin adds to *Connect…* in the side panel, as
 /// its manifest lists it.
@@ -206,12 +206,15 @@ impl Candidate<'_> {
     fn suggestion(&self) -> Suggestion {
         Suggestion {
             id: self.id.to_owned(),
-            name: if self.name.is_empty() {
-                self.id.to_owned()
-            } else {
-                self.name.to_owned()
-            },
-            description: self.description.to_owned(),
+            name: plugin_text::name(
+                self.id,
+                if self.name.is_empty() {
+                    self.id
+                } else {
+                    self.name
+                },
+            ),
+            description: plugin_text::description(self.id, self.description),
             remedy: self.remedy,
         }
     }

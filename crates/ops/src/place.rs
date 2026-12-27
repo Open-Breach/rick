@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ext::t;
+use ext::{i18n::label, t};
 use futures::StreamExt as _;
 use types::{Entry, EntryKind, Error, ExtId, Location, ProviderId, VPath};
 use vfs::{Mounts, Overlap};
@@ -16,7 +16,7 @@ use crate::edit::parent;
 /// The extension id of the core operations, which [`refusal`]s carry.
 pub(crate) const CORE: ExtId = ExtId("core");
 
-/// An error that is a sentence for the user, shown as it is by [`said`].
+/// An error that is a sentence for the user, shown as it is by [`ext::said()`].
 pub(crate) fn refusal(sentence: String) -> Error {
     Error::Extension {
         ext: CORE,
@@ -24,22 +24,15 @@ pub(crate) fn refusal(sentence: String) -> Error {
     }
 }
 
+/// What cannot be done, with `reason` for the user: one of a few fixed
+/// sentences, since each wording is kept for good ([`label`]).
+pub(crate) fn unsupported(reason: String) -> Error {
+    Error::Unsupported(label(reason))
+}
+
 /// Whether `error` is a [`refusal`].
 pub(crate) fn is_refusal(error: &Error) -> bool {
     matches!(error, Error::Extension { ext, .. } if *ext == CORE)
-}
-
-/// What `error` says to the user: a sentence of an operation, of an
-/// extension or of the platform as it was written, without the id of the
-/// extension or the kind of the error before it; any other error in its
-/// own words.
-#[must_use]
-pub fn said(error: &Error) -> String {
-    match error {
-        Error::Extension { source, .. } => source.to_string(),
-        Error::Unsupported(what) => (*what).to_owned(),
-        other => other.to_string(),
-    }
 }
 
 /// Whether `error` says that the target's name is taken.
@@ -277,21 +270,5 @@ mod tests {
         let items = ["bucket/d/", "bucket/d/x", "bucket/d\\x"];
         let left = left(ProviderId("store"), &items);
         assert_eq!(left, ["bucket/d/", "bucket/d\\x"]);
-    }
-
-    #[test]
-    fn a_sentence_is_said_without_the_id_or_the_kind_before_it() {
-        let left_out = Error::Extension {
-            ext: ExtId("action-compress"),
-            source: "Everything was extracted but one entry".into(),
-        };
-        assert_eq!(said(&left_out), "Everything was extracted but one entry");
-        let share = Error::Unsupported("the system cannot connect to this kind of share");
-        assert_eq!(
-            said(&share),
-            "the system cannot connect to this kind of share"
-        );
-        assert_eq!(said(&refusal("no".to_owned())), "no");
-        assert_eq!(said(&Error::NotFound), "not found");
     }
 }

@@ -31,6 +31,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 use types::{EntryKind, Error, Location, Progress};
 
+use crate::place::unsupported;
 use crate::{State, describe, location_of, needs_entries};
 
 /// The table of `core.toml` that remembers the format.
@@ -316,9 +317,7 @@ async fn hash_all(targets: Vec<Target>, hashes: Arc<Hashes>, job: JobCtx) -> Res
         }
     }
     if failed {
-        Err(Error::Unsupported(
-            "a file could not be hashed; see the dialogue",
-        ))
+        Err(unsupported(t!("hash-incomplete")))
     } else {
         Ok(())
     }

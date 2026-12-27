@@ -2,6 +2,7 @@
 
 rename-bulk-rename = Mehrere umbenennen…
 rename-select-the-entries-to-rename-first = zuerst die Einträge zum Umbenennen auswählen
+rename-local-only = das geht nur in einem Ordner auf einem lokalen Datenträger
 rename-rename = Umbenennen
 rename-pattern = Muster
 rename-find = Suchen

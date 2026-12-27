@@ -45,7 +45,7 @@
 //! knows only the key its `rick.toml` names, which keeps every test away
 //! from the real registry.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -58,7 +58,7 @@ use plugins_registry::{
 use types::{CancelToken, JobId, Progress};
 
 use crate::plugins::{self, Origin};
-use crate::{App, Event, Msg};
+use crate::{App, Event, Msg, plugin_text};
 
 /// The folder of the config directory that is the cache of a Rick started
 /// on a config directory of its own (`--config-dir`), and of every
@@ -127,11 +127,14 @@ fn is_newer(offered: &str, installed: &str) -> bool {
 /// What an install job fails with when the package did not arrive whole,
 /// or was not asked for because its address, or one the download was
 /// sent on to, is plain HTTP to another machine: the user's words for it.
-fn failure(error: &plugins_registry::Error) -> types::Error {
+pub(crate) fn failure(error: &plugins_registry::Error) -> types::Error {
     use plugins_registry::Error;
     plugins::failure(match error {
         Error::Mismatch => t!("plugins-download-mismatch"),
-        Error::Fetch(reason) => t!("plugins-download-failed", reason = reason.as_str()),
+        Error::Fetch(reason) => t!(
+            "plugins-download-failed",
+            reason = led_nowhere(reason).unwrap_or_else(|| reason.clone())
+        ),
         Error::Refused {
             url,
             redirected: false,
@@ -141,8 +144,34 @@ fn failure(error: &plugins_registry::Error) -> types::Error {
             redirected: true,
         } => t!("plugins-redirect-refused", url = url.as_str()),
         Error::Inward { url } => t!("plugins-redirect-inward", url = url.as_str()),
+        Error::Io { path, source } => format!("{}: {}", path.display(), ext::said_io(source)),
+        // What the list itself has wrong, which the Extensions dialogue
+        // says in its own words.
         other => other.to_string(),
     })
+}
+
+/// The sentence for a download whose redirects lead nowhere, which
+/// `plugins-registry` words in English; `None` for any other reason, the
+/// HTTP client's words or a status.
+pub(crate) fn led_nowhere(reason: &str) -> Option<String> {
+    if let Some(url) = reason.strip_suffix(": a redirect to no address") {
+        return Some(t!("plugins-download-redirect-nowhere", url = url));
+    }
+    let (url, count) = reason
+        .strip_suffix(" redirects")?
+        .rsplit_once(": more than ")?;
+    Some(t!("plugins-download-redirects", url = url, count = count))
+}
+
+/// The name of `plugin` for the user: its id where the list has none.
+fn name_of(plugin: &plugins_registry::Plugin) -> String {
+    let said = if plugin.name.is_empty() {
+        &plugin.id
+    } else {
+        &plugin.name
+    };
+    plugin_text::name(&plugin.id, said)
 }
 
 /// An occasion to read the plugin list.
@@ -320,8 +349,6 @@ pub(crate) struct RegistryRun {
     job: Option<JobId>,
     /// The installs from the registry that are running, by plugin id.
     installing: BTreeMap<String, JobId>,
-    /// The installs from an address that are running.
-    from_address: BTreeSet<JobId>,
     /// The package manager this Rick was installed by, when it was: it
     /// then shows the command for a plugin and downloads none.
     pub(crate) packaging: Option<plugins::Packaging>,
@@ -370,7 +397,6 @@ impl RegistryRun {
             cache_read: false,
             job: None,
             installing: BTreeMap::new(),
-            from_address: BTreeSet::new(),
             packaging: None,
             source,
             schedule: Schedule {
@@ -743,12 +769,8 @@ impl App {
                         let triggers = &plugin.meta.triggers;
                         Available {
                             id: plugin.id.clone(),
-                            name: if plugin.name.is_empty() {
-                                plugin.id.clone()
-                            } else {
-                                plugin.name.clone()
-                            },
-                            description: plugin.description.clone(),
+                            name: name_of(plugin),
+                            description: plugin_text::description(&plugin.id, &plugin.description),
                             icon: plugin.meta.icon.clone(),
                             version: offered.build.version.clone(),
                             points: plugin
@@ -796,11 +818,7 @@ impl App {
         let Some(build) = plugin.fitting(&run.view.platform, &run.view.rick).cloned() else {
             return;
         };
-        let name = if plugin.name.is_empty() {
-            id.to_owned()
-        } else {
-            plugin.name.clone()
-        };
+        let name = name_of(plugin);
         let rick = run.view.rick.clone();
         let downloads = run.cache_dir.join(DOWNLOADS_DIR);
         let package = downloads.join(format!(
@@ -856,14 +874,12 @@ impl App {
         self.plugin_registry.installing.contains_key(id)
     }
 
-    /// A job ended: when it was an install from the registry or from an
-    /// address, that install is no longer running, and `true` says it
-    /// was one.
-    pub(crate) fn install_finished(&mut self, job: JobId) -> bool {
-        let run = &mut self.plugin_registry;
-        let before = run.installing.len();
-        run.installing.retain(|_, running| *running != job);
-        run.installing.len() < before || run.from_address.remove(&job)
+    /// A job ended: when it was an install from the registry, that
+    /// install is no longer running.
+    pub(crate) fn install_finished(&mut self, job: JobId) {
+        self.plugin_registry
+            .installing
+            .retain(|_, running| *running != job);
     }
 
     /// *Install from URL…*: a job that downloads the plugin package at
@@ -890,7 +906,7 @@ impl App {
         let package = downloads.join(&name);
         let dir = self.plugins_dir();
         let tx = self.mailbox.clone();
-        let handle = self.jobs.spawn_named(
+        self.jobs.spawn_named(
             t!("suggest-install-plugin", name = name),
             move |job| async move {
                 job.progress.report(Progress::Bytes {
@@ -922,7 +938,6 @@ impl App {
                 Ok(())
             },
         );
-        self.plugin_registry.from_address.insert(handle.id);
     }
 
     /// Says which package manager installed this Rick, when one did: the

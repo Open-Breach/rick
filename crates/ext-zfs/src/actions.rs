@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::Host;
+use ext::i18n::label;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
     Text, UiHost, t,
@@ -174,7 +175,7 @@ impl Action for Browse {
     ) -> Result<ActionOutcome, Error> {
         self.destination(&ctx)
             .map(ActionOutcome::Navigate)
-            .map_err(|_| Error::Unsupported("no snapshot holds this folder"))
+            .map_err(|_| Error::Unsupported(label(t!("zfs-no-snapshot-of-folder"))))
     }
 }
 
@@ -231,7 +232,7 @@ impl Action for Live {
     ) -> Result<ActionOutcome, Error> {
         self.folder(&ctx)
             .map(|dir| ActionOutcome::Navigate(local(&nearest_existing(&dir))))
-            .ok_or(Error::Unsupported("not inside a snapshot"))
+            .ok_or_else(|| Error::Unsupported(label(t!("zfs-not-in-snapshot"))))
     }
 }
 
@@ -302,7 +303,7 @@ impl Action for Versions {
     ) -> Result<ActionOutcome, Error> {
         self.file(&ctx)
             .map(|live| ActionOutcome::Navigate(versions_location(&live)))
-            .ok_or(Error::Unsupported("select one file"))
+            .ok_or_else(|| Error::Unsupported(label(t!("zfs-one-file"))))
     }
 }
 

@@ -1644,7 +1644,11 @@ fn plugin_rows(id: &str, card: &mut Card<'_>, cx: &mut PageCx<'_>) {
                 });
             }
             (ext::FieldKind::Choice { options, .. }, ext::Value::Choice(chosen)) => {
-                dropdown_row(card, i, salt, options, *chosen, |picked| {
+                let options: Vec<String> = options
+                    .iter()
+                    .map(|option| option_name(field.label.source(), option))
+                    .collect();
+                dropdown_row(card, i, salt, &options, *chosen, |picked| {
                     set(ext::Value::Choice(picked));
                 });
             }
@@ -1652,6 +1656,14 @@ fn plugin_rows(id: &str, card: &mut Card<'_>, cx: &mut PageCx<'_>) {
             _ => {}
         }
     }
+}
+
+/// An option of a plugin's choice as its drop-down names it: the message
+/// `<label key>-<option>`, or the option as it is stored.
+fn option_name(label: &str, option: &str) -> String {
+    let key = format!("{label}-{option}");
+    let said = t!(&key);
+    if said == key { option.to_owned() } else { said }
 }
 
 fn column_name(column: Column) -> String {
@@ -1954,5 +1966,23 @@ fn density_name(density: Density) -> String {
     match density {
         Density::Compact => t!("settings-density-compact"),
         Density::Comfortable => t!("settings-density-comfortable"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plugin's option is named by its message; one without a message is
+    /// shown as it is stored.
+    #[test]
+    fn a_plugin_s_option_is_named_in_german() {
+        if !crate::german("settings_ui::tests::a_plugin_s_option_is_named_in_german") {
+            return;
+        }
+        let name = |option| option_name("terminal-open-console-in", option);
+        assert_eq!(name("system"), "Terminal des Systems");
+        assert_eq!(name("embedded"), "Tab in Rick");
+        assert_eq!(name("elsewhere"), "elsewhere");
     }
 }

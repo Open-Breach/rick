@@ -1,5 +1,6 @@
 //! The five actions and the jobs behind them.
 
+use ext::i18n::label;
 use ext::t;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,9 +45,7 @@ pub fn all() -> Vec<Arc<dyn Action>> {
 /// The OS path of a local entry or location.
 fn local_path(loc: &Location) -> Result<PathBuf, Error> {
     if loc.provider != ProviderId("local") {
-        return Err(Error::Unsupported(
-            "archives are made and unpacked on the local disk",
-        ));
+        return Err(Error::Unsupported(label(t!("compress-local-only"))));
     }
     sys::paths::to_path(&loc.path)
 }
@@ -319,12 +318,14 @@ impl Action for CompressAs {
         };
         let stem = values.text("name").trim().to_owned();
         if stem.is_empty() || stem.contains(['/', '\\']) {
-            return Err(Error::Unsupported("name the archive"));
+            return Err(Error::Unsupported(label(t!(
+                "compress-archive-name-missing"
+            ))));
         }
         let (ext, format) = formats
             .get(values.choice("format"))
             .copied()
-            .ok_or(Error::Unsupported("no such format"))?;
+            .ok_or_else(|| Error::Unsupported(label(t!("compress-no-such-format"))))?;
         let into = values.text("into").trim();
         let into = if into.is_empty() {
             dir
@@ -626,7 +627,7 @@ impl Action for Extract {
                 };
                 let into = values.text("into").trim().to_owned();
                 if into.is_empty() {
-                    return Err(Error::Unsupported("name the folder to extract to"));
+                    return Err(Error::Unsupported(label(t!("compress-folder-missing"))));
                 }
                 let into = PathBuf::from(into);
                 archives.into_iter().map(|a| (a, into.clone())).collect()

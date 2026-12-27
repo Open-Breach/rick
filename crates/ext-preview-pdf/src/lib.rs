@@ -371,7 +371,7 @@ impl Library {
             install: DOWNLOADS.to_owned(),
             setting: (ID, LIBRARY_SETTING),
             filters: vec![DialogFilter {
-                name: "pdfium library",
+                name: ext::i18n::label(t!("preview-pdf-library-filter")),
                 extensions: &["so", "dylib", "dll"],
             }],
             detail: format!(
@@ -548,11 +548,19 @@ impl std::fmt::Debug for PdfDoc {
     }
 }
 
-fn pdf_error(error: impl std::fmt::Display) -> Error {
-    Error::Io(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        error.to_string(),
-    ))
+/// Why pdfium does not show a file; its own words are for the log.
+fn pdf_error(error: &PdfiumError) -> Error {
+    tracing::debug!(?error, "pdf: not read");
+    let reason = match error {
+        PdfiumError::PdfiumLibraryInternalError(
+            PdfiumInternalError::PasswordError | PdfiumInternalError::SecurityError,
+        ) => t!("preview-pdf-encrypted"),
+        PdfiumError::PdfiumLibraryInternalError(
+            PdfiumInternalError::FormatError | PdfiumInternalError::FileError,
+        ) => t!("preview-pdf-damaged"),
+        _ => t!("preview-pdf-unread"),
+    };
+    Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, reason))
 }
 
 /// `size * scale`, rounded, at least 1, as the pixel count pdfium takes.
@@ -574,7 +582,7 @@ impl PdfDoc {
     pub fn new(pdfium: Arc<Pdfium>, bytes: Vec<u8>) -> Result<Self, Error> {
         let document = pdfium
             .load_pdf_from_byte_slice(&bytes, None)
-            .map_err(pdf_error)?;
+            .map_err(|e| pdf_error(&e))?;
         let pages = usize::try_from(document.pages().len()).unwrap_or(0);
         let mut info = Vec::new();
         for (label, tag) in [
@@ -627,9 +635,9 @@ impl PreviewDoc for PdfDoc {
         let document = self
             .pdfium
             .load_pdf_from_byte_slice(&self.bytes, None)
-            .map_err(pdf_error)?;
+            .map_err(|e| pdf_error(&e))?;
         let index = PdfPageIndex::try_from(page).map_err(|_| Error::NotFound)?;
-        let pdf_page = document.pages().get(index).map_err(pdf_error)?;
+        let pdf_page = document.pages().get(index).map_err(|e| pdf_error(&e))?;
         // Fit the page into the request, never upscaling past 4× the point
         // size, which keeps a tiny pane from asking for a huge bitmap.
         let (pw, ph) = (
@@ -644,7 +652,9 @@ impl PreviewDoc for PdfDoc {
         let config = PdfRenderConfig::new()
             .set_target_size(width, height)
             .render_form_data(true);
-        let bitmap = pdf_page.render_with_config(&config).map_err(pdf_error)?;
+        let bitmap = pdf_page
+            .render_with_config(&config)
+            .map_err(|e| pdf_error(&e))?;
         let (w, h) = (bitmap.width(), bitmap.height());
         let data = bitmap.as_rgba_bytes();
         if self.layer.pages[page].is_empty()
@@ -736,7 +746,9 @@ impl Previewer for PdfPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("PDF larger than 1 GiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-pdf-too-large"
+            ))));
         }
         // The library is resolved here, on the first file shown, never at
         // start; a miss is looked up again on every file (and *Retry*).
@@ -826,6 +838,27 @@ mod tests {
     /// The English messages, for the tests that read a text.
     fn english() {
         ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    }
+
+    /// A PDF with a password and a damaged one each have a sentence of their
+    /// own, not the debug text of pdfium's error.
+    #[test]
+    fn a_pdf_that_does_not_open_says_why() {
+        english();
+        for (kind, wanted) in [
+            (
+                PdfiumInternalError::PasswordError,
+                "the PDF is protected with a password and cannot be shown",
+            ),
+            (
+                PdfiumInternalError::FormatError,
+                "the PDF is damaged or incomplete",
+            ),
+            (PdfiumInternalError::Unknown, "the PDF could not be read"),
+        ] {
+            let error = pdf_error(&PdfiumError::PdfiumLibraryInternalError(kind));
+            assert_eq!(ext::said(&error), wanted);
+        }
     }
 
     fn entry(name: &str) -> Entry {

@@ -379,7 +379,11 @@ fn the_icons_view_shows_the_photo() {
         let frame = loop {
             app.poll(&mut events);
             let answer = events.drain(..).find_map(|event| match event {
-                Event::Thumbnail { frame, .. } => Some(frame),
+                Event::Thumbnail {
+                    id: of,
+                    size: 96,
+                    frame,
+                } if of == id => Some(frame),
                 _ => None,
             });
             if let Some(frame) = answer {

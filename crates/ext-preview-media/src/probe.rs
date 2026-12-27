@@ -581,13 +581,13 @@ pub mod riff {
             tag
         };
         let codec = match tag {
-            1 => format!("PCM {bits}-bit"),
-            3 => format!("PCM {bits}-bit float"),
+            1 => t!("preview-media-pcm", bits = bits),
+            3 => t!("preview-media-pcm-float", bits = bits),
             6 => "A-law".to_owned(),
             7 => "µ-law".to_owned(),
             0x55 => "MPEG Layer III".to_owned(),
             0x2000 => "AC-3".to_owned(),
-            other => format!("WAVE format 0x{other:X}"),
+            other => t!("preview-media-wave-format", number = format!("{other:X}")),
         };
         Some((codec, rate, channels, byte_rate))
     }

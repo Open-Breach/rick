@@ -23,6 +23,9 @@ compress-what = Compress { $what }
 compress-extract-what = Extract { $what }
 compress-archive-name-hint = without the extension
 compress-archive-name-missing = name the archive
+compress-local-only = archives are made and unpacked on the local disk
+compress-no-such-format = no such format
+compress-folder-missing = name the folder to extract to
 
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-action-compress-name = Compress and extract

@@ -821,7 +821,7 @@ fn transfer_moves_with_undo_and_copies_without() {
             &tests_local(&dst),
             TransferKind::Copy,
         ),
-        Err(types::Error::Unsupported(_))
+        Err(types::Error::Unsupported("ops-nothing-to-transfer"))
     ));
 }
 
@@ -2718,7 +2718,7 @@ fn undo_of_a_move_replaces_nothing_and_moves_nothing_else() {
         panic!("{result:?}");
     };
     // The sentence for the first item, and that there are two more.
-    assert_eq!(super::said(&error), "ops-undo-and-more");
+    assert_eq!(ext::said(&error), "ops-undo-and-more");
     assert_eq!(read(&src.join("a.txt")).as_deref(), Some("a newer a.txt"));
     assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("a.txt"));
     assert_eq!(
@@ -2840,7 +2840,7 @@ fn finished(
 /// What the job says at its end; the key of the sentence, since the tests
 /// of this crate load no language.
 fn sentence(result: &Result<(), types::Error>) -> String {
-    result.as_ref().err().map(super::said).unwrap_or_default()
+    result.as_ref().err().map(ext::said).unwrap_or_default()
 }
 
 /// One file of several cannot be read: the job names it with its path and

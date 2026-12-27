@@ -103,11 +103,14 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_absolute() && candidate.is_file())
 }
 
+/// The error of a machine without the `zfs` command.
+fn not_installed() -> Error {
+    Error::Unsupported(ext::i18n::label(ext::t!("zfs-not-installed")))
+}
+
 impl Zfs for SystemZfs {
     fn run(&self, args: &[String]) -> Result<Output, Error> {
-        let program = self
-            .program()
-            .ok_or(Error::Unsupported("the zfs command is not installed"))?;
+        let program = self.program().ok_or_else(not_installed)?;
         // `LC_ALL=C`: the error texts `classify` reads are the English
         // ones.
         let output = Command::new(program)
@@ -199,7 +202,7 @@ impl Zfs for ScriptedZfs {
     fn run(&self, args: &[String]) -> Result<Output, Error> {
         lock(&self.calls).push(args.to_vec());
         if self.missing {
-            return Err(Error::Unsupported("the zfs command is not installed"));
+            return Err(not_installed());
         }
         let reply = {
             let mut once = lock(&self.once);

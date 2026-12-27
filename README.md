@@ -19,7 +19,7 @@ I also believe more and more people will move to Linux, and those coming from Wi
 ## Features
 
 <!-- generated:features -->
-- **Previews 137 file types**, listed by kind below.
+- **Previews 138 file types**, listed by kind below.
 - **Multi-pane, multi-tab view:** split panes side by side, drag them around, keep as many tabs as you like.
 - **Browses** local disks, Archives, SSH, ZFS and the cloud (S3, Azure Blob, Google Cloud Storage), and **searches** through Tracker and Baloo on Linux, Spotlight on macOS and Windows Search on Windows.
 - **Works with the tools you already use**, like Git and SVN: status badges in the file list and actions in the context menu.
@@ -29,9 +29,9 @@ I also believe more and more people will move to Linux, and those coming from Wi
 
 <!-- generated:file-types -->
 <details open>
-<summary>Media (31)</summary>
+<summary>Media (32)</summary>
 
-JPG, PNG, GIF, BMP, WebP, TIFF, AVIF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, MKV, WebM, FLAC, OGG, Opus, AAC, CUR, ICNS, ICO, XPM, PSD, PSB, CR2, CR3, NEF, ARW, DNG
+JPG, PNG, GIF, BMP, WebP, TIFF, AVIF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, MKV, WebM, FLAC, OGG, Opus, AAC, CUR, ICNS, ICO, XPM, PSD, PSB, CR2, CR3, NEF, ARW, DNG, HEIC
 
 </details>
 
@@ -110,7 +110,7 @@ gh attestation verify <file> --owner Open-Breach --signer-repo Open-Breach/trebu
 gh attestation verify <file> --repo Open-Breach/rick                                   # a macOS or Windows file
 ```
 
-The Office preview is a separate download and needs LibreOffice installed. Audio and video are in the Linux archive, where they need the GStreamer plug-ins, and a separate download on macOS and Windows.
+The Office preview is a separate download and needs LibreOffice installed; so is the HEIC preview, which needs libheif with an HEVC decoder. Audio and video are in the Linux archive, where they need the GStreamer plug-ins, and a separate download on macOS and Windows.
 
 Plugins ship in the archive's `plugins/` folder; delete a plugin's folder and that plugin is gone. The rest are separate downloads under *Extensions → Available*, and Rick says so when one would serve what you are looking at. *Suggest plugins* in Settings → Behaviour turns that off. A Rick installed from a package gets the rest as packages: `rick-plugin-git`, or `rick-plugins` for all of them.
 <!-- /generated:install -->

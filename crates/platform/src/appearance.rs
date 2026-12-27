@@ -951,7 +951,7 @@ pub(crate) mod portal_tests {
 
     /// Sends `message` on the bus as another program would, raw, since no
     /// library writes what this test is about.
-    fn send_raw(bus: &Bus, messages: &[Vec<u8>]) {
+    pub(crate) fn send_raw(bus: &Bus, messages: &[Vec<u8>]) {
         use std::io::{BufRead as _, BufReader, Write as _};
         let path = bus.address.trim_start_matches("unix:path=");
         let mut stream =
@@ -983,7 +983,7 @@ pub(crate) mod portal_tests {
 
     /// A message without a body: its type, its flags and the text of its
     /// header fields, each with its code and its type.
-    fn raw(kind: u8, flags: u8, fields: &[(u8, char, &str)]) -> Vec<u8> {
+    pub(crate) fn raw(kind: u8, flags: u8, fields: &[(u8, char, &str)]) -> Vec<u8> {
         let mut array: Vec<u8> = Vec::new();
         for (code, signature, text) in fields {
             array.resize(array.len().next_multiple_of(8), 0);
