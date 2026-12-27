@@ -10143,6 +10143,7 @@ fn every_plugins_german_file_is_bundled() {
 /// changed.
 mod decorators {
     use ext::{CellValue, ColumnDef, ColumnId, DecorateCtx, Decoration, Decorator, PanelSection};
+    use model::PaneId;
 
     use super::*;
 
@@ -10318,6 +10319,32 @@ mod decorators {
         assert_eq!(names.len(), count, "every entry had its turn");
     }
 
+    /// What `act` answers, in which the pane is decorated again `times`
+    /// times. macOS also reports files from before their folder was watched,
+    /// and any change has the folder decorated once more a moment later: if
+    /// that came in between, `act` is asked again.
+    fn undisturbed<T>(
+        h: &mut Harness,
+        pane: PaneId,
+        times: u64,
+        act: impl Fn(&mut Harness) -> T,
+    ) -> T {
+        let state = |h: &Harness| {
+            let live = &h.app.live[&pane];
+            (live.generation, live.round, live.redecorate_scheduled)
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            h.settle();
+            let (generation, round, _) = state(h);
+            let answer = act(h);
+            if state(h) == (generation, round + times, false) {
+                return answer;
+            }
+            assert!(Instant::now() < deadline, "the folder keeps changing");
+        }
+    }
+
     /// After a change the whole folder has its turn again, and a second
     /// change does not leave two walks over it.
     #[test]
@@ -10328,13 +10355,15 @@ mod decorators {
         let to = big(&h, count);
         let pane = h.app.model().focused;
         h.send(Command::Navigate { pane, to });
-        h.settle();
-        reading.take();
-        h.app.decorate_again(pane, &mut h.events);
-        h.app.decorate_again(pane, &mut h.events);
-        assert!(h.app.is_busy(), "the rest is still to come");
-        h.settle();
-        let sizes: Vec<usize> = reading.take().iter().map(Vec::len).collect();
+        let sizes = undisturbed(&mut h, pane, 2, |h| {
+            reading.take();
+            h.app.decorate_again(pane, &mut h.events);
+            h.app.decorate_again(pane, &mut h.events);
+            assert!(h.app.is_busy(), "the rest is still to come");
+            h.settle();
+            let handed = reading.take();
+            handed.iter().map(Vec::len).collect::<Vec<_>>()
+        });
         let piece = crate::decor::PIECE;
         assert_eq!(sizes, [piece, piece, piece, 1]);
     }
@@ -10351,11 +10380,15 @@ mod decorators {
         h.send(Command::Navigate { pane, to });
         h.settle();
         assert!(folder.take().iter().all(Vec::is_empty));
-        reading.take();
-        h.app.decorate_again(pane, &mut h.events);
-        h.settle();
-        assert_eq!(folder.take(), [Vec::<String>::new()]);
-        assert_eq!(reading.calls(), 2);
+        let (without, pieces) = undisturbed(&mut h, pane, 1, |h| {
+            folder.take();
+            reading.take();
+            h.app.decorate_again(pane, &mut h.events);
+            h.settle();
+            (folder.take(), reading.take().len())
+        });
+        assert_eq!(without, [Vec::<String>::new()]);
+        assert_eq!(pieces, 2);
     }
 
     /// A decorator that finds out late that it applies says so, and then

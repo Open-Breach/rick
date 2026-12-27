@@ -408,11 +408,16 @@ fn what_a_link_would_carry_out_of_the_folder_is_left_out_and_named() {
         [("taken".to_owned(), "mine".to_owned())]
     );
     assert!(root.join("last").is_file());
-    let failed = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
-        runtime::JobEvent::Finished { result, .. } => result.err().map(|e| e.to_string()),
+    // The result is published a moment after the job left the running list.
+    let next = || runtime::block_on(events.recv());
+    let ended = std::iter::from_fn(next).find_map(|event| match event {
+        runtime::JobEvent::Finished { result, .. } => Some(result),
         _ => None,
     });
-    let said = failed.unwrap_or_else(|| panic!("the job says nothing"));
+    let said = match ended {
+        Some(Err(error)) => error.to_string(),
+        other => panic!("the job says nothing: {other:?}"),
+    };
     assert!(
         said.contains("docs/marker") && said.contains("docs/taken"),
         "{said}"
