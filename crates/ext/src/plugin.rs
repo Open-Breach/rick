@@ -46,6 +46,7 @@
 //!             markers: &[],
 //!             connections: &[],
 //!             commands: &[],
+//!             permissions: &[],
 //!         })
 //!     }
 //! }

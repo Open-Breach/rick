@@ -211,6 +211,18 @@ fn steps(harness: &mut Harness<'_, RickUi>) {
     }
 }
 
+/// Waits for the question `title`, which keeps its job running: nothing
+/// settles while it is open.
+fn question(harness: &mut Harness<'_, RickUi>, title: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while count(harness, title) == 0 {
+        assert!(Instant::now() < deadline, "nothing was asked");
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    steps(harness);
+}
+
 /// Clicks the one control called `label` and waits for what comes of it.
 fn click(harness: &mut Harness<'_, RickUi>, label: &str) {
     harness.get_by_label(label).click();
@@ -855,6 +867,36 @@ fn a_plugin_built_for_the_rick_before_is_updated_and_loads_after_a_restart() {
     drop(host);
 }
 
+/// A plugin of the list whose folder changed since, with a newer build
+/// there to have: it can be allowed as it is, or updated.
+#[test]
+fn a_plugin_that_is_not_allowed_and_has_an_update_offers_both() {
+    let (server, signer) = (Server::start(), Signer::new(1));
+    let package = probe_package();
+    server.put(PACKAGE, package.clone());
+    server.publish(&signer, &registry::index(&[probe(&server, &package)]));
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut rows = a_plugin_of_the_rick_before(&fake, &package);
+    rows[0].version = "0.0.1".to_owned();
+    rows[0].status = app::PluginStatus::Untrusted;
+    let (mut harness, _) = window(&Start {
+        fake: &fake,
+        settings: registry::rick_toml(&server, &signer, true),
+        rick: RICK,
+        folder: dir.path(),
+        rows: Vec::new(),
+        packaging: None,
+    });
+    // The rows of the start, which asks about it at once.
+    harness.state_mut().app_mut().set_plugins(rows);
+    question(&mut harness, "Allow the plugin Probe?");
+    click(&mut harness, "Not now");
+    assert_eq!(count(&harness, "Allow…"), 1);
+    assert_eq!(count(&harness, "Update available"), 1);
+    assert_eq!(count(&harness, "Update"), 1);
+}
+
 #[test]
 fn the_first_start_that_finds_updates_says_so_with_update_all() {
     let (server, signer) = (Server::start(), Signer::new(1));
@@ -1070,13 +1112,7 @@ fn install_from_url_downloads_a_package_and_handles_it_as_a_file() {
     );
     harness.get_by_label("Install").click();
     // It is unpacked, and Rick asks whether it may load it.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while count(&harness, "Allow the plugin Probe?") == 0 {
-        assert!(Instant::now() < deadline, "nothing was asked");
-        std::thread::sleep(Duration::from_millis(5));
-        harness.step();
-    }
-    steps(&mut harness);
+    question(&mut harness, "Allow the plugin Probe?");
     click(&mut harness, "Allow");
     assert_eq!(count(&harness, "Install from URL"), 0, "the prompt is gone");
     let per_user = fake.config_dir().join("plugins");

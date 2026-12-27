@@ -73,6 +73,7 @@
 //!     markers: &[],
 //!     connections: &[],
 //!     commands: &[CommandSpec { name: "greet", help: "Say hello to someone" }],
+//!     permissions: &[],
 //! });
 //! let mut registry = Registry::new();
 //! registry.load(&greeter).unwrap();

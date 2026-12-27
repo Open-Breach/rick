@@ -1540,12 +1540,15 @@ impl App {
     }
 
     /// Asks whether the user's plugin in the folder `path` may be loaded,
-    /// unless it needs no question ([`trust`]) or is being asked about: the
-    /// file, its SHA-256 and what the plugin says it uses, with **Remove**,
+    /// unless it needs no question ([`trust`]), is being asked about or was
+    /// refused, which an answer would not change: the file, its SHA-256 and what the plugin says it uses, with **Remove**,
     /// **Allow** and **Not now**, which Enter and Escape pick. The answer
     /// comes back as [`Msg::PluginAnswered`].
     fn ask_about_plugin(&mut self, path: PathBuf) {
-        let theirs = |row: &Plugin| row.path == path && !row.built_in && !row.removed;
+        let theirs = |row: &Plugin| {
+            let refused = matches!(row.status, PluginStatus::Refused(_));
+            row.path == path && !row.built_in && !row.removed && !refused
+        };
         if !self.plugins.iter().any(theirs) || !self.asked_about.insert(path.clone()) {
             return;
         }

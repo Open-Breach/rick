@@ -1618,7 +1618,8 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
 /// the host's reason as it stands, *Built for an older Rick*, with
 /// **Update** — or, for a plugin that is loaded, the version that is
 /// there to have. Any other plugin that needs attention gets the
-/// attention card.
+/// attention card, and one that waits to be allowed gets it over its
+/// update's.
 fn update_or_attention(
     ui: &mut egui::Ui,
     app: &App,
@@ -1626,19 +1627,21 @@ fn update_or_attention(
     update: Option<&Update>,
     asked: &mut Option<Ask>,
 ) {
-    let Some(update) = update else {
-        if let Some(text) = attention(app, plugin) {
-            let title = t!("extensions-needs-attention");
-            let allow = t!("extensions-allow");
-            let button = (plugin.status == PluginStatus::Untrusted).then_some((
-                icons::FAILED,
-                allow.as_str(),
-                true,
-            ));
-            if attention_card(ui, &title, &text, button) {
-                *asked = Some(Ask::Trust(plugin.path.clone()));
-            }
+    let untrusted = plugin.status == PluginStatus::Untrusted;
+    if (update.is_none() || untrusted)
+        && let Some(text) = attention(app, plugin)
+    {
+        let title = t!("extensions-needs-attention");
+        let allow = t!("extensions-allow");
+        let button = untrusted.then_some((icons::FAILED, allow.as_str(), true));
+        if attention_card(ui, &title, &text, button) {
+            *asked = Some(Ask::Trust(plugin.path.clone()));
         }
+        if update.is_some() {
+            ui.add_space(8.0);
+        }
+    }
+    let Some(update) = update else {
         return;
     };
     let (title, text) = match &plugin.status {
@@ -1767,7 +1770,9 @@ impl InfoRow {
 
 /// The info card: *Contributes*, *Uses*, *Status*, *Location* and, for a
 /// plugin with settings, *Config* — the two paths monospace, every row with
-/// a copy button — and under it that *Uses* is only what the plugin says.
+/// a copy button — and under it that *Uses* is only what the plugin says,
+/// and for a plugin that did not come from the registry that its interface
+/// to Rick may still change (specs/plugin-boundary.md §8).
 fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) {
     let mut rows = vec![
         InfoRow::text(t!("extensions-contributes"), contributes(app, plugin)),
@@ -1790,10 +1795,18 @@ fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<A
         ));
     }
     info_rows(ui, &rows, asked);
-    let note = egui::RichText::new(t!("plugin-permissions-note"))
-        .size(TEXT_SECONDARY)
-        .color(theme::scheme(ui).text_secondary);
-    ui.add(egui::Label::new(note).wrap().selectable(false));
+    let record = app.installed().get(&plugin.path);
+    let listed = record.is_some_and(|entry| entry.source == app::plugins::Origin::Registry);
+    let mut notes = vec![t!("plugin-permissions-note")];
+    if !plugin.built_in && !listed {
+        notes.push(t!("plugin-interface-note"));
+    }
+    for note in notes {
+        let note = egui::RichText::new(note)
+            .size(TEXT_SECONDARY)
+            .color(theme::scheme(ui).text_secondary);
+        ui.add(egui::Label::new(note).wrap().selectable(false));
+    }
 }
 
 /// An info card of `rows`: the label, the value and a copy button each,

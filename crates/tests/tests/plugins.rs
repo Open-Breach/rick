@@ -804,6 +804,35 @@ fn a_plugin_of_others_is_loaded_once_it_is_allowed_and_asked_about_when_it_chang
     assert_eq!(row(&app), None);
 }
 
+/// Of two folders with one id the user allows one. The other is refused for
+/// the id it lacks, also where it comes first, and nothing is asked: an
+/// answer would only take the permission from the one that has it.
+#[test]
+fn a_plugin_beside_the_allowed_one_of_the_same_id_is_shadowed() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let per_user = dir.path().join("plugins");
+    let old = per_user.join("an-old-probe");
+    let folder = install(&per_user, "plugin_probe", |_| {});
+    fs::rename(folder, &old).unwrap_or_else(|e| panic!("{e}"));
+    let new = install(&per_user, "plugin_probe", |_| {});
+    let allowed = new.clone();
+    let host = Host::load(&Options {
+        dirs: vec![(Source::PerUser, per_user)],
+        trusted: Some(Arc::new(move |_: &str, folder: &Path| folder == allowed)),
+        ..Options::default()
+    });
+    let [first, second] = host.plugins() else {
+        panic!("two plugins: {:?}", host.plugins());
+    };
+    assert_eq!((&first.dir, &second.dir), (&old, &new));
+    assert!(
+        matches!(&first.status, PluginStatus::Refused(reason) if reason.contains("shadowed")),
+        "{:?}",
+        first.status
+    );
+    assert_eq!(second.status, PluginStatus::Loaded);
+}
+
 /// A manifest cannot name a library outside the plugin's folder: what the
 /// user allows is the folder.
 #[test]

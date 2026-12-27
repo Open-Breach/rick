@@ -8387,6 +8387,19 @@ mod install {
         assert_eq!(announced(&again.take_events()), None);
         drop(again);
 
+        // Switched off and on again it is what it was: asking whether it
+        // may be loaded would promise what the host refuses.
+        for enabled in [false, true] {
+            h.send(Command::Settings(SettingsChange::Plugin {
+                id: "hello".to_owned(),
+                enabled,
+            }));
+            h.settle();
+        }
+        assert_eq!(h.app.model().questions, []);
+        assert_eq!(h.app.plugins()[0].status, refused());
+        assert_eq!(h.app.updates().len(), 1);
+
         // Update all: an install over the old folder.
         h.send(Command::UpdateAll);
         assert!(

@@ -585,17 +585,19 @@ impl Parts {
             // Every plugin is loaded by now, or refused.
             Vec::new(),
         );
-        app.set_plugins(rows);
-        // The plugin registry of this build, with the key compiled into it:
-        // only the binary turns it on.
-        app.use_build_registry();
-        app.set_plugin_protocols(plugins_native::HOST_PROTOCOLS);
         // The cache is the platform's own for a Rick on the platform's config
         // directory, and stays inside the config directory `--config-dir`
         // names, so that such a Rick shares nothing with the user's own.
         if self.config_dir.is_none() {
             app.set_cache_dir(platform::cache_dir());
         }
+        // Which asks about those that are not allowed, with the hashes of the
+        // cache directory.
+        app.set_plugins(rows);
+        // The plugin registry of this build, with the key compiled into it:
+        // only the binary turns it on.
+        app.use_build_registry();
+        app.set_plugin_protocols(plugins_native::HOST_PROTOCOLS);
         // A Rick a package manager installed says so in a file beside it,
         // and then takes its separate plugins from that package manager.
         app.set_packaging(app::plugins::Packaging::beside(&self.exe));

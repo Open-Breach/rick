@@ -27,8 +27,10 @@
 //!
 //! The library then has its own copy of `ext`, `runtime` and everything
 //! else, and loads in any Rick that speaks a protocol both know
-//! (`specs/plugin-boundary.md`). What the plugin's code takes for the
-//! process's own reaches Rick through this crate:
+//! (`specs/plugin-boundary.md`). Until phase 5 of that specification is done
+//! the interface may still change, and a plugin may then have to be built
+//! again. What the plugin's code takes for the process's own reaches Rick
+//! through this crate:
 //!
 //! - what it logs through `tracing` goes to Rick's log;
 //! - `t!` asks Rick, which knows the language in use;

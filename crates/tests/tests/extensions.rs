@@ -457,6 +457,9 @@ fn install_from_file_unpacks_a_package_and_remove_deletes_a_user_s_plugin() {
     });
     harness.get_by_label("Not allowed yet; not loaded");
     harness.get_by_label("nothing declared");
+    harness.get_by_label(
+        "The plugin interface may still change: a later Rick may need this plugin to be built again.",
+    );
     assert_eq!(count(&harness, "restart"), 0, "a start changes nothing");
     harness.get_by_label("8 installed  ·  7 enabled  ·  2 need attention");
     click(&mut harness, "Allow…");

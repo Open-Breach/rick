@@ -86,6 +86,7 @@
 //!     markers: &[],
 //!     connections: &[],
 //!     commands: &[],
+//!     permissions: &[],
 //! };
 //!
 //! let mut registry = Registry::new();

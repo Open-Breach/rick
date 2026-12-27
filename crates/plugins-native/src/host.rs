@@ -1,7 +1,7 @@
 //! Discovery of the plugins directories, the manifest checks and the loading
 //! of every plugin at start.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -206,6 +206,21 @@ impl Host {
             let (plugin, library) = process(candidate, options, &mut taken);
             plugins.push(plugin);
             loaded.extend(library);
+        }
+        // One that is not allowed claims no id, so one after it in the same
+        // folder may have it: then there is nothing to ask about.
+        let theirs = |plugin: &&Plugin| plugin.source == Source::PerUser;
+        let dirs: BTreeSet<PathBuf> = plugins
+            .iter()
+            .filter(theirs)
+            .map(|plugin| plugin.dir.clone())
+            .collect();
+        for plugin in &mut plugins {
+            if plugin.status == PluginStatus::Untrusted
+                && let Some(winner) = taken.get(&plugin.id).filter(|dir| dirs.contains(*dir))
+            {
+                plugin.status = PluginStatus::Refused(shadowed(winner));
+            }
         }
         plugins.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.dir.cmp(&b.dir)));
         loaded.sort_by(|a, b| a.manifest().id.0.cmp(b.manifest().id.0));
@@ -439,6 +454,14 @@ fn library<'a>(toml: &'a PluginToml, dir: &Path) -> Result<&'a str, String> {
     Ok(file)
 }
 
+/// Why a plugin is refused whose id the one in `winner` has.
+fn shadowed(winner: &Path) -> String {
+    format!(
+        "shadowed by the plugin with the same id at {}",
+        winner.display()
+    )
+}
+
 /// What became of a plugin nothing is wrong with.
 enum Checked {
     Loaded(Arc<Loaded>),
@@ -474,10 +497,7 @@ fn check_and_load(
         ),
     };
     if let Some(winner) = taken.get(&toml.id) {
-        return Err(format!(
-            "shadowed by the plugin with the same id at {}",
-            winner.display()
-        ));
+        return Err(shadowed(winner));
     }
     if options.compiled_in.contains(&toml.id) {
         return Err("compiled into this binary".to_owned());

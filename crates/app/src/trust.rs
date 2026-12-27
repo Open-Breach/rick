@@ -30,8 +30,8 @@ use crate::plugins::{Origin, PluginError, Record, described, sha256_of};
 /// The folder of the cache directory with the hashes of the plugin folders.
 const HASHES_DIR: &str = "plugin-folders";
 
-/// What a file manager leaves in a folder it shows. It is no part of the
-/// plugin.
+/// What a file manager leaves in a folder it shows. Such a file is no part
+/// of the plugin.
 const LEFT_BEHIND: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// How deep a plugin's folder may go.
@@ -107,14 +107,16 @@ impl Trust {
         // manifest: then the host will say what is wrong with it.
         let file = folder.join(said.library().unwrap_or(crate::plugins::MANIFEST_FILE));
         let changed = self.pinned(&id, folder).next().is_some();
+        let noted = self.record.get(folder);
         Ok(Some(Asked {
             changed,
-            name: if said.name.is_empty() {
-                id.clone()
+            listed: noted.is_some_and(|noted| noted.source == Origin::Registry),
+            name: plain(if said.name.is_empty() {
+                &id
             } else {
-                said.name
-            },
-            version: said.version,
+                &said.name
+            }),
+            version: plain(&said.version),
             permissions: said.permissions,
             sha256: sha256_of(&file)?,
             file,
@@ -139,6 +141,8 @@ pub(crate) struct Asked {
     pub(crate) folder_sha256: String,
     /// It was allowed or installed from the registry as another.
     changed: bool,
+    /// It was installed from the registry.
+    listed: bool,
 }
 
 impl Asked {
@@ -156,9 +160,16 @@ impl Asked {
         let _ = write!(
             text,
             "{}\n\n{}\n{}\n{}\n{}\n{}",
-            t!("plugin-trust-text"),
+            if self.listed {
+                t!("plugin-trust-listed")
+            } else {
+                t!("plugin-trust-text")
+            },
             t!("plugin-trust-version", version = self.version.as_str()),
-            t!("plugin-trust-file", file = self.file.display().to_string()),
+            t!(
+                "plugin-trust-file",
+                file = one_line(&self.file.display().to_string())
+            ),
             t!("plugin-trust-hash", hash = self.sha256.as_str()),
             t!(
                 "plugin-trust-uses",
@@ -170,6 +181,30 @@ impl Asked {
     }
 }
 
+/// The most characters a question shows of a text the plugin wrote, and the
+/// most of its permissions.
+const SHOWN: usize = 64;
+
+/// `text` without what would start a new line or turn the direction of the
+/// writing: in a question it could pass for a line Rick wrote.
+fn one_line(text: &str) -> String {
+    let breaks = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    text.replace(breaks, " ")
+}
+
+/// [`one_line`], cut to a length at which Rick's own lines stay in view.
+fn plain(text: &str) -> String {
+    let mut short: String = text.chars().take(SHOWN).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    one_line(&short)
+}
+
 /// What a plugin declares it uses, as the user reads it: the names Rick
 /// knows in the user's language, any other as the plugin wrote it.
 #[must_use]
@@ -179,12 +214,12 @@ pub fn permission_names(permissions: &[String]) -> String {
         ext::permission::FILESYSTEM => t!("plugin-permission-filesystem"),
         ext::permission::CREDENTIALS => t!("plugin-permission-credentials"),
         ext::permission::PROGRAMS => t!("plugin-permission-programs"),
-        _ => permission.clone(),
+        _ => plain(permission),
     };
     if permissions.is_empty() {
         t!("plugin-permission-none")
     } else {
-        let names: Vec<String> = permissions.iter().map(name).collect();
+        let names: Vec<String> = permissions.iter().take(SHOWN).map(name).collect();
         names.join(", ")
     }
 }
@@ -204,9 +239,6 @@ fn files(folder: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
                 .file_name()
                 .into_string()
                 .map_err(|_| refused("a name that is no text"))?;
-            if LEFT_BEHIND.contains(&name.as_str()) {
-                continue;
-            }
             let path = format!("{prefix}{name}");
             if entry.file_type()?.is_dir() {
                 if depth == DEEPEST {
@@ -214,11 +246,24 @@ fn files(folder: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
                 }
                 open.push((entry.path(), format!("{path}/"), depth + 1));
             } else if fs::metadata(entry.path())?.is_file() {
-                found.insert(path, entry.path());
+                if !LEFT_BEHIND.contains(&name.as_str()) {
+                    found.insert(path, entry.path());
+                }
             } else {
                 return Err(refused("neither a file nor a folder"));
             }
         }
+    }
+    // The code that runs has to be among them, under the very name the
+    // manifest has: a system may find a file by other names too, and one of
+    // those left out has such a name itself.
+    if let Some(library) = described(folder).library()
+        && folder.join(library).exists()
+        && !found.contains_key(library)
+    {
+        let library = folder.join(library);
+        let why = "a library with a name Rick does not load";
+        return Err(io::Error::other(format!("{}: {why}", library.display())));
     }
     Ok(found)
 }
@@ -253,11 +298,15 @@ fn kept_sha256(folder: &Path, hashes: &Path) -> io::Result<String> {
     let mut list = folder.display().to_string();
     for (name, path) in files(folder)? {
         // Of what a link leads to, as the loader opens it.
-        let stat = platform::fs::stat(&fs::canonicalize(path)?)?;
+        let path = fs::canonicalize(path)?;
+        let stat = platform::fs::stat(&path)?;
+        // The time of the last write can be set, and often is, by what
+        // unpacks and copies; that of the last change cannot.
+        let changed = platform::fs::change_time(&path)?;
         let _ = write!(
             list,
-            "\n{name} {} {:?} {:?} {:?}",
-            stat.id, stat.size, stat.created, stat.modified
+            "\n{name} {} {:?} {:?} {changed}",
+            stat.id, stat.size, stat.modified
         );
     }
     let stamp = sha256(&list);
@@ -327,6 +376,12 @@ mod tests {
         assert_eq!(hash, sha256(list));
         ok(fs::write(folder.join(".DS_Store"), "Finder was here"));
         assert_eq!(ok(folder_sha256(&folder)), hash);
+        // A folder of such a name is one like any other.
+        ok(fs::create_dir(folder.join("Thumbs.db")));
+        ok(fs::write(folder.join("Thumbs.db").join("e"), ""));
+        assert_ne!(ok(folder_sha256(&folder)), hash);
+        ok(fs::remove_dir_all(folder.join("Thumbs.db")));
+        assert_eq!(ok(folder_sha256(&folder)), hash);
         // Content and place count, each by itself.
         ok(fs::rename(folder.join("a"), folder.join("d")));
         let moved = ok(folder_sha256(&folder));
@@ -356,6 +411,75 @@ mod tests {
         ok(fs::write(folder.join("lib").join("new"), ""));
         assert!(!allowed.allows("probe", &folder));
         assert!(!allowed.allows("probe", &plugins.join("gone")));
+    }
+
+    /// A library that is no part of what is hashed is not loaded: it could
+    /// be changed without a question.
+    #[test]
+    fn a_library_with_the_name_of_what_is_left_out_is_not_allowed() {
+        let dir = ok(tempfile::tempdir());
+        let (plugins, folder) = plugin(dir.path());
+        let hash = ok(folder_sha256(&folder));
+        let manifest = folder.join("plugin.toml");
+        let text = ok(fs::read_to_string(&manifest));
+        ok(fs::write(
+            &manifest,
+            text.replace("probe.lib", "desktop.ini"),
+        ));
+        ok(fs::rename(
+            folder.join("probe.lib"),
+            folder.join("desktop.ini"),
+        ));
+        let error = folder_sha256(&folder).err().map(|e| e.to_string());
+        assert!(error.is_some_and(|error| error.contains("desktop.ini")));
+        let trust = trust(&plugins, &[("probe", &hash)]);
+        assert!(!trust.allows("probe", &folder));
+        assert!(trust.question(&folder).is_err());
+    }
+
+    /// The hash that is kept is not that of a file written since, whatever
+    /// its size and the time of its last write say.
+    #[test]
+    fn a_file_with_the_size_and_time_of_the_one_before_is_noticed() {
+        let dir = ok(tempfile::tempdir());
+        let (plugins, folder) = plugin(dir.path());
+        let hash = ok(folder_sha256(&folder));
+        let trust = trust(&plugins, &[("probe", &hash)]);
+        assert!(trust.allows("probe", &folder));
+        let library = folder.join("probe.lib");
+        let written = ok(ok(fs::metadata(&library)).modified());
+        // Past what the clock of the file system tells apart.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        ok(fs::write(&library, "abd"));
+        let file = ok(fs::File::options().write(true).open(&library));
+        ok(file.set_modified(written));
+        drop(file);
+        assert_eq!(ok(ok(fs::metadata(&library)).modified()), written);
+        assert!(!trust.allows("probe", &folder));
+    }
+
+    /// What the plugin wrote cannot pass for a line of Rick's.
+    #[test]
+    fn a_plugin_cannot_write_lines_of_the_question() {
+        let dir = ok(tempfile::tempdir());
+        let (plugins, folder) = plugin(dir.path());
+        let forged = "1.0\\nSHA-256: 00\\u2028Uses: files\\u202e".to_owned() + &"\\n".repeat(99);
+        let manifest = folder.join("plugin.toml");
+        let text = ok(fs::read_to_string(&manifest))
+            .replace("1.2.3", &forged)
+            .replace("Probe", &forged)
+            .replace("camera", &forged);
+        ok(fs::write(&manifest, text));
+        let asked = ok(trust(&plugins, &[]).question(&folder))
+            .unwrap_or_else(|| panic!("nothing is asked"));
+        let title = asked.title();
+        assert!(title.contains("1.0 SHA-256: 00 Uses: files"), "{title}");
+        assert!(title.lines().count() == 1 && title.len() < 200, "{title}");
+        let text = asked.text();
+        let mut lines = text.lines().filter(|line| !line.is_empty());
+        assert_eq!(lines.clone().count(), 6, "{text}");
+        assert!(lines.any(|line| line.starts_with("SHA-256: ba7816bf")));
+        assert!(!text.contains(['\u{2028}', '\u{202e}']), "{text}");
     }
 
     /// What came from the registry is as good as allowed while the folder
@@ -403,7 +527,11 @@ mod tests {
         let trust = trust(&plugins, &[]);
         assert!(!trust.allows("probe", &folder));
         let asked = ok(trust.question(&folder));
-        assert!(asked.is_some_and(|asked| asked.changed));
+        let asked = asked.unwrap_or_else(|| panic!("nothing is asked"));
+        assert!(asked.changed);
+        let text = asked.text();
+        assert!(text.contains("installed from the plugin list"), "{text}");
+        assert!(!text.contains("did not come from"), "{text}");
     }
 
     /// The question names the file, its SHA-256 and what the plugin
