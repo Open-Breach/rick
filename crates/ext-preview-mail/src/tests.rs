@@ -448,6 +448,24 @@ fn attachments_of_every_kind_are_listed_once() {
             ("broken.png", "image/png"),
         ]
     );
+    // Nor is a version of the text that is not shown, unless it is a file.
+    let versions = |headers: &str| {
+        attachments(&open(format!(
+            "Subject: s\nContent-Type: multipart/alternative; boundary=b\n\n--b\n\nplain\n--b\n{headers}\n\nx\n--b\nContent-Type: text/html\n\n<b>html</b>\n--b--\n"
+        )))
+        .len()
+    };
+    assert_eq!(versions("Content-Type: text/x-amp-html"), 0);
+    assert_eq!(versions("Content-Type: text/watch-html"), 0);
+    assert_eq!(versions("Content-Type: text/calendar"), 1);
+    assert_eq!(versions("Content-Type: text/csv; name=a.csv"), 1);
+    assert_eq!(
+        versions("Content-Type: text/csv\nContent-Disposition: attachment"),
+        1
+    );
+    // Without a version that is shown there is no text it could repeat.
+    let alone = "Subject: s\nContent-Type: multipart/alternative; boundary=b\n\n--b\nContent-Type: text/x-amp-html\n\nx\n--b\nContent-Type: text/html\n\n<div></div>\n--b--\n";
+    assert_eq!(attachments(&open(alone)).len(), 1);
     // The picture shows under the text, so it is not listed as well.
     assert_eq!(
         pictures(&doc).iter().filter(|p| p.data.is_some()).count(),

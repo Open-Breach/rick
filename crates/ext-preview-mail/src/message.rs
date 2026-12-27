@@ -213,9 +213,10 @@ pub(crate) fn read(bytes: &[u8], cancel: &CancelToken) -> Result<Mail, MailError
     if body.is_empty() && !mail.protection.encrypted && !mail.protection.packed {
         notices.push(t!("preview-mail-no-text"));
     }
+    let has_text = !body.is_empty();
     let notices = notices.iter().map(|notice| line(notice, Style::ITALIC));
     blocks.extend(notices);
-    if !body.is_empty() {
+    if has_text {
         blocks.push(Block::Rule);
         blocks.append(&mut body);
     }
@@ -223,10 +224,14 @@ pub(crate) fn read(bytes: &[u8], cancel: &CancelToken) -> Result<Mail, MailError
     let mut listed = Vec::new();
     for part in message.root().parts() {
         // What stands in the text is not listed, and all else is, but for
-        // the other version of the text.
+        // the other versions of the text.
         let is_other = matches!(part.kind(), PartKind::Text | PartKind::Html);
         let outside = part.is_attachment() || part.in_html_body() && !is_other;
-        if !outside || part.is_multipart() || shown.contains(&part.id()) {
+        if !outside
+            || part.is_multipart()
+            || shown.contains(&part.id())
+            || has_text && is_version(&part)
+        {
             continue;
         }
         mail.attachments += 1;
@@ -357,6 +362,17 @@ fn is_text(part: MessagePart) -> bool {
 /// Whether a part should have parts, and does not say where they begin.
 fn is_broken(part: MessagePart) -> bool {
     kind_of(part).0 == "multipart" && !part.is_multipart()
+}
+
+/// Whether a part is the text of the message once more, in a type that is not
+/// shown, such as the one for AMP. An invitation is more than that.
+fn is_version(part: &MessagePart) -> bool {
+    let (kind, subtype) = kind_of(*part);
+    kind == "text"
+        && subtype != "calendar"
+        && (part.parent()).is_some_and(|parent| kind_of(parent) == ("multipart", "alternative"))
+        && part.attachment_name().is_none()
+        && !(part.content_disposition()).is_some_and(|disposition| disposition.is_attachment())
 }
 
 /// Follows a message down to its text for what it is wrapped in.
