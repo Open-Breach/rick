@@ -33,9 +33,8 @@ const BRANCH: &str = "branch";
 const DEPTH: &str = "depth";
 const SUBMODULES: &str = "submodules";
 
-/// The header's icon, Phosphor's *code*. The dialogue draws a header glyph
-/// as the text it is given, so this is the glyph itself, not its name.
-const CODE_ICON: &str = "\u{E1BC}";
+/// The header's icon, by its name in Rick's icon set.
+const CODE_ICON: &str = "CODE";
 
 /// How often the job looks at its cancel token while git says nothing.
 const POLL: Duration = Duration::from_millis(100);
