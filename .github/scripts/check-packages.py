@@ -5,7 +5,7 @@ The release workflow's smoke test runs it in the directory that holds
 `plugins-<platform>.json` and the packages it lists (issue 250,
 specs/plugin-distribution.md §4): the manifest has the shape the plugin
 registry's publisher reads (Open-Breach/trebuchet, docs/spec.md 7.4), it
-lists nine packages, each is a file that is there with the size and the
+lists ten packages, each is a file that is there with the size and the
 SHA-256 the manifest gives, named `<id>-<version>-<platform>.rkp`, and each
 holds the plugin's folder `<id>/` with a `plugin.toml` built for the Rick
 the manifest names.
@@ -20,9 +20,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-# The separate plugins of a platform: nine each. ZFS is Linux only, and the
+# The separate plugins of a platform: ten each. ZFS is Linux only, and the
 # media previewer is separate where the GStreamer runtime travels with it.
-EVERYWHERE = {"git", "svn", "ssh", "vfs-s3", "vfs-azure", "vfs-gcs", "preview-office", "preview-3d"}
+EVERYWHERE = {"git", "svn", "ssh", "vfs-s3", "vfs-azure", "vfs-gcs", "preview-office", "preview-3d", "preview-psd"}
 TOP = ["app", "app_version", "platform", "plugins"]
 ENTRY = ["id", "name", "description", "version", "api_version", "meta", "file", "size", "sha256"]
 

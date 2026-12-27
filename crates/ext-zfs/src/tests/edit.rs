@@ -131,6 +131,7 @@ fn the_form_opens_with_the_current_values_and_inherit_labelled() {
 
 #[test]
 fn an_unusual_current_value_is_kept_selectable() {
+    ext::i18n::add_bundled("en", include_str!("../../locales/en.ftl"));
     let current = Current {
         dataset: "tank".to_owned(),
         properties: vec![Property {

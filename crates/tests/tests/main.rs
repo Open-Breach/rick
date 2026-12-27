@@ -72,6 +72,7 @@ mod preview_font;
 mod preview_icons;
 mod preview_pane;
 mod preview_parts;
+mod preview_psd;
 mod preview_sheet;
 mod previewers;
 mod properties;

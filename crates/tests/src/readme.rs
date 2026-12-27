@@ -186,6 +186,10 @@ pub fn extensions() -> Vec<(&'static str, Arc<dyn Extension>)> {
             Arc::new(ext_preview_ebook::EbookPreview::new()),
         ),
         (
+            "ext-preview-psd",
+            Arc::new(ext_preview_psd::PsdPreview::new()),
+        ),
+        (
             "ext-preview-hex",
             Arc::new(ext_preview_hex::HexPreview::new()),
         ),
@@ -329,6 +333,7 @@ const KINDS: &[PreviewerKinds] = &[
     ("ext-preview-sheet", Kind::Documents, &[]),
     ("ext-preview-font", Kind::Documents, &[]),
     ("ext-preview-ebook", Kind::Documents, &[]),
+    ("ext-preview-psd", Kind::Media, &[]),
 ];
 
 /// The kind of the type `name` that the previewer of the crate

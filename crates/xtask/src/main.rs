@@ -875,7 +875,7 @@ mod tests {
     }
 
     /// The marks of the workspace's own crates (specs/plugin-distribution.md
-    /// §4): nine separate plugins everywhere, and the media previewer with
+    /// §4): ten separate plugins everywhere, and the media previewer with
     /// them on macOS and Windows, where the GStreamer runtime travels with
     /// it.
     #[test]
@@ -892,6 +892,7 @@ mod tests {
             "ext_vfs_gcs",
             "ext_preview_office",
             "ext_preview_3d",
+            "ext_preview_psd",
         ]
         .into_iter()
         .map(str::to_owned)
