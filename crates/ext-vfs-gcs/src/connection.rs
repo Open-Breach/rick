@@ -14,7 +14,7 @@ use ext::{
 use types::{CancelToken, Error, ProviderId};
 
 use crate::PROVIDER_ID;
-use crate::auth::ServiceAccount;
+use crate::auth::{ServiceAccount, path_to_show};
 use crate::client::{GcsClient, message};
 
 /// The field keys of the *Add connection…* dialogue and `rick.toml`.
@@ -138,7 +138,7 @@ impl GcsConnections {
                     std::fs::read_to_string(trimmed).map(Some).map_err(|e| {
                         message(ext::t!(
                             "gcs-key-file",
-                            path = trimmed,
+                            path = path_to_show(trimmed),
                             error = e.to_string()
                         ))
                     })

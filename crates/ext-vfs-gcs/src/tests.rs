@@ -877,3 +877,54 @@ fn a_connection_that_opens_or_closes_is_told_of_once() {
     conns.update(Vec::new());
     assert_eq!(said(), [true, false]);
 }
+
+/// Neither the key nor a token is in a Debug output or an error, whatever
+/// was typed into the field of the key.
+#[test]
+fn a_key_is_shown_nowhere() {
+    use ext::Connector as _;
+    use platform::Secrets as _;
+    const SECRET: &str = "MIIEvQsecret";
+    let endpoint = "http://127.0.0.1:9";
+    let account = ServiceAccount {
+        client_email: "rick@example".into(),
+        private_key: format!("-----BEGIN PRIVATE KEY-----\n{SECRET}\n"),
+        token_uri: endpoint.into(),
+    };
+    let token = parse_token(
+        &format!(r#"{{"access_token":"{SECRET}"}}"#),
+        SystemTime::now(),
+    );
+    let mut shown = vec![format!("{account:?} {token:?}")];
+    assert!(shown[0].contains("rick@example"));
+    let said = |error: Option<types::Error>| {
+        let error = error.unwrap_or_else(|| panic!("no error"));
+        format!("{error} {error:?}")
+    };
+    shown.push(said(account.jwt(SystemTime::now()).err()));
+    // An answer that is a text, and a key that is one.
+    let text = format!("\"{SECRET}\"");
+    shown.push(said(parse_token(&text, SystemTime::now()).err()));
+    shown.push(said(ServiceAccount::parse(&text).err()));
+    // The key itself where the JSON or its path belongs, in a test and in
+    // a connection.
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let conns = GcsConnections::new(platform::lend(fake.clone()));
+    conns.update(vec![ext::Connection {
+        name: "work".into(),
+        settings: [("project".to_owned(), "p".to_owned())].into(),
+    }]);
+    for typed in [account.private_key.as_str(), SECRET, &text] {
+        shown.push(said(super::check::account_of(typed).err()));
+        let key = ext::secret_key(PROVIDER_ID, "work", "key");
+        fake.store_secret(&key, typed)
+            .unwrap_or_else(|e| panic!("{e}"));
+        shown.push(said(runtime::block_on(conns.client("work")).err()));
+    }
+    for text in shown {
+        assert!(!text.contains(SECRET), "{text}");
+    }
+    // A path is still named.
+    let missing = said(super::check::account_of("/nowhere/rick").err());
+    assert!(missing.contains("/nowhere/rick"), "{missing}");
+}

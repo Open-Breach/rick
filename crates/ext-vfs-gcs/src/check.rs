@@ -24,7 +24,7 @@ use std::time::Duration;
 use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
 use types::{CancelToken, Error};
 
-use crate::auth::ServiceAccount;
+use crate::auth::{ServiceAccount, path_to_show};
 use crate::client::{GcsClient, GcsError};
 use crate::connection::field;
 
@@ -160,7 +160,12 @@ pub(crate) fn account_of(key: &str) -> Result<ServiceAccount, Error> {
     }
     let json = std::fs::read_to_string(trimmed).map_err(|e| Error::Extension {
         ext: crate::ID,
-        source: t!("gcs-test-key-file", path = trimmed, error = e.to_string()).into(),
+        source: t!(
+            "gcs-test-key-file",
+            path = path_to_show(trimmed),
+            error = e.to_string()
+        )
+        .into(),
     })?;
     ServiceAccount::parse(&json)
 }
