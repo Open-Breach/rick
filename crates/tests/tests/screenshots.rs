@@ -4466,6 +4466,7 @@ fn screenshots_of_the_available_plugins() {
         ),
         (Box::new(ext_preview_3d::Preview3d::new()), 9_420_800),
         (Box::new(ext_preview_raw::RawPreview::new()), 1_433_600),
+        (Box::new(ext_preview_mail::MailPreview::new()), 3_072_000),
         (
             Box::new(ext_preview_media::MediaPreview::new()),
             148_897_792,
