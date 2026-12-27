@@ -1158,13 +1158,15 @@ pub fn in_batches<T: Send + 'static>(
 ) -> BoxStream<'static, Result<Vec<T>, Error>> {
     let split = |batch: Result<Vec<T>, Error>| {
         let pieces = match batch {
-            Ok(mut rest) => {
-                let mut pieces = Vec::with_capacity(rest.len() / BATCH + 1);
-                while rest.len() > BATCH {
-                    let after = rest.split_off(BATCH);
-                    pieces.push(Ok(std::mem::replace(&mut rest, after)));
+            Ok(batch) if batch.len() <= BATCH => vec![Ok(batch)],
+            // Each piece has memory of its own size: one split off what is
+            // left would keep room for all of that.
+            Ok(batch) => {
+                let mut pieces = Vec::with_capacity(batch.len().div_ceil(BATCH));
+                let mut rest = batch.into_iter();
+                while rest.len() > 0 {
+                    pieces.push(Ok(rest.by_ref().take(BATCH).collect()));
                 }
-                pieces.push(Ok(rest));
                 pieces
             }
             Err(error) => vec![Err(error)],

@@ -31,6 +31,7 @@ use crate::raw::{
     size_field,
 };
 
+mod batches;
 mod changes;
 
 const WAIT: Duration = Duration::from_secs(10);
