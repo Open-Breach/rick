@@ -432,6 +432,11 @@ the pull request that brought the change.
   the default (#396).
 - serde_json, p521 and ecdsa are updated for four published advisories
   (#396).
+- On Linux a malformed message of another program no longer cuts Rick off
+  from the desktop, after which it missed changes of the theme and did not
+  answer *Show in folder* until it was started again. zbus is updated for
+  it (RUSTSEC-2026-0724); the screen reader support and the system's file
+  dialogue still have the older version (#NNN).
 
 ## [0.6.2] - 2026-12-03
 

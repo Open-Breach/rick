@@ -43,8 +43,8 @@
 //! Where the OS keeps the original paths of trashed items to itself
 //! (macOS), the trash lists Rick's own record of what it trashed instead,
 //! kept in [`trash_record`] under the config directory. [`Secrets`] is the
-//! platform keychain through the `keyring` crate ([`secrets`]): Secret
-//! Service on Linux, Keychain on macOS, Credential Manager on Windows.
+//! platform keychain ([`secrets`]): Secret Service on Linux, and through
+//! the `keyring` crate Keychain on macOS, Credential Manager on Windows.
 //!
 //! With `sys`, this is where `unsafe` and `cfg(target_os)` are allowed. Every
 //! `unsafe` block carries a `// SAFETY:` comment. The [`Clipboard`]'s

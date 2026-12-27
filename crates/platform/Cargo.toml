@@ -28,10 +28,6 @@ tokio = { workspace = true, features = ["net", "time", "io-util", "macros"] }
 tempfile = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
-# The platform keychain behind `Secrets`: one store per operating system,
-# chosen by the crate itself (Secret Service over zbus on Linux, Keychain
-# on macOS, the Credential Manager on Windows).
-keyring = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
@@ -43,6 +39,14 @@ x11rb = { workspace = true, features = ["randr"] }
 wl-clipboard-rs = { workspace = true }
 # The session bus: `org.freedesktop.FileManager1` (`file_manager`).
 zbus = { workspace = true }
+# The keychain behind `Secrets`: the Secret Service, over zbus.
+keyring-core = { workspace = true }
+zbus-secret-service-keyring-store = { workspace = true }
+
+# The keychain behind `Secrets` elsewhere: Keychain Services on macOS, the
+# Credential Manager on Windows, chosen by the crate itself.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+keyring = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
