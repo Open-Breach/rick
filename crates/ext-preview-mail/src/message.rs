@@ -30,6 +30,10 @@ const MAX_DEPTH: usize = 20;
 /// off that.
 const MAX_TEXT: usize = 32 * 1024 * 1024;
 
+/// How many pixels a picture may have for the pane to show it, as the pane
+/// has it (`MAX_PIXELS` in `crates/ui-egui/src/content.rs`).
+const MAX_PIXELS: u64 = 64_000_000;
+
 /// How many different pictures are shown.
 const MAX_PICTURES: usize = 200;
 
@@ -568,7 +572,9 @@ fn picture(bytes: Vec<u8>) -> Option<Arc<[u8]>> {
         .with_guessed_format()
         .ok()?
         .into_dimensions();
-    size.is_ok().then(|| bytes.into())
+    let (width, height) = size.ok()?;
+    let pixels = u64::from(width) * u64::from(height);
+    (1..=MAX_PIXELS).contains(&pixels).then(|| bytes.into())
 }
 
 /// Reads the text of a message and the pictures in it.

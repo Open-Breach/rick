@@ -498,6 +498,34 @@ fn a_picture_that_is_named_but_not_shown_is_listed() {
 }
 
 #[test]
+fn a_picture_too_large_for_the_pane_is_listed() {
+    // The size of a picture stands in its first bytes.
+    let sized = |side: u32| {
+        let mut bytes = png(4, 4);
+        bytes[16..20].copy_from_slice(&side.to_be_bytes());
+        bytes[20..24].copy_from_slice(&side.to_be_bytes());
+        let mut crc = !0_u32;
+        for byte in &bytes[12..29] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = crc >> 1 ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+            }
+        }
+        bytes[29..33].copy_from_slice(&(!crc).to_be_bytes());
+        open(format!(
+            "Subject: s\nContent-Type: multipart/related; boundary=b\n\n--b\nContent-Type: text/html\n\n<p>x</p><img src='cid:p'>\n\
+--b\nContent-Type: image/png; name=p.png\nContent-ID: <p>\nContent-Transfer-Encoding: base64\n\n{}\n--b--\n",
+            base64(&bytes)
+        ))
+    };
+    let doc = sized(8000);
+    assert_eq!((attachments(&doc).len(), pictures(&doc).len()), (0, 1));
+    let doc = sized(20_000);
+    assert_eq!(attachments(&doc)[0][0], "p.png");
+    assert_eq!(pictures(&doc).len(), 0);
+}
+
+#[test]
 fn a_mailbox_line_or_a_mark_before_the_headers() {
     for start in [
         "\u{feff}",
