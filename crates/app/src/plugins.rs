@@ -122,15 +122,6 @@ pub(crate) fn failure(text: impl Into<String>) -> types::Error {
     types::Error::Io(io::Error::other(text.into()))
 }
 
-/// What the error of an install job says: the words [`failure`] was
-/// given, without the kind of error before them.
-pub(crate) fn said(error: &types::Error) -> String {
-    match error {
-        types::Error::Io(inner) => inner.to_string(),
-        other => other.to_string(),
-    }
-}
-
 /// Unpacks `package` into `plugins` as [`install`] does, notes in the
 /// record that it came from `origin` — with the package's SHA-256, the
 /// version its manifest gives and, for a download, the `url` — and

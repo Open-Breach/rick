@@ -213,7 +213,7 @@ fn the_context_menu_offers_no_change_inside_a_snapshot() {
     });
     let failed = d.events.iter().any(|event| {
         matches!(event, Event::JobDone { result: Err(error), .. } if {
-            let said = ops::said(error);
+            let said = ext::said(error);
             said.contains("read-only") && said.contains("notes/report.txt")
         })
     });

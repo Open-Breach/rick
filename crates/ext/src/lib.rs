@@ -59,6 +59,7 @@ pub mod plugin;
 pub mod preview;
 pub mod provider;
 pub mod registry;
+pub mod said;
 pub mod search;
 pub mod terminal;
 pub mod view;
@@ -99,6 +100,7 @@ pub use registry::{
     SettingsSchema, SettingsStore,
 };
 pub use runtime::{Conflicts, JobCtx, JobKind, JobRunner, JobTitle, ProgressSink, Prompts};
+pub use said::{said, said_io};
 pub use search::{Filter, Query, QueryKind, SearchHit, SearchIndex, SearchScope};
 pub use semver::Version;
 pub use view::{

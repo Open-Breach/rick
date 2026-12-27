@@ -1300,3 +1300,27 @@ place-favorites = Favorites
 place-recent = Recent
 place-trash = Trash
 place-machine = This Machine
+
+# What an error says (crate ext, module said).
+error-not-found = not found
+error-permission-denied = permission denied
+error-cancelled = cancelled
+error-already-exists = the name is taken already
+error-directory-not-empty = the folder is not empty
+error-not-a-directory = not a folder
+error-is-a-directory = this is a folder, not a file
+error-busy = it is in use
+error-no-space = no space is left on the drive
+error-quota = your quota is used up
+error-read-only = the file system is read-only
+error-file-too-large = the file is too large for the file system
+error-invalid-name = the file system does not allow this name
+error-crosses-devices = source and target are on different drives
+error-program-runs = the program is running
+error-connection-refused = the connection was refused
+error-connection-lost = the connection was lost
+error-not-connected = there is no connection
+error-timed-out = no answer in time
+error-unreachable = the network or the computer cannot be reached
+error-unexpected-end = the data ends too early
+error-out-of-memory = not enough memory

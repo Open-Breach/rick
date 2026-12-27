@@ -110,7 +110,6 @@ pub use open::{OpenSettings, split_command};
 pub use open_with::FILE as OPEN_WITH_FILE;
 pub use perms::{Applied, PermissionRequest, PermissionsCommand, Recursion};
 pub use pin::{PinStore, pin_command, unpin_command};
-pub use place::said;
 pub use schedule::{Lease, ScheduleWaker, Scheduler, VolumeKey, volume_key, volume_keys};
 pub use select::{Matcher, matcher};
 pub use track::did_nothing;

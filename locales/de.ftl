@@ -1375,3 +1375,27 @@ place-favorites = Favoriten
 place-recent = Zuletzt verwendet
 place-trash = Papierkorb
 place-machine = Dieser Rechner
+
+# Was ein Fehler sagt (Crate ext, Modul said).
+error-not-found = nicht gefunden
+error-permission-denied = Zugriff verweigert
+error-cancelled = abgebrochen
+error-already-exists = der Name ist schon vergeben
+error-directory-not-empty = der Ordner ist nicht leer
+error-not-a-directory = kein Ordner
+error-is-a-directory = das ist ein Ordner, keine Datei
+error-busy = es wird gerade benutzt
+error-no-space = auf dem Laufwerk ist kein Platz mehr
+error-quota = das Speicherkontingent ist aufgebraucht
+error-read-only = das Dateisystem ist schreibgeschützt
+error-file-too-large = die Datei ist zu groß für das Dateisystem
+error-invalid-name = das Dateisystem lässt diesen Namen nicht zu
+error-crosses-devices = Quelle und Ziel liegen auf verschiedenen Laufwerken
+error-program-runs = das Programm läuft gerade
+error-connection-refused = die Verbindung wurde abgelehnt
+error-connection-lost = die Verbindung ist abgebrochen
+error-not-connected = es besteht keine Verbindung
+error-timed-out = keine Antwort innerhalb der Zeit
+error-unreachable = das Netzwerk oder der Rechner ist nicht erreichbar
+error-unexpected-end = die Daten enden zu früh
+error-out-of-memory = nicht genug Arbeitsspeicher

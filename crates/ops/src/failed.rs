@@ -9,7 +9,9 @@ use types::{Error, FailedAnswer, FailedStep, Failure, Location};
 use vfs::{Failures, LeftOut, Verdict};
 
 use crate::conflict::{Conflicts, name_of};
-use crate::place::{is_refusal, is_taken, refusal, said};
+use ext::said;
+
+use crate::place::{is_refusal, is_taken, refusal};
 
 /// How many of the items that were left out the user is told by name.
 const NAMED: usize = 3;

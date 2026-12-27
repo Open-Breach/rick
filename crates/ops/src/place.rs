@@ -16,7 +16,7 @@ use crate::edit::parent;
 /// The extension id of the core operations, which [`refusal`]s carry.
 pub(crate) const CORE: ExtId = ExtId("core");
 
-/// An error that is a sentence for the user, shown as it is by [`said`].
+/// An error that is a sentence for the user, shown as it is by [`ext::said()`].
 pub(crate) fn refusal(sentence: String) -> Error {
     Error::Extension {
         ext: CORE,
@@ -27,19 +27,6 @@ pub(crate) fn refusal(sentence: String) -> Error {
 /// Whether `error` is a [`refusal`].
 pub(crate) fn is_refusal(error: &Error) -> bool {
     matches!(error, Error::Extension { ext, .. } if *ext == CORE)
-}
-
-/// What `error` says to the user: a sentence of an operation, of an
-/// extension or of the platform as it was written, without the id of the
-/// extension or the kind of the error before it; any other error in its
-/// own words.
-#[must_use]
-pub fn said(error: &Error) -> String {
-    match error {
-        Error::Extension { source, .. } => source.to_string(),
-        Error::Unsupported(what) => (*what).to_owned(),
-        other => other.to_string(),
-    }
 }
 
 /// Whether `error` says that the target's name is taken.
