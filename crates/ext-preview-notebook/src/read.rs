@@ -734,10 +734,9 @@ impl Fields for Data {
             _ => {
                 if key == "image/svg+xml" {
                     self.svg = true;
-                } else if key == "application/javascript"
-                    || key.starts_with("application/vnd.")
-                        && !COMPANIONS.iter().any(|known| key.starts_with(known))
-                {
+                } else if COMPANIONS.iter().any(|known| key.starts_with(known)) {
+                    // Nothing to show.
+                } else if key == "application/javascript" || key.starts_with("application/vnd.") {
                     self.interactive = true;
                 } else if self.other.is_none() {
                     self.other = Some(key.chars().take(NAME).collect());

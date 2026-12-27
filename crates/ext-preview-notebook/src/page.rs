@@ -39,6 +39,10 @@ const ACTIVE: &[&str] = &[
     "<script", "<iframe", "<video", "<audio", "<object", "<embed",
 ];
 
+/// Elements that open and close by hand. Around a table they are a view of
+/// an object that has a text as well, as scikit-learn and xarray write it.
+const WIDGET: &[&str] = &["<details", "<input"];
+
 /// What is shown of a notebook.
 #[derive(Debug)]
 pub struct Page {
@@ -168,6 +172,12 @@ impl Writer {
         }
     }
 
+    /// Says that there is a picture that cannot be shown.
+    fn no_picture(&mut self) {
+        self.left_out += 1;
+        self.note(t!("preview-notebook-no-picture"));
+    }
+
     fn cut_off(&mut self) {
         self.note(t!("preview-notebook-cut"));
     }
@@ -225,24 +235,31 @@ impl Writer {
                     data: Some(picture),
                 }));
             } else {
-                self.left_out += 1;
-                self.note(t!("preview-notebook-no-picture"));
+                self.no_picture();
             }
             return;
         }
+        // How Python writes an object that has no text: `<Figure …>`.
+        let text = data.plain.text.trim();
+        let nameless = text.is_empty() || text.starts_with('<') && text.ends_with('>');
+        // In all of the HTML: the tag may be the one that is cut.
+        let lower = data.html.text.to_ascii_lowercase();
+        let has = |tags: &[&str]| tags.iter().any(|tag| lower.contains(tag));
+        let active = has(ACTIVE);
         let markup = before_tag(&data.html, self.text);
-        let lower = markup.to_ascii_lowercase();
-        let active = ACTIVE.iter().any(|tag| lower.contains(tag));
-        let page = html::render(&spans::filled(markup, PARTS));
+        let mut page = Document::default();
+        // Only where it may be what is shown: reading it takes time.
+        if has(&["<table"]) && (nameless || !has(WIDGET))
+            || nameless && !active && !data.interactive
+        {
+            page = html::render(&spans::filled(markup, PARTS));
+        }
         let table = page
             .blocks
             .iter()
             .any(|block| matches!(block, Block::Table { .. }));
-        // How Python writes an object that has no text: `<Figure …>`.
-        let text = data.plain.text.trim();
-        let nameless = text.is_empty() || text.starts_with('<') && text.ends_with('>');
+        let cut = data.html.cut || markup.len() < data.html.text.len();
         if table || !active && !data.interactive && nameless && !page.blocks.is_empty() {
-            let cut = data.html.cut || markup.len() < data.html.text.len();
             self.text -= markup.len();
             self.document(page, cut, &Attachments::default(), &data.embedded);
         } else if data.interactive || active && nameless {
@@ -253,10 +270,16 @@ impl Writer {
             self.markdown(&data.markdown, &Attachments::default(), &data.embedded);
         } else if !data.latex.is_blank() {
             self.printed(&data.latex);
+        } else if nameless && let Some(kind) = &data.other {
+            if kind.starts_with("image/") {
+                self.no_picture();
+            } else {
+                self.note(t!("preview-notebook-not-shown", kind = kind.as_str()));
+            }
+        } else if nameless && cut {
+            self.note(t!("preview-notebook-not-shown", kind = "HTML"));
         } else if !text.is_empty() {
             self.printed(&data.plain);
-        } else if let Some(kind) = &data.other {
-            self.note(t!("preview-notebook-not-shown", kind = kind.as_str()));
         }
     }
 

@@ -269,6 +269,50 @@ fn a_result_shows_in_the_type_that_shows_it_best() {
     }
 }
 
+/// A name says nothing about an object, and a view for a page with scripts
+/// and styles little.
+#[test]
+fn what_is_not_shown_is_named_unless_a_text_says_more() {
+    let table = "<table><tr><td>a</td></tr></table>";
+    let object = "<IPython.core.display.HTML object>";
+    let long = "a".repeat(300 * 1024);
+    for (data, shown) in [
+        (
+            json!({"text/html": format!("<div><pre>Ridge()</pre><b>Trust the notebook.</b><details><summary>Parameters</summary>{table}</details></div>"), "text/plain": "Ridge()"}),
+            "Ridge()",
+        ),
+        (
+            json!({"text/html": format!("<details>{table}</details>"), "text/plain": object}),
+            "a",
+        ),
+        // A map whose page is longer than what is read of it.
+        (
+            json!({"text/html": format!("<span>Trust the notebook</span><iframe srcdoc=\"{long}\"></iframe>"), "text/plain": "<folium.Map at 0x1>"}),
+            "interactive output, not shown",
+        ),
+        (
+            json!({"text/html": format!("<b title='{long}'>a</b>"), "text/plain": object}),
+            "output of the type HTML, not shown",
+        ),
+        (
+            json!({"application/json": {"a": 1}, "text/plain": "<IPython.core.display.JSON object>"}),
+            "output of the type application/json, not shown",
+        ),
+        (json!({"application/json": [1], "text/plain": "[1]"}), "[1]"),
+        (
+            json!({"image/gif": "R0lGODlh", "text/plain": "<IPython.core.display.Image object>"}),
+            "picture, not shown",
+        ),
+        // What only says more about the value is no result.
+        (
+            json!({"application/vnd.google.colaboratory.intrinsic+json": {}, "text/plain": "<a.B at 0x1>"}),
+            "<a.B at 0x1>",
+        ),
+    ] {
+        assert_eq!(result(&data), shown, "{shown}");
+    }
+}
+
 #[test]
 fn a_table_with_an_index_of_levels_keeps_its_columns() {
     let html = r#"<table><thead><tr><th></th><th></th><th>sales</th></tr><tr><th>region</th><th>year</th><th></th></tr></thead>
