@@ -13,6 +13,8 @@ preview-data-row-count = Zeilen
 preview-data-row-groups = Zeilengruppen
 preview-data-compression = Komprimierung
 preview-data-uncompressed = keine
+preview-data-hidden = Nicht angezeigte Spalten
+preview-data-hidden-reason = { $shown } ({ $reason })
 preview-data-writer = Geschrieben von
 preview-data-size = Größe
 
@@ -65,7 +67,8 @@ preview-data-reason-lists = die Beschreibung des Inhalts ist zu lang
 preview-data-reason-depth = die Spalten sind zu tief verschachtelt
 preview-data-reason-page = ein Abschnitt davon ist über 64 MiB groß
 preview-data-reason-values = ein Abschnitt oder eine Zeile davon hat über 4 Millionen Werte
-preview-data-reason-unpacks = entpackt ist es über 1 GiB groß
+preview-data-reason-unpacks = alles zu lesen würde zu lange dauern
+preview-data-reason-column = eine Spalte davon bräuchte über 1 GiB Speicher
 preview-data-reason-elsewhere = die Werte liegen in einer anderen Datei
 preview-data-reason-codec = gepackt mit { $name }
 

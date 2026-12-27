@@ -7,8 +7,6 @@
 //! column is written much like JSON.
 
 use std::ops::Range;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use parquet::basic::{ConvertedType, LogicalType, Repetition};
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl, get_column_reader};
@@ -348,10 +346,7 @@ impl<'a> Records<'a> {
         group: &RowGroupMetaData,
         shared: &Shared,
     ) -> Result<Self, DataError> {
-        let shared = Shared {
-            row: Arc::default(),
-            ..shared.clone()
-        };
+        let shared = shared.column();
         let first = leaves.start;
         let chunks = group.columns().get(leaves).ok_or(Broken::Wrong)?;
         let leaves = chunks
@@ -381,12 +376,12 @@ impl<'a> Records<'a> {
 
     /// Writes the cell of the next row into `out`, which is empty.
     pub(crate) fn next(&mut self, out: &mut String) -> Result<(), DataError> {
-        self.shared.row.store(0, Ordering::Relaxed);
+        self.shared.next_row();
         let mut places = 0;
         for leaf in &mut self.leaves {
             leaf.advance()?;
             places += leaf.places;
-            self.shared.charge_values(leaf.places)?;
+            self.shared.work_values(leaf.places)?;
             if places > MAX_VALUES as usize {
                 return Err(DataError::TooLarge("preview-data-reason-values"));
             }

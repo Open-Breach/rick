@@ -26,19 +26,31 @@ use crate::thrift::{Broken, PageHeader, PageKind, page_header, varint};
 /// one MiB.
 const MAX_PAGE: usize = 64 * 1024 * 1024;
 
-/// How much may be unpacked and held for one file, all pages together.
-const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
+/// How much of one column may be held at once, unpacked and decoded.
+const MAX_HELD: u64 = 1024 * 1024 * 1024;
+
+/// How much may be read and unpacked for one file, all pages together: so
+/// much, or so many times the size of the file where that is more. No
+/// ordinary file comes near it; it ends the work on one that is made to
+/// never be done.
+const WORK: u64 = 1024 * 1024 * 1024;
+const WORK_TIMES: u64 = 16;
 
 /// The most values of a dictionary, of a page of texts stored by their
 /// differences, and of the lists in one row.
 pub(crate) const MAX_VALUES: u32 = 4 * 1024 * 1024;
 
-/// What a value takes at most in the crate beside its bytes. It is counted
-/// where the crate holds all values of a page at once.
-const PER_VALUE: u64 = 32;
+/// What a text takes in the crate beside its bytes, and what a number takes
+/// at most. It is counted where the crate holds all values of a page at once.
+const PER_TEXT: u64 = 32;
+const PER_NUMBER: u64 = 16;
 
 /// What reading a value counts, so that a small file does not take minutes.
 const PER_READ: u64 = 8;
+
+/// What reading a header counts at least: it is short, and still a read of
+/// its own.
+const PER_HEADER: usize = 4096;
 
 /// The most a header is looked for in: the statistics in it can be long.
 const MAX_HEADER: usize = 16 * 1024 * 1024;
@@ -76,30 +88,63 @@ impl Source {
     }
 }
 
-/// What all columns of a file share, and `row` all leaves of a column.
+/// What all columns of a file share, and `column` all leaves of a column.
 #[derive(Clone)]
 pub(crate) struct Shared {
     pub(crate) source: Arc<Source>,
-    /// What may still be unpacked.
-    pub(crate) left: Arc<AtomicU64>,
-    /// The values in the pages that were read for the current row.
-    pub(crate) row: Arc<AtomicU64>,
+    /// What may still be read and unpacked.
+    work: Arc<AtomicU64>,
+    /// What a column may hold.
+    most: u64,
+    column: Arc<Held>,
     pub(crate) cancel: CancelToken,
 }
 
+/// What a column holds within a row group.
+#[derive(Default)]
+struct Held {
+    /// The bytes of its pages.
+    bytes: AtomicU64,
+    /// The number of the current row.
+    row: AtomicU64,
+    /// The values in the pages that were read for the current row.
+    values: AtomicU64,
+}
+
 impl Shared {
-    pub(crate) fn new(source: Source, cancel: &CancelToken) -> Self {
+    pub(crate) fn new(source: Source, cancel: &CancelToken) -> Result<Self, DataError> {
+        let work = WORK.max(source.len()?.saturating_mul(WORK_TIMES));
+        Ok(Self::within(source, work, MAX_HELD, cancel))
+    }
+
+    /// With limits of its own for the work and for what a column may hold.
+    pub(crate) fn within(source: Source, work: u64, most: u64, cancel: &CancelToken) -> Self {
         Self {
             source: Arc::new(source),
-            left: Arc::new(AtomicU64::new(MAX_UNPACKED)),
-            row: Arc::default(),
+            work: Arc::new(AtomicU64::new(work)),
+            most,
+            column: Arc::default(),
             cancel: cancel.clone(),
         }
     }
 
-    /// Counts `bytes` towards what the file may take.
-    fn charge(&self, bytes: u64) -> Result<(), DataError> {
-        self.left
+    /// The same for the next column, which holds nothing yet.
+    pub(crate) fn column(&self) -> Self {
+        Self {
+            column: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Goes on to the next row.
+    pub(crate) fn next_row(&self) {
+        self.column.row.fetch_add(1, Ordering::Relaxed);
+        self.column.values.store(0, Ordering::Relaxed);
+    }
+
+    /// Counts `bytes` towards the work for the file.
+    fn work(&self, bytes: u64) -> Result<(), DataError> {
+        self.work
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(bytes)
             })
@@ -108,8 +153,8 @@ impl Shared {
     }
 
     /// Counts the values that were read.
-    pub(crate) fn charge_values(&self, values: usize) -> Result<(), DataError> {
-        self.charge(values as u64 * PER_READ)
+    pub(crate) fn work_values(&self, values: usize) -> Result<(), DataError> {
+        self.work(values as u64 * PER_READ)
     }
 }
 
@@ -126,6 +171,11 @@ pub(crate) struct Pages {
     width: usize,
     /// The deepest levels of definition and repetition.
     levels: [i16; 2],
+    /// What the pages of values hold that the current row can still need,
+    /// what the last of them does, and the row it was read for.
+    held: u64,
+    last: u64,
+    row: u64,
     /// The header at `at`, once it was looked at.
     next: Option<PageHeader>,
 }
@@ -157,8 +207,35 @@ impl Pages {
                 _ => 1,
             },
             levels: [column.max_def_level(), column.max_rep_level()],
+            held: 0,
+            last: 0,
+            row: 0,
             next: None,
         })
+    }
+
+    /// Counts `bytes` towards what the column holds.
+    fn hold(&mut self, bytes: u64) -> Result<(), DataError> {
+        self.held += bytes;
+        self.last += bytes;
+        let before = self.shared.column.bytes.fetch_add(bytes, Ordering::Relaxed);
+        if before + bytes > self.shared.most {
+            return Err(DataError::TooLarge("preview-data-reason-column"));
+        }
+        Ok(())
+    }
+
+    /// Lets go of the pages of the rows before. A row of a list can go on
+    /// from one page to the next, so the last page is kept with it.
+    fn let_go(&mut self) {
+        let row = self.shared.column.row.load(Ordering::Relaxed);
+        if row != self.row || self.levels[1] == 0 {
+            let kept = if self.levels[1] == 0 { 0 } else { self.last };
+            let gone = self.held - kept;
+            self.shared.column.bytes.fetch_sub(gone, Ordering::Relaxed);
+            (self.held, self.row) = (kept, row);
+        }
+        self.last = 0;
     }
 
     /// The header of the next page with values or a dictionary; none after
@@ -168,9 +245,10 @@ impl Pages {
             if self.shared.cancel.is_cancelled() {
                 return Err(DataError::Cancelled);
             }
-            let mut length = 4096;
+            let mut length = PER_HEADER;
             let header = loop {
                 let bytes = self.shared.source.read(self.at, length)?;
+                self.shared.work(bytes.len().max(PER_HEADER) as u64)?;
                 match page_header(&bytes) {
                     Ok(header) => break header,
                     Err(Broken::Short) if bytes.len() == length && length < MAX_HEADER => {
@@ -195,8 +273,13 @@ impl Pages {
             return Ok(None);
         };
         self.next = None;
+        self.let_go();
         let buf = self.unpacked(&header)?;
         self.check(&header, &buf)?;
+        if header.kind == PageKind::Dictionary {
+            // It stays as long as the column.
+            (self.held, self.last) = (self.held - self.last, 0);
+        }
         self.at += (header.length + header.packed) as u64;
         let (num_values, encoding) = (header.values, header.encoding);
         if header.kind != PageKind::Dictionary {
@@ -241,11 +324,12 @@ impl Pages {
     }
 
     /// The bytes of a page, unpacked.
-    fn unpacked(&self, header: &PageHeader) -> Result<Bytes, DataError> {
+    fn unpacked(&mut self, header: &PageHeader) -> Result<Bytes, DataError> {
         if header.packed.max(header.unpacked) > MAX_PAGE {
             return Err(DataError::TooLarge("preview-data-reason-page"));
         }
-        self.shared.charge(header.unpacked as u64)?;
+        self.shared.work(header.unpacked as u64)?;
+        self.hold(header.unpacked as u64)?;
         let bytes = self
             .shared
             .source
@@ -280,7 +364,7 @@ impl Pages {
 
     /// Whether what the page claims about its values can be true, as far as
     /// the crate would make room for it.
-    fn check(&self, header: &PageHeader, bytes: &[u8]) -> Result<(), DataError> {
+    fn check(&mut self, header: &PageHeader, bytes: &[u8]) -> Result<(), DataError> {
         let [definition, repetition] = self.levels;
         let dictionary = header.kind == PageKind::Dictionary;
         let by_difference = matches!(
@@ -290,7 +374,11 @@ impl Pages {
         if !dictionary && repetition > 0 {
             // The crate reads a row as a whole, however long its lists are.
             let values = u64::from(header.values);
-            let before = self.shared.row.fetch_add(values, Ordering::Relaxed);
+            let before = self
+                .shared
+                .column
+                .values
+                .fetch_add(values, Ordering::Relaxed);
             if before + values > u64::from(MAX_VALUES) {
                 return Err(DataError::TooLarge("preview-data-reason-values"));
             }
@@ -301,7 +389,9 @@ impl Pages {
         if header.values > MAX_VALUES {
             return Err(DataError::TooLarge("preview-data-reason-values"));
         }
-        self.shared.charge(u64::from(header.values) * PER_VALUE)?;
+        let texts = matches!(self.kind, Type::BYTE_ARRAY | Type::FIXED_LEN_BYTE_ARRAY);
+        let each = if texts { PER_TEXT } else { PER_NUMBER };
+        self.hold(u64::from(header.values) * each)?;
         if dictionary {
             // A value takes a byte at least.
             return if header.values as usize > bytes.len() {
@@ -311,8 +401,9 @@ impl Pages {
             };
         }
         if self.kind == Type::FIXED_LEN_BYTE_ARRAY {
-            self.shared
-                .charge(self.width as u64 * u64::from(header.values))?;
+            let bytes = self.width as u64 * u64::from(header.values);
+            self.shared.work(bytes)?;
+            self.hold(bytes)?;
         }
         let mut at = match header.kind {
             PageKind::Data {
@@ -333,7 +424,8 @@ impl Pages {
         // before it, then those of the rest.
         if header.encoding == Encoding::DELTA_BYTE_ARRAY {
             let shared = differences(bytes, &mut at, header.values)?;
-            self.shared.charge(shared)?;
+            self.shared.work(shared)?;
+            self.hold(shared)?;
         }
         differences(bytes, &mut at, header.values)?;
         Ok(())
@@ -562,6 +654,37 @@ mod tests {
                 assert!(unpack(codec, packed, size).is_err(), "{codec:?} {size}");
             }
         }
+    }
+
+    #[test]
+    fn pages_without_values_are_work_too() {
+        // A page of 17 bytes for its header and nothing else.
+        let empty = [
+            0x15, 0, 0x15, 0, 0x15, 0, 0x2c, 0x15, 0, 0x15, 0, 0x15, 6, 0x15, 6, 0, 0,
+        ];
+        let read = |count: usize| {
+            let source = Source::Bytes(empty.repeat(count).into());
+            let shared = Shared::within(source, 1000 * 4096, MAX_HELD, &CancelToken::new());
+            Pages {
+                shared,
+                codec: CompressionCodec::UNCOMPRESSED,
+                at: 0,
+                values: 1,
+                kind: Type::INT32,
+                width: 1,
+                levels: [0, 0],
+                held: 0,
+                last: 0,
+                row: 0,
+                next: None,
+            }
+            .header()
+            .map(|_| ())
+        };
+        let short = read(900);
+        assert!(matches!(short, Err(DataError::Damaged(_))), "{short:?}");
+        let long = read(2000);
+        assert!(matches!(long, Err(DataError::TooLarge(_))), "{long:?}");
     }
 
     #[test]

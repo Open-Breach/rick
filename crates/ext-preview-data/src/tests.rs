@@ -798,16 +798,107 @@ fn a_column_nobody_reads_leaves_the_others() {
     });
     let doc = whole(&made);
     assert_eq!(shown(&doc)[1], ["(not shown)", "[1, 2]"]);
-    assert_eq!(info(&doc)["Compression"], "LZO, none");
+    let info = info(&doc);
+    assert_eq!(info["Compression"], "LZO, none");
+    assert_eq!(info["Columns not shown"], "1 (it is packed with LZO)");
+}
+
+/// A file of `count` columns of numbers, by default each with a dictionary.
+fn numbers(count: usize, rows: i32, properties: WriterProperties) -> Vec<u8> {
+    let fields: Vec<_> = (0..count)
+        .map(|index| format!("required int32 c{index};"))
+        .collect();
+    let schema = parse_message_type(&format!("message m {{ {} }}", fields.concat()));
+    let schema = Arc::new(schema.unwrap_or_else(|e| panic!("{e}")));
+    let values: Vec<_> = (0..rows).collect();
+    let write = || -> Result<Vec<u8>, parquet::errors::ParquetError> {
+        let mut writer = SerializedFileWriter::new(Vec::new(), schema, Arc::new(properties))?;
+        let mut group = writer.next_row_group()?;
+        while let Some(mut column) = group.next_column()? {
+            column
+                .typed::<Int32Type>()
+                .write_batch(&values, None, None)?;
+            column.close()?;
+        }
+        group.close()?;
+        writer.into_inner()
+    };
+    write().unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn a_column_gives_back_what_it_held() {
+    texts();
+    let made = numbers(300, 1000, WriterProperties::default());
+    let read = |work, most| {
+        let source = Source::Bytes(made.clone().into());
+        let shared = pages::Shared::within(source, work, most, &CancelToken::new());
+        Parquet::read(&shared).unwrap_or_else(|e| panic!("{e}"))
+    };
+    // A column holds about 20 KB, and all of them hold 6 MB.
+    let enough = read(u64::MAX, 30_000);
+    assert!(enough.hidden.columns.is_empty());
+    assert_eq!(enough.table.cells(999..1000), [vec!["999"; 300]]);
+    // One that needs more is not shown, and File info says why.
+    let few = read(u64::MAX, 10_000);
+    assert_eq!(few.hidden.columns.len(), 300);
+    assert_eq!(few.table.cells(0..1), [vec!["(not shown)"; 300]]);
+    let mut doc = whole(&made);
+    assert!(!info(&doc).contains_key("Columns not shown"));
+    doc.kind = Kind::Parquet(Box::new(few));
+    assert_eq!(
+        info(&doc)["Columns not shown"],
+        "300 (a column of it needs over 1 GiB of memory)"
+    );
+    // The work is counted for all of them.
+    let short = read(4_000_000, 30_000);
+    assert!((1..300).contains(&short.hidden.columns.len()));
+    assert_eq!(
+        short.hidden.reason.as_deref(),
+        Some("reading all of it would take too long")
+    );
+}
+
+/// Pages of one row each, with their values as they are.
+fn small_pages() -> WriterProperties {
+    WriterProperties::builder()
+        .set_dictionary_enabled(false)
+        .set_data_page_row_count_limit(1)
+        .set_write_batch_size(1)
+        .build()
+}
+
+#[test]
+fn a_column_gives_back_the_pages_of_rows_before() {
+    // A page takes 4 or 400 bytes, and its levels.
+    for (made, most, last) in [
+        (numbers(1, 1000, small_pages()), 10, "999".to_owned()),
+        (
+            lists(50, 100, small_pages()),
+            1000,
+            format!("[{}]", ["0"; 100].join(", ")),
+        ),
+    ] {
+        let read = |most| {
+            let source = Source::Bytes(made.clone().into());
+            let shared = pages::Shared::within(source, u64::MAX, most, &CancelToken::new());
+            Parquet::read(&shared).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let enough = read(most);
+        assert_eq!(enough.hidden.reason, None);
+        let rows = enough.table.rows();
+        assert_eq!(enough.table.cells(rows - 1..rows), [[last]]);
+        assert_eq!(read(most / 4).hidden.columns.len(), 1);
+    }
 }
 
 /// A file whose only column is a list, with `rows` lists of `length` zeros.
-fn lists(rows: usize, length: usize) -> Vec<u8> {
+fn lists(rows: usize, length: usize, properties: WriterProperties) -> Vec<u8> {
     let schema = parse_message_type("message m { repeated int32 r; }");
     let mut writer = SerializedFileWriter::new(
         Vec::new(),
         Arc::new(schema.unwrap_or_else(|e| panic!("{e}"))),
-        Arc::default(),
+        Arc::new(properties),
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let numbers = vec![0; length];
@@ -832,11 +923,11 @@ fn lists(rows: usize, length: usize) -> Vec<u8> {
 
 #[test]
 fn lists_without_end_in_a_small_file_are_not_read() {
-    let doc = whole(&lists(3, 1_000_000));
+    let doc = whole(&lists(3, 1_000_000, WriterProperties::default()));
     let cell = &shown(&doc)[3][0];
     assert!(cell.starts_with("[0, 0, ") && cell.ends_with('…'));
     assert!(cell.len() < 5000);
-    let small = lists(1, 5_000_000);
+    let small = lists(1, 5_000_000, WriterProperties::default());
     assert!(small.len() < 100_000, "{}", small.len());
     assert_eq!(shown(&whole(&small)), [["r"], ["(not shown)"]]);
 }

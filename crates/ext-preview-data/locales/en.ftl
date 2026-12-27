@@ -13,6 +13,8 @@ preview-data-row-count = Rows
 preview-data-row-groups = Row groups
 preview-data-compression = Compression
 preview-data-uncompressed = none
+preview-data-hidden = Columns not shown
+preview-data-hidden-reason = { $shown } ({ $reason })
 preview-data-writer = Written by
 preview-data-size = Size
 
@@ -65,7 +67,8 @@ preview-data-reason-lists = its description is too long
 preview-data-reason-depth = its columns are nested too deep
 preview-data-reason-page = a page of it is over 64 MiB
 preview-data-reason-values = a page or a row of it has over 4 million values
-preview-data-reason-unpacks = it unpacks to over 1 GiB
+preview-data-reason-unpacks = reading all of it would take too long
+preview-data-reason-column = a column of it needs over 1 GiB of memory
 preview-data-reason-elsewhere = its values are in another file
 preview-data-reason-codec = it is packed with { $name }
 

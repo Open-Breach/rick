@@ -37,6 +37,15 @@ impl DataError {
     pub(crate) fn damaged(reason: impl std::fmt::Display) -> Self {
         Self::Damaged(reason.to_string())
     }
+
+    /// Only what is wrong, for a line that says of what.
+    pub(crate) fn reason(&self) -> String {
+        match self {
+            Self::NotShown(reason) => reason.clone(),
+            Self::TooLarge(key) => t!(key),
+            other => other.to_string(),
+        }
+    }
 }
 
 /// An error of the page reader comes back out of the crate it was handed to

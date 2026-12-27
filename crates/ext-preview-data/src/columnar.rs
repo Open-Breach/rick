@@ -1,5 +1,7 @@
 //! Parquet: what the footer says of the file, and its first rows.
 
+use std::collections::BTreeSet;
+
 use ext::t;
 use parquet::basic::CompressionCodec;
 use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader, RowGroupMetaData};
@@ -33,11 +35,31 @@ pub(crate) struct Parquet {
     pub(crate) writer: Option<String>,
     /// The names of the first columns and their types.
     pub(crate) schema: Vec<(String, String)>,
+    pub(crate) hidden: Hidden,
+}
+
+/// The columns that could not be read, in one row group at least.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    pub(crate) columns: BTreeSet<usize>,
+    /// Why, for the first of them.
+    pub(crate) reason: Option<String>,
+}
+
+impl Hidden {
+    fn add(&mut self, column: usize, error: &DataError) {
+        self.columns.insert(column);
+        self.reason.get_or_insert_with(|| error.reason());
+    }
 }
 
 impl Parquet {
     pub(crate) fn open(source: Source, cancel: &CancelToken) -> Result<Self, DataError> {
-        let metadata = footer(&source)?;
+        Self::read(&Shared::new(source, cancel)?)
+    }
+
+    pub(crate) fn read(shared: &Shared) -> Result<Self, DataError> {
+        let metadata = footer(&shared.source)?;
         let file = metadata.file_metadata();
         let fields = file.schema().get_fields();
         let rows = metadata
@@ -56,9 +78,10 @@ impl Parquet {
                 compression.push(name);
             }
         }
-        let shared = Shared::new(source, cancel);
+        let mut hidden = Hidden::default();
         Ok(Self {
-            table: table(&metadata, rows, &shared)?,
+            table: table(&metadata, rows, shared, &mut hidden)?,
+            hidden,
             rows,
             row_groups: metadata.num_row_groups(),
             columns: fields.len(),
@@ -123,7 +146,12 @@ fn footer(source: &Source) -> Result<ParquetMetaData, DataError> {
 }
 
 /// The first rows, row group by row group and in it column by column.
-fn table(metadata: &ParquetMetaData, rows: u64, shared: &Shared) -> Result<Table, DataError> {
+fn table(
+    metadata: &ParquetMetaData,
+    rows: u64,
+    shared: &Shared,
+    hidden: &mut Hidden,
+) -> Result<Table, DataError> {
     let fields = metadata.file_metadata().schema().get_fields();
     let fields = &fields[..fields.len().min(MAX_COLUMNS)];
     let mut leaf = 0;
@@ -150,8 +178,12 @@ fn table(metadata: &ParquetMetaData, rows: u64, shared: &Shared) -> Result<Table
         for (index, (node, leaves)) in nodes.iter().enumerate() {
             let mut memory = table.memory();
             let mut records = match Records::new(node, leaves.clone(), group, shared) {
+                Ok(records) => Some(records),
                 Err(error) if !one_column(&error) => return Err(error),
-                records => records.ok(),
+                Err(error) => {
+                    hidden.add(index, &error);
+                    None
+                }
             };
             while table.columns[index].len() < end.min(wanted) {
                 if shared.cancel.is_cancelled() {
@@ -159,14 +191,17 @@ fn table(metadata: &ParquetMetaData, rows: u64, shared: &Shared) -> Result<Table
                 }
                 cell.clear();
                 match records.as_mut().map(|records| records.next(&mut cell)) {
-                    Some(Ok(())) => {}
                     Some(Err(error)) if !one_column(&error) => return Err(error),
                     // Every other column can still be shown.
-                    Some(Err(_)) | None => {
+                    Some(Err(error)) => {
+                        hidden.add(index, &error);
                         records = None;
-                        cell.clear();
-                        cell.push_str(&t!("preview-data-cell-not-shown"));
                     }
+                    Some(Ok(())) | None => {}
+                }
+                if records.is_none() {
+                    cell.clear();
+                    cell.push_str(&t!("preview-data-cell-not-shown"));
                 }
                 let column = &mut table.columns[index];
                 let before = column.memory();

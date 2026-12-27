@@ -505,6 +505,16 @@ impl PreviewDoc for DataDoc {
                         parquet.compression.join(", "),
                     ));
                 }
+                if let Some(reason) = &parquet.hidden.reason {
+                    rows.push((
+                        t!("preview-data-hidden"),
+                        t!(
+                            "preview-data-hidden-reason",
+                            shown = grouped(parquet.hidden.columns.len() as u64),
+                            reason = reason.clone()
+                        ),
+                    ));
+                }
                 if let Some(writer) = &parquet.writer {
                     rows.push((t!("preview-data-writer"), writer.clone()));
                 }
