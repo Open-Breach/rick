@@ -202,14 +202,14 @@ fn forget(open: &Open, channel: ChannelId) {
 
 /// The bytes of a command as an argument: a path in it need not be text.
 #[cfg(unix)]
-fn argument(command: Vec<u8>) -> std::ffi::OsString {
-    std::os::unix::ffi::OsStringExt::from_vec(command)
+fn argument(command: &[u8]) -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(command.to_vec())
 }
 
 /// As above; there is no shell to run it here.
 #[cfg(not(unix))]
-fn argument(command: Vec<u8>) -> std::ffi::OsString {
-    String::from_utf8_lossy(&command).into_owned().into()
+fn argument(command: &[u8]) -> std::ffi::OsString {
+    String::from_utf8_lossy(command).into_owned().into()
 }
 
 impl Conn {
@@ -226,7 +226,7 @@ impl Conn {
         let mut process = tokio::process::Command::new("sh");
         if let Some(command) = command {
             process.arg("-c");
-            process.arg(argument(command));
+            process.arg(argument(&command));
         }
         process
             .current_dir(&self.options.home)
@@ -608,6 +608,6 @@ pub async fn agent(socket: &Path, key: &PrivateKey) -> std::io::Result<bool> {
 ///
 /// None.
 #[cfg(not(unix))]
-pub async fn agent(_: &Path, _: &PrivateKey) -> std::io::Result<bool> {
-    Ok(false)
+pub fn agent(_: &Path, _: &PrivateKey) -> std::future::Ready<std::io::Result<bool>> {
+    std::future::ready(Ok(false))
 }
