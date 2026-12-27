@@ -555,10 +555,7 @@ pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// is left to it.
 pub(super) fn name_rules(folder: &Path) -> NameRules {
     NameRules {
-        windows: matches!(
-            crate::macos::fs_type_of(folder).as_str(),
-            "msdos" | "exfat" | "ntfs"
-        ),
+        windows: matches!(fs_type_of(folder).as_str(), "msdos" | "exfat" | "ntfs"),
         longest: Longest::Utf16,
     }
 }
@@ -594,13 +591,6 @@ pub(super) fn junction(_target: &Path, _at: &Path) -> io::Result<()> {
     ))
 }
 
-pub(super) fn shortcut(_target: &Path, _at: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        ".lnk shortcuts exist on Windows only",
-    ))
-}
-
 pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
     unix::allocated_size(path)
 }
@@ -609,4 +599,19 @@ pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
 #[allow(clippy::unnecessary_wraps)]
 pub(super) fn shared_extents(_path: &Path) -> io::Result<Option<bool>> {
     Ok(None)
+}
+
+/// The file system type name `statfs` reports for a mount point, or for
+/// anything on it.
+#[must_use]
+pub fn fs_type_of(mount_point: &Path) -> String {
+    rustix::fs::statfs(mount_point).ok().map_or_default(|stat| {
+        let bytes: Vec<u8> = stat
+            .f_fstypename
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|c| c.to_ne_bytes()[0])
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
 }

@@ -515,11 +515,11 @@ pub(crate) fn header(ui: &mut egui::Ui, title: &str, header: Option<&Header>, cl
         vec2(icon_size, icon_size),
     );
     match header.map(|h| &h.icon) {
-        Some(HeaderIcon::Glyph(glyph)) => {
+        Some(HeaderIcon::Glyph(name)) => {
             ui.painter().text(
                 icon_rect.center(),
                 Align2::CENTER_CENTER,
-                glyph,
+                icons::declared(name),
                 FontId::proportional(ICON),
                 scheme.icon_default,
             );
@@ -1832,6 +1832,28 @@ fn table_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A header names its icon, and the glyph of that name is drawn.
+    #[test]
+    fn a_headers_glyph_is_an_icons_name() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, &platform::Fonts::default(), None);
+        let head = Header::new(HeaderIcon::Glyph("CODE"));
+        let mut drawn = ctx.run_ui(egui::RawInput::default(), |ui| {
+            header(ui, "Clone", Some(&head), false);
+        });
+        // Nothing renders the frame, so nothing takes its textures.
+        drawn.textures_delta.clear();
+        let texts: Vec<&str> = drawn
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&icons::CODE), "{texts:?}");
+    }
 
     /// A form with a field per case of the clipboard rule.
     fn form() -> Form {

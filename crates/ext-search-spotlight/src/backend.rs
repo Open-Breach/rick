@@ -32,7 +32,7 @@ pub fn probe(service: &dyn Service) -> Option<Tools> {
 pub fn query_command(q: &Query, _tools: &Tools) -> Result<Command, Error> {
     let mut args = Vec::new();
     if let Some(root) = &q.root {
-        let path = ext::platform::paths::to_path(&root.path)?;
+        let path = sys::paths::to_path(&root.path)?;
         args.push("-onlyin".to_owned());
         args.push(path.to_string_lossy().into_owned());
     }

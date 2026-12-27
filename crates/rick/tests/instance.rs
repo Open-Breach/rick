@@ -1057,3 +1057,39 @@ fn rick_exe_is_a_program_with_a_window() {
     let at = usize::try_from(at).unwrap_or_else(|e| panic!("{e}")) + 24 + 68;
     assert_eq!(u16::from_le_bytes([bytes[at], bytes[at + 1]]), 2);
 }
+
+/// The application is made on a thread beside the window
+/// (specs/plugin-boundary.md §9). Where no window comes up the launch says
+/// so and ends, with the endpoint free again, and does not end in the
+/// middle of that thread's work.
+#[test]
+fn a_launch_that_gets_no_window_says_so_and_frees_the_endpoint() {
+    if std::env::consts::OS != "linux" {
+        println!("skipped: the window needs no display server to be named here");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{e}"));
+    let endpoint = platform::Native::new().instance_endpoint(&config);
+    for args in [&[][..], &["--activate"], &["."]] {
+        let out = Command::new(rick())
+            .arg("--config-dir")
+            .arg(&config)
+            .args(args)
+            .current_dir(dir.path())
+            .env("RUST_LOG", "warn")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("rick: the window could not be opened"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!endpoint.path().exists(), "{args:?}: {stderr}");
+    }
+}

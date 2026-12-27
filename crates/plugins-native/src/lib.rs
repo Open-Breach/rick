@@ -1,7 +1,7 @@
 //! The native plugin host: finds plugin libraries, checks their manifests,
 //! loads them and hands their extensions to the application.
 //!
-//! A plugin is one `cdylib` built from this workspace (QUESTIONS.md 81): it
+//! A plugin of the first kind is one `cdylib` built from this workspace (QUESTIONS.md 81): it
 //! shares the kernel crates `types`, `runtime` and `ext` with the binary as
 //! Rust dylibs, so the extension traits cross the library boundary as
 //! themselves and a job the plugin spawns runs on the one tokio runtime, its
@@ -21,6 +21,12 @@
 //! mapped (QUESTIONS.md 85); it never takes the host down. One tracing span
 //! per plugin carries the outcome.
 //!
+//! A plugin of the other kind is built apart, with its own copy of the
+//! kernel crates, and talks to Rick through the C interface of `plugin-abi`
+//! (specs/plugin-boundary.md). Its manifest names the `protocol` it speaks,
+//! which decides in place of the release, the API version and the
+//! toolchain, and [`boundary`] turns it into a [`Loaded`] like the others.
+//!
 //! [`inspect`] is the other direction: `cargo xtask bundle` loads a freshly
 //! built library through it to write the plugin's manifest file
 //! (QUESTIONS.md 83), with the list of what it contributes, and its
@@ -31,12 +37,14 @@
 // comment (QUESTIONS.md 82).
 #![allow(unsafe_code)]
 
+pub mod boundary;
 pub mod contributions;
 mod host;
 mod load;
 mod manifest;
 
 use std::path::Path;
+use std::sync::Arc;
 
 pub use host::{Host, Options, PLUGINS_DIR, Plugin, PluginStatus, Source};
 pub use load::{LoadError, Loaded, crate_stem, load_library};
@@ -84,12 +92,15 @@ pub struct Inspected {
 ///
 /// [`LoadError`] when the library is not a plugin of this build.
 pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
-    let loaded = load_library(
-        path,
-        std::sync::Arc::new(ext::platform::Native::new()),
-        None,
-        None,
-    )?;
+    let native: Arc<dyn platform::Platform> = Arc::new(platform::Native::new());
+    let services = boundary::Services {
+        host: Some(platform::lend(Arc::clone(&native))),
+        ..boundary::Services::default()
+    };
+    let loaded = match boundary::load(path, services) {
+        Err(LoadError::NoEntryPoint(..)) => load_library(path, native, None, None),
+        behind => behind,
+    }?;
     let stem = crate_stem(path);
     Ok(Inspected {
         manifest: PluginToml::describe(
@@ -98,7 +109,8 @@ pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
             &stem,
             HOST_RICK,
             HOST_TOOLCHAIN,
-        ),
+        )
+        .speaking(loaded.protocols()),
         translations: loaded.contributions().translation_files().to_vec(),
     })
 }

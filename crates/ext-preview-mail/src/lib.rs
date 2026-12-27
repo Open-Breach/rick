@@ -37,7 +37,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextLayer, Transport, Version, async_trait, t,
+    Registry, RenderRequest, Text, TextLayer, Version, async_trait, t,
 };
 use ext_preview_code::CodeDoc;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
@@ -115,7 +115,13 @@ impl Extension for MailPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(MailPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(MailPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Previews saved messages.
 #[derive(Debug, Default)]
@@ -343,10 +349,6 @@ impl PreviewDoc for MailDoc {
             }
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

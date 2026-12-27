@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,7 @@ fn read_until(path: &Path, done: impl Fn(&str) -> bool) -> String {
 #[derive(Default)]
 struct Scripted {
     prompt: Mutex<Option<String>>,
+    shown: Mutex<Vec<(String, String)>>,
 }
 
 impl UiHost for Scripted {
@@ -49,7 +50,10 @@ impl UiHost for Scripted {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-    fn show(&self, _title: &str, _text: &str) {}
+    fn show(&self, title: &str, text: &str) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.push((title.to_owned(), text.to_owned()));
+    }
     fn form(&self, form: ext::Form) -> Option<ext::Values> {
         Some(form.defaults())
     }
@@ -1375,6 +1379,9 @@ impl SearchIndex for FakeWalk {
 struct FakeIndex {
     id: &'static str,
     available: AtomicBool,
+    /// How often its availability was asked for.
+    asked: AtomicUsize,
+    tell: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     hits: Vec<Entry>,
     queries: Mutex<Vec<Query>>,
 }
@@ -1384,9 +1391,18 @@ impl FakeIndex {
         Arc::new(Self {
             id,
             available: AtomicBool::new(true),
+            asked: AtomicUsize::new(0),
+            tell: Mutex::new(None),
             hits,
             queries: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The service behind it goes away, and it says so.
+    fn goes(&self) {
+        self.available.store(false, Ordering::SeqCst);
+        let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
+        tell.as_ref().unwrap_or_else(|| panic!("nobody listens"))();
     }
 
     fn queries(&self) -> Vec<String> {
@@ -1404,11 +1420,15 @@ impl SearchIndex for FakeIndex {
         ExtId(self.id)
     }
     fn availability(&self) -> Availability {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         if self.available.load(Ordering::SeqCst) {
             Availability::Enabled
         } else {
             Availability::Disabled("service gone".to_owned())
         }
+    }
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        *self.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell);
     }
     fn scope(&self) -> SearchScope {
         SearchScope::Everywhere
@@ -3723,6 +3743,27 @@ fn a_connection_keeps_its_secret_in_the_keychain_and_the_rest_in_the_settings() 
     drop(h.ui);
 }
 
+/// An index that comes after the start feeds the search box at once. It is
+/// asked again when it says that something changed, and not before.
+#[test]
+fn an_index_that_comes_late_is_there_at_once_and_followed() {
+    let mut h = harness();
+    h.settle();
+    assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
+    let late = FakeIndex::new("fake-late", Vec::new());
+    let extension = IndexExtension::around("fake-late", late.clone());
+    h.app.extension_arrived(&*extension, &mut h.events);
+    assert_eq!(h.app.model().search_indexes, [ExtId("fake-late")]);
+    let asked = late.asked.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        h.app.poll(&mut h.events);
+    }
+    assert_eq!(late.asked.load(Ordering::SeqCst), asked);
+    late.goes();
+    h.app.poll(&mut h.events);
+    assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
+}
+
 /// The title-row search box asks every available index once the text has
 /// stood for a moment, lists each hit once, follows the availability of
 /// the indexes, and an empty text ends the search.
@@ -3823,10 +3864,10 @@ fn the_title_row_search_asks_every_available_index_and_lists_each_hit_once() {
 
     // The service behind an index goes away: the box follows on the next
     // poll, and with no index left a search is done at once, unasked.
-    first.available.store(false, Ordering::SeqCst);
+    first.goes();
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, [ExtId("fake-two")]);
-    second.available.store(false, Ordering::SeqCst);
+    second.goes();
     h.app.poll(&mut h.events);
     assert_eq!(h.app.model().search_indexes, Vec::<ExtId>::new());
     h.send(Command::IndexSearch {
@@ -4564,23 +4605,24 @@ impl ext::Console for FakeConsole {
 struct ConsoleOpener {
     manifest: Manifest,
     console: Arc<FakeConsole>,
-    /// The id its action goes by.
-    action: ActionId,
 }
 
 const OPEN_FAKE_CONSOLE: ActionId = ActionId("fake.console");
 
-struct OpenFakeConsole(Arc<FakeConsole>, ActionId);
+struct OpenFakeConsole(Arc<FakeConsole>);
 
 impl ext::Action for OpenFakeConsole {
     fn id(&self) -> ActionId {
-        self.1
+        OPEN_FAKE_CONSOLE
     }
     fn label(&self) -> ext::Text {
         ext::Text("Fake console")
     }
     fn group(&self) -> ext::ActionGroup {
         ext::ActionGroup::Core
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Console)
     }
     fn default_shortcut(&self) -> Option<ext::Shortcut> {
         None
@@ -4605,11 +4647,147 @@ impl Extension for ConsoleOpener {
         &self.manifest
     }
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.action(Arc::new(OpenFakeConsole(
-            Arc::clone(&self.console),
-            self.action,
-        )));
+        reg.action(Arc::new(OpenFakeConsole(Arc::clone(&self.console))));
         Ok(())
+    }
+}
+
+/// An action that leads to something nobody's job brings: the test does.
+struct AsksLater {
+    manifest: Manifest,
+    leads_to: Mutex<Option<ext::ActionOutcome>>,
+}
+
+impl AsksLater {
+    fn new(leads_to: ext::ActionOutcome) -> Arc<Self> {
+        Arc::new(Self {
+            manifest: Manifest {
+                id: ExtId("later"),
+                name: "Later",
+                description: "",
+                icon: "",
+                version: Version::new(0, 1, 0),
+                api_version: API_VERSION,
+                requires: Capabilities::empty(),
+                points: Points::ACTION,
+                platforms: Platforms::ALL,
+                previews: &[],
+                markers: &[],
+                connections: &[],
+                commands: &[],
+            },
+            leads_to: Mutex::new(Some(leads_to)),
+        })
+    }
+}
+
+impl ext::Action for AsksLater {
+    fn id(&self) -> ActionId {
+        ActionId("later.ask")
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text("Ask later")
+    }
+    fn group(&self) -> ext::ActionGroup {
+        ext::ActionGroup::Core
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _: &ext::ActionCtx) -> Availability {
+        Availability::Enabled
+    }
+    fn run(
+        &self,
+        _: ext::ActionCtx,
+        _: &ext::JobRunner,
+        _: &dyn UiHost,
+    ) -> Result<ext::ActionOutcome, Error> {
+        let mut leads_to = self.leads_to.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(leads_to.take().unwrap_or(ext::ActionOutcome::Done))
+    }
+}
+
+struct Later(Arc<AsksLater>);
+
+impl Extension for Later {
+    fn manifest(&self) -> &Manifest {
+        &self.0.manifest
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.action(Arc::clone(&self.0) as Arc<dyn ext::Action>);
+        Ok(())
+    }
+}
+
+/// The form of a plugin can arrive after the job that made it has ended,
+/// when no job event is left to look for it with.
+#[test]
+fn a_form_that_comes_with_no_job_running_is_shown() {
+    let (arrives, form) = ext::FormLater::channel();
+    let asks = AsksLater::new(ext::ActionOutcome::Later(form));
+    let mut h = harness_with(vec![Arc::new(Later(asks))]);
+    h.settle();
+    let pane = h.app.model().focused;
+    h.run(pane, "later.ask");
+    assert!(h.app.is_busy(), "a form is still to come");
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runs = Arc::clone(&ran);
+    let rest = ext::Continuation::new("Ask later", move |values| {
+        assert!(values.is_some());
+        runs.store(true, Ordering::SeqCst);
+        Ok(ext::ActionOutcome::Done)
+    });
+    assert!(arrives.send((ext::Form::new("Later", "OK"), rest)).is_ok());
+    h.settle();
+    assert!(ran.load(Ordering::SeqCst), "the form was answered");
+    assert!(!h.app.is_busy());
+}
+
+/// A text an action reads in the background is shown once it is there, a
+/// failure is said as one of the action itself, and nothing happens when
+/// neither comes.
+#[test]
+fn a_text_that_comes_later_is_shown_when_it_is_there() {
+    let failure = || Error::Unsupported("no log here");
+    for brings in [Some(Ok("a line")), Some(Err(failure())), None] {
+        let (arrives, later) = ext::TextLater::channel();
+        let asks = AsksLater::new(ext::ActionOutcome::Text(later));
+        let mut h = harness_with(vec![Arc::new(Later(asks))]);
+        h.settle();
+        h.take_events();
+        let pane = h.app.model().focused;
+        h.run(pane, "later.ask");
+        assert!(h.app.is_busy(), "a text is still to come");
+        let shown = |h: &Harness| {
+            let shown = h.ui.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            shown.clone()
+        };
+        assert_eq!(shown(&h).len(), 0);
+        let (mut texts, mut notices) = (Vec::new(), Vec::new());
+        match brings {
+            Some(Ok(text)) => {
+                texts.push(("Log".to_owned(), text.to_owned()));
+                assert!(arrives.send(Ok(("Log".into(), text.into()))).is_ok());
+            }
+            Some(Err(error)) => {
+                notices.push(format!("Ask later: {}", ops::said(&error)));
+                assert!(arrives.send(Err(error)).is_ok());
+            }
+            None => drop(arrives),
+        }
+        h.settle();
+        assert_eq!(shown(&h), texts);
+        let said: Vec<String> = h
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Notify { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, notices);
+        assert!(!h.app.is_busy());
     }
 }
 
@@ -4887,7 +5065,7 @@ fn an_executable_script_asks_to_run_edit_or_cancel() {
         h.fake.terminals(),
         [(
             h.root.path().to_path_buf(),
-            Some(vec![script.to_string_lossy().into_owned()])
+            Some(platform::process::in_terminal(&script.to_string_lossy()))
         )]
     );
     assert!(h.fake.ran().is_empty(), "a script is not started blind");
@@ -4909,13 +5087,13 @@ fn an_executable_script_asks_to_run_edit_or_cancel() {
     assert_eq!(h.fake.edited().len(), 1);
 }
 
-/// With the embedded console loaded, Run opens a console in the script's
-/// folder and types the script at its prompt.
+/// Where an action has the role of the console, whatever its id, Run opens
+/// that console in the script's folder and types the script at its prompt.
 #[cfg(unix)]
 #[test]
 fn run_starts_a_script_in_the_embedded_console_where_it_is_loaded() {
     let console = Arc::new(FakeConsole::default());
-    let mut h = harness_with(vec![console_opener(&console, ActionId("terminal.console"))]);
+    let mut h = harness_with(vec![console_opener(&console)]);
     program(&h, "it's a build.sh", b"#!/bin/sh\necho built\n", true);
     h.settle();
     // The shell is busy starting: nothing is typed yet.
@@ -4972,8 +5150,8 @@ fn without_the_execute_bit_a_file_opens_with_the_system_default() {
     assert!(h.fake.ran().is_empty(), "nothing is started");
 }
 
-/// An extension standing in for `ext-installer`: its one action goes by
-/// the id of *Run* on an AppImage, applies to a file named `*.AppImage`,
+/// An extension standing in for `ext-installer`: its one action has the
+/// role of *Run* under an id Rick does not know, applies to a file named `*.AppImage`,
 /// or `AppImage.pdf` for one told by its magic, and records the files it was run on.
 struct AppImageRunner {
     manifest: Manifest,
@@ -4984,7 +5162,10 @@ struct FakeAppImageRun(Arc<Mutex<Vec<String>>>);
 
 impl ext::Action for FakeAppImageRun {
     fn id(&self) -> ActionId {
-        ActionId("installer.run")
+        ActionId("fake.run")
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        Some(ext::ActionRole::Run)
     }
     fn label(&self) -> ext::Text {
         ext::Text("Run")
@@ -5237,6 +5418,41 @@ fn a_folder_of_media_opens_in_icons_in_the_size_chosen_last() {
     );
 }
 
+/// An extension with one setting.
+struct Limited(Manifest);
+
+impl Extension for Limited {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.settings(ext::SettingsSchema {
+            ext: self.0.id,
+            fields: vec![ext::Field::integer("limit", ext::Text("limit"), 5, 1, 10)],
+        });
+        Ok(())
+    }
+}
+
+/// specs/engineering.md, *Configuration*: a settings file the user edits
+/// takes effect while Rick runs, an extension's as `rick.toml`.
+#[test]
+fn an_edited_settings_file_of_an_extension_takes_effect() {
+    let index = Arc::new(FakeWalk);
+    let manifest = IndexExtension::around("demo", index).manifest().clone();
+    let mut h = harness_with(vec![Arc::new(Limited(manifest))]);
+    let limit = |h: &Harness| h.app.ext_settings().get("demo", "limit");
+    assert_eq!(limit(&h), Some(ext::Value::Integer(5)));
+    fs::write(h.fake.config_dir().join("demo.toml"), "limit = 7\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        wait_until(&mut h, Duration::from_secs(10), |h| {
+            limit(h) == Some(ext::Value::Integer(7))
+        }),
+        "the edited value was not read"
+    );
+}
+
 /// Acceptance (issue 149, item 6): Open in editor opens the selected
 /// files in the system's default text editor, or with the command the
 /// setting names, split at spaces outside double quotes, the files
@@ -5312,8 +5528,8 @@ fn open_in_editor_uses_the_systems_editor_or_the_command_the_setting_names() {
     assert_eq!(action.label().get(), "Open in editor");
 }
 
-/// The extension whose action, known as `action`, opens `console`.
-fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Extension> {
+/// The extension whose action opens `console`.
+fn console_opener(console: &Arc<FakeConsole>) -> Arc<dyn Extension> {
     Arc::new(ConsoleOpener {
         manifest: Manifest {
             id: ExtId("fake-console"),
@@ -5331,7 +5547,6 @@ fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Exten
             commands: &[],
         },
         console: Arc::clone(console),
-        action,
     })
 }
 
@@ -5339,7 +5554,7 @@ fn console_opener(console: &Arc<FakeConsole>, action: ActionId) -> Arc<dyn Exten
 /// harness, the console and the pane both are in.
 fn with_fake_console() -> (Harness, Arc<FakeConsole>, model::PaneId) {
     let console = Arc::new(FakeConsole::default());
-    let opener = console_opener(&console, OPEN_FAKE_CONSOLE);
+    let opener = console_opener(&console);
     let mut h = harness_with(vec![opener]);
     h.settle();
     let pane = h.app.model().focused;
@@ -9740,5 +9955,257 @@ mod shares {
             matches!(e, Event::Notify { level: Level::Warning, text }
                 if text.contains("/dev/nvme0n1p3"))
         }));
+    }
+}
+
+/// What the decorators are handed, and what follows when one says that it
+/// changed.
+mod decorators {
+    use ext::{CellValue, ColumnDef, ColumnId, DecorateCtx, Decoration, Decorator, PanelSection};
+
+    use super::*;
+
+    /// A decorator that notes what it was handed.
+    struct Noting {
+        reads: bool,
+        applies: AtomicBool,
+        /// How long a call takes.
+        delay: Duration,
+        handed: Mutex<Vec<Vec<String>>>,
+        watches: Mutex<Vec<Location>>,
+        tell: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    }
+
+    impl Noting {
+        fn new(reads: bool, applies: bool, delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                reads,
+                applies: AtomicBool::new(applies),
+                delay,
+                handed: Mutex::default(),
+                watches: Mutex::default(),
+                tell: Mutex::default(),
+            })
+        }
+
+        fn take(&self) -> Vec<Vec<String>> {
+            std::mem::take(&mut *self.handed.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+
+        fn calls(&self) -> usize {
+            self.handed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        }
+
+        fn changed(&self) {
+            let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
+            tell.as_ref().unwrap_or_else(|| panic!("nobody listens"))();
+        }
+    }
+
+    impl Decorator for Noting {
+        fn id(&self) -> ExtId {
+            ExtId("noting")
+        }
+        fn applies_to(&self, _: &Location) -> bool {
+            self.applies.load(Ordering::SeqCst)
+        }
+        fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+            *self.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell);
+        }
+        fn columns(&self) -> &[ColumnDef] {
+            &[]
+        }
+        fn reads_entries(&self) -> bool {
+            self.reads
+        }
+        fn decorate(&self, entries: &[Entry], _: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
+            std::thread::sleep(self.delay);
+            self.handed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(entries.iter().map(|entry| entry.name.clone()).collect());
+            entries
+                .iter()
+                .map(|entry| {
+                    let text = CellValue::Text(entry.name.clone());
+                    let cells = std::iter::once((ColumnId("noting"), text)).collect();
+                    let decoration = Decoration {
+                        cells,
+                        ..Decoration::default()
+                    };
+                    (entry.id, decoration)
+                })
+                .collect()
+        }
+        fn panel(&self, _: &Entry) -> Option<PanelSection> {
+            None
+        }
+        fn invalidates_on(&self, _: &Location) -> Vec<Location> {
+            self.watches
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+        fn invalidate(&self, _: &Location) {}
+    }
+
+    struct Decorators {
+        manifest: Manifest,
+        decorators: Vec<Arc<Noting>>,
+    }
+
+    impl Extension for Decorators {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+        fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+            for decorator in &self.decorators {
+                reg.decorator(Arc::clone(decorator) as Arc<dyn Decorator>);
+            }
+            Ok(())
+        }
+    }
+
+    fn with(decorators: &[&Arc<Noting>]) -> Harness {
+        harness_with(vec![Arc::new(Decorators {
+            manifest: Manifest {
+                id: ExtId("noting"),
+                name: "Noting",
+                description: "",
+                icon: "",
+                version: Version::new(0, 1, 0),
+                api_version: API_VERSION,
+                requires: Capabilities::empty(),
+                points: Points::DECORATOR,
+                platforms: Platforms::ALL,
+                previews: &[],
+                markers: &[],
+                connections: &[],
+                commands: &[],
+            },
+            decorators: decorators.iter().map(|d| Arc::clone(d)).collect(),
+        })])
+    }
+
+    /// A folder of `count` files below the harness's.
+    fn big(h: &Harness, count: usize) -> Location {
+        let dir = h.root.path().join("big");
+        fs::create_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
+        for i in 0..count {
+            fs::write(dir.join(format!("{i:05}")), "").unwrap_or_else(|e| panic!("{e}"));
+        }
+        local(&dir)
+    }
+
+    /// Everything of a big folder is handed over again when it is refreshed,
+    /// one piece in a turn of the loop where a piece takes all its time.
+    #[test]
+    fn a_big_folder_is_handed_over_in_pieces_between_which_the_loop_returns() {
+        let reading = Noting::new(true, true, Duration::from_millis(10));
+        let mut h = with(&[&reading]);
+        let count = 3 * crate::decor::PIECE + 7;
+        let to = big(&h, count);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        assert_eq!(h.tab(pane).decorations.len(), count);
+        reading.take();
+
+        h.send(Command::Refresh(pane));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.app.is_busy() || reading.calls() == 0 {
+            let before = reading.calls();
+            h.app.poll(&mut h.events);
+            assert!(reading.calls() <= before + 1, "more than one in a turn");
+            assert!(Instant::now() < deadline, "did not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let handed = reading.take();
+        assert!(
+            handed
+                .iter()
+                .all(|piece| piece.len() <= crate::decor::PIECE),
+            "too big a piece"
+        );
+        let mut names: Vec<String> = handed.into_iter().flatten().collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "every entry had its turn");
+    }
+
+    /// After a change the whole folder has its turn again, and a second
+    /// change does not leave two walks over it.
+    #[test]
+    fn decorating_again_replaces_the_walk_that_is_under_way() {
+        let reading = Noting::new(true, true, Duration::ZERO);
+        let mut h = with(&[&reading]);
+        let count = 2 * crate::decor::PIECE + 1;
+        let to = big(&h, count);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        reading.take();
+        h.app.decorate_again(pane, &mut h.events);
+        h.app.decorate_again(pane, &mut h.events);
+        assert!(h.app.is_busy(), "the rest is still to come");
+        h.settle();
+        let sizes: Vec<usize> = reading.take().iter().map(Vec::len).collect();
+        let piece = crate::decor::PIECE;
+        assert_eq!(sizes, [piece, piece, piece, 1]);
+    }
+
+    /// One that does not look at the entries is called without any, once
+    /// where the other goes through the folder piece by piece.
+    #[test]
+    fn a_decorator_that_reads_no_entries_gets_none() {
+        let folder = Noting::new(false, true, Duration::ZERO);
+        let reading = Noting::new(true, true, Duration::ZERO);
+        let mut h = with(&[&folder, &reading]);
+        let to = big(&h, 2 * crate::decor::PIECE);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        assert!(folder.take().iter().all(Vec::is_empty));
+        reading.take();
+        h.app.decorate_again(pane, &mut h.events);
+        h.settle();
+        assert_eq!(folder.take(), [Vec::<String>::new()]);
+        assert_eq!(reading.calls(), 2);
+    }
+
+    /// A decorator that finds out late that it applies says so, and then
+    /// has what is listed; what it did before is not done again when it
+    /// says it once more, but a location it names only then is watched.
+    #[test]
+    fn a_decorator_that_comes_to_apply_is_handed_what_is_listed() {
+        let late = Noting::new(true, false, Duration::ZERO);
+        let mut h = with(&[&late]);
+        h.settle();
+        let pane = h.app.model().focused;
+        assert_eq!(late.calls(), 0);
+        late.applies.store(true, Ordering::SeqCst);
+        late.changed();
+        h.settle();
+        let mut handed = late.take();
+        assert_eq!(handed.len(), 1);
+        handed[0].sort();
+        assert_eq!(handed[0], ["a.txt", "b.txt", "c.txt", "sub"]);
+        assert_eq!(h.tab(pane).decorations.len(), 4);
+
+        let elsewhere = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        *late.watches.lock().unwrap_or_else(PoisonError::into_inner) =
+            vec![local(elsewhere.path())];
+        late.changed();
+        h.settle();
+        assert_eq!(late.calls(), 0, "it applied before");
+        fs::write(elsewhere.path().join("new"), "").unwrap_or_else(|e| panic!("{e}"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while late.calls() == 0 {
+            assert!(Instant::now() < deadline, "the location is not watched");
+            h.settle();
+        }
     }
 }

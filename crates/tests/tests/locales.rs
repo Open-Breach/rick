@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{App, Config};
-use ext::platform::{ConfigDir as _, Fake};
 use model::SettingsChange;
+use platform::{ConfigDir as _, Fake};
 use tests::local;
 
 /// The repository root: two directories above this crate.
@@ -114,10 +114,9 @@ fn no_two_files_share_a_key() {
 /// in them; the English is what its manifest says.
 #[test]
 fn every_plugin_names_itself_in_german() {
-    let fake: Arc<dyn ext::platform::Platform> =
-        Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = platform::lend(Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}"))));
     for (krate, extension) in tests::readme::extensions() {
-        let mut registry = ext::Registry::with_platform(Arc::clone(&fake));
+        let mut registry = ext::Registry::with_host(Arc::clone(&host));
         extension
             .register(&mut registry)
             .unwrap_or_else(|e| panic!("{krate}: {e}"));

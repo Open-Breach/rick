@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ext::platform::{ConfigDir as _, Fake, Secrets as _};
 use ext::{
     Connection, Connector as _, ListOptions, Prompts, Provider as _, RemoveMode, TransferMode,
     WriteOptions,
 };
 use futures::StreamExt as _;
+use platform::{ConfigDir as _, Fake, Secrets as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use types::{Answer, EntryKind, Error, Location, Question, QuestionKind};
 
@@ -24,15 +24,6 @@ use crate::hosts::Hosts;
 use crate::profile::Profile;
 use crate::provider::SshProvider;
 use crate::{PROVIDER_ID, location};
-
-/// An SSH agent that holds whatever keys the test adds; it serves over a
-/// Unix socket, so only the Unix test runs it.
-#[cfg(unix)]
-#[derive(Clone)]
-struct Agent;
-
-#[cfg(unix)]
-impl russh::keys::agent::server::Agent for Agent {}
 
 /// A UI host that answers nothing: the actions under test ask nothing.
 struct Quiet;
@@ -66,7 +57,9 @@ impl World {
     fn new(answer_with: impl Fn(&Question) -> Answer + Send + Sync + 'static) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
         std::fs::create_dir_all(fake.home_dir().join(".ssh")).unwrap_or_else(|e| panic!("{e}"));
-        let hosts = Arc::new(Hosts::new(fake.clone()));
+        let hosts = Arc::new(
+            Hosts::new(platform::lend(fake.clone()), None).unwrap_or_else(|e| panic!("{e}")),
+        );
         let prompts = Prompts::new();
         let asked: Arc<std::sync::Mutex<Vec<Question>>> = Arc::default();
         {
@@ -595,6 +588,87 @@ fn eleven_channels_open_a_second_connection_and_a_closed_one_is_replaced() {
     });
 }
 
+/// Whoever keeps whether a host is connected is told each time it changes:
+/// by a listing or the user, by Rick for being idle, and by the network.
+#[test]
+fn a_connection_that_opens_or_ends_is_told_of() {
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    // What the connector answers when it says that it changed.
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let pool = Arc::downgrade(&world.pool);
+    world.connector.on_change(Arc::new(move || {
+        let open = pool.upgrade().is_some_and(|pool| pool.is_connected("box"));
+        let _ = tell.send(open);
+    }));
+    runtime::block_on(async {
+        let mut next = async || {
+            let next = tokio::time::timeout(Duration::from_secs(20), told.recv()).await;
+            next.unwrap_or_else(|_| panic!("nothing was said"))
+        };
+        let open = || async {
+            let live = world.pool.live("box").await;
+            live.map_or_else(|e| panic!("{e}"), drop);
+        };
+        let server = FakeSshd::start(Options::default(), 1)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        // The network between them, which can go away.
+        let network = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let port = network.local_addr().map_or(0, |at| at.port());
+        let to = server.port;
+        let (cut, mut gone) = tokio::sync::mpsc::channel::<()>(1);
+        runtime::handle().spawn(async move {
+            while let Ok((mut near, _)) = network.accept().await {
+                let far = tokio::net::TcpStream::connect(("127.0.0.1", to)).await;
+                let mut far = far.unwrap_or_else(|e| panic!("{e}"));
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    _ = gone.recv() => {}
+                }
+            }
+        });
+        let list = || vec![World::host("box", port, &[])];
+        world.connector.update(list());
+
+        open().await;
+        assert_eq!(next().await, Some(true));
+        // One that is open already is no news.
+        open().await;
+        world.connector.update(list());
+        assert!(world.connector.is_connected("box"));
+        world.connector.disconnect("box");
+        assert!(!world.connector.is_connected("box"));
+        assert_eq!(next().await, Some(false));
+
+        open().await;
+        assert_eq!(next().await, Some(true));
+        world.pool.close_idle(Duration::from_hours(1)).await;
+        assert!(world.connector.is_connected("box"));
+        world.pool.close_idle(Duration::ZERO).await;
+        assert_eq!(next().await, Some(false));
+
+        open().await;
+        assert_eq!(next().await, Some(true));
+        cut.send(()).await.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(next().await, Some(false), "the network went away");
+
+        // A host that is another one now, and one that is no more.
+        open().await;
+        assert_eq!(next().await, Some(true));
+        world
+            .connector
+            .update(vec![World::host("box", port, &[("default_dir", "/")])]);
+        assert_eq!(next().await, Some(false));
+        open().await;
+        assert_eq!(next().await, Some(true));
+        world.connector.update(Vec::new());
+        assert_eq!(next().await, Some(false));
+    });
+}
+
 #[test]
 // One scenario start to finish; splitting it would repeat the server.
 #[allow(clippy::too_many_lines)]
@@ -733,7 +807,9 @@ fn host_keys_are_never_trusted_silently() {
         .unwrap_or_else(|e| panic!("{e}"));
         // Nobody to ask: refused.
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        let hosts = Arc::new(Hosts::new(fake.clone()));
+        let hosts = Arc::new(
+            Hosts::new(platform::lend(fake.clone()), None).unwrap_or_else(|e| panic!("{e}")),
+        );
         let pool = Pool::new(Arc::clone(&hosts), None);
         hosts.update(vec![World::host("box", server.port, &[])]);
         fake.store_secret(&ext::secret_key(PROVIDER_ID, "box", "password"), "rickpass")
@@ -876,11 +952,7 @@ fn identity_files_passphrases_keyboard_interactive_and_passwords_authenticate() 
     let home = remote_home();
     runtime::block_on(async {
         let identity = fake_sshd::test_key(11);
-        let locked = russh::keys::decode_secret_key(
-            fake_sshd::ENCRYPTED_KEY,
-            Some(fake_sshd::ENCRYPTED_KEY_PASSPHRASE),
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        let locked = fake_sshd::encrypted_key();
         let keys_only = FakeSshd::start(
             Options {
                 home: home.path().to_path_buf(),
@@ -1060,8 +1132,6 @@ fn identity_files_passphrases_keyboard_interactive_and_passwords_authenticate() 
 #[cfg(unix)]
 #[test]
 fn the_agent_authenticates_when_it_holds_a_key() {
-    use futures::StreamExt as _;
-
     if !unix_shell_or_skip() {
         return;
     }
@@ -1081,20 +1151,8 @@ fn the_agent_authenticates_when_it_holds_a_key() {
         .unwrap_or_else(|e| panic!("{e}"));
         let world = World::new(trust_and_save);
         let socket = world.fake.home_dir().join("agent.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
-        let accepting = futures::stream::unfold(listener, |listener| async move {
-            let next = listener.accept().await.map(|(stream, _)| stream);
-            Some((next, listener))
-        })
-        .boxed();
-        tokio::spawn(russh::keys::agent::server::serve(accepting, Agent));
-        let mut client = russh::keys::agent::client::AgentClient::connect_uds(&socket)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        client
-            .add_identity(&identity, &[])
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let started = fake_sshd::agent(&socket, &identity).await;
+        assert!(started.unwrap_or_else(|e| panic!("{e}")));
         // The configuration names the agent for this host.
         std::fs::write(
             world.fake.home_dir().join(".ssh").join("config"),
@@ -1468,4 +1526,165 @@ fn against_the_containers_the_gnu_and_busybox_profiles_and_the_bastion_round_tri
         }
     });
     let _ = Path::new(&key_file);
+}
+
+/// A download whose connection goes away in the middle fails: its end would
+/// else be taken for the end of the file, and a move would remove a file
+/// that is half copied.
+#[test]
+fn a_download_whose_connection_is_lost_is_no_whole_file() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let sshd = FakeSshd::start(Options::default(), 50).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let network = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await;
+        let network = network.unwrap_or_else(|e| panic!("{e}"));
+        let port = network.local_addr().map_or(0, |at| at.port());
+        let carries = runtime::handle().spawn(async move {
+            let (mut near, _) = network.accept().await?;
+            let mut far = tokio::net::TcpStream::connect(("127.0.0.1", sshd.port)).await?;
+            tokio::io::copy_bidirectional(&mut near, &mut far).await
+        });
+        world.connector.update(vec![World::host("box", port, &[])]);
+        let endless = location("box", b"/dev/zero");
+        let reader = world.provider.open_read(&endless).await;
+        let mut reader = reader.unwrap_or_else(|e| panic!("{e}"));
+        let first = reader.read_exact(&mut [0; 1000]).await;
+        first.unwrap_or_else(|e| panic!("{e}"));
+        carries.abort();
+        let mut nowhere = tokio::io::sink();
+        let rest = tokio::io::copy(&mut reader, &mut nowhere);
+        let rest = tokio::time::timeout(Duration::from_secs(60), rest).await;
+        let rest = rest.unwrap_or_else(|_| panic!("it reads on"));
+        let error = Error::from_io(rest.err().unwrap_or_else(|| panic!("a whole file")));
+        assert!(error.is_unreachable(), "{error:?}");
+    });
+}
+
+/// Nor is a listing whose connection goes away a whole folder.
+#[test]
+fn a_listing_whose_connection_is_lost_is_no_whole_folder() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for n in 0..3000 {
+        let file = home.path().join(format!("{n:0100}"));
+        std::fs::write(file, b"").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let options = Options {
+            home: home.path().to_owned(),
+            ..Options::default()
+        };
+        let sshd = FakeSshd::start(options, 51).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let network = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await;
+        let network = network.unwrap_or_else(|e| panic!("{e}"));
+        let port = network.local_addr().map_or(0, |at| at.port());
+        // It goes away after as many bytes as a third of the names take.
+        runtime::handle().spawn(async move {
+            let (near, _) = network.accept().await?;
+            let far = tokio::net::TcpStream::connect(("127.0.0.1", sshd.port)).await?;
+            let ((mut from_near, mut to_near), (from_far, mut to_far)) =
+                (near.into_split(), far.into_split());
+            let mut from_far = from_far.take(100_000);
+            tokio::select! {
+                sent = tokio::io::copy(&mut from_near, &mut to_far) => sent,
+                got = tokio::io::copy(&mut from_far, &mut to_near) => got,
+            }
+        });
+        world.connector.update(vec![World::host("box", port, &[])]);
+        let top = location("box", b"");
+        let batches = world
+            .provider
+            .list(&top, ListOptions::default(), types::CancelToken::new());
+        let batches = tokio::time::timeout(Duration::from_secs(60), batches.collect::<Vec<_>>());
+        let mut batches = batches.await.unwrap_or_else(|_| panic!("it lists on"));
+        let last = batches.pop().unwrap_or_else(|| panic!("nothing"));
+        assert!(!batches.is_empty(), "{last:?}");
+        let error = last.err().unwrap_or_else(|| panic!("a whole folder"));
+        assert!(error.is_unreachable(), "{error:?}");
+    });
+}
+
+/// Nor one whose command was killed there. That is no lost connection, after
+/// which Rick would run the same again by itself.
+#[test]
+fn a_listing_that_was_killed_says_so() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for n in 0..3000 {
+        let file = home.path().join(format!("{n:0100}"));
+        std::fs::write(file, b"").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let options = Options {
+            home: home.path().to_owned(),
+            killed_after: Some(100_000),
+            ..Options::default()
+        };
+        let sshd = FakeSshd::start(options, 52).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let host = World::host("box", sshd.port, &[]);
+        world.connector.update(vec![host]);
+        let top = location("box", b"");
+        let batches = world
+            .provider
+            .list(&top, ListOptions::default(), types::CancelToken::new());
+        let batches = tokio::time::timeout(Duration::from_secs(60), batches.collect::<Vec<_>>());
+        let mut batches = batches.await.unwrap_or_else(|_| panic!("it lists on"));
+        let last = batches.pop().unwrap_or_else(|| panic!("nothing"));
+        assert!(!batches.is_empty(), "{last:?}");
+        let error = last.err().unwrap_or_else(|| panic!("a whole folder"));
+        assert!(!error.is_unreachable(), "{error:?}");
+    });
+}
+
+/// An upload that is given up leaves nothing on the host, also when its
+/// command had not begun there yet.
+#[test]
+fn an_upload_given_up_before_it_began_leaves_nothing() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let options = Options {
+            home: home.path().to_owned(),
+            late: Some(("cat >", 1)),
+            ..Options::default()
+        };
+        let sshd = FakeSshd::start(options, 53).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let host = World::host("box", sshd.port, &[]);
+        world.connector.update(vec![host]);
+        let path = home.path().join("file");
+        let file = location("box", path.as_os_str().as_encoded_bytes());
+        let writer = world.provider.open_write(&file, WriteOptions::default());
+        drop(writer.await.unwrap_or_else(|e| panic!("{e}")));
+        // It has begun by then, whatever else the machine does.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let left = || {
+            let left = std::fs::read_dir(home.path()).unwrap_or_else(|e| panic!("{e}"));
+            left.flatten().map(|e| e.file_name()).collect::<Vec<_>>()
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !left().is_empty() {
+            assert!(std::time::Instant::now() < until, "{:?}", left());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
 }

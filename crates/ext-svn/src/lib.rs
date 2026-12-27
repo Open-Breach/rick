@@ -13,20 +13,22 @@
 //! reads the status is done.
 //!
 //! The crate builds as a `cdylib` that the plugin host loads from
-//! `plugins/svn/` through the entry point [`ext::plugin!`] declares, and
-//! as an `rlib` for the binary's opt-in `svn` feature and the tests.
+//! `plugins/svn/`, shipped behind the C interface (the feature
+//! `boundary`), and as an `rlib` for the binary's opt-in `svn` feature and
+//! the tests.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
 // allowance (QUESTIONS.md 82).
 #![deny(unsafe_code)]
 
 pub mod actions;
+mod copies;
 pub mod wc;
 
 use ext::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use ext::Text;
 use ext::{
@@ -34,6 +36,8 @@ use ext::{
     Decorator, Extension, Manifest, PanelSection, Platforms, Points, Registry, Version,
 };
 use types::{Entry, EntryId, Error, ExtId, Location};
+
+use copies::lock;
 
 pub use wc::{Commit, FileStatus, Snapshot, SvnError, WorkingCopies};
 
@@ -123,11 +127,20 @@ impl Extension for SvnExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(SvnExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(SvnExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Batches waiting for a working copy's status to be read, with the
 /// context to publish them through.
 type Waiting = Vec<(Vec<Entry>, DecorateCtx)>;
+
+/// The same by the folder that is read for them.
+type Reading = Mutex<HashMap<PathBuf, Waiting>>;
 
 /// The column's texts for one batch, each looked up once: the entries of a
 /// large folder share a handful of them.
@@ -151,7 +164,7 @@ pub struct SvnDecorator {
     copies: Arc<WorkingCopies>,
     /// Working copies whose status a job is reading right now, with the
     /// batches that arrived meanwhile; one read serves them all.
-    reading: Arc<Mutex<HashMap<PathBuf, Waiting>>>,
+    reading: Arc<Reading>,
 }
 
 impl SvnDecorator {
@@ -215,6 +228,66 @@ impl SvnDecorator {
             })
             .collect()
     }
+
+    /// Reads the status for the batches that wait at `place` and publishes
+    /// their decorations. It is a working copy, or a folder of which it is not
+    /// known yet which working copy holds it.
+    async fn read(
+        copies: Arc<WorkingCopies>,
+        reading: Arc<Reading>,
+        place: PathBuf,
+    ) -> Result<(), Error> {
+        let looked = {
+            let (copies, place) = (Arc::clone(&copies), place.clone());
+            ext::blocking(move || Ok(copies.look(&place))).await
+        };
+        let (root, result) = match looked {
+            Ok(Some(root)) => {
+                if root != place && !hand_on(&reading, &place, &root) {
+                    return Ok(());
+                }
+                let result = if let Some(snapshot) = copies.snapshot(&root) {
+                    Ok(snapshot)
+                } else {
+                    let root = root.clone();
+                    ext::blocking(move || copies.refresh(&root).map_err(wc::to_error)).await
+                };
+                (root, result)
+            }
+            // It is in none any more: nothing is said of the entries.
+            Ok(None) => (place, Ok(Arc::default())),
+            Err(error) => (place, Err(error)),
+        };
+        let waiting = lock(&reading).remove(&root).unwrap_or_default();
+        let (snapshot, result) = match result {
+            Ok(snapshot) => (snapshot, Ok(())),
+            Err(error) => {
+                tracing::warn!(root = %root.display(), %error, "svn status not read");
+                // Clear the pending marks; the badges stay empty.
+                (Arc::default(), Err(error))
+            }
+        };
+        for (entries, ctx) in waiting {
+            if !ctx.cancel.is_cancelled() {
+                ctx.publish(Self::decorate_with(&root, &snapshot, &entries));
+            }
+        }
+        result
+    }
+}
+
+/// Has the batches that wait at `place` wait for the working copy `root` it
+/// turned out to be in. `false` when that is being read already: they are
+/// served by that read then.
+fn hand_on(reading: &Reading, place: &Path, root: &Path) -> bool {
+    let mut reading = lock(reading);
+    let waiting = reading.remove(place).unwrap_or_default();
+    if let Some(others) = reading.get_mut(root) {
+        others.extend(waiting);
+        return false;
+    }
+    reading.insert(root.to_path_buf(), waiting);
+    true
 }
 
 impl Decorator for SvnDecorator {
@@ -226,18 +299,29 @@ impl Decorator for SvnDecorator {
         local_path(loc).is_some_and(|dir| self.copies.working_copy(&dir).is_some())
     }
 
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        self.copies.on_change(tell);
+    }
+
     fn columns(&self) -> &[ColumnDef] {
         &COLUMNS
     }
 
     fn decorate(&self, entries: &[Entry], ctx: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
-        let Some(root) = local_path(&ctx.location).and_then(|dir| self.copies.working_copy(&dir))
-        else {
+        let Some(dir) = local_path(&ctx.location) else {
             return Vec::new();
         };
-        if let Some(snapshot) = self.copies.snapshot(&root) {
-            return Self::decorate_with(&root, &snapshot, entries);
-        }
+        let place = match self.copies.settled(&dir) {
+            Some(None) => return Vec::new(),
+            Some(Some(root)) => {
+                if let Some(snapshot) = self.copies.snapshot(&root) {
+                    return Self::decorate_with(&root, &snapshot, entries);
+                }
+                root
+            }
+            // The job looks for the working copy first.
+            None => dir,
+        };
         // Nothing cached: answer Pending now and publish when the job that
         // reads the status is done. Batches that arrive while it runs wait
         // for the same read.
@@ -251,50 +335,18 @@ impl Decorator for SvnDecorator {
             .collect();
         let waiter = (entries.to_vec(), ctx.clone());
         {
-            let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(waiting) = reading.get_mut(&root) {
+            let mut reading = lock(&self.reading);
+            if let Some(waiting) = reading.get_mut(&place) {
                 waiting.push(waiter);
                 return pending;
             }
-            reading.insert(root.clone(), vec![waiter]);
+            reading.insert(place.clone(), vec![waiter]);
         }
         let copies = Arc::clone(&self.copies);
         let reading = Arc::clone(&self.reading);
         ctx.jobs.spawn_named(
-            t!("svn-job-status", path = root.display().to_string()),
-            move |_job| async move {
-                let read_root = root.clone();
-                let result =
-                    ext::blocking(move || copies.refresh(&read_root).map_err(wc::to_error)).await;
-                let waiting = reading
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&root)
-                    .unwrap_or_default();
-                let snapshot = match result {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => {
-                        tracing::warn!(root = %root.display(), %error, "svn status not read");
-                        // Clear the pending marks; the badges stay empty.
-                        for (entries, ctx) in waiting {
-                            if !ctx.cancel.is_cancelled() {
-                                ctx.publish(Self::decorate_with(
-                                    &root,
-                                    &Snapshot::default(),
-                                    &entries,
-                                ));
-                            }
-                        }
-                        return Err(error);
-                    }
-                };
-                for (entries, ctx) in waiting {
-                    if !ctx.cancel.is_cancelled() {
-                        ctx.publish(Self::decorate_with(&root, &snapshot, &entries));
-                    }
-                }
-                Ok(())
-            },
+            t!("svn-job-status", path = place.display().to_string()),
+            move |_job| Self::read(copies, reading, place),
         );
         pending
     }

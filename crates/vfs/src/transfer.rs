@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ext::{
     Capabilities, CopyOptions, Depth, LinkKind, ListOptions, Provider, RemoveMode, WriteOptions,
-    async_trait, platform,
+    async_trait,
 };
 use futures::StreamExt;
 use runtime::{PauseGate, ProgressSink};

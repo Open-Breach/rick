@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::platform::{Elevate, Platform, paths};
+use ext::Host;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
     Text, UiHost, t,
 };
+use sys::paths;
 use types::{Entry, EntryKind, Error, Location, ProviderId};
 
 use crate::datasets::Datasets;
@@ -35,12 +36,12 @@ const LOCAL: ProviderId = ProviderId("local");
 pub struct Shared {
     /// The datasets and their snapshots.
     pub datasets: Arc<Datasets>,
-    /// The platform the host lent: its trash for Restore, its elevation
+    /// The services the host lent: its trash for Restore, its elevation
     /// prompt for management; without one those actions are hidden.
-    pub platform: Option<Arc<dyn Platform>>,
-    /// The elevation prompt, when the platform has one here (`pkexec` is
+    pub host: Option<Arc<dyn Host>>,
+    /// The host again, for its elevation prompt, when there is one here (`pkexec` is
     /// installed); without it a refused command is not offered elevated.
-    pub elevate: Option<Arc<dyn Elevate>>,
+    pub elevate: Option<Arc<dyn Host>>,
     /// The privileged helper `rick-zfs` that runs a refused change under
     /// the prompt; without it a refused command is not offered elevated.
     pub helper: Option<PathBuf>,
@@ -50,7 +51,7 @@ impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shared")
             .field("datasets", &self.datasets)
-            .field("platform", &self.platform.is_some())
+            .field("host", &self.host.is_some())
             .field("elevate", &self.elevate.is_some())
             .field("helper", &self.helper)
             .finish()
@@ -80,10 +81,10 @@ fn entry_location(at: &Location, entry: &Entry) -> Location {
 /// mount point plus the path below the snapshot, or the file of a versions
 /// view.
 #[must_use]
-pub fn live_path(datasets: &Datasets, loc: &Location) -> Option<PathBuf> {
+pub fn live_path(datasets: &Arc<Datasets>, loc: &Location) -> Option<PathBuf> {
     match target(loc).ok()? {
         Target::Snapshot { dataset, rel, .. } => {
-            let fs = datasets.named(&dataset)?;
+            let fs = datasets.known()?.named(&dataset)?;
             Some(if rel.as_os_str().is_empty() {
                 fs.mountpoint.clone()
             } else {
@@ -96,9 +97,12 @@ pub fn live_path(datasets: &Datasets, loc: &Location) -> Option<PathBuf> {
 }
 
 /// The live folder of the pane and the dataset it lies in.
-fn live_folder<'a>(datasets: &'a Datasets, ctx: &ActionCtx) -> Option<(PathBuf, &'a FileSystem)> {
+fn live_folder<'a>(
+    datasets: &'a Arc<Datasets>,
+    ctx: &ActionCtx,
+) -> Option<(PathBuf, &'a FileSystem)> {
     let dir = local_path(&ctx.location)?;
-    let fs = datasets.dataset_of(&dir)?;
+    let fs = datasets.known()?.dataset_of(&dir)?;
     Some((dir, fs))
 }
 
@@ -180,16 +184,17 @@ impl Action for Browse {
 pub struct Live(pub Arc<Shared>);
 
 impl Live {
-    fn destination(&self, ctx: &ActionCtx) -> Option<PathBuf> {
+    /// The live folder, whether it is still there or not: a menu does not
+    /// look.
+    fn folder(&self, ctx: &ActionCtx) -> Option<PathBuf> {
         if ctx.location.provider != PROVIDER_ID {
             return None;
         }
         let live = live_path(&self.0.datasets, &ctx.location)?;
-        let folder = match target(&ctx.location).ok()? {
-            Target::Versions(_) => live.parent().map(Path::to_path_buf)?,
-            _ => live,
-        };
-        Some(nearest_existing(&folder))
+        match target(&ctx.location).ok()? {
+            Target::Versions(_) => live.parent().map(Path::to_path_buf),
+            _ => Some(live),
+        }
     }
 }
 
@@ -211,7 +216,7 @@ impl Action for Live {
     }
 
     fn availability(&self, ctx: &ActionCtx) -> Availability {
-        if self.destination(ctx).is_some() {
+        if self.folder(ctx).is_some() {
             Availability::Enabled
         } else {
             Availability::Hidden
@@ -224,8 +229,8 @@ impl Action for Live {
         _jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        self.destination(&ctx)
-            .map(|dir| ActionOutcome::Navigate(local(&dir)))
+        self.folder(&ctx)
+            .map(|dir| ActionOutcome::Navigate(local(&nearest_existing(&dir))))
             .ok_or(Error::Unsupported("not inside a snapshot"))
     }
 }

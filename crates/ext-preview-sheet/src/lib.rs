@@ -42,7 +42,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Grid, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait, t,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -133,7 +133,13 @@ impl Extension for SheetPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(SheetPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(SheetPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// What a workbook is held in, told from the first bytes of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -561,10 +567,6 @@ impl PreviewDoc for SheetDoc {
             (SHEET, _) => Err(Error::Unsupported("no such sheet")),
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

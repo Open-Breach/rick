@@ -12,8 +12,8 @@
 //! [`FieldKind::Secret`] into the platform keychain under
 //! [`secret_key`], and the connector is handed the list through
 //! [`Connector::update`] at start and after every change. The connector
-//! reads a secret through `platform::Secrets` when it needs one, never
-//! from a file.
+//! reads a secret through [`Host::get_secret`](crate::Host::get_secret)
+//! when it needs one, never from a file.
 //!
 //! The dialogue is one generic form, and a connector can make it react
 //! (API 24): after each edit the dialogue hands [`Connector::react`] the
@@ -265,6 +265,7 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -572,8 +573,9 @@ pub trait Connector: Send + Sync + 'static {
     /// The connections as the application keeps them, once at start and
     /// after every change: the connector keeps them for its provider's
     /// root listing and path resolution, drops the state of a connection
-    /// that went, and fetches a secret through `platform::Secrets` when a
-    /// connection is used.
+    /// that went, and fetches a secret through
+    /// [`Host::get_secret`](crate::Host::get_secret) when a connection is
+    /// used.
     fn update(&self, connections: Vec<Connection>);
 
     /// Opens or verifies the connection `name`: authenticates, lists the
@@ -591,7 +593,22 @@ pub trait Connector: Send + Sync + 'static {
     fn disconnect(&self, name: &str);
 
     /// Whether `name` has an open session, or a verified client, right now.
+    /// The interface asks on its own thread, so the connector answers from
+    /// what it holds and waits for nothing. The answer may be kept until the
+    /// connector says that it changed ([`on_change`](Self::on_change)).
     fn is_connected(&self, name: &str) -> bool;
+
+    /// Has the connector call `tell` whenever
+    /// [`is_connected`](Self::is_connected) may answer otherwise than before
+    /// for one of its connections: after one was opened, by the user or by a
+    /// listing, after one was closed, by the user, by the service or for
+    /// being idle, and after an [`update`](Self::update) that dropped one.
+    /// It is called from any thread, once the new answer holds; a later
+    /// `tell` replaces an earlier one. A connector that does nothing here is
+    /// taken at its first answers where they are kept.
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        let _ = tell;
+    }
 
     /// What the dialogue does after an edit: asked when it opens, each
     /// time the user changes a field, when a field typed in is left and

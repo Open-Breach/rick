@@ -19,13 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ext::platform::fs::{DirReader, RawEntry, RawKind};
-use ext::platform::paths;
 use ext::{
     Capabilities, ChangeStream, CopyOptions, Depth, EntryStream, LinkKind, ListOptions,
     ProgressSink, Provider, ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait,
 };
 use futures::{StreamExt, stream};
+use sys::fs::{DirReader, RawEntry, RawKind};
+use sys::paths;
 use tokio::sync::mpsc;
 use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Error, Location, ProviderId, VPath};
 
@@ -237,7 +237,7 @@ pub(crate) fn entry_from_raw(dir: &Path, vpath: VPath, raw: RawEntry) -> Entry {
 
 /// The entry at `path` inside a snapshot, as the provider names it.
 fn stat_path(path: &Path, vpath: VPath) -> Result<Entry, Error> {
-    let raw = ext::platform::fs::stat(path).map_err(Error::from_io)?;
+    let raw = sys::fs::stat(path).map_err(Error::from_io)?;
     let dir = path.parent().unwrap_or(path).to_path_buf();
     Ok(entry_from_raw(&dir, vpath, raw))
 }
@@ -268,13 +268,24 @@ impl ZfsProvider {
     ///
     /// `Error::NotFound` when the dataset is not mounted.
     pub fn os_path(&self, dataset: &str, snapshot: &str, rel: &Path) -> Result<PathBuf, Error> {
-        let fs = self.datasets.named(dataset).ok_or(Error::NotFound)?;
-        let mut path = Datasets::snapshot_dir(fs, snapshot);
-        if !rel.as_os_str().is_empty() {
-            path.push(rel);
-        }
-        Ok(path)
+        os_path(&self.datasets, dataset, snapshot, rel)
     }
+}
+
+/// [`ZfsProvider::os_path`], which waits for the file systems when they were
+/// not read yet.
+fn os_path(
+    datasets: &Datasets,
+    dataset: &str,
+    snapshot: &str,
+    rel: &Path,
+) -> Result<PathBuf, Error> {
+    let fs = datasets.named(dataset).ok_or(Error::NotFound)?;
+    let mut path = Datasets::snapshot_dir(fs, snapshot);
+    if !rel.as_os_str().is_empty() {
+        path.push(rel);
+    }
+    Ok(path)
 }
 
 /// The snapshot `snapshot` of `dataset`, as its (cached) list knows it.
@@ -286,12 +297,18 @@ fn find_snapshot(datasets: &Datasets, dataset: &str, snapshot: &str) -> Result<S
         .ok_or(Error::NotFound)
 }
 
-/// Streams the entries of the directory `root` (and below, for
+/// Streams the entries of the directory `root` finds (and below, for
 /// `Depth::Unlimited`) from the blocking pool.
-fn walk_stream(root: PathBuf, vpath: VPath, opts: ListOptions, cancel: CancelToken) -> EntryStream {
+fn walk_stream<F>(root: F, vpath: VPath, opts: ListOptions, cancel: CancelToken) -> EntryStream
+where
+    F: FnOnce() -> Result<PathBuf, Error> + Send + 'static,
+{
     let (tx, rx) = mpsc::channel::<Result<Vec<Entry>, Error>>(CHANNEL_DEPTH);
     let walker_cancel = cancel.clone();
-    ext::runtime::handle().spawn_blocking(move || walk(root, vpath, opts, &walker_cancel, &tx));
+    ext::runtime::handle().spawn_blocking(move || match root() {
+        Ok(root) => walk(root, vpath, opts, &walker_cancel, &tx),
+        Err(error) => drop(tx.blocking_send(Err(error))),
+    });
     receive(rx, cancel)
 }
 
@@ -401,7 +418,9 @@ impl Provider for ZfsProvider {
                 dataset,
                 snapshot,
                 rel,
-            } if !rel.as_os_str().is_empty() => self.os_path(&dataset, &snapshot, &rel).ok(),
+            } if !rel.as_os_str().is_empty() => {
+                os_path(self.datasets.known()?, &dataset, &snapshot, &rel).ok()
+            }
             _ => None,
         }
     }
@@ -436,10 +455,10 @@ impl Provider for ZfsProvider {
                 dataset,
                 snapshot,
                 rel,
-            } => match self.os_path(&dataset, &snapshot, &rel) {
-                Ok(dir) => walk_stream(dir, loc.path.clone(), opts, cancel),
-                Err(error) => stream::once(async move { Err(error) }).boxed(),
-            },
+            } => {
+                let dir = move || os_path(&datasets, &dataset, &snapshot, &rel);
+                walk_stream(dir, loc.path.clone(), opts, cancel)
+            }
             Target::Versions(live) => crate::versions::stream(datasets, live, cancel),
         }
     }
@@ -462,16 +481,18 @@ impl Provider for ZfsProvider {
                 snapshot,
                 rel,
             } => {
+                let datasets = Arc::clone(&self.datasets);
                 if rel.as_os_str().is_empty() {
-                    let datasets = Arc::clone(&self.datasets);
                     let found =
                         ext::blocking(move || find_snapshot(&datasets, &dataset, &snapshot))
                             .await?;
                     return Ok(snapshot_entry(&found));
                 }
-                let path = self.os_path(&dataset, &snapshot, &rel)?;
                 let vpath = loc.path.clone();
-                ext::blocking(move || stat_path(&path, vpath)).await
+                ext::blocking(move || {
+                    stat_path(&os_path(&datasets, &dataset, &snapshot, &rel)?, vpath)
+                })
+                .await
             }
             Target::Versions(live) => {
                 let name = live
@@ -497,7 +518,8 @@ impl Provider for ZfsProvider {
         else {
             return Err(Error::Unsupported("only files in a snapshot can be read"));
         };
-        let path = self.os_path(&dataset, &snapshot, &rel)?;
+        let datasets = Arc::clone(&self.datasets);
+        let path = ext::blocking(move || os_path(&datasets, &dataset, &snapshot, &rel)).await?;
         let file = tokio::fs::File::open(path).await.map_err(Error::from_io)?;
         Ok(Box::new(file))
     }

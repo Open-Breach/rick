@@ -41,7 +41,8 @@ mod prompt;
 
 pub use conflict::{ConflictWaker, Conflicts, name_of};
 pub use job::{
-    JobCtx, JobEvent, JobHandle, JobRunner, JobTitle, PROGRESS_EVERY, PauseGate, ProgressSink,
+    HostedJob, JobControls, JobCtx, JobEvent, JobHandle, JobRunner, JobTable, JobTitle,
+    PROGRESS_EVERY, PauseGate, ProgressSink,
 };
 pub use prompt::{PromptWaker, Prompts};
 /// Re-exported so callers can name the channel types in [`JobHandle`] and
@@ -52,16 +53,51 @@ pub use types::JobKind;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
+/// Runs a closure on a pool that is not this crate's.
+pub type Pool = Box<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// How a copy of this crate that is a guest in Rick's process runs:
+/// a plugin carries its own copy, and its threads should not add up to a
+/// second Rick ([`be_a_guest`]).
+pub struct Guest {
+    /// The name of the runtime's one thread.
+    pub thread_name: &'static str,
+    /// Where [`blocking`] runs its closures.
+    pub blocking: Pool,
+    /// Where [`compute::run`] runs its closures.
+    pub compute: Pool,
+}
+
+impl std::fmt::Debug for Guest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Guest")
+            .field("thread_name", &self.thread_name)
+            .finish_non_exhaustive()
+    }
+}
+
+static GUEST: OnceLock<Guest> = OnceLock::new();
+
+/// Makes this copy of the crate a guest: its runtime has one thread, started
+/// on first use, and [`blocking`] and [`compute::run`] work on the pools of
+/// `guest`. `false`, and nothing changed, when the runtime has started or
+/// the copy is a guest already: then this is no copy of its own.
+#[must_use]
+pub fn be_a_guest(guest: Guest) -> bool {
+    RUNTIME.get().is_none() && GUEST.set(guest).is_ok()
+}
+
 fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        match GUEST.get() {
+            Some(guest) => builder.worker_threads(1).thread_name(guest.thread_name),
+            None => builder.thread_name("rick-rt"),
+        };
         // Time for the jobs' timeouts and polls; I/O for the network
         // providers (SFTP, object storage), whose sockets this runtime
         // drives as the one runtime of the process (QUESTIONS.md 81).
-        let built = tokio::runtime::Builder::new_multi_thread()
-            .thread_name("rick-rt")
-            .enable_time()
-            .enable_io()
-            .build();
+        let built = builder.enable_time().enable_io().build();
         // A process whose only runtime cannot start has nothing to run; this
         // is a startup failure of the host, not user data or filesystem
         // state, so it is the one place the kernel may stop.
@@ -80,6 +116,40 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 pub fn handle() -> tokio::runtime::Handle {
     runtime().handle().clone()
 }
+
+/// Runs `work` on the runtime's pool for blocking calls, a guest's on the
+/// host's, and resolves with its result.
+///
+/// # Errors
+///
+/// [`Lost`] when `work` panicked.
+pub async fn blocking<T, F>(work: F) -> Result<T, Lost>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let Some(guest) = GUEST.get() else {
+        return handle().spawn_blocking(work).await.map_err(|_| Lost);
+    };
+    let (tx, rx) = oneshot::channel();
+    (guest.blocking)(Box::new(move || {
+        // The receiver may be gone; the work is done either way.
+        let _ = tx.send(work());
+    }));
+    rx.await.map_err(|_| Lost)
+}
+
+/// The closure given to [`blocking`] panicked, so there is no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lost;
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a blocking task panicked")
+    }
+}
+
+impl std::error::Error for Lost {}
 
 /// Runs a future to completion on the process-wide runtime, blocking the
 /// calling thread.

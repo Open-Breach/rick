@@ -7,5 +7,5 @@ and `create_dir`, with progress and cancellation, while same-provider
 operations go to the provider's own fast path. What a copy or move replaces
 stays until the new entry is complete, an item that fails is asked about
 instead of ending the rest, and a move removes from its source only what has
-arrived. It depends on `types`, `runtime` and `ext`;
+arrived. It depends on `types`, `runtime`, `ext` and `platform`;
 `vfs-local`, `model`, `ops` and the crates above them may depend on it.

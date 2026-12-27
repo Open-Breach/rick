@@ -15,7 +15,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Grid,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, async_trait,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, async_trait,
 };
 use model::SelectionChange;
 use platform::{ConfigDir, Fake};
@@ -202,9 +202,6 @@ impl PreviewDoc for Book {
         end("read");
         self.current = index;
         Ok(())
-    }
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

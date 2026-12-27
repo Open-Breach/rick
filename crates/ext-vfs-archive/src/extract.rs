@@ -25,7 +25,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-use ext::platform::fs::{Below, RawKind, resolve_below};
+use sys::fs::{Below, RawKind, resolve_below};
 use types::{EntryKind, Error};
 
 use crate::format::{Codec, Format};
@@ -133,7 +133,7 @@ static MADE: Mutex<BTreeMap<u128, PathBuf>> = Mutex::new(BTreeMap::new());
 
 /// The link at `at` as [`MADE`] keeps it.
 fn link_at(at: &Path) -> io::Result<(u128, PathBuf)> {
-    Ok((ext::platform::fs::stat(at)?.id, std::fs::read_link(at)?))
+    Ok((sys::fs::stat(at)?.id, std::fs::read_link(at)?))
 }
 
 /// Notes that the link at `at`, if one is there, is an archive's.
@@ -294,14 +294,14 @@ impl Place<'_, '_> {
         // As it is now: a later entry may have replaced it, or a folder
         // above it.
         let found = self.real(source)?.and_then(|source| {
-            let entry = ext::platform::fs::stat(&source).ok()?;
+            let entry = sys::fs::stat(&source).ok()?;
             Some((source, entry))
         });
         let Some((source, entry)) = found else {
             self.skip(extracting, Why::HardLink);
             return Ok(false);
         };
-        if ext::platform::fs::stat(place).is_ok_and(|there| there.id == entry.id) {
+        if sys::fs::stat(place).is_ok_and(|there| there.id == entry.id) {
             // It has both names already.
             return Ok(true);
         }
@@ -310,14 +310,14 @@ impl Place<'_, '_> {
                 self.prepare(place)?;
                 if let Err(error) = std::fs::hard_link(&source, place) {
                     tracing::debug!(%error, at = %place.display(), "copied, not linked");
-                    ext::platform::fs::copy_file(&source, place, false, &mut |_, _| true)
+                    sys::fs::copy_file(&source, place, false, &mut |_, _| true)
                         .map_err(Error::from_io)?;
                 }
             }
             // A second name of a link is the same link once more.
             RawKind::Symlink => {
                 let target = std::fs::read_link(&source).map_err(Error::from_io)?;
-                self.link(place, |at| ext::platform::fs::symlink(&target, at))?;
+                self.link(place, |at| sys::fs::symlink(&target, at))?;
             }
             RawKind::Dir | RawKind::Other => {
                 self.skip(extracting, Why::HardLink);
@@ -364,7 +364,7 @@ fn finish(target: &Path, extracting: &Extracting) {
     if let Some(mode) = extracting.mode
         && extracting.kind == EntryKind::File
     {
-        let _ = ext::platform::fs::set_unix_mode(target, mode);
+        let _ = sys::fs::set_unix_mode(target, mode);
     }
 }
 
@@ -403,7 +403,7 @@ fn extract_zip(archive: &Path, place: &mut Place<'_, '_>) -> Result<(), Error> {
                 let mut link = Vec::new();
                 entry.read_to_end(&mut link).map_err(io_error)?;
                 let link = PathBuf::from(String::from_utf8_lossy(&link).into_owned());
-                place.link(&target, |at| ext::platform::fs::symlink(&link, at))?;
+                place.link(&target, |at| sys::fs::symlink(&link, at))?;
             }
             _ => place.write_from(&mut entry, &target, &extracting)?,
         }

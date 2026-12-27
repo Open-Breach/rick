@@ -488,13 +488,6 @@ pub(super) fn junction(_target: &Path, _at: &Path) -> io::Result<()> {
     ))
 }
 
-pub(super) fn shortcut(_target: &Path, _at: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        ".lnk shortcuts exist on Windows only",
-    ))
-}
-
 pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
     unix::allocated_size(path)
 }

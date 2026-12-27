@@ -179,7 +179,7 @@ pub fn compare_files(a: &Path, b: &Path, cancel: &CancelToken) -> Result<Diff, E
 
 /// The entries of a folder, by name.
 fn list(folder: &Location) -> Result<Vec<(String, Side)>, Error> {
-    let path = ext::platform::paths::to_path(&folder.path)?;
+    let path = sys::paths::to_path(&folder.path)?;
     let mut out = Vec::new();
     for entry in std::fs::read_dir(&path).map_err(Error::from_io)? {
         let entry = entry.map_err(Error::from_io)?;
@@ -189,10 +189,7 @@ fn list(folder: &Location) -> Result<Vec<(String, Side)>, Error> {
         out.push((
             name.clone(),
             Side {
-                location: Location::new(
-                    ProviderId("local"),
-                    ext::platform::paths::from_path(&entry.path()),
-                ),
+                location: Location::new(ProviderId("local"), sys::paths::from_path(&entry.path())),
                 is_dir,
                 size: (!is_dir).then_some(meta.len()),
                 modified: meta.modified().ok(),

@@ -11,7 +11,7 @@ use types::{CancelToken, Entry, EntryKind, Error, Location, ProviderId};
 use super::*;
 
 fn loc(archive: &Path, inner: &str) -> Location {
-    let mut path = ext::platform::paths::from_path(archive);
+    let mut path = sys::paths::from_path(archive);
     if !inner.is_empty() {
         path = path.join(inner.as_bytes());
     }
@@ -539,7 +539,7 @@ fn locations_split_at_the_archive_and_other_files_are_refused() {
         matches!(
             split_fn(&Location::new(
                 ProviderId::ARCHIVE,
-                ext::platform::paths::from_path(dir.path())
+                sys::paths::from_path(dir.path())
             )),
             Err(Error::NotFound)
         ),
@@ -785,9 +785,9 @@ fn extraction_skips_what_the_caller_says_and_refuses_climbing_paths() {
 /// with a note otherwise, a failure where CI requires it.
 fn sevenzip_library() -> Option<PathBuf> {
     let found = std::env::var_os("RICK_SEVENZIP_DIR")
-        .map(|dir| PathBuf::from(dir).join(ext::platform::sevenzip::LIBRARY_FILE))
+        .map(|dir| PathBuf::from(dir).join(sys::sevenzip::LIBRARY_FILE))
         .into_iter()
-        .chain(ext::platform::sevenzip::usual_locations())
+        .chain(sys::sevenzip::usual_locations())
         .find(|p| p.is_file());
     if found.is_none() {
         eprintln!("no 7-Zip library on this machine; the disk image tests are skipped");
@@ -843,7 +843,7 @@ impl ext::SettingsStore for Memory {
 /// Every disk-image fixture: the FAT file system raw and in its three
 /// containers.
 fn disk_fixtures(dir: &Path) -> Vec<(PathBuf, Format)> {
-    use ext::platform::ImageFormat;
+    use sys::ImageFormat;
     let fat = crate::fixtures::fat12_image();
     let files = [
         ("floppy.img", fat.clone(), Format::Disk(ImageFormat::Img)),
@@ -947,7 +947,7 @@ fn a_missing_library_says_how_to_install_it_and_browsing_to_it_stores_the_path()
     let store = Memory::new();
     let resolver = Resolver::with_locations(
         Some(Arc::clone(&store) as Arc<dyn SettingsStore>),
-        vec![dir.path().join(ext::platform::sevenzip::LIBRARY_FILE)],
+        vec![dir.path().join(sys::sevenzip::LIBRARY_FILE)],
     );
     let error = resolver
         .library()
@@ -955,14 +955,8 @@ fn a_missing_library_says_how_to_install_it_and_browsing_to_it_stores_the_path()
         .unwrap_or_else(|| panic!("the library was found"));
     let message = error.to_string();
     assert!(message.contains("7-Zip library"), "{message}");
-    assert!(
-        message.contains(ext::platform::sevenzip::LIBRARY_FILE),
-        "{message}"
-    );
-    assert!(
-        message.contains(ext::platform::sevenzip::install_hint()),
-        "{message}"
-    );
+    assert!(message.contains(sys::sevenzip::LIBRARY_FILE), "{message}");
+    assert!(message.contains(sys::sevenzip::install_hint()), "{message}");
     assert!(message.contains(LIBRARY_SETTING), "{message}");
     assert!(
         message.contains(&dir.path().display().to_string()),
@@ -978,7 +972,7 @@ fn a_missing_library_says_how_to_install_it_and_browsing_to_it_stores_the_path()
     // the setting Browse… fills and where Rick looked.
     let pane = missing.for_pane();
     assert_eq!(pane.name, LIBRARY_NAME);
-    assert_eq!(pane.install, ext::platform::sevenzip::install_hint());
+    assert_eq!(pane.install, sys::sevenzip::install_hint());
     assert_eq!(pane.setting, (ID, LIBRARY_SETTING));
     assert_eq!(pane.filters.len(), 1);
     assert!(
@@ -1109,8 +1103,7 @@ fn unpack(archive: &Path, format: Format, into: &Path) -> Result<Vec<String>, Er
 /// Whether this user may make symbolic links; not every Windows user may.
 fn links_work(dir: &Path) -> bool {
     let probe = dir.join("probe");
-    ext::platform::fs::symlink(Path::new("nowhere"), &probe).is_ok()
-        && fs::remove_file(&probe).is_ok()
+    sys::fs::symlink(Path::new("nowhere"), &probe).is_ok() && fs::remove_file(&probe).is_ok()
 }
 
 fn text(path: &Path) -> Option<String> {
@@ -1255,7 +1248,7 @@ fn links_that_stay_inside_extract_in_full() {
         ] {
             // Windows does not read a `/` in the target of a link, nor
             // follow one made before the folder it points to.
-            if !by_folder || !ext::platform::fs::HAS_WINDOWS_LINKS {
+            if !by_folder || !sys::fs::HAS_WINDOWS_LINKS {
                 assert_eq!(text(&into.join(path)).as_deref(), Some(holds), "{path}");
             }
         }
@@ -1282,7 +1275,7 @@ fn a_link_that_was_there_before_is_followed() {
         for folder in [&outside, &into] {
             fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
         }
-        ext::platform::fs::symlink(&outside, &into.join("docs")).unwrap_or_else(|e| panic!("{e}"));
+        sys::fs::symlink(&outside, &into.join("docs")).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(unpack(&archive, format, &into).ok(), Some(Vec::new()));
         assert_eq!(text(&outside.join("new/marker")).as_deref(), Some("x"));
     }
@@ -1387,9 +1380,7 @@ fn a_tar_with_hard_links_extracts_in_full() {
     ] {
         assert_eq!(text(&into.join(path)).as_deref(), Some(holds), "{path}");
     }
-    assert!(
-        ext::platform::fs::same_file(&into.join("p/one"), &into.join("q/three")).is_ok_and(|s| s)
-    );
+    assert!(sys::fs::same_file(&into.join("p/one"), &into.join("q/three")).is_ok_and(|s| s));
     assert_eq!(text(&mine).as_deref(), Some("mine"));
 }
 

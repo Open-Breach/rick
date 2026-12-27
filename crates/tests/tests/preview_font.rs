@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event};
@@ -20,6 +20,8 @@ use tests::local;
 use types::{CancelToken, Entry};
 use ui_egui::{EguiHost, Intent, RickUi};
 
+use crate::boundary::{library, shipped};
+
 /// The plugin's library stem and extension id.
 const STEM: &str = "ext_preview_font";
 const ID: &str = "preview-font";
@@ -31,28 +33,9 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
-
 /// The manifest the bundler would write for the plugin.
 fn manifest() -> PluginToml {
-    let mut toml = plugins_native::describe(&library_of(STEM)).unwrap_or_else(|e| panic!("{e}"));
+    let mut toml = plugins_native::describe(library(STEM)).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(STEM);
     toml
 }
@@ -67,8 +50,15 @@ fn install(plugins_dir: &Path) -> PluginToml {
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(library_of(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
     toml
+}
+
+/// The plugin as it ships, behind the C interface.
+fn plugin() -> Arc<dyn Extension> {
+    static PLUGIN: OnceLock<Arc<dyn Extension>> = OnceLock::new();
+    let load = || shipped(STEM).unwrap_or_else(|| panic!("not for this platform"));
+    Arc::clone(PLUGIN.get_or_init(load))
 }
 
 fn provider() -> Arc<dyn Provider> {
@@ -312,10 +302,8 @@ fn the_pager_steps_through_a_collection() {
     fs::write(dir.path().join("half.ttf"), &half[..half.len() / 2])
         .unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let extensions: Vec<Arc<dyn Extension>> = vec![
-        Arc::new(ext_preview_hex::HexPreview::new()),
-        Arc::new(ext_preview_font::FontPreview::new()),
-    ];
+    let extensions: Vec<Arc<dyn Extension>> =
+        vec![Arc::new(ext_preview_hex::HexPreview::new()), plugin()];
     let mut harness = window(&fake, dir.path(), extensions);
     select(&mut harness, "two.ttc", ui_egui::preview::Slot::has_frame);
     assert_eq!(slot(&harness).pages(), Some(2));
@@ -392,10 +380,7 @@ fn the_icons_view_shows_two_letters_of_the_font() {
         panic!("no picture");
     };
     let hex: Arc<dyn Extension> = Arc::new(ext_preview_hex::HexPreview::new());
-    match thumbnail(vec![
-        Arc::clone(&hex),
-        Arc::new(ext_preview_font::FontPreview::new()),
-    ]) {
+    match thumbnail(vec![Arc::clone(&hex), plugin()]) {
         Some(Frame::Rgba {
             width: 96,
             height: 96,
@@ -416,7 +401,7 @@ fn the_sample_follows_the_language() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     fs::copy(fixture("latin.ttf"), dir.path().join("latin.ttf")).unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let extensions: Vec<Arc<dyn Extension>> = vec![Arc::new(ext_preview_font::FontPreview::new())];
+    let extensions: Vec<Arc<dyn Extension>> = vec![plugin()];
     let mut harness = window(&fake, dir.path(), extensions);
     let speak = |harness: &mut Harness<'_, RickUi>, language: &str| {
         harness.state_mut().app_mut().handle(

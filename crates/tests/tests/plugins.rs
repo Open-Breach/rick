@@ -40,8 +40,20 @@ fn deps_dir() -> PathBuf {
         .to_owned()
 }
 
-/// The library file of the crate `stem` (`plugin_probe`, `ext_git`).
-fn library_of(stem: &str) -> PathBuf {
+/// The library file of the crate `stem` (`plugin_probe`, `ext_git`), of the
+/// kind that ships.
+pub(crate) fn library_of(stem: &str) -> PathBuf {
+    let moved = xtask::boundary::MOVED
+        .iter()
+        .any(|name| name.replace('-', "_") == stem);
+    if moved {
+        return crate::boundary::library(stem).to_owned();
+    }
+    shared_library_of(stem)
+}
+
+/// The one of a workspace build, which shares the kernel libraries.
+pub(crate) fn shared_library_of(stem: &str) -> PathBuf {
     let path = deps_dir().join(format!(
         "{}{stem}{}",
         std::env::consts::DLL_PREFIX,
@@ -60,8 +72,22 @@ pub(crate) fn install(
     stem: &str,
     edit: impl FnOnce(&mut PluginToml),
 ) -> PathBuf {
-    let library = library_of(stem);
-    let mut toml = plugins_native::describe(&library)
+    install_from(&library_of(stem), plugins_dir, stem, edit)
+}
+
+/// Installs the crate `stem` as the kind that shares the kernel libraries,
+/// also where it has moved.
+pub(crate) fn install_shared(plugins_dir: &Path, stem: &str) -> PathBuf {
+    install_from(&shared_library_of(stem), plugins_dir, stem, |_| {})
+}
+
+fn install_from(
+    library: &Path,
+    plugins_dir: &Path,
+    stem: &str,
+    edit: impl FnOnce(&mut PluginToml),
+) -> PathBuf {
+    let mut toml = plugins_native::describe(library)
         .or_else(|_| plugins_native::describe(&library_of("plugin_probe")))
         .unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(stem);
@@ -73,7 +99,7 @@ pub(crate) fn install(
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
     dir
 }
 
@@ -189,6 +215,11 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
         t.id = "probe-api-28".into();
         t.api_version = 28;
     });
+    // Built while `ext` still carried all of `platform` (issue 391): API 29.
+    install(&plugins, "plugin_probe", |t| {
+        t.id = "probe-api-29".into();
+        t.api_version = 29;
+    });
     install(&plugins, "plugin_probe", |t| {
         t.id = "probe-toolchain".into();
         t.toolchain = "rustc 0.0.0 (nowhere 2000-01-01)".into();
@@ -212,9 +243,10 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     let host = Host::load(&options(vec![(Source::BesideBinary, plugins)]));
     refused_with(&host, "probe-api", "API version");
     assert_eq!(
-        API_VERSION, 29,
-        "the contract of a document that draws its own thumbnail"
+        API_VERSION, 30,
+        "the contract of the host's services in place of `platform`"
     );
+    refused_with(&host, "probe-api-29", "API version");
     refused_with(&host, "probe-api-28", "API version");
     refused_with(&host, "probe-api-27", "API version");
     refused_with(&host, "probe-api-26", "API version");
@@ -227,7 +259,7 @@ fn fixture_plugins_are_refused_or_caught_and_the_host_keeps_running() {
     refused_with(&host, "panic", "panicked during registration");
     refused_with(&host, "empty", "no plugin.toml");
     assert_eq!(status_of(&host, "probe"), &PluginStatus::Loaded);
-    assert_eq!(host.plugins().len(), 13, "{:?}", host.plugins());
+    assert_eq!(host.plugins().len(), 14, "{:?}", host.plugins());
 
     // The host keeps running: the one good plugin is an extension that
     // registers into an application registry.
@@ -416,7 +448,7 @@ fn plugin_toml_lists_what_each_plugin_contributes_and_its_labels_have_their_text
         terminal.contains(
             "\n[[contributions]]\nkind = \"action\"\nid = \"terminal.console\"\n\
              label = \"terminal-open-console\"\nicon = \"TERMINAL_WINDOW\"\n\
-             place = \"folder\"\nshortcut = \"Mod+`\"\n"
+             place = \"folder\"\nrole = \"console\"\nshortcut = \"Mod+`\"\n"
         ),
         "{terminal}"
     );
@@ -664,7 +696,7 @@ fn a_per_user_plugin_wins_over_the_one_beside_the_binary() {
 }
 
 /// Runs the app's loop until nothing has arrived for a while.
-fn settle(app: &mut App, events: &mut Vec<Event>) {
+pub(crate) fn settle(app: &mut App, events: &mut Vec<Event>) {
     let deadline = Instant::now() + Duration::from_secs(30);
     runtime::block_on(async {
         loop {
@@ -680,7 +712,12 @@ fn settle(app: &mut App, events: &mut Vec<Event>) {
 }
 
 /// Waits until `check` holds, driving the app meanwhile.
-fn wait_for(app: &mut App, events: &mut Vec<Event>, what: &str, check: impl Fn(&App) -> bool) {
+pub(crate) fn wait_for(
+    app: &mut App,
+    events: &mut Vec<Event>,
+    what: &str,
+    check: impl Fn(&App) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !check(app) {
         assert!(Instant::now() < deadline, "{what} did not happen: {app:?}");

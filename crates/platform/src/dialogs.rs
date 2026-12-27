@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::traits::DialogFilter;
+use crate::DialogFilter;
 
 fn dialog(title: &str, filters: &[DialogFilter]) -> rfd::AsyncFileDialog {
     let mut dialog = rfd::AsyncFileDialog::new().set_title(title);

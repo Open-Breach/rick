@@ -2,12 +2,12 @@ use std::fs;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::platform::Fake;
 use ext::{
     ActionCtx, ActionOutcome, Availability, CellValue, DecorateCtx, Depth, Invocation, Level,
     ListOptions, PaneId, Provider, Registry, RemoveMode, UiHost,
 };
 use futures::StreamExt;
+use platform::{Fake, Trash as _};
 use runtime::JobRunner;
 use tokio::io::AsyncReadExt as _;
 use types::{CancelToken, Entry, EntryKind, Error, Location, ProviderId};
@@ -44,7 +44,7 @@ struct Harness {
 fn harness() -> Harness {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake.clone());
+    let mut registry = Registry::with_host(platform::lend(fake.clone()));
     registry
         .load(&TrashExtension::new())
         .unwrap_or_else(|e| panic!("{e}"));

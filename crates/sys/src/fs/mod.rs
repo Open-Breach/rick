@@ -46,9 +46,12 @@ mod macos;
 use macos as imp;
 
 #[cfg(windows)]
-pub(crate) mod windows;
+pub mod windows;
 #[cfg(windows)]
 use windows as imp;
+
+#[cfg(target_os = "macos")]
+pub use macos::fs_type_of;
 
 /// What kind of thing a directory entry is, before any link is followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,15 +347,6 @@ pub const HAS_WINDOWS_LINKS: bool = cfg!(windows);
 /// `Unsupported` outside Windows; the I/O error otherwise.
 pub fn junction(target: &Path, at: &Path) -> io::Result<()> {
     imp::junction(target, at)
-}
-
-/// Creates a `.lnk` shortcut file at `at` pointing to `target`.
-///
-/// # Errors
-///
-/// `Unsupported` outside Windows; the I/O error otherwise.
-pub fn shortcut(target: &Path, at: &Path) -> io::Result<()> {
-    imp::shortcut(target, at)
 }
 
 /// Which path [`copy_file`] took.

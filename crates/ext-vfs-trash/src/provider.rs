@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ext::Text;
-use ext::platform::{Trash, TrashedItem};
 use ext::{
     Capabilities, CellValue, ChangeStream, ColumnDef, ColumnId, CopyOptions, DecorateCtx,
     Decoration, Decorator, EntryStream, LinkKind, ListOptions, PanelSection, ProgressSink,
     Provider, ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait,
 };
+use ext::{Host, TrashedItem};
 use futures::{StreamExt, stream};
 use types::{
     Attrs, CancelToken, Entry, EntryId, EntryKind, Error, ExtId, Location, ProviderId, VPath,
@@ -105,8 +105,8 @@ impl Listed {
 /// ` (2)`, ` (3)`, … added in trashed-path order when the same name comes
 /// from two trash directories, so the names are the same on every call.
 /// Newest first.
-fn listed(trash: &dyn Trash) -> Result<Vec<Listed>, Error> {
-    let mut items = trash.list()?;
+fn listed(trash: &dyn Host) -> Result<Vec<Listed>, Error> {
+    let mut items = trash.list_trash()?;
     items.sort_by(|a, b| a.trashed.cmp(&b.trashed));
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::with_capacity(items.len());
@@ -209,7 +209,7 @@ type Cache = Arc<Mutex<Vec<Listed>>>;
 
 /// The trash as a tree of entries.
 pub struct TrashProvider {
-    trash: Arc<dyn Trash>,
+    trash: Arc<dyn Host>,
     /// The last listing, for the decorator and the actions: the view's
     /// entries are decorated and acted on right after they were listed.
     cache: Cache,
@@ -231,16 +231,16 @@ fn lock(cache: &Cache) -> MutexGuard<'_, Vec<Listed>> {
 impl TrashProvider {
     /// A view over `trash`.
     #[must_use]
-    pub fn new(trash: Arc<dyn Trash>) -> Self {
+    pub fn new(trash: Arc<dyn Host>) -> Self {
         Self {
             trash,
             cache: Arc::default(),
         }
     }
 
-    /// The platform trash the view shows.
+    /// The host whose trash the view shows.
     #[must_use]
-    pub fn trash(&self) -> &Arc<dyn Trash> {
+    pub fn trash(&self) -> &Arc<dyn Host> {
         &self.trash
     }
 
@@ -450,7 +450,7 @@ impl Provider for TrashProvider {
         }
         let item = self.item_named(&name).await?;
         let trash = Arc::clone(&self.trash);
-        ext::blocking(move || trash.remove(&item.item)).await?;
+        ext::blocking(move || trash.delete_trashed(&item.item)).await?;
         self.cache().retain(|l| l.name != name);
         Ok(())
     }

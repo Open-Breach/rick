@@ -127,6 +127,7 @@ fn without_zfs_nothing_appears() {
     let datasets = Arc::new(crate::datasets::Datasets::new(Arc::new(
         crate::zfs::ScriptedZfs::missing(),
     )));
+    let _ = datasets.filesystems();
     let decorator = ZfsDecorator::new(datasets);
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     write(&dir.path().join("x"), "x");
@@ -136,6 +137,172 @@ fn without_zfs_nothing_appears() {
             .panel(&live_entry(&dir.path().join("x")))
             .is_none()
     );
+}
+
+/// What a user of the decorator hears and asks, as Rick does.
+struct Follows {
+    decorator: ZfsDecorator,
+    told: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Follows {
+    fn new(datasets: &Arc<Datasets>) -> Self {
+        let decorator = ZfsDecorator::new(Arc::clone(datasets));
+        let told = Arc::<std::sync::atomic::AtomicUsize>::default();
+        let count = Arc::clone(&told);
+        decorator.on_change(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        Self { decorator, told }
+    }
+
+    fn told(&self) -> usize {
+        self.told.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn rows(&self, entry: &Entry) -> Vec<(String, String)> {
+        let panel = self.decorator.panel(entry);
+        panel.unwrap_or_else(|| panic!("no section")).rows
+    }
+
+    /// The panel's rows once `done` holds for them, asked for only when it
+    /// was told that they changed: whoever keeps a panel does the same.
+    fn rows_when(
+        &self,
+        entry: &Entry,
+        done: impl Fn(&[(String, String)]) -> bool,
+    ) -> Vec<(String, String)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let (mut told, mut rows) = (self.told(), self.rows(entry));
+        while !done(&rows) {
+            assert!(std::time::Instant::now() < deadline, "{rows:?}");
+            std::thread::sleep(Duration::from_millis(5));
+            if self.told() != told {
+                told = self.told();
+                rows = self.rows(entry);
+            }
+        }
+        rows
+    }
+}
+
+fn row<'a>(rows: &'a [(String, String)], label: &str) -> Option<&'a str> {
+    let found = rows.iter().find(|(l, _)| l == label);
+    found.map(|(_, value)| value.as_str())
+}
+
+/// A `zfs` that takes its time, as one does whose pool has gone to sleep.
+#[derive(Debug)]
+struct Slow(Arc<ScriptedZfs>);
+
+const NAP: Duration = Duration::from_millis(400);
+
+impl crate::zfs::Zfs for Slow {
+    fn run(&self, args: &[String]) -> Result<Output, types::Error> {
+        std::thread::sleep(NAP);
+        self.0.run(args)
+    }
+
+    fn program(&self) -> Option<PathBuf> {
+        self.0.program()
+    }
+}
+
+/// The user interface asks all of this; what is not known is read in the
+/// background and told, and nobody waits for `zfs`.
+#[test]
+fn nothing_waits_for_zfs_and_what_was_read_is_told() {
+    let fx = Fixture::new();
+    script_properties(&fx);
+    let datasets = Arc::new(Datasets::new(Arc::new(Slow(fx.zfs.clone()))));
+    let follows = Follows::new(&datasets);
+    let folder = local(&fx.home().join("ann/docs"));
+    let file = live_entry(&fx.home().join("ann/docs/report.txt"));
+    let extension = crate::ZfsExtension::with_datasets(Arc::clone(&datasets));
+    let mut registry = ext::Registry::new();
+    registry.load(&extension).unwrap_or_else(|e| panic!("{e}"));
+    let inside = crate::provider::snapshot_location("tank/home", "b", Path::new("ann/docs"));
+
+    let started = std::time::Instant::now();
+    assert!(!follows.decorator.applies_to(&folder));
+    assert!(follows.decorator.panel(&file).is_none());
+    for at in [&folder, &inside] {
+        for action in registry.actions() {
+            let _ = action.availability(&ctx(at.clone(), vec![file.clone()]));
+        }
+        for provider in registry.providers() {
+            assert_eq!(provider.local_path(at), None);
+            drop(provider.list(at, ListOptions::default(), CancelToken::new()));
+        }
+    }
+    assert!(started.elapsed() < NAP, "it waited");
+    assert_eq!(follows.told(), 0);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while follows.told() == 0 {
+        assert!(std::time::Instant::now() < deadline, "nothing was told");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(follows.decorator.applies_to(&folder));
+    let rows = follows.rows(&file);
+    assert_eq!(rows[1].0, "Loading…");
+    let rows = follows.rows_when(&file, |rows| row(rows, "guid").is_some());
+    assert_eq!(row(&rows, "Snapshots"), Some("2"));
+    let list = fx.zfs.calls().into_iter().filter(|call| *call == fs_args());
+    assert_eq!(list.count(), 2, "the fixture's and one more");
+}
+
+/// Rick's own change of a dataset, by whichever of its actions, is told when
+/// its job is done, and the section reads for itself what is new.
+#[test]
+fn the_section_follows_a_change_of_the_dataset() {
+    let fx = Fixture::new();
+    script_properties(&fx);
+    let follows = Follows::new(&fx.datasets);
+    let file = live_entry(&fx.home().join("ann/docs/report.txt"));
+    let count = |n| move |rows: &[(String, String)]| row(rows, "Snapshots") == Some(n);
+    follows.rows_when(&file, count("2"));
+
+    fx.zfs.on(&["snapshot", "tank/home@c"], Output::ok(""));
+    on_snapshots(
+        &fx.zfs,
+        "tank/home",
+        "tank/home@a\t100\t10\ntank/home@b\t200\t20\ntank/home@c\t300\t0\n",
+    );
+    let create = vec!["snapshot".to_owned(), "tank/home@c".to_owned()];
+    let batch = crate::manage::Batch::new("tank/home".to_owned(), vec![create]);
+    let told = follows.told();
+    let _ = crate::manage::run_first(&fx.datasets, &batch);
+    assert!(follows.told() > told);
+    let rows = follows.rows_when(&file, count("3"));
+    let newest = row(&rows, "Newest snapshot");
+    assert!(newest.is_some_and(|v| v.starts_with("c (")), "{rows:?}");
+}
+
+/// What was read stays in the section when its time is up, till it was read
+/// again; reading the same again is not told.
+#[test]
+fn the_section_keeps_what_it_shows_while_it_is_read_again() {
+    let fx = Fixture::new();
+    script_properties(&fx);
+    let datasets = Datasets::with_ttl(fx.zfs.clone(), Duration::ZERO);
+    let datasets = Arc::new(datasets);
+    let _ = datasets.filesystems();
+    let follows = Follows::new(&datasets);
+    let file = live_entry(&fx.home().join("ann/docs/report.txt"));
+    let rows = follows.rows_when(&file, |rows| row(rows, "guid").is_some());
+    let told = follows.told();
+    assert!(datasets.cached("tank/home").is_none(), "its time is up");
+    let reads = || fx.zfs.calls().len();
+    let before = reads();
+    assert_eq!(follows.rows(&file), rows);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while reads() < before + 2 {
+        assert!(std::time::Instant::now() < deadline, "it is not read again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = datasets.properties("tank/home");
+    assert_eq!(follows.told(), told, "nothing changed");
 }
 
 /// The time slider's timeline (spec requirement "ZFS timeline").
