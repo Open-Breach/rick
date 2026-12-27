@@ -130,10 +130,12 @@ pub fn stat(path: &Path) -> io::Result<RawEntry> {
 }
 
 /// When the system last changed anything about the file `path` leads to,
-/// its content, its name or its attributes: a number that only means
-/// something beside another of the same file. Unlike the time of the last
-/// write a program cannot set it back, so a file whose number is the same
-/// was not written to.
+/// its content, its name or its attributes, in nanoseconds since 1970.
+/// Unlike the time of the last write a program cannot set it back, so a
+/// file whose time is the same was not written to, but for two changes too
+/// close together for the clock of the file system: a few milliseconds, two
+/// seconds on FAT. Where the file system keeps no such time it is not
+/// positive.
 ///
 /// # Errors
 ///
@@ -1326,6 +1328,11 @@ mod tests {
         let written = || fs::metadata(&path).and_then(|meta| meta.modified()).ok();
         let (first, time) = (changed(), written());
         assert_eq!(changed(), first);
+        // On the clock every program reads, on every system.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map_or(0, |now| i128::try_from(now.as_nanos()).unwrap_or(0));
+        assert!((now - first).abs() < 60_000_000_000, "{first} at {now}");
         std::thread::sleep(std::time::Duration::from_millis(50));
         let mut file = fs::File::create(&path).unwrap_or_else(|e| panic!("{e}"));
         file.write_all(b"new").unwrap_or_else(|e| panic!("{e}"));

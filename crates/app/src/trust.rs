@@ -14,11 +14,14 @@
 //! `sha256sum` prints, so the hash can be had without Rick. Every start
 //! needs it, and the runtime some plugins bring is a hundred megabytes and
 //! more, so it is kept in the cache directory for as long as no file's
-//! size, times or identity change.
+//! size, times or identity change. Of a folder that was written to just now
+//! it is not kept: another change could follow at what the file system's
+//! clock calls the same time.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use ext::t;
@@ -36,6 +39,10 @@ const LEFT_BEHIND: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// How deep a plugin's folder may go.
 const DEEPEST: usize = 32;
+
+/// How long a folder has to be as it is before its hash is kept: longer
+/// than the coarsest clock of a file system, FAT's of two seconds.
+const SETTLED: Duration = Duration::from_secs(3);
 
 /// Which plugins of the per-user plugins folder may be loaded.
 #[derive(Debug, Clone)]
@@ -80,7 +87,7 @@ impl Trust {
         if self.pinned(id, folder).next().is_none() {
             return false;
         }
-        match kept_sha256(folder, &self.hashes) {
+        match kept_sha256(folder, &self.hashes, SystemTime::now()) {
             Ok(hash) => self.pinned(id, folder).any(|pinned| pinned == hash),
             Err(error) => {
                 warn!(id, folder = %folder.display(), %error, "plugin folder not hashed");
@@ -293,9 +300,14 @@ fn sha256(text: &str) -> String {
 }
 
 /// [`folder_sha256`], from the file in `hashes` when nothing in the folder
-/// changed since it was written there.
-fn kept_sha256(folder: &Path, hashes: &Path) -> io::Result<String> {
+/// changed since it was written there. `now` is the time before the call.
+fn kept_sha256(folder: &Path, hashes: &Path, now: SystemTime) -> io::Result<String> {
     let mut list = folder.display().to_string();
+    let settled = now
+        .duration_since(SystemTime::UNIX_EPOCH + SETTLED)
+        .map_or(0, |since| since.as_nanos());
+    let settled = 1..=i128::try_from(settled).unwrap_or(0);
+    let mut keep = true;
     for (name, path) in files(folder)? {
         // Of what a link leads to, as the loader opens it.
         let path = fs::canonicalize(path)?;
@@ -303,6 +315,7 @@ fn kept_sha256(folder: &Path, hashes: &Path) -> io::Result<String> {
         // The time of the last write can be set, and often is, by what
         // unpacks and copies; that of the last change cannot.
         let changed = platform::fs::change_time(&path)?;
+        keep &= settled.contains(&changed);
         let _ = write!(
             list,
             "\n{name} {} {:?} {:?} {changed}",
@@ -318,6 +331,9 @@ fn kept_sha256(folder: &Path, hashes: &Path) -> io::Result<String> {
         return Ok(hash.to_owned());
     }
     let hash = folder_sha256(folder)?;
+    if !keep {
+        return Ok(hash);
+    }
     let written =
         fs::create_dir_all(hashes).and_then(|()| fs::write(&kept, format!("{stamp} {hash}\n")));
     if let Err(error) = written {
@@ -337,6 +353,7 @@ mod tests {
 
     /// A plugins folder with one plugin, `probe`, and a cache.
     fn plugin(root: &Path) -> (PathBuf, PathBuf) {
+        ext::i18n::add_bundled("en", crate::LOCALE_EN);
         let plugins = root.join("plugins");
         let folder = plugins.join("probe");
         ok(fs::create_dir_all(folder.join("lib")));
@@ -399,8 +416,6 @@ mod tests {
         assert!(!trust(&plugins, &[]).allows("probe", &folder));
         let hash = ok(folder_sha256(&folder));
         let allowed = trust(&plugins, &[("probe", &hash)]);
-        // Twice: hashed, and then from the cache.
-        assert!(allowed.allows("probe", &folder));
         assert!(allowed.allows("probe", &folder));
         assert!(!allowed.allows("other", &folder), "under its own id only");
         // A file beside the library, of the same size.
@@ -437,15 +452,36 @@ mod tests {
         assert!(trust.question(&folder).is_err());
     }
 
+    /// The hash of a folder is kept once nothing changed in it for a while,
+    /// and not before: a change right after could have the same time.
+    #[test]
+    fn a_hash_is_kept_when_the_folder_has_settled() {
+        let dir = ok(tempfile::tempdir());
+        let (_, folder) = plugin(dir.path());
+        let hash = ok(folder_sha256(&folder));
+        let hashes = dir.path().join("cache");
+        let kept = hashes.join("probe");
+        let now = SystemTime::now();
+        assert_eq!(ok(kept_sha256(&folder, &hashes, now)), hash);
+        assert!(!kept.exists(), "kept while it could still change unseen");
+        let later = now + SETTLED + Duration::from_mins(1);
+        assert_eq!(ok(kept_sha256(&folder, &hashes, later)), hash);
+        // The next one is read, and nothing is hashed for it.
+        let text = ok(fs::read_to_string(&kept));
+        ok(fs::write(&kept, text.replace(&hash, "read")));
+        assert_eq!(ok(kept_sha256(&folder, &hashes, later)), "read");
+    }
+
     /// The hash that is kept is not that of a file written since, whatever
     /// its size and the time of its last write say.
     #[test]
     fn a_file_with_the_size_and_time_of_the_one_before_is_noticed() {
         let dir = ok(tempfile::tempdir());
-        let (plugins, folder) = plugin(dir.path());
-        let hash = ok(folder_sha256(&folder));
-        let trust = trust(&plugins, &[("probe", &hash)]);
-        assert!(trust.allows("probe", &folder));
+        let (_, folder) = plugin(dir.path());
+        let hashes = dir.path().join("cache");
+        let later = SystemTime::now() + SETTLED + Duration::from_mins(1);
+        let hash = ok(kept_sha256(&folder, &hashes, later));
+        assert!(hashes.join("probe").exists());
         let library = folder.join("probe.lib");
         let written = ok(ok(fs::metadata(&library)).modified());
         // Past what the clock of the file system tells apart.
@@ -455,7 +491,7 @@ mod tests {
         ok(file.set_modified(written));
         drop(file);
         assert_eq!(ok(ok(fs::metadata(&library)).modified()), written);
-        assert!(!trust.allows("probe", &folder));
+        assert_ne!(ok(kept_sha256(&folder, &hashes, later)), hash);
     }
 
     /// What the plugin wrote cannot pass for a line of Rick's.

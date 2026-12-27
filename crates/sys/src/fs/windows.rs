@@ -406,7 +406,7 @@ fn opened(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<OwnedHand
     Ok(unsafe { OwnedHandle::from_raw_handle(raw.0) })
 }
 
-/// `ChangeTime` of what `path` leads to, in 100 ns.
+/// `ChangeTime` of what `path` leads to, in nanoseconds since 1970.
 pub(super) fn change_time(path: &Path) -> io::Result<i128> {
     let handle = opened(path, FILE_FLAG_BACKUP_SEMANTICS)?;
     let mut info = FILE_BASIC_INFO::default();
@@ -421,7 +421,7 @@ pub(super) fn change_time(path: &Path) -> io::Result<i128> {
         )
         .map_err(io_error)?;
     }
-    Ok(i128::from(info.ChangeTime))
+    Ok((i128::from(info.ChangeTime) - i128::from(EPOCH_DIFFERENCE)) * 100)
 }
 
 /// Volume serial and the low 64 bits of the file id, as the directory
