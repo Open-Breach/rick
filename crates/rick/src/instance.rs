@@ -593,6 +593,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: SPECS,
         }))

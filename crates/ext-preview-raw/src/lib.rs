@@ -27,6 +27,8 @@
 
 mod cr3;
 mod error;
+#[path = "../../ext-preview-image/src/exif_words.rs"]
+mod exif_words;
 pub mod fixtures;
 mod found;
 mod jpeg;
@@ -93,6 +95,7 @@ impl RawPreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

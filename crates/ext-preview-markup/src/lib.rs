@@ -162,6 +162,7 @@ impl MarkupPreview {
                 platforms: Platforms::ALL,
                 previews: EXTENSIONS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -353,7 +354,7 @@ async fn open_markup(
         .file_name()
         .map_or_default(|n| String::from_utf8_lossy(n).into_owned());
     let mut doc = MarkupDoc::new(&name, shown, truncated, size)
-        .ok_or(Error::Unsupported("not a Markdown or HTML file"))?;
+        .ok_or_else(|| Error::Unsupported(ext::i18n::label(t!("preview-markup-not-markup"))))?;
     let mut document = (*doc.document).clone();
     load_images(&mut document, loc, &*provider, &cancel).await?;
     doc.set_document(document);

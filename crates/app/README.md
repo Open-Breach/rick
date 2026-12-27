@@ -50,8 +50,12 @@ until the plugin is there, or opens at Home when it fails
 (`App::extension_failed`). `Command::InstallPlugin` unpacks a
 plugin package — an `.rkp` file, a zip archive of a plugin's folder — into
 the per-user plugins folder and `Command::RemovePlugin` deletes a user's
-plugin there (`plugins`), each as a job, checking and asking nothing and
-never writing outside that folder. `Command::InstallAvailable` is
+plugin there (`plugins`), each as a job, checking nothing and
+never writing outside that folder. Before a plugin there is loaded that the
+registry did not bring, the user is asked (`trust`): the question is put at
+the start, after an install, when the plugin is switched on and with
+`Command::AskAboutPlugin`, and *Allow* pins the SHA-256 of its folder in
+`rick.toml`. `Command::InstallAvailable` is
 **Install** on a plugin of the registry: a job of the operations area that
 downloads the package of the build that fits into the cache, holds it
 against the size and the SHA-256 the plugin list names, and unpacks it the
@@ -60,15 +64,15 @@ same way; a package that is another one is deleted and the job fails with
 *Available* view's list: why there is none, or the plugins of the list
 that fit this Rick and are in neither plugins folder. Every unpack is
 noted in `installed.toml` in the per-user plugins folder (`plugins::Record`:
-per folder the origin — `registry`, `file` or `url` — the version and the
-package's SHA-256); *Remove* drops the entry, and a start drops the
+per folder the origin — `registry`, `file` or `url` — the version, the
+package's SHA-256 and that of the folder); *Remove* drops the entry, and a start drops the
 entries whose folder is gone. `App::updates` lists the plugins of the
 per-user folder that the record marks as the registry's, that the plugin
-list has this Rick's build of, and that the host refused — built for the
-Rick before — or that the list has a higher version of; **Update** is an
+list has a build of that fits this Rick, and that the list has a higher
+version of or the host refused; **Update** is an
 install over the old folder and `Command::UpdateAll` one for each. The
-start that first finds any for a release of Rick says so
-(`Event::PluginUpdates`) and remembers the release in
+start that first finds a version of a plugin says so
+(`Event::PluginUpdates`) and remembers it in
 `registry/updates-announced` of the cache. `Command::InstallPluginFrom` is
 *Install from URL…*: the package at an `https://` address is downloaded
 and handled exactly as a file, the record noting `url` and the address. A

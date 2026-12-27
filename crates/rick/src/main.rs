@@ -107,6 +107,8 @@ fn built_ins() -> Vec<Arc<dyn ext::Extension>> {
     extensions.push(Arc::new(ext_preview_data::DataPreview::new()));
     #[cfg(feature = "preview-raw")]
     extensions.push(Arc::new(ext_preview_raw::RawPreview::new()));
+    #[cfg(feature = "preview-heic")]
+    extensions.push(Arc::new(ext_preview_heic::HeicPreview::new()));
     #[cfg(feature = "preview-mail")]
     extensions.push(Arc::new(ext_preview_mail::MailPreview::new()));
     #[cfg(feature = "preview-notebook")]
@@ -295,6 +297,16 @@ fn run() -> anyhow::Result<ExitCode> {
     // enabled; the app reports the file itself.
     let settings = app::settings::load(&config_dir.join(app::SETTINGS_FILE)).unwrap_or_default();
     let exe = std::env::current_exe().context("the binary's own path")?;
+    // Which of the user's plugins may be loaded: those of the registry and
+    // those the user allowed, as long as their folders do not change.
+    let trust = app::trust::Trust::new(
+        &config_dir.join(app::plugins::PLUGINS_DIR),
+        settings.plugins.allowed,
+        &match &launch.config_dir {
+            Some(dir) => dir.join(app::CACHE_DIR),
+            None => platform::cache_dir(),
+        },
+    );
     let options = Options {
         dirs: Options::dirs(&exe, &config_dir),
         disabled: settings.plugins.disabled,
@@ -305,6 +317,7 @@ fn run() -> anyhow::Result<ExitCode> {
         platform: Some(platform.clone()),
         prompts: Some(Arc::clone(&prompts)),
         settings: Some(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>),
+        trusted: Some(Arc::new(move |id, folder| trust.allows(id, folder))),
     };
     let ui = Arc::new(ui_egui::EguiHost::new());
     let parts = Parts {
@@ -574,16 +587,19 @@ impl Parts {
             // Every plugin is loaded by now, or refused.
             Vec::new(),
         );
-        app.set_plugins(rows);
-        // The plugin registry of this build, with the key compiled into it:
-        // only the binary turns it on.
-        app.use_build_registry();
         // The cache is the platform's own for a Rick on the platform's config
         // directory, and stays inside the config directory `--config-dir`
         // names, so that such a Rick shares nothing with the user's own.
         if self.config_dir.is_none() {
             app.set_cache_dir(platform::cache_dir());
         }
+        // Which asks about those that are not allowed, with the hashes of the
+        // cache directory.
+        app.set_plugins(rows);
+        // The plugin registry of this build, with the key compiled into it:
+        // only the binary turns it on.
+        app.use_build_registry();
+        app.set_plugin_protocols(plugins_native::HOST_PROTOCOLS);
         // A Rick a package manager installed says so in a file beside it,
         // and then takes its separate plugins from that package manager.
         app.set_packaging(app::plugins::Packaging::beside(&self.exe));
@@ -749,9 +765,11 @@ fn row(plugin: &plugins_native::Plugin) -> app::Plugin {
             })
             .collect(),
         unknown_kinds: plugin.unknown_kinds.clone(),
+        permissions: plugin.permissions.clone(),
         status: match &plugin.status {
             PluginStatus::Loaded => app::PluginStatus::Loaded,
             PluginStatus::Disabled => app::PluginStatus::Disabled,
+            PluginStatus::Untrusted => app::PluginStatus::Untrusted,
             PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
         },
         path: plugin.dir.clone(),
@@ -775,6 +793,7 @@ fn table(plugins: &[plugins_native::Plugin]) -> String {
                 match &p.status {
                     PluginStatus::Loaded => "loaded".to_owned(),
                     PluginStatus::Disabled => "disabled".to_owned(),
+                    PluginStatus::Untrusted => "not allowed".to_owned(),
                     PluginStatus::Refused(reason) => format!("refused: {reason}"),
                 },
                 p.dir.display().to_string(),

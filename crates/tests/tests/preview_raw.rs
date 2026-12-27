@@ -117,6 +117,7 @@ fn the_raw_plugin_loads_through_the_host_and_opens_every_format() {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     let row = host
         .plugins()
@@ -379,7 +380,11 @@ fn the_icons_view_shows_the_photo() {
         let frame = loop {
             app.poll(&mut events);
             let answer = events.drain(..).find_map(|event| match event {
-                Event::Thumbnail { frame, .. } => Some(frame),
+                Event::Thumbnail {
+                    id: of,
+                    size: 96,
+                    frame,
+                } if of == id => Some(frame),
                 _ => None,
             });
             if let Some(frame) = answer {

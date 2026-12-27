@@ -105,6 +105,7 @@ impl ProbeExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: if stands_in() { connects::KINDS } else { &[] },
                 commands: if stands_in() { commands::COMMANDS } else { &[] },
             },

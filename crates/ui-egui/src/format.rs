@@ -51,9 +51,39 @@ fn local(time: SystemTime) -> Option<Zoned> {
     Zoned::try_from(time).ok()
 }
 
-/// `time` as `pattern` writes it, a `strftime` pattern with English names.
+/// `time` as `pattern` writes it, a `strftime` pattern, with the names of
+/// the weekday and the month in the chosen language. The patterns whose
+/// order is a matter of language are messages (`date-day`).
 fn write(time: &Zoned, pattern: &str) -> String {
-    jiff::fmt::strtime::format(pattern, time).unwrap_or_default()
+    jiff::fmt::strtime::format(named(pattern, time.date()), time).unwrap_or_default()
+}
+
+/// [`write`] for a day without a time.
+pub(crate) fn day(date: jiff::civil::Date, pattern: &str) -> String {
+    jiff::fmt::strtime::format(named(pattern, date), date).unwrap_or_default()
+}
+
+/// `pattern` with the short names of `date`'s weekday and month in the
+/// chosen language in the place of `%a` and `%b`, which jiff writes in
+/// English.
+fn named(pattern: &str, date: jiff::civil::Date) -> String {
+    if !pattern.contains("%a") && !pattern.contains("%b") {
+        return pattern.to_owned();
+    }
+    let locale = locale_named(&ext::i18n::language());
+    let weekday = date.weekday().to_sunday_zero_offset();
+    pattern
+        .replace("%a", name(locale_match!(locale => LC_TIME::ABDAY), weekday))
+        .replace(
+            "%b",
+            name(locale_match!(locale => LC_TIME::ABMON), date.month() - 1),
+        )
+}
+
+/// A name of one of a locale's lists, which start at Sunday and at January.
+fn name(names: &[&'static str], index: i8) -> &'static str {
+    let name = usize::try_from(index).ok().and_then(|i| names.get(i));
+    name.copied().unwrap_or_default()
 }
 
 /// `time` in local time as `pattern` writes it ([`write`]): a time where
@@ -148,7 +178,7 @@ pub fn brief(time: Option<SystemTime>, now: SystemTime) -> String {
     match days_ago(&time, &now) {
         0 | 1 => format!("{} {}", smart_day(&time, &now), write(&time, "%H:%M")),
         2..=6 => write(&time, "%a %H:%M"),
-        _ if time.year() == now.year() => write(&time, "%b %-d"),
+        _ if time.year() == now.year() => write(&time, &t!("date-day")),
         _ => write(&time, "%Y-%m-%d"),
     }
 }
@@ -202,15 +232,15 @@ fn written(time: &Zoned, now: &Zoned, format: DateFormat, locale: Locale) -> Str
 
 /// The day of `time` as the smart formats name it: *Today*, *Yesterday*,
 /// the weekday for the two to six days before today, then the month and
-/// the day, with the year when it is not this year. A day after today is
-/// written as a date, never as a weekday.
+/// the day in the order of the language, with the year when it is not this
+/// year. A day after today is written as a date, never as a weekday.
 fn smart_day(time: &Zoned, now: &Zoned) -> String {
     match days_ago(time, now) {
         0 => t!("group-date-today"),
         1 => t!("group-date-yesterday"),
         2..=6 => write(time, "%a"),
-        _ if time.year() == now.year() => write(time, "%b %-d"),
-        _ => write(time, "%b %-d %Y"),
+        _ if time.year() == now.year() => write(time, &t!("date-day")),
+        _ => write(time, &t!("date-day-year")),
     }
 }
 
@@ -287,12 +317,7 @@ fn locale_date(date: jiff::civil::Date, locale: Locale) -> String {
             format!("{year:04}")
         }
     };
-    // A name of one of the locale's lists, which start at Sunday and at
-    // January.
-    let name = |names: &[&str], index: i8| {
-        let name = usize::try_from(index).ok().and_then(|i| names.get(i));
-        name.copied().unwrap_or_default().to_owned()
-    };
+    let name = |names: &[&'static str], index: i8| name(names, index).to_owned();
     let (year, month, day) = (date.year(), date.month(), date.day());
     let weekday = date.weekday().to_sunday_zero_offset();
     let mut out = String::new();
@@ -621,6 +646,30 @@ mod tests {
             ),
             "Yesterday 23:59"
         );
+    }
+
+    /// In German the names are German and the day stands before the month.
+    #[test]
+    fn a_date_is_written_in_german() {
+        if !crate::german("format::tests::a_date_is_written_in_german") {
+            return;
+        }
+        // Today is Thursday 2026-08-27.
+        let now = at(2026, 8, 27, 16, 30);
+        let write = |time| written(&time, &now, DateFormat::SmartTime, Locale::POSIX);
+        assert_eq!(write(at(2026, 8, 25, 21, 24)), "Di 21:24");
+        assert_eq!(write(at(2026, 8, 20, 14, 12)), "20. Aug 14:12");
+        assert_eq!(write(at(2025, 3, 5, 9, 7)), "5. Mär 2025 09:07");
+        let point = at(2025, 11, 4, 2, 0);
+        let pattern = t!("timeline-date");
+        assert_eq!(super::write(&point, &pattern), "Di 4. Nov, 02:00");
+        let pattern = t!("timeline-date-year");
+        assert_eq!(super::write(&point, &pattern), "Di 4. Nov 2025, 02:00");
+        let pattern = t!("integration-record-day");
+        assert_eq!(day(point.date(), &pattern), "4. Nov");
+        // The columns are as wide as the longest of the German dates.
+        let forms = forms(&now, DateFormat::Smart, Locale::POSIX);
+        assert!(forms.contains(&"28. Dez 2025".to_owned()), "{forms:?}");
     }
 
     /// The *System* format follows the locale: the United States write the

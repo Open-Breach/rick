@@ -13,8 +13,9 @@
 #   - the media previewer plays two videos through the system's GStreamer,
 #     one in Motion JPEG and one in H.264, whose decoder the package has
 #     to have brought;
-#   - where this build's plugin packages are at hand, each installs into
-#     the per-user folder and loads from there;
+#   - in the job that made the archive, the plugin packages of this build
+#     and those of the registry for the plugins that did not change install
+#     into the per-user folder and load from there;
 #   - once the `rick-plugin-<id>` packages are installed, every separate
 #     plugin loads from beside the binary.
 #
@@ -114,7 +115,7 @@ if [ "$what" = plugins ]; then
     fi
   done < <(find "$root/plugins" -mindepth 1 -maxdepth 1 -type d | sort)
   separate="$(find "$dist" -maxdepth 1 \( -name 'rick-plugin-*.deb' -o -name 'rick-plugin-*.rpm' \) | wc -l)"
-  [ "$separate" -eq 14 ] || fail "$separate plugin packages in $dist, and Linux has fourteen separate plugins"
+  [ "$separate" -eq 15 ] || fail "$separate plugin packages in $dist, and Linux has fifteen separate plugins"
   echo "Rick's smoke test passed for the plugin packages on $target"
   exit 0
 fi
@@ -252,16 +253,16 @@ for clip in sample.avi sample-h264.mp4; do
 done
 
 # The plugin packages, installed the way Install from file… does it: each
-# is unpacked into the per-user plugins folder, its folder whole, and every
-# separate plugin then loads, which it can only do from there. A package
-# fits the build it was made with and no other, so this runs where the
-# build's own packages are at hand: in the job whose build is also the
-# archive, for its deb and for the archive.
-mapfile -t packages < <(find "$dist" -maxdepth 1 -name "*-$platform.rkp" | sort)
-if [ "${#packages[@]}" -eq 0 ]; then
+# is unpacked into the per-user plugins folder, its folder whole, and
+# allowed, and every separate plugin then loads, which it can only do from
+# there: those of this
+# build, and the registry's for the plugins that did not change. This runs
+# where the build's own packages are at hand: in the job whose build is also
+# the archive, for its deb and for the archive.
+mapfile -t packages < <(find "$dist" "$programs/published" -maxdepth 1 -name "*-$platform.rkp" | sort)
+if [ ! -f "$dist/plugins-$platform.json" ]; then
   echo "no plugin packages of this build here: installing one into the per-user folder is not checked for $target"
 else
-  [ -f "$dist/plugins-$platform.json" ] || fail "plugin packages without their list, plugins-$platform.json"
   case "$format" in
     deb)
       export DEBIAN_FRONTEND=noninteractive
@@ -275,9 +276,13 @@ else
     unzip -q "$package" -d "$user_plugins"
   done
   ls "$user_plugins"
+  # Unpacked by hand, no plugin of them is loaded before the user allows it.
+  refused="$("$rick" --list-plugins | grep -c ' not allowed  */' || true)"
+  [ "$refused" -eq "${#packages[@]}" ] || fail "$refused of ${#packages[@]} unpacked plugins wait to be allowed"
+  "$repo/.github/scripts/allow-plugins.sh" "$(dirname "$user_plugins")"
   "$repo/.github/scripts/check-plugins.sh" "$root" --archive --installed
   # Empty again, for the test of the archive that follows in this container.
-  rm -rf "$user_plugins"
+  rm -rf "$user_plugins" "$(dirname "$user_plugins")/rick.toml"
 fi
 
 echo "Rick's smoke test passed for the $what on $target"

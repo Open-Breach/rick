@@ -45,7 +45,7 @@ use model::{PaneId, TabId};
 use plugins_registry::Offer;
 use types::{Entry, Location};
 
-use crate::{App, ListKey, Plugin, PluginStatus};
+use crate::{App, ListKey, Plugin, PluginStatus, plugin_text};
 
 /// A kind of connection a plugin adds to *Connect…* in the side panel, as
 /// its manifest lists it.
@@ -206,12 +206,15 @@ impl Candidate<'_> {
     fn suggestion(&self) -> Suggestion {
         Suggestion {
             id: self.id.to_owned(),
-            name: if self.name.is_empty() {
-                self.id.to_owned()
-            } else {
-                self.name.to_owned()
-            },
-            description: self.description.to_owned(),
+            name: plugin_text::name(
+                self.id,
+                if self.name.is_empty() {
+                    self.id
+                } else {
+                    self.name
+                },
+            ),
+            description: plugin_text::description(self.id, self.description),
             remedy: self.remedy,
         }
     }
@@ -280,11 +283,7 @@ impl App {
                 triggers: Triggers::Manifest(row),
             });
         let run = &self.plugin_registry.view;
-        let offered = match run
-            .index
-            .as_deref()
-            .map(|index| index.offer(&run.platform, &run.rick))
-        {
+        let offered = match run.index.as_deref().map(|index| index.offer(run.host())) {
             Some(Offer::Plugins(offered)) => offered,
             // No list, or one that has nothing for this Rick.
             Some(Offer::PreRelease | Offer::TooOld) | None => Vec::new(),

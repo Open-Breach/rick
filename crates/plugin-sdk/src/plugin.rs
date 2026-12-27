@@ -115,6 +115,7 @@ fn describe(record: &mut Pack<'_>, manifest: &Manifest) {
         record.text("help", command.help);
     });
     record.connection_kinds("connections", manifest.connections);
+    record.texts("permissions", manifest.permissions.iter().copied());
 }
 
 enum Contribution<'a> {

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use app::Command;
 use egui::{Align, Align2, CornerRadius, FontId, Rect, Sense, pos2, vec2};
 use model::{JobInfo, JobState, Model};
-use types::{JobId, JobKind, Progress};
+use types::{Conflict, JobId, JobKind, Progress};
 
 use crate::shell::Request;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
@@ -203,6 +203,27 @@ pub(crate) fn progress_text(progress: &Progress) -> String {
             None => t!("jobs-items", count = *done),
         },
         Progress::Message(message) => message.clone(),
+    }
+}
+
+/// What the running job `id` says of its progress: for a job that waits for
+/// an answer, what it asks about, since the crate it reports from has no
+/// messages.
+fn running_text(id: JobId, progress: &Progress, conflicts: &[Conflict]) -> String {
+    let asks = conflicts.iter().find(|conflict| conflict.job == id);
+    match (progress, asks) {
+        (Progress::Message(_), Some(conflict)) => {
+            let name = runtime::name_of(&conflict.target);
+            match &conflict.failure {
+                Some(failure) => t!(
+                    "jobs-asks-failed",
+                    name = name,
+                    reason = failure.reason.as_str()
+                ),
+                None => t!("jobs-asks-name", name = name),
+            }
+        }
+        _ => progress_text(progress),
     }
 }
 
@@ -488,7 +509,8 @@ impl Operations {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (id, info) in &jobs {
                         if let JobState::Running(progress) = &info.state {
-                            self.running_block(ui, now, *id, info, progress, requests, still);
+                            let said = running_text(*id, progress, &model.conflicts);
+                            self.running_block(ui, now, *id, info, progress, said, requests, still);
                         }
                     }
                     if waiting > 0 {
@@ -539,6 +561,7 @@ impl Operations {
         id: JobId,
         info: &JobInfo,
         progress: &Progress,
+        said: String,
         requests: &mut Vec<Request>,
         still: bool,
     ) {
@@ -627,7 +650,7 @@ impl Operations {
             amount: if info.paused {
                 t!("jobs-paused-line")
             } else {
-                progress_text(progress)
+                said
             },
             speed: None,
         };
@@ -886,6 +909,38 @@ mod tests {
         assert!(rate.per_second().is_some_and(|r| (r - 100.0).abs() < 1e-6));
         rate.push(start + Duration::from_secs(2), 100);
         assert_eq!(rate.samples.len(), 2, "an unchanged count is no sample");
+    }
+
+    #[test]
+    fn a_job_that_asks_says_what_about() {
+        crate::english();
+        let ask = |job, failure| Conflict {
+            id: types::ConflictId(job),
+            job: JobId(job),
+            source: types::Location::new(types::ProviderId("t"), "/from/a.txt"),
+            target: types::Location::new(types::ProviderId("t"), "/to/a.txt"),
+            existing: types::ConflictSide::default(),
+            incoming: types::ConflictSide::default(),
+            proposed: String::new(),
+            position: None,
+            remaining: 0,
+            failure,
+        };
+        let failure = types::Failure {
+            step: types::FailedStep::Copy,
+            reason: "no room".to_owned(),
+        };
+        let conflicts = [ask(1, None), ask(2, Some(failure))];
+        let message = Progress::Message("reported".to_owned());
+        let said = |job, progress: &Progress| running_text(JobId(job), progress, &conflicts);
+        assert_eq!(said(1, &message), "a.txt exists; waiting");
+        assert_eq!(said(2, &message), "a.txt: no room; waiting");
+        assert_eq!(said(3, &message), "reported", "it asks nothing");
+        let items = Progress::Items {
+            done: 1,
+            total: Some(2),
+        };
+        assert_eq!(said(1, &items), "1 of 2 items");
     }
 
     #[test]

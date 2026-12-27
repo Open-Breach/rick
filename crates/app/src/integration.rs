@@ -23,6 +23,7 @@ use std::time::SystemTime;
 
 use std::path::PathBuf;
 
+use ext::i18n::label;
 use ext::{ActionOutcome, CliCtx, CliOutcome, Level, t};
 use model::{Applying, Integration, SettingsChange};
 use platform::integration::{Actual, Check, Item, Items, Reason, Receipt, Request, Scope};
@@ -353,9 +354,7 @@ impl App {
         let folder = row.and_then(|row| row.check.target.clone());
         let place = row.and_then(|row| row.check.place.clone());
         let (Some(folder), Some(place)) = (folder, place) else {
-            return Err(Error::Unsupported(
-                "the check did not say where Rick runs from and where it goes",
-            ));
+            return Err(Error::Unsupported(label(t!("integration-install-unclear"))));
         };
         let Some(command) = self
             .registry
@@ -364,7 +363,9 @@ impl App {
             .find(|command| command.name() == INSTALL_RICK_COMMAND)
             .cloned()
         else {
-            return Err(Error::Unsupported("the installer plugin is not loaded"));
+            return Err(Error::Unsupported(label(t!(
+                "integration-installer-missing"
+            ))));
         };
         let pane = self.model.focused;
         let ctx = CliCtx {
@@ -387,9 +388,9 @@ impl App {
                 });
                 Ok(())
             }
-            _ => Err(Error::Unsupported(
-                "the installer plugin did not start its install",
-            )),
+            _ => Err(Error::Unsupported(label(t!(
+                "integration-installer-not-started"
+            )))),
         }
     }
 
@@ -415,7 +416,7 @@ impl App {
             self.model
                 .integration
                 .failures
-                .push((Item::InstallLocation, error.to_string()));
+                .push((Item::InstallLocation, ext::said(error)));
             events.push(Event::IntegrationApplied {
                 failed: vec![Item::InstallLocation],
                 relaunch: None,
@@ -548,7 +549,7 @@ impl App {
                     self.model
                         .integration
                         .failures
-                        .push((item, error.to_string()));
+                        .push((item, ext::said(&error)));
                     events.push(Event::Notify {
                         // Best effort: reported, never retried, never in
                         // the way of the other rows.
@@ -560,7 +561,7 @@ impl App {
                         text: t!(
                             "integration-failed",
                             item = item_name(item),
-                            error = error.to_string()
+                            error = ext::said(&error)
                         ),
                     });
                     failed.push(item);

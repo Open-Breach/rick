@@ -421,7 +421,7 @@ fn asking(rows: Remote) -> Preview {
         .unwrap_or_else(|fault| {
             tracing::warn!(%fault, "a form of a plugin has no preview");
             vec![PreviewRow {
-                problem: Some(fault.to_string()),
+                problem: Some(fault.said()),
                 ..PreviewRow::default()
             }]
         })

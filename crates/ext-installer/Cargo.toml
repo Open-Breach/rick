@@ -1,6 +1,6 @@
 [package]
 name = "ext-installer"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's installer for tarballs and AppImages: Install as application on a tar or zip archive or an AppImage, a versioned layout under ~/.local/opt with a current symlink, desktop entry, icon and commands on the PATH, update with one previous version kept, revert, uninstall, repair and the Installed Apps view, and Run on an AppImage with the FUSE 2 check; Linux only, as a plugin."
 edition.workspace = true
 license.workspace = true

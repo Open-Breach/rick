@@ -779,6 +779,7 @@ fn the_archive_plugin_the_host_loaded_opens_a_7z_an_iso_and_a_disk_image() {
     }
     let host = Host::load(&Options {
         dirs: vec![(Source::PerUser, plugins)],
+        trusted: Some(Arc::new(|_, _| true)),
         platform: Some(fake.clone()),
         ..Options::default()
     });
@@ -1010,6 +1011,7 @@ fn a_vhdx_without_the_library_shows_the_instructions_and_browsing_to_it_lists() 
             platforms: ext::Platforms::ALL,
             previews: &["vhdx"],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         },

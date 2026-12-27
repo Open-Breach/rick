@@ -86,6 +86,7 @@
 //!     markers: &[],
 //!     connections: &[],
 //!     commands: &[],
+//!     permissions: &[],
 //! };
 //!
 //! let mut registry = Registry::new();
@@ -260,7 +261,8 @@ use crate::search::SearchIndex;
 /// [`Transport`](crate::Transport) takes `&self` throughout; and a search
 /// index says with [`SearchIndex::on_change`] when it came or went, and a
 /// connector with [`Connector::on_change`] when a connection was opened or
-/// closed.
+/// closed; and an extension declares what it uses, [`Manifest::permissions`]
+/// (#394).
 pub const API_VERSION: u32 = 30;
 
 bitflags::bitflags! {
@@ -459,6 +461,10 @@ pub struct Manifest {
     /// registry refuses a [`CliCommand`] whose name is
     /// not declared here. Empty for an extension without commands.
     pub commands: &'static [CommandSpec],
+    /// What the extension uses, by the names of [`crate::permission`]: the
+    /// user reads it before a plugin of others is loaded. Nothing enforces
+    /// it (specs/system-integration.md §9).
+    pub permissions: &'static [&'static str],
 }
 
 /// The values of the settings extensions declare ([`SettingsSchema`]), as
@@ -1007,6 +1013,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         }));
@@ -1068,6 +1075,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         };
@@ -1130,6 +1138,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         };
@@ -1140,6 +1149,7 @@ mod tests {
         assert!(registry.commands().is_empty());
         let declared = Manifest {
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[CommandSpec {
                 name: "say",
@@ -1188,6 +1198,7 @@ mod tests {
                     platforms: Platforms::ALL,
                     previews: &[],
                     markers: &[],
+                    permissions: &[],
                     connections: &[],
                     commands: &[],
                 },
@@ -1248,6 +1259,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[crate::ConnectionSpec {
                 provider: types::ProviderId("nimbus"),
                 section: crate::ConnectionSection::Cloud,

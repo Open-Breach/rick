@@ -28,7 +28,7 @@ use serde::{Deserialize, Deserializer};
 use crate::keys::Intent;
 use crate::licences::{self, LicencesPage};
 use crate::shell::Request;
-use crate::{copy_button, icons, theme, widgets};
+use crate::{copy_button, icons, plugin_text, theme, widgets};
 
 /// The dialog's width.
 pub const WIDTH: f32 = 520.0;
@@ -333,6 +333,7 @@ fn status_word(status: &PluginStatus) -> String {
         PluginStatus::Loaded => "loaded".to_owned(),
         PluginStatus::Disabled => "disabled".to_owned(),
         PluginStatus::Refused(reason) => format!("refused: {reason}"), // i18n: ok
+        PluginStatus::Untrusted => "not allowed".to_owned(),           // i18n: ok
         PluginStatus::Installed => "installed".to_owned(),
     }
 }
@@ -624,12 +625,18 @@ impl AboutDialog {
 
     /// The sections of the Third-party licences page: the bundled runtimes,
     /// the crates when the generated list is there, the plugins' entries.
-    fn sections(&self) -> Vec<licences::Section<'_>> {
-        licences::sections(
-            &self.bundled,
-            self.build.third_party.as_deref(),
-            &self.build.plugin_licences,
-        )
+    /// Those are titled as `plugins`, the plugins the app found, are named
+    /// in the language in use: the lists are read before there is one.
+    fn sections(&self, plugins: &[Plugin]) -> Vec<licences::Section<'_>> {
+        let of_plugins = &self.build.plugin_licences;
+        let mut sections =
+            licences::sections(&self.bundled, self.build.third_party.as_deref(), of_plugins);
+        for section in sections.iter_mut().rev().take(of_plugins.len()) {
+            if let Some(plugin) = plugins.iter().find(|p| p.name == section.title) {
+                section.title = plugin_text::name(&plugin.id, &plugin.name);
+            }
+        }
+        sections
     }
 
     /// The number of third-party components the licence card counts: the
@@ -639,7 +646,7 @@ impl AboutDialog {
     #[must_use]
     pub fn component_count(&self) -> Option<usize> {
         self.build.third_party.as_ref()?;
-        Some(licences::counts(&self.sections()).0)
+        Some(licences::counts(&self.sections(&[])).0)
     }
 
     /// The plugins the app found and how many of them came from outside
@@ -691,7 +698,7 @@ impl AboutDialog {
                     title_bar(ui, Some(&t!("about-third-party-licences")), &mut asked);
                     licences.show(
                         ui,
-                        &self.sections(),
+                        &self.sections(plugins),
                         self.build.third_party.is_some(),
                         &self.build.version,
                         app,
@@ -717,7 +724,7 @@ impl AboutDialog {
             let text = details(&self.build, plugins);
             match app.platform().set_text(&text) {
                 Ok(()) => requests.push(Request::Toast(Level::Info, t!("about-details-copied"))),
-                Err(error) => requests.push(Request::Toast(Level::Error, error.to_string())),
+                Err(error) => requests.push(Request::Toast(Level::Error, ext::said(&error))),
             }
         }
         if let Some(url) = asked.open {
@@ -1450,6 +1457,7 @@ mod tests {
                 markers: Vec::new(),
                 connections: Vec::new(),
                 unknown_kinds: Vec::new(),
+                permissions: Vec::new(),
                 status: PluginStatus::Loaded,
                 path: PathBuf::from("/opt/rick/plugins/git"),
                 description: String::new(),
@@ -1466,6 +1474,7 @@ mod tests {
                 markers: Vec::new(),
                 connections: Vec::new(),
                 unknown_kinds: Vec::new(),
+                permissions: Vec::new(),
                 status: PluginStatus::Refused("toolchain".to_owned()),
                 path: PathBuf::from("/home/me/.config/rick/plugins/probe"),
                 description: String::new(),
@@ -1630,6 +1639,46 @@ mod tests {
         assert_eq!(dialog.component_count(), Some(2 + 10 + 1));
     }
 
+    /// The plugins' licences are read before a language is chosen.
+    #[test]
+    fn a_plugins_licences_are_titled_in_the_language_in_use() {
+        if !crate::german("about::tests::a_plugins_licences_are_titled_in_the_language_in_use") {
+            return;
+        }
+        let licences = |name: &str| PluginLicences {
+            name: name.to_owned(),
+            components: Vec::new(),
+        };
+        let mut dialog = AboutDialog::default();
+        dialog.set_build(Build {
+            plugin_licences: vec![licences("PDF preview"), licences("Probe")],
+            ..build()
+        });
+        let plugin = Plugin {
+            id: "preview-pdf".to_owned(),
+            name: "PDF preview".to_owned(),
+            icon: String::new(),
+            version: "1".to_owned(),
+            points: ext::Points::empty(),
+            previews: Vec::new(),
+            markers: Vec::new(),
+            permissions: Vec::new(),
+            connections: Vec::new(),
+            unknown_kinds: Vec::new(),
+            status: PluginStatus::Loaded,
+            path: PathBuf::new(),
+            description: String::new(),
+            built_in: false,
+            removed: false,
+        };
+        let sections = dialog.sections(std::slice::from_ref(&plugin));
+        let titles: Vec<&str> = sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Mitgelieferte Laufzeiten", "PDF-Vorschau", "Probe"]
+        );
+    }
+
     /// A plugin from outside the release's folder contributes the entries
     /// of its licenses.json; one from inside, or without the file, none.
     #[test]
@@ -1656,6 +1705,7 @@ mod tests {
             markers: Vec::new(),
             connections: Vec::new(),
             unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             status: PluginStatus::Loaded,
             path: path.to_path_buf(),
             description: String::new(),

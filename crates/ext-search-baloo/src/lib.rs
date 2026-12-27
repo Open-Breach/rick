@@ -81,6 +81,7 @@ impl BalooExtension {
                 platforms: Platforms::LINUX,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },

@@ -61,6 +61,19 @@ impl From<Fault> for Error {
     }
 }
 
+impl Fault {
+    /// What it says to the user, in the language in use:
+    /// [`ext::said`](fn@ext::said) for a failure, and the words of the log
+    /// for the rest, which only the plugin's author can do something about.
+    #[must_use]
+    pub fn said(&self) -> String {
+        match self {
+            Self::Failed(error) => ext::said(error),
+            other => other.to_string(),
+        }
+    }
+}
+
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

@@ -560,6 +560,11 @@ pub enum Command {
     /// *Remove* of the Extensions dialogue, at once and without a
     /// question. A plugin beside the binary is left alone.
     RemovePlugin(PathBuf),
+    /// Ask whether the user's plugin in this folder may be loaded, unless
+    /// it is allowed as it is ([`crate::trust`]): *Allow…* of the
+    /// Extensions dialogue. Rick asks by itself at its start, after an
+    /// install and when a plugin is switched on.
+    AskAboutPlugin(PathBuf),
     /// **Install** on a plugin of the *Available* view, by its id: the
     /// package of the build that fits is downloaded, held against the
     /// size and the SHA-256 the plugin list names, and unpacked into the
@@ -1097,9 +1102,9 @@ pub enum Event {
         /// The plugin's folder.
         path: PathBuf,
     },
-    /// The start found plugins that need the build for this Rick, for
-    /// the first time for this release (specs/plugin-distribution.md §7,
-    /// *Updates*): the UI says so in a toast with **Update all**.
+    /// The start or the background check found a plugin update that was
+    /// not said before (specs/plugin-distribution.md §7, *Updates*): the
+    /// UI says so in a toast with **Update all**.
     PluginUpdates {
         /// How many plugins have an update.
         count: usize,

@@ -62,7 +62,7 @@ pub(crate) fn wrong_with(path: &Path, error: &Error) -> String {
             line = parse.line,
             error = parse.message.clone()
         ),
-        None => t!("config-unread", path = path, error = error.to_string()),
+        None => t!("config-unread", path = path, error = ext::said(error)),
     }
 }
 
@@ -300,7 +300,7 @@ impl App {
                 text: t!(
                     "config-not-saved",
                     path = path.display().to_string(),
-                    error = error.to_string()
+                    error = ext::said(&error)
                 ),
             }),
             Err(_) => {}
@@ -343,7 +343,7 @@ impl App {
             Err(error) => {
                 events.push(Event::Notify {
                     level: Level::Error,
-                    text: format!("{}: {}", path.display(), Error::from_io(error)),
+                    text: format!("{}: {}", path.display(), ext::said_io(&error)),
                 });
                 return;
             }

@@ -84,6 +84,7 @@ mod external;
 mod integration;
 mod late;
 mod places;
+pub mod plugin_text;
 pub mod plugins;
 mod program;
 mod registry;
@@ -93,6 +94,7 @@ mod shares;
 mod suggest;
 pub mod thumbnails;
 mod timeline;
+pub mod trust;
 
 pub use command::{
     Command, ConnectionOp, Contents, Event, FolderContents, PreviewDocument, PreviewTable,
@@ -114,6 +116,7 @@ pub use registry::{
 };
 pub use session::{LAYOUTS_DIR, SAVE_INTERVAL, SESSION_FILE};
 pub use settings::SETTINGS_FILE;
+pub use shares::volume_name;
 pub use suggest::{ConnectionKind, Pending, Remedy, SuggestedConnection, Suggestion};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -155,8 +158,11 @@ pub enum PluginStatus {
     Disabled,
     /// Not loaded, for the reason given.
     Refused(String),
-    /// Unpacked in this session by *Install from file…*: on disk, and
-    /// loaded or refused by the next start.
+    /// A user's plugin that is not allowed as it is ([`trust`]): on disk,
+    /// not loaded, and not by the next start either.
+    Untrusted,
+    /// Unpacked or allowed in this session: on disk, and loaded or refused
+    /// by the next start.
     Installed,
 }
 
@@ -190,6 +196,8 @@ pub struct Plugin {
     /// The kinds of contribution its manifest lists that this Rick does not
     /// know, by the names it gives them.
     pub unknown_kinds: Vec<String>,
+    /// What its manifest says it uses ([`trust::permission_names`]).
+    pub permissions: Vec<String>,
     /// Loaded, disabled or refused.
     pub status: PluginStatus,
     /// The plugin's directory.
@@ -439,6 +447,21 @@ enum Msg {
     },
     /// `installed.toml` was written: the record as it is now.
     PluginRecord(plugins::Record),
+    /// The plugin in this folder needs no question.
+    PluginTrusted(PathBuf),
+    /// The plugin's folder cannot be read, for the reason given.
+    PluginNotRead {
+        path: PathBuf,
+        text: String,
+    },
+    /// The user is asked about the plugin in this folder.
+    PluginAsked(PathBuf),
+    /// What the user said about it.
+    PluginAnswered {
+        path: PathBuf,
+        asked: Box<trust::Asked>,
+        answer: PluginAnswer,
+    },
     /// The cached plugin list was read, or could not be used.
     RegistryCached(Result<Option<plugins_registry::Cached>, plugins_registry::Error>),
     /// The registry job began to fetch the plugin list.
@@ -625,6 +648,17 @@ const REOPEN_LOOK: Duration = Duration::from_secs(1);
 /// what is there.
 const REVEAL_FOR: Duration = Duration::from_secs(5);
 
+/// What the user said about a plugin of others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginAnswer {
+    /// Its folder is to be deleted.
+    Remove,
+    /// It may be loaded as it is.
+    Allow,
+    /// Nothing: the next start asks again.
+    NotNow,
+}
+
 /// Asks before a program starts that goes by the name of a document, a
 /// picture, audio, video or an archive: whether to run it. Cancel is what
 /// Enter picks.
@@ -687,6 +721,53 @@ pub const LOCALE_EN: &str = include_str!("../../../locales/en.ftl");
 /// The kernel's German messages, `locales/de.ftl`; a key it lacks falls
 /// back to English.
 pub const LOCALE_DE: &str = include_str!("../../../locales/de.ftl");
+
+/// The German messages of the plugins in this repository, so that a plugin
+/// that is off, refused or only suggested is named in German too: its own
+/// file reaches the lookup only once it is loaded. A loaded plugin,
+/// which may be newer than this Rick, keeps its own words
+/// ([`ext::i18n::add_beneath`]). In English the manifest has the name.
+pub const PLUGIN_LOCALES_DE: &[&str] = &[
+    include_str!("../../ext-action-compare/locales/de.ftl"),
+    include_str!("../../ext-action-compress/locales/de.ftl"),
+    include_str!("../../ext-action-rename/locales/de.ftl"),
+    include_str!("../../ext-action-terminal/locales/de.ftl"),
+    include_str!("../../ext-git/locales/de.ftl"),
+    include_str!("../../ext-installer/locales/de.ftl"),
+    include_str!("../../ext-preview-3d/locales/de.ftl"),
+    include_str!("../../ext-preview-archive/locales/de.ftl"),
+    include_str!("../../ext-preview-code/locales/de.ftl"),
+    include_str!("../../ext-preview-data/locales/de.ftl"),
+    include_str!("../../ext-preview-ebook/locales/de.ftl"),
+    include_str!("../../ext-preview-font/locales/de.ftl"),
+    include_str!("../../ext-preview-heic/locales/de.ftl"),
+    include_str!("../../ext-preview-hex/locales/de.ftl"),
+    include_str!("../../ext-preview-icons/locales/de.ftl"),
+    include_str!("../../ext-preview-image/locales/de.ftl"),
+    include_str!("../../ext-preview-mail/locales/de.ftl"),
+    include_str!("../../ext-preview-markup/locales/de.ftl"),
+    include_str!("../../ext-preview-media/locales/de.ftl"),
+    include_str!("../../ext-preview-notebook/locales/de.ftl"),
+    include_str!("../../ext-preview-office/locales/de.ftl"),
+    include_str!("../../ext-preview-pdf/locales/de.ftl"),
+    include_str!("../../ext-preview-psd/locales/de.ftl"),
+    include_str!("../../ext-preview-raw/locales/de.ftl"),
+    include_str!("../../ext-preview-sheet/locales/de.ftl"),
+    include_str!("../../ext-preview-text/locales/de.ftl"),
+    include_str!("../../ext-search-baloo/locales/de.ftl"),
+    include_str!("../../ext-search-spotlight/locales/de.ftl"),
+    include_str!("../../ext-search-tracker/locales/de.ftl"),
+    include_str!("../../ext-search-walk/locales/de.ftl"),
+    include_str!("../../ext-search-windows/locales/de.ftl"),
+    include_str!("../../ext-ssh/locales/de.ftl"),
+    include_str!("../../ext-svn/locales/de.ftl"),
+    include_str!("../../ext-vfs-archive/locales/de.ftl"),
+    include_str!("../../ext-vfs-azure/locales/de.ftl"),
+    include_str!("../../ext-vfs-gcs/locales/de.ftl"),
+    include_str!("../../ext-vfs-s3/locales/de.ftl"),
+    include_str!("../../ext-vfs-trash/locales/de.ftl"),
+    include_str!("../../ext-zfs/locales/de.ftl"),
+];
 
 /// The pinned list as the pin actions see it. The list itself lives in the
 /// model's settings, which `App` owns; the bridge keeps a copy for the
@@ -1056,6 +1137,9 @@ pub struct App {
     /// `installed.toml`: where the plugins of the per-user plugins folder
     /// came from.
     installed: plugins::Record,
+    /// The user's plugins that are looked at or asked about, by their
+    /// folders: one question each.
+    asked_about: BTreeSet<PathBuf>,
     /// What the user said of the suggestions in this run.
     suggestions: suggest::Suggestions,
 }
@@ -1204,6 +1288,9 @@ impl App {
         // The kernel's own translations, the user's overrides in the
         // configuration directory, and the language the settings name.
         ext::i18n::add_bundled("en", LOCALE_EN);
+        for plugin in PLUGIN_LOCALES_DE {
+            ext::i18n::add_beneath("de", plugin);
+        }
         ext::i18n::add_bundled("de", LOCALE_DE);
         ext::i18n::load_overrides(&config_dir);
         ext::i18n::set_language(settings.language.as_deref());
@@ -1235,7 +1322,7 @@ impl App {
                 warn!(%error, path = %session_path.display(), "session not read");
                 pending.push(Event::Notify {
                     level: Level::Warning,
-                    text: ext::t!("notice-session-not-read", error = error.to_string()),
+                    text: ext::t!("notice-session-not-read", error = ext::said(&error)),
                 });
                 None
             }
@@ -1250,7 +1337,7 @@ impl App {
                         text: ext::t!(
                             "notice-start-layout-not-read",
                             name = name,
-                            error = error.to_string()
+                            error = ext::said(&error)
                         ),
                     });
                     None
@@ -1420,6 +1507,7 @@ impl App {
             integration: integration::IntegrationRun::default(),
             plugin_registry,
             installed,
+            asked_about: BTreeSet::new(),
             suggestions: suggest::Suggestions::default(),
         };
         app.watch_settings();
@@ -1492,6 +1580,93 @@ impl App {
     pub fn set_plugins(&mut self, plugins: Vec<Plugin>) {
         self.plugins = plugins;
         self.suggest_markers_changed();
+        self.ask_about_plugins(|row| row.status == PluginStatus::Untrusted);
+    }
+
+    /// Asks about each of the user's plugins that is `meant`.
+    fn ask_about_plugins(&mut self, meant: impl Fn(&Plugin) -> bool) {
+        let rows = self.plugins.iter().filter(|row| meant(row));
+        for path in rows.map(|row| row.path.clone()).collect::<Vec<_>>() {
+            self.ask_about_plugin(path);
+        }
+    }
+
+    /// Asks whether the user's plugin in the folder `path` may be loaded,
+    /// unless it needs no question ([`trust`]), is being asked about or was
+    /// refused, which an answer would not change: the file, its SHA-256 and what the plugin says it uses, with **Remove**,
+    /// **Allow** and **Not now**, which Enter and Escape pick. The answer
+    /// comes back as [`Msg::PluginAnswered`].
+    fn ask_about_plugin(&mut self, path: PathBuf) {
+        let theirs = |row: &Plugin| {
+            let refused = matches!(row.status, PluginStatus::Refused(_));
+            row.path == path && !row.built_in && !row.removed && !refused
+        };
+        if !self.plugins.iter().any(theirs) || !self.asked_about.insert(path.clone()) {
+            return;
+        }
+        let trust = trust::Trust::new(
+            &self.plugins_dir(),
+            self.model.settings.plugins.allowed.clone(),
+            &self.plugin_registry.cache_dir,
+        );
+        let prompts = Arc::clone(&self.prompts);
+        let tx = self.mailbox.clone();
+        let name = format!("Look at {}", path.display());
+        let handle = self.jobs.spawn_named(name, move |_job| async move {
+            let folder = path.clone();
+            let asked = runtime::handle()
+                .spawn_blocking(move || trust.question(&folder))
+                .await
+                .map_err(|join| join.to_string())
+                .and_then(|asked| asked.map_err(|error| error.to_string()));
+            let asked = match asked {
+                Ok(Some(asked)) => asked,
+                Ok(None) => {
+                    tx.send(Msg::PluginTrusted(path));
+                    return Ok(());
+                }
+                Err(text) => {
+                    tx.send(Msg::PluginNotRead { path, text });
+                    return Ok(());
+                }
+            };
+            tx.send(Msg::PluginAsked(path.clone()));
+            let answer = prompts
+                .ask(
+                    asked.title(),
+                    asked.text(),
+                    QuestionKind::Choice {
+                        options: vec![
+                            ext::t!("plugin-trust-remove"),
+                            ext::t!("plugin-trust-allow"),
+                            ext::t!("plugin-trust-not-now"),
+                        ],
+                        default: 2,
+                    },
+                    true,
+                )
+                .await;
+            tx.send(Msg::PluginAnswered {
+                path,
+                asked: Box::new(asked),
+                answer: match answer {
+                    Answer::Choice(0) => PluginAnswer::Remove,
+                    Answer::Choice(1) => PluginAnswer::Allow,
+                    _ => PluginAnswer::NotNow,
+                },
+            });
+            Ok(())
+        });
+        self.internal.insert(handle.id);
+    }
+
+    /// A user's plugin is as `status` says from now on, unless it is loaded
+    /// or gone.
+    fn plugin_is(&mut self, path: &Path, status: PluginStatus) {
+        let row = self.plugins.iter_mut().find(|row| row.path == path);
+        if let Some(row) = row.filter(|row| !row.removed && row.status != PluginStatus::Loaded) {
+            row.status = status;
+        }
     }
 
     /// Unpacks a plugin package into the per-user plugins folder as a job
@@ -1787,7 +1962,7 @@ impl App {
                     text: ext::t!(
                         "notice-layout-failed",
                         name = name,
-                        error = error.to_string()
+                        error = ext::said(&error)
                     ),
                 });
                 None
@@ -1821,7 +1996,7 @@ impl App {
                 text: ext::t!(
                     "notice-layout-not-saved",
                     name = name,
-                    error = error.to_string()
+                    error = ext::said(&error)
                 ),
             }),
         }
@@ -1836,7 +2011,7 @@ impl App {
                 text: ext::t!(
                     "notice-layout-not-deleted",
                     name = name,
-                    error = error.to_string()
+                    error = ext::said_io(&error)
                 ),
             });
         }
@@ -1866,7 +2041,7 @@ impl App {
                 text: ext::t!(
                     "notice-layout-not-renamed",
                     name = from,
-                    error = error.to_string()
+                    error = ext::said_io(&error)
                 ),
             });
         } else if self.model.settings.session.start_layout() == Some(from) {
@@ -2367,7 +2542,7 @@ impl App {
                 if let Err(error) = ops::hash::remember(&*self.platform, format) {
                     events.push(Event::Notify {
                         level: Level::Error,
-                        text: ext::t!("notice-hash-format", error = error.to_string()),
+                        text: ext::t!("notice-hash-format", error = ext::said(&error)),
                     });
                 }
             }
@@ -2376,7 +2551,16 @@ impl App {
             Command::RefreshVolumes => self.enumerate_volumes(),
             Command::Undo => self.undo(events),
             Command::Redo => self.redo(events),
-            Command::Settings(change) => self.change_settings(change),
+            Command::Settings(change) => {
+                let switched_on = match &change {
+                    model::SettingsChange::Plugin { id, enabled: true } => Some(id.clone()),
+                    _ => None,
+                };
+                self.change_settings(change);
+                if let Some(id) = switched_on {
+                    self.ask_about_plugins(|row| row.id == id);
+                }
+            }
             Command::EditFile(path) => self.edit_file(&path, events),
             Command::ExtSetting { ext, key, value } => {
                 if let Err(error) = self.ext_settings.set(&ext, &key, value) {
@@ -2385,7 +2569,7 @@ impl App {
                         text: ext::t!(
                             "notice-ext-settings-not-saved",
                             name = ext.as_str(),
-                            error = error.to_string()
+                            error = ext::said(&error)
                         ),
                     });
                 }
@@ -2413,6 +2597,7 @@ impl App {
             Command::PreviewCancel(pane) => self.cancel_preview(pane, events),
             Command::InstallPlugin(package) => self.install_plugin(package),
             Command::RemovePlugin(path) => self.remove_plugin(path),
+            Command::AskAboutPlugin(path) => self.ask_about_plugin(path),
             Command::InstallAvailable(id) => self.install_available(&id),
             Command::UpdateAll => self.update_all(),
             Command::SuggestNotNow(id) => self.suggest_not_now(id),
@@ -2494,7 +2679,7 @@ impl App {
                                     level: Level::Warning,
                                     text: ext::t!(
                                         "notice-no-last-session",
-                                        error = error.to_string()
+                                        error = ext::said(&error)
                                     ),
                                 });
                                 None
@@ -2583,7 +2768,7 @@ impl App {
                     text: ext::t!(
                         "notice-undo-failed",
                         step = command.label(),
-                        error = ops::said(&error)
+                        error = ext::said(&error)
                     ),
                 }),
             }
@@ -2607,7 +2792,7 @@ impl App {
                     text: ext::t!(
                         "notice-redo-failed",
                         step = command.label(),
-                        error = ops::said(&error)
+                        error = ext::said(&error)
                     ),
                 }),
             }
@@ -2819,8 +3004,8 @@ impl App {
                 level: Level::Error,
                 text: ext::t!(
                     "notice-format-failed",
-                    name = volume.name,
-                    error = error.to_string()
+                    name = volume_name(&volume, &volume.name),
+                    error = ext::said(&error)
                 ),
             });
         }
@@ -2849,13 +3034,13 @@ impl App {
         // drive that is gone and no listing keeps it busy while it is
         // unmounted.
         self.evacuate(
-            &volume.name,
+            &volume_name(&volume, &volume.name),
             &|location| on_volume(&volume.mount_point, location),
             events,
         );
         self.sync_panes(events);
         let platform = Arc::clone(&self.platform);
-        let name = volume.name.clone();
+        let name = volume_name(&volume, &volume.name);
         let share = volume.can_disconnect();
         let (title, doing) = if share {
             (
@@ -3260,11 +3445,7 @@ impl App {
                 || location.provider.0.to_owned(),
                 |connector| connector.schema().title.get(),
             ),
-            // The provider's own words, without the kernel's prefix.
-            message: match error {
-                Error::Io(io) => io.to_string(),
-                other => other.to_string(),
-            },
+            message: ext::said(error),
             retries,
         };
         self.model.connection_lost(pane, Some(lost));
@@ -3768,7 +3949,7 @@ impl App {
                 text: ext::t!(
                     "run-failed",
                     name = entry.name.clone(),
-                    error = error.to_string()
+                    error = ext::said(error)
                 ),
             });
             return;
@@ -3840,7 +4021,7 @@ impl App {
         ) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{}: {error}", entry.name),
+                text: format!("{}: {}", entry.name, ext::said(&error)),
             });
         }
     }
@@ -3870,7 +4051,7 @@ impl App {
             }
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{}: {}", command.label(), ops::said(&error)),
+                text: format!("{}: {}", command.label(), ext::said(&error)),
             }),
         }
         self.drain_pins();
@@ -4002,7 +4183,7 @@ impl App {
             ) => {}
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: ext::t!("notice-transfer-failed", error = ops::said(&error)),
+                text: ext::t!("notice-transfer-failed", error = ext::said(&error)),
             }),
         }
         self.attribute(pane, events);
@@ -4032,7 +4213,7 @@ impl App {
         let pinned_before = settings.pinned.clone();
         settings.apply(change);
         if settings.language != self.model.settings.language {
-            ext::i18n::set_language(settings.language.as_deref());
+            self.change_language(settings.language.as_deref());
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
@@ -4286,7 +4467,7 @@ impl App {
         if let Err(error) = self.platform.show(&path) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{}: {error}", ext::t!("properties")),
+                text: format!("{}: {}", ext::t!("properties"), ext::said(&error)),
             });
         }
     }
@@ -4360,7 +4541,7 @@ impl App {
             Err(Error::Cancelled) => {}
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{label}: {error}"),
+                text: format!("{label}: {}", ext::said(&error)),
             }),
         }
         if let Some((shown, path)) = &self.properties_shown
@@ -4512,7 +4693,7 @@ impl App {
                 return;
             }
             Ok(None) => (Level::Warning, ext::t!("reason-nothing-to-paste")),
-            Err(error) => (Level::Error, error.to_string()),
+            Err(error) => (Level::Error, ext::said(&error)),
         };
         events.push(Event::Notify {
             level,
@@ -4657,7 +4838,7 @@ impl App {
             }
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{label}: {}", ops::said(&error)),
+                text: format!("{label}: {}", ext::said(&error)),
             }),
         }
         self.drain_pins();
@@ -4818,7 +4999,7 @@ impl App {
             Err(error) => {
                 self.pending.push(Event::Notify {
                     level: Level::Error,
-                    text: format!("{}: {error}", key.location),
+                    text: format!("{}: {}", key.location, ext::said(&error)),
                 });
                 return;
             }
@@ -5405,6 +5586,16 @@ impl App {
         });
     }
 
+    /// Switches the language. Labels are looked up as they are drawn; the
+    /// decorators' columns are texts made once, so they are made again.
+    fn change_language(&mut self, language: Option<&str>) {
+        ext::i18n::set_language(language);
+        let panes: Vec<PaneId> = self.live.keys().copied().collect();
+        for pane in panes {
+            self.schedule_redecorate(pane);
+        }
+    }
+
     /// Drops what the pane's decorators cached and decorates the whole
     /// listing again.
     fn redecorate(&mut self, pane: PaneId, events: &mut Vec<Event>) {
@@ -5506,10 +5697,11 @@ impl App {
                     && !matches!(error, Error::Cancelled)
                 {
                     warn!(index = index.0, %error, "search index failed");
-                    self.model
-                        .index_search
-                        .errors
-                        .push(format!("{}: {error}", index.0));
+                    self.model.index_search.errors.push(format!(
+                        "{}: {}",
+                        index.0,
+                        ext::said(&error)
+                    ));
                 }
                 job.pending = job.pending.saturating_sub(1);
                 if job.pending == 0 {
@@ -5536,7 +5728,7 @@ impl App {
                 if settings != self.model.settings {
                     debug!("settings file changed");
                     if settings.language != self.model.settings.language {
-                        ext::i18n::set_language(settings.language.as_deref());
+                        self.change_language(settings.language.as_deref());
                     }
                     self.pins.sync(&settings.pinned);
                     self.pins.sync_open(&settings);
@@ -5653,7 +5845,7 @@ impl App {
                     }),
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: ext::t!("notice-copy-failed", error = error.to_string()),
+                        text: ext::t!("notice-copy-failed", error = ext::said(&error)),
                     }),
                 }
             }
@@ -5745,7 +5937,8 @@ impl App {
                     Some(row) => *row = *plugin,
                     None => self.plugins.push(*plugin),
                 }
-                events.push(Event::PluginInstalled { path });
+                events.push(Event::PluginInstalled { path: path.clone() });
+                self.ask_about_plugin(path);
             }
             Msg::PluginRemoved {
                 path,
@@ -5754,13 +5947,47 @@ impl App {
                 // A plugin unpacked in this session was never loaded: its
                 // row goes with its folder. One the host loaded stays,
                 // marked, until the next start.
-                self.plugins
-                    .retain(|row| row.path != path || row.status != PluginStatus::Installed);
+                self.plugins.retain(|row| {
+                    let never_loaded = matches!(
+                        row.status,
+                        PluginStatus::Installed | PluginStatus::Untrusted
+                    );
+                    row.path != path || !never_loaded
+                });
                 if let Some(row) = self.plugins.iter_mut().find(|row| row.path == path) {
                     row.removed = true;
                 }
             }
             Msg::PluginRecord(record) => self.installed = record,
+            Msg::PluginTrusted(path) => {
+                self.asked_about.remove(&path);
+            }
+            Msg::PluginAsked(path) => self.plugin_is(&path, PluginStatus::Untrusted),
+            Msg::PluginAnswered {
+                path,
+                asked,
+                answer,
+            } => {
+                self.asked_about.remove(&path);
+                match answer {
+                    PluginAnswer::NotNow => {}
+                    PluginAnswer::Remove => self.remove_plugin(path),
+                    PluginAnswer::Allow => {
+                        self.change_settings(model::SettingsChange::PluginAllowed {
+                            id: asked.id,
+                            folder_sha256: asked.folder_sha256,
+                        });
+                        self.plugin_is(&path, PluginStatus::Installed);
+                    }
+                }
+            }
+            Msg::PluginNotRead { path, text } => {
+                self.asked_about.remove(&path);
+                events.push(Event::Notify {
+                    level: Level::Error,
+                    text,
+                });
+            }
             Msg::RegistryCached(cached) => self.registry_cached(cached),
             Msg::RegistryChecking => self.registry_checking(),
             Msg::RegistryDone {
@@ -5849,7 +6076,7 @@ impl App {
                     (_, Err(error)) => {
                         events.push(Event::Notify {
                             level: Level::Warning,
-                            text: ext::t!("notice-folder-not-listed", error = error.to_string()),
+                            text: ext::t!("notice-folder-not-listed", error = ext::said(&error)),
                         });
                         self.model.tree_done(pane, folder);
                     }
@@ -5949,7 +6176,7 @@ impl App {
                     }
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("{}: {error}", ext::t!("properties")),
+                        text: format!("{}: {}", ext::t!("properties"), ext::said(&error)),
                     }),
                 }
             }
@@ -5974,7 +6201,7 @@ impl App {
                         .collect();
                     for volume in &removed {
                         self.evacuate(
-                            &volume.name,
+                            &volume_name(volume, &volume.name),
                             &|location| on_volume(&volume.mount_point, location),
                             events,
                         );
@@ -6577,7 +6804,7 @@ impl App {
                         ext::t!(
                             "list-failed",
                             location = location.to_string(),
-                            error = error.to_string()
+                            error = ext::said(error)
                         )
                     }),
                 );
@@ -6931,20 +7158,11 @@ impl App {
                 if self.internal.remove(&id) {
                     return;
                 }
-                // An install says what went wrong in the user's words, and
-                // so do the file operations.
-                let install = self.install_finished(id);
-                let said = |error: &Error| {
-                    if install {
-                        plugins::said(error)
-                    } else {
-                        ops::said(error)
-                    }
-                };
+                self.install_finished(id);
                 let state = match &result {
                     Ok(()) => JobState::Done,
                     Err(Error::Cancelled) => JobState::Cancelled,
-                    Err(error) => JobState::Failed(said(error)),
+                    Err(error) => JobState::Failed(ext::said(error)),
                 };
                 if let Err(error) = &result
                     && !matches!(error, Error::Cancelled)
@@ -6962,7 +7180,7 @@ impl App {
                     });
                     events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("{name}: {}", said(error)),
+                        text: format!("{name}: {}", ext::said(error)),
                     });
                 }
                 if let Some(job) = self.size_jobs.remove(&id) {

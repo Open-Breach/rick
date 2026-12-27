@@ -23,11 +23,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::Host;
+use ext::i18n::label;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
     Capabilities, Extension, Field, Invocation, JobRunner, Key, Manifest, MenuPlace, Modifiers,
     Platforms, Points, Registry, SettingsSchema, SettingsStore, Shortcut, Text, UiHost, Value,
-    Version, View,
+    Version, View, t,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -75,6 +76,7 @@ impl TerminalExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },
@@ -184,14 +186,13 @@ impl Action for OpenConsole {
             }
             _ => ctx.location.clone(),
         };
-        let dir = local_path(&folder).ok_or(Error::Unsupported(
-            "the console opens in a folder on the local disk",
-        ))?;
+        let dir = local_path(&folder)
+            .ok_or_else(|| Error::Unsupported(label(t!("terminal-local-only"))))?;
         if wants_system_terminal(self.settings.as_ref()) {
             let host = self
                 .host
                 .as_ref()
-                .ok_or(Error::Unsupported("no host to open a terminal with"))?;
+                .ok_or_else(|| Error::Unsupported(label(t!("terminal-no-platform"))))?;
             // Rick types the script into an embedded console; here the
             // terminal is opened with it.
             let command = match ctx.selection.as_slice() {

@@ -93,5 +93,8 @@ preview-3d-3mf-xml = the model part is not well-formed XML: { $error }
 preview-3d-3mf-no-element = the model part has no model element
 preview-3d-rendered = Rendered
 
+preview-3d-file-too-large = 3D model larger than 1 GiB
+preview-3d-not-a-model = not a 3D model this previewer renders
+
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-preview-3d-name = 3D model preview

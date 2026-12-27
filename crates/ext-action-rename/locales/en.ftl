@@ -2,6 +2,7 @@
 
 rename-bulk-rename = Bulk rename…
 rename-select-the-entries-to-rename-first = select the entries to rename first
+rename-local-only = bulk rename works in a folder on the local disk
 rename-rename = Rename
 rename-pattern = Pattern
 rename-find = Find

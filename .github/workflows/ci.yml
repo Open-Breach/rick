@@ -84,7 +84,9 @@ jobs:
     needs: [changes, fmt]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.RUNNER_LINUX_X64 || 'ubuntu-24.04' }}
-    timeout-minutes: 25
+    # About 13 minutes with a cache, and 25 without one, which is saved at
+    # the end: a job that is stopped there leaves the next one without it too.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup

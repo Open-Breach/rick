@@ -19,6 +19,7 @@
 
 pub mod plan;
 
+use ext::i18n::label;
 use ext::t;
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -72,6 +73,7 @@ impl RenameExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM],
                 connections: &[],
                 commands: &[],
             },
@@ -199,9 +201,8 @@ impl Action for BulkRename {
         if ctx.selection.is_empty() {
             return Ok(ActionOutcome::Done);
         }
-        let folder = local_path(&ctx.location).ok_or(Error::Unsupported(
-            "bulk rename works in a folder on the local disk",
-        ))?;
+        let folder = local_path(&ctx.location)
+            .ok_or_else(|| Error::Unsupported(label(t!("rename-local-only"))))?;
         let entries = ctx.selection.clone();
         let preview_entries = entries.clone();
         // As it is now: read on every key, a large folder would hold the

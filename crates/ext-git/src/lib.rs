@@ -93,6 +93,11 @@ impl GitExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[".git"],
+                permissions: &[
+                    ext::permission::FILESYSTEM,
+                    ext::permission::NETWORK,
+                    ext::permission::PROGRAMS,
+                ],
                 connections: &[],
                 commands: &[],
             },

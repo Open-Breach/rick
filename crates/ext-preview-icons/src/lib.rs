@@ -100,6 +100,7 @@ impl IconsPreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -157,7 +158,9 @@ impl Previewer for IconsPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("icon container larger than 64 MiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-icons-too-large"
+            ))));
         }
         let doc = IconDoc::new(&bytes)?;
         tracing::debug!(
@@ -205,15 +208,9 @@ impl IconDoc {
     /// `Error::Io` when the container does not parse (a truncated file, an
     /// XPM with a bad colour) or when no variant of it can be decoded.
     pub fn new(bytes: &[u8]) -> Result<Self, Error> {
-        let invalid = |message: String| {
-            Error::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                message,
-            ))
-        };
         let (container, xpm, layer) = if xpm::is_xpm(bytes) {
             let text = String::from_utf8_lossy(bytes).into_owned();
-            let picture = xpm::parse(&text).map_err(|e| invalid(format!("XPM: {e}")))?;
+            let picture = xpm::parse(&text).map_err(container::damaged)?;
             let container = Container {
                 format: Format::Xpm,
                 variants: vec![Variant {
@@ -242,12 +239,14 @@ impl IconDoc {
             .map(|(i, _)| i)
             .collect();
         if pages.is_empty() {
-            let reasons: Vec<String> = container
+            let mut reasons: Vec<String> = container
                 .variants
                 .iter()
                 .filter_map(|v| v.pixels.as_ref().err().cloned())
                 .collect();
-            return Err(invalid(t!(
+            // Every damaged variant gives the same reason: say it once.
+            reasons.dedup();
+            return Err(container::invalid(t!(
                 "preview-icons-none-decodable",
                 format = container.format.name(),
                 reasons = if reasons.is_empty() {

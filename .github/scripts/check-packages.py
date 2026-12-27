@@ -5,10 +5,12 @@ The release workflow's smoke test runs it in the directory that holds
 `plugins-<platform>.json` and the packages it lists (issue 250,
 specs/plugin-distribution.md §4): the manifest has the shape the plugin
 registry's publisher reads (Open-Breach/trebuchet, docs/spec.md 7.4), it
-lists fourteen packages, each is a file that is there with the size and the
-SHA-256 the manifest gives, named `<id>-<version>-<platform>.rkp`, and each
-holds the plugin's folder `<id>/` with a `plugin.toml` built for the Rick
-the manifest names.
+lists separate plugins only, those the registry does not have in their
+version yet, each is a file that is there with the size and the SHA-256 the
+manifest gives, named `<id>-<version>-<platform>.rkp`, and each holds the
+plugin's folder `<id>/` with a `plugin.toml` of this build that names the
+version and the protocols the manifest does. A package the manifest does not
+list is an error.
 
     check-packages.py <manifest> <platform>
 """
@@ -20,11 +22,11 @@ import sys
 import zipfile
 from pathlib import Path
 
-# The separate plugins of a platform: fourteen each. ZFS is Linux only, and the
+# The separate plugins of a platform: fifteen each. ZFS is Linux only, and the
 # media previewer is separate where the GStreamer runtime travels with it.
-EVERYWHERE = {"git", "svn", "ssh", "vfs-s3", "vfs-azure", "vfs-gcs", "preview-office", "preview-3d", "preview-psd", "preview-data", "preview-raw", "preview-mail", "preview-notebook"}
+EVERYWHERE = {"git", "svn", "ssh", "vfs-s3", "vfs-azure", "vfs-gcs", "preview-office", "preview-3d", "preview-psd", "preview-data", "preview-raw", "preview-heic", "preview-mail", "preview-notebook"}
 TOP = ["app", "app_version", "platform", "plugins"]
-ENTRY = ["id", "name", "description", "version", "api_version", "meta", "file", "size", "sha256"]
+ENTRY = ["id", "name", "description", "version", "api_version", "protocol", "protocol_min", "meta", "file", "size", "sha256"]
 
 
 def fail(message):
@@ -44,8 +46,11 @@ def main():
     rick = manifest["app_version"]
     expected = EVERYWHERE | ({"zfs"} if platform.startswith("linux") else {"preview-media"})
     listed = [entry["id"] for entry in manifest["plugins"]]
-    if sorted(listed) != sorted(expected) or listed != sorted(listed):
-        fail(f"{path}: lists {listed}, not {sorted(expected)} in that order")
+    if listed != sorted(set(listed)) or not set(listed) <= expected:
+        fail(f"{path}: lists {listed}, not some of {sorted(expected)} in that order")
+    files = {package.name for package in path.parent.glob(f"*-{platform}.rkp")}
+    if extra := files - {entry["file"] for entry in manifest["plugins"]}:
+        fail(f"{path}: does not list {sorted(extra)}")
     for entry in manifest["plugins"]:
         ident = entry["id"]
         if list(entry) != ENTRY:
@@ -75,6 +80,10 @@ def main():
         built_for = re.search(r'^rick = "(.*)"$', toml, re.M)
         if not built_for or built_for.group(1) != rick:
             fail(f"{ident}: plugin.toml is built for {built_for and built_for.group(1)}, not {rick}")
+        for key in ("version", "protocol", "protocol_min"):
+            says = re.search(rf'^{key} = "?(.*?)"?$', toml, re.M)
+            if not says or says.group(1) != str(entry[key]):
+                fail(f"{ident}: plugin.toml has {key} {says and says.group(1)}, the manifest {entry[key]}")
         print(f"{name}: {len(data)} bytes, {len(names)} files, for Rick {rick}")
     print(f"{path.name}: {len(listed)} packages, each as its manifest says")
 

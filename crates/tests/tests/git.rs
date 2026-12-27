@@ -32,7 +32,7 @@ use ui_egui::{EguiHost, RickUi};
 use crate::boundary::shipped_on;
 
 /// Runs `git` in `dir` for the set-up.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -58,7 +58,7 @@ fn checked_out(path: &Path) -> Option<String> {
 }
 
 /// Turns `dir` into a repository with one commit of everything in it.
-fn init_repo(dir: &Path) {
+pub(crate) fn init_repo(dir: &Path) {
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["config", "user.name", "Rick Test"]);
     git(dir, &["config", "user.email", "rick@example.com"]);
@@ -145,7 +145,7 @@ impl UiHost for Scripted {
 }
 
 /// The app with the Git extension loaded, driven headlessly.
-struct Driver {
+pub(crate) struct Driver {
     app: App,
     ui: Arc<Scripted>,
     events: Vec<Event>,
@@ -166,7 +166,7 @@ impl Driver {
         Self::with(start, &fake, plugin)
     }
 
-    fn with(start: &Path, fake: &Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
+    pub(crate) fn with(start: &Path, fake: &Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
         let ui = Arc::new(Scripted::default());
         let app = App::new(Config {
             platform: fake.clone(),
@@ -227,6 +227,18 @@ impl Driver {
             .map_or_else(|| panic!("no entry {name}"), |e| e.id)
     }
 
+    /// Commits `names` as `message`, which the action asks for.
+    pub(crate) fn commit(&mut self, names: &[&str], message: &str) {
+        let mut prompt = self
+            .ui
+            .prompt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *prompt = Some(message.to_owned());
+        drop(prompt);
+        self.run("git.commit", names);
+    }
+
     /// Selects `names` and runs `action` on the selection.
     fn run(&mut self, action: &'static str, names: &[&str]) {
         let ids: Vec<EntryId> = names.iter().map(|n| self.id_of(n)).collect();
@@ -255,7 +267,7 @@ impl Driver {
     }
 
     /// The Git column's text for `name`.
-    fn status_text(&self, name: &str) -> Option<String> {
+    pub(crate) fn status_text(&self, name: &str) -> Option<String> {
         let id = self.id_of(name);
         self.tab()
             .decorations
@@ -417,8 +429,7 @@ fn runs_every_action(driver: fn(&Path) -> Driver) {
     fs::write(work.join("tracked.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
     d.step(Command::Refresh(d.pane));
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some("Modified"));
-    *d.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("second".into());
-    d.run("git.commit", &["tracked.txt"]);
+    d.commit(&["tracked.txt"], "second");
     assert_eq!(git(&work, &["log", "--oneline"]).lines().count(), 2);
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some(""));
 
@@ -631,6 +642,36 @@ fn the_context_menu_shows_the_git_group_only_inside_the_repository() {
         harness.query_by_label("Git commit").is_some(),
         "Git commit is in the group"
     );
+}
+
+/// The Git column holds texts made while the folder was listed; they
+/// follow a change of the language too.
+#[test]
+fn the_status_column_follows_the_language() {
+    // The language is one for the whole process.
+    if !tests::alone("git::the_status_column_follows_the_language") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    git(dir.path(), &["init", "-q"]);
+    fs::write(dir.path().join("new.txt"), "new").unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path());
+    for (language, status) in [
+        ("en", "Untracked"),
+        ("de", "Unversioniert"),
+        ("en", "Untracked"),
+    ] {
+        harness.state_mut().app_mut().handle(
+            Command::Settings(model::SettingsChange::Language(Some(language.to_owned()))),
+            &mut Vec::new(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while harness.query_all_by_label_contains(status).count() == 0 {
+            assert!(Instant::now() < deadline, "{status} does not show");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 /// `path` as a `file://` URL, which git clones like a remote one.

@@ -725,6 +725,35 @@ fn raw_photos_show_what_they_show_without_the_interface() {
     assert_ne!(refused(&both, &cut), "");
 }
 
+/// Photos turned, with transparency and with a small picture, and one that is
+/// cut off. On a machine without libheif each says that it is missing.
+#[test]
+fn heic_photos_show_what_they_show_without_the_interface() {
+    let settings = Arc::<Memory>::default();
+    let heic = ext_preview_heic::HeicPreview::new();
+    let (_dir, _host, both) = both("ext_preview_heic", &heic, &settings);
+    let [there, here] = both.each_ref().map(|r| r.settings_schemas().to_vec());
+    assert_eq!(there, here);
+    assert_eq!(there.len(), 1);
+    let there = ext_preview_heic::Library::default().bind().is_ok();
+    assert!(there || std::env::var_os("RICK_REQUIRE_LIBHEIF").is_none());
+    let photos: Vec<_> = fixtures("ext-preview-heic")
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "heic"))
+        .collect();
+    assert_eq!(photos.len(), 7);
+    for photo in &photos {
+        let content = compare(&both, photo);
+        assert_eq!(content.is_none(), there, "{content:?}");
+    }
+    if there {
+        let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let whole = std::fs::read(&photos[0]).unwrap_or_else(|e| panic!("{e}"));
+        let cut = write(files.path(), "cut.heic", &whole[..whole.len() / 4]);
+        assert_ne!(refused(&both, &cut), "");
+    }
+}
+
 /// A photo on a server that goes silent once it is open: whoever moves on is
 /// not kept waiting, and nothing more is read for them.
 #[test]

@@ -73,6 +73,7 @@ impl Late {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[ConnectionSpec {
                     provider: STORE,
                     section: ConnectionSection::Cloud,
@@ -419,10 +420,7 @@ fn a_plugin_that_comes_without_its_provider_ends_the_wait() {
     for (plugin, toasts) in [
         (
             Late::new(|_| Err(Error::Unsupported("no key"))),
-            vec![(
-                Level::Error,
-                "Extension late refused: unsupported: no key".to_owned(),
-            )],
+            vec![(Level::Error, "Extension late refused: no key".to_owned())],
         ),
         (Late::new(|_| Ok(())), Vec::new()),
     ] {

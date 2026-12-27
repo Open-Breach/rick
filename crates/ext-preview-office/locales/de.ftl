@@ -59,6 +59,11 @@ preview-office-looked-in = Gesucht in:
 preview-office-not-there = { $path }: nicht vorhanden
 preview-office-system-loader = Bibliothekssuche des Systems: { $error }
 
+preview-office-not-office = das ist kein Office-Dokument
+preview-office-pdf-unread = das PDF von LibreOffice ließ sich nicht lesen
+preview-office-soffice-filter = LibreOffice-Programm
+preview-office-pdfium-filter = pdfium-Bibliothek
+
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-preview-office-name = Office-Vorschau
 plugin-preview-office-description = Zeigt Office-Dokumente, Word, Excel, PowerPoint und OpenDocument, und wandelt sie dafür mit LibreOffice um.

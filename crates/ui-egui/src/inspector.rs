@@ -579,7 +579,7 @@ fn apply_preview_act(
                 .map_err(types::Error::from_io)
                 .and_then(|()| app.platform().open(&folder));
             if let Err(error) = shown {
-                requests.push(Request::Toast(ext::Level::Error, error.to_string()));
+                requests.push(Request::Toast(ext::Level::Error, ext::said(&error)));
             }
         }
     }

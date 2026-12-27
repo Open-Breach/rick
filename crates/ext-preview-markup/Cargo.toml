@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-markup"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for the structured text formats: Markdown and HTML rendered as documents, CSV and TSV as a virtualised grid, each with the Rendered toggle to the source."
 edition.workspace = true
 license.workspace = true

@@ -23,6 +23,8 @@ preview-markup-shown = Shown
 preview-markup-first = first { $size }
 preview-markup-rows-and-columns = { $rows }{ $more } rows × { $columns } columns
 
+preview-markup-not-markup = not a Markdown or HTML file
+
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-preview-markup-name = Markup preview
 plugin-preview-markup-description = Shows Markdown and HTML as documents and CSV and TSV as a table, each with a switch to the source.

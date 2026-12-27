@@ -1,6 +1,6 @@
 [package]
 name = "ext-action-terminal"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Open console action: an embedded terminal tab through a pseudo-terminal and a small terminal emulator, or the system terminal when the setting says so; as a plugin."
 edition.workspace = true
 license.workspace = true

@@ -73,6 +73,7 @@ separate=(
   "preview-psd|[^|]*|previewer"
   "preview-data|[^|]*|previewer"
   "preview-raw|[^|]*|previewer"
+  "preview-heic|[^|]*|previewer"
   "preview-mail|[^|]*|previewer"
   "preview-notebook|[^|]*|previewer"
 )

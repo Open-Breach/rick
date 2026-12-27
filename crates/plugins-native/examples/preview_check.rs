@@ -68,6 +68,7 @@ fn table(host: &Host) -> String {
         let status = match &plugin.status {
             PluginStatus::Loaded => "loaded".to_owned(),
             PluginStatus::Disabled => "disabled".to_owned(),
+            PluginStatus::Untrusted => "not allowed".to_owned(),
             PluginStatus::Refused(reason) => format!("refused ({reason})"),
         };
         // Writing into a String cannot fail.
@@ -88,6 +89,8 @@ fn run(args: &Args) -> Result<String, String> {
     let host = Host::load(&Options {
         dirs: Options::dirs(&exe, &native.config_dir()),
         platform: Some(native.clone()),
+        // The plugins of the build it checks.
+        trusted: Some(std::sync::Arc::new(|_, _| true)),
         ..Options::default()
     });
     let mut out = table(&host);

@@ -98,6 +98,7 @@ impl Preview3d {
                 platforms: Platforms::ALL,
                 previews: &["stl", "obj", "3mf", "stp", "step"],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -469,11 +470,13 @@ impl Previewer for Previewer3d {
         }
         let bytes = ext::read_bytes(&*provider, loc, Some(MAX_BYTES + 1), &cancel).await?;
         if bytes.len() > MAX_BYTES {
-            return Err(Error::Unsupported("3D model larger than 1 GiB"));
+            return Err(Error::Unsupported(ext::i18n::label(t!(
+                "preview-3d-file-too-large"
+            ))));
         }
         let sniff = &bytes[..bytes.len().min(SNIFF)];
         let (format, _) = detect(&entry.name, sniff, Some(bytes.len() as u64))
-            .ok_or(Error::Unsupported("not a 3D model this previewer renders"))?;
+            .ok_or_else(|| Error::Unsupported(ext::i18n::label(t!("preview-3d-not-a-model"))))?;
         let materials = if format == Format::Obj {
             materials_of(&bytes, loc, &*provider, &cancel).await?
         } else {

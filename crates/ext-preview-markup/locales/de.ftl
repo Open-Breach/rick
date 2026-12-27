@@ -29,6 +29,8 @@ preview-markup-rows-and-columns = { $rows ->
    *[other] { $columns } Spalten
 }
 
+preview-markup-not-markup = das ist keine Markdown- oder HTML-Datei
+
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-preview-markup-name = Markup-Vorschau
 plugin-preview-markup-description = Zeigt Markdown und HTML als Dokument, CSV und TSV als Tabelle, und auf Wunsch jeweils den Quelltext.

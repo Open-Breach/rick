@@ -9,6 +9,7 @@
 //! ([`ActionOutcome::Later`]), and confirming the form starts the install
 //! job.
 
+use ext::i18n::label;
 use ext::t;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -342,8 +343,9 @@ fn selected_source(installer: &Installer, ctx: &ActionCtx) -> Option<PathBuf> {
 }
 
 /// What a file handed to the installer by its path must be.
-const SOURCE_KINDS: &str =
-    "the file must be a tar (gz, xz, bz2, zst) or zip archive or an AppImage";
+fn not_a_source() -> Error {
+    Error::Unsupported(label(t!("installer-source-kinds")))
+}
 
 /// Whether the file at `path` is one the installer takes: an AppImage or
 /// an archive by its name.
@@ -1084,7 +1086,7 @@ pub fn install_form(
             K_ICON_FILE,
             t!("installer-icon-file"),
             "",
-            vec![("Images", &["svg", "png"][..])],
+            vec![(label(t!("installer-images")), &["svg", "png"][..])],
         ));
     }
     form = form.field(Field::preview_here());
@@ -1479,10 +1481,12 @@ impl CliCommand for InstallCommand {
         };
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         if !is_source(&path) {
-            return Err(Error::Unsupported(SOURCE_KINDS));
+            return Err(not_a_source());
         }
         if !std::fs::metadata(&path).map_err(Error::from_io)?.is_file() {
-            return Err(Error::Unsupported("the archive must be a file"));
+            return Err(Error::Unsupported(label(t!(
+                "installer-archive-not-a-file"
+            ))));
         }
         Ok(CliOutcome::Outcome(install_through_form(
             &self.0, &path, None, force_arch, jobs,
@@ -1525,7 +1529,7 @@ impl CliCommand for InstallRickCommand {
         };
         let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
         if !folder.join(install::RICK_MAIN).is_file() {
-            return Err(Error::Unsupported("the folder must hold the rick binary"));
+            return Err(Error::Unsupported(label(t!("installer-no-rick-in-folder"))));
         }
         if !detect::valid_version(version) {
             return Err(err(InstallError::Invalid(t!(
@@ -1612,9 +1616,8 @@ impl Action for Install {
         if !crate::supported() {
             return Err(err(InstallError::Unsupported));
         }
-        let archive = selected_source(&self.0, &ctx).ok_or(Error::Unsupported(
-            "select one tar or zip archive or one AppImage on the local disk",
-        ))?;
+        let archive = selected_source(&self.0, &ctx)
+            .ok_or_else(|| Error::Unsupported(label(t!("installer-select-one-source"))))?;
         Ok(install_through_form(&self.0, &archive, None, false, jobs))
     }
 }
@@ -1672,7 +1675,7 @@ impl Action for Run {
         }
         let path = self
             .runnable(&ctx)
-            .ok_or(Error::Unsupported("select one AppImage on the local disk"))?;
+            .ok_or_else(|| Error::Unsupported(label(t!("installer-select-one-appimage"))))?;
         let host = self.0.provider.host();
         match appimage::run(&**host, &self.0.libraries(), &path)? {
             appimage::Ran::Started => {}
@@ -1854,7 +1857,7 @@ impl Action for Update {
             return Err(Error::NotFound);
         }
         if !is_source(&archive) {
-            return Err(Error::Unsupported(SOURCE_KINDS));
+            return Err(not_a_source());
         }
         Ok(install_through_form(
             &self.0,

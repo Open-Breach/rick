@@ -305,7 +305,7 @@ impl HashDialog {
         if let Some(text) = asked.copy
             && let Err(error) = app.platform().set_text(&text)
         {
-            requests.push(Request::Toast(Level::Error, error.to_string()));
+            requests.push(Request::Toast(Level::Error, ext::said(&error)));
         }
         if let Some(id) = asked.cancel {
             requests.push(Request::Command(Command::CancelJob(id)));

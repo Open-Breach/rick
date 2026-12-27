@@ -196,3 +196,36 @@ pub(crate) fn english() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| ext::i18n::add_bundled("en", app::LOCALE_EN));
 }
+
+/// Chooses German, with the strings the application bundles, for the unit
+/// test `test` (`plugin_text::tests::a_name`), and says whether the test
+/// goes on. The language is the process's, which the other tests read
+/// English in: the first call runs the test again in a process of its own,
+/// passes its failure on and says `false`; there the call says `true`.
+#[cfg(test)]
+pub(crate) fn german(test: &str) -> bool {
+    /// Names the test of the second process, in its environment.
+    const MARK: &str = "RICK_TEST_GERMAN";
+    if std::env::var(MARK).is_ok_and(|name| name == test) {
+        english();
+        for plugin in app::PLUGIN_LOCALES_DE {
+            ext::i18n::add_bundled("de", plugin);
+        }
+        ext::i18n::add_bundled("de", app::LOCALE_DE);
+        ext::i18n::set_language(Some("de"));
+        return true;
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
+    let output = std::process::Command::new(&exe)
+        .args([test, "--exact", "--nocapture"])
+        .env(MARK, test)
+        .output()
+        .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{test} in German:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}

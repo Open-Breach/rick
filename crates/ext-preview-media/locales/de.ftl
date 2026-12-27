@@ -69,6 +69,13 @@ preview-media-not-played = GStreamer konnte diese Datei nicht abspielen: { $reas
 preview-media-timed-out = GStreamer hat nicht rechtzeitig geantwortet
 preview-media-cancelled = abgebrochen
 
+preview-media-pcm = PCM, { $bits } Bit
+preview-media-pcm-float = PCM, { $bits } Bit, Gleitkomma
+preview-media-wave-format = WAVE-Format 0x{ $number }
+preview-media-flac-depth = FLAC, { $bits } Bit
+preview-media-not-media = das ist keine Mediendatei, die diese Vorschau abspielen kann
+preview-media-not-prepared = die Wiedergabe ließ sich nicht vorbereiten
+
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-preview-media-name = Medien-Vorschau
 plugin-preview-media-description = Spielt Audio und Video mit GStreamer ab: mit Steuerung, Wellenform, Cover, Tags und Angaben zu den Datenströmen.

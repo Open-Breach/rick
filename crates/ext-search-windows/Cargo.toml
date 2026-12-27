@@ -1,6 +1,6 @@
 [package]
 name = "ext-search-windows"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Windows Search connector: the system index queried with Windows Search SQL over OLE DB, feeding the title-row search box on Windows."
 edition.workspace = true
 license.workspace = true

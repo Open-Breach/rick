@@ -125,6 +125,12 @@ pub(super) fn create_private(to: &Path) -> io::Result<File> {
         .open(to)
 }
 
+/// `st_ctime` of what `path` leads to, in nanoseconds.
+pub(super) fn change_time(path: &Path) -> io::Result<i128> {
+    let meta = std::fs::metadata(path)?;
+    Ok(i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()))
+}
+
 /// Device and inode of what `path` leads to, following links.
 pub(super) fn identity(path: &Path) -> io::Result<u128> {
     let meta = std::fs::metadata(path)?;

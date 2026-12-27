@@ -9,6 +9,10 @@ the pull request that brought the change.
 
 ### Added
 
+- Rick asks before it loads a plugin that did not come from its plugin
+  list: one from a file, from an address or put into the plugins folder by
+  hand. The question names the file, its SHA-256 and what the plugin says it
+  uses, and *Allow* holds until a file of the plugin changes (#450).
 - An item that cannot be copied, moved or deleted for good no longer ends
   the whole operation. Rick names the item with its path and the reason
   and offers *Retry*, *Skip*, *Skip all* and *Cancel*; at the end it says
@@ -116,6 +120,12 @@ the pull request that brought the change.
   date in *File info*. The footer says that it is the embedded picture and
   gives both sizes. The Icons view shows them too, and only the parts
   needed are read. A plugin of its own, under *Extensions* (#441).
+- **HEIC photos in the preview**: what iPhones take shows upright, with
+  camera, lens, exposure and date in *File info*, and in the Icons view.
+  Rick uses the libheif of your system for it and does not bring one: where
+  it or its HEVC decoder is missing, the pane says which and gives the
+  command that installs it. A plugin of its own, under *Extensions*
+  (#453).
 - **Saved e-mails in the preview**: an EML file shows subject, sender,
   recipients and date, then the message with the pictures it holds, then
   its attachments with type and size. Nothing is loaded from the web,
@@ -225,6 +235,15 @@ the pull request that brought the change.
   action says with `Action::role` that Rick hands it a rename of several
   entries, the console of a script, the start of a program or a restore from
   the Trash (#416).
+- Your plugins stay when Rick is updated. From this release on a plugin no
+  longer belongs to one version of Rick: those you installed go on working
+  after the next updates, and only a plugin that itself has a new version is
+  offered as an update under *Extensions*. The ones you have from 0.6.2 are
+  replaced once more, with *Update all* (#450).
+- Plugins have versions of their own, beginning with 0.7.0, and a release
+  publishes only those that changed. `plugin.toml` says which protocols of
+  the plugin interface a plugin speaks; one that does not fit is refused with
+  *Needs a newer Rick* or *Built for an older Rick* (#450).
 
 ### Fixed
 
@@ -260,6 +279,13 @@ the pull request that brought the change.
   connections, and the plugins' own names and descriptions under
   *Extensions*. What a server, a program or a file format says in its own
   words stays as it is (#436).
+- More of Rick is in German: error messages, the names of the keys in menus
+  and shortcuts, weekdays and months with the day first (*24. Aug*), plugins
+  that are off or only suggested, network shares, a job that waits for an
+  answer, the values in a photo's EXIF section and why a preview could not
+  read a file (#448).
+- An error names what went wrong without the kind of error in front of it,
+  such as *I/O error:* or *extension preview-sheet:* (#448).
 - An Azure Blob connection works with the address Azure shows for the
   account, such as `https://account.blob.core.windows.net`, as its
   endpoint. Rick took it for an emulator's and every request failed with
@@ -407,7 +433,7 @@ the pull request that brought the change.
   column header's menu (#410).
 - A folder and something in it, both selected, are downloaded once (#410).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
-  Until Rick can show them they appear in the hex view (#412).
+  Without their plugins, HEIC and CR3 show in the hex view (#412).
 - *Run* on an executable script starts it when the console is set to the
   system terminal: the terminal opened without the script. On Linux the
   window also stays open after the script, with your shell in it, so its

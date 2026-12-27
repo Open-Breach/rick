@@ -52,7 +52,7 @@ preview-psd-packed = Das Gesamtbild ist auf eine Art gepackt, die nicht unterst�
 preview-psd-damaged = Diese Datei ist beschädigt oder unvollständig.
 preview-psd-unknown = Das ist keine Photoshop-Datei einer bekannten Art.
 preview-psd-too-large = Dieses Bild ist zu groß für eine Vorschau: { $width } × { $height } Pixel.
-preview-psd-too-large-to-hold = Dateien über { $size } lassen sich nur aus einem Ordner auf diesem Computer zeigen.
+preview-psd-too-large-to-hold = Dateien über { $size } lassen sich nur aus einem Ordner auf diesem Rechner zeigen.
 preview-psd-changed = Diese Datei wurde inzwischen geändert.
 # Vor dem kleinen Bild, das stattdessen zu sehen ist.
 preview-psd-thumbnail-instead = Das Vorschaubild in der Datei:

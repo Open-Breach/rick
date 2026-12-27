@@ -1284,6 +1284,7 @@ impl IndexExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -2124,6 +2125,7 @@ mod held_folder {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -3411,6 +3413,7 @@ mod net {
                     platforms: Platforms::ALL,
                     previews: &[],
                     markers: &[],
+                    permissions: &[],
                     connections: &[ext::ConnectionSpec {
                         provider: ID,
                         section: ext::ConnectionSection::Network,
@@ -4673,6 +4676,7 @@ impl AsksLater {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -4771,7 +4775,7 @@ fn a_text_that_comes_later_is_shown_when_it_is_there() {
                 assert!(arrives.send(Ok(("Log".into(), text.into()))).is_ok());
             }
             Some(Err(error)) => {
-                notices.push(format!("Ask later: {}", ops::said(&error)));
+                notices.push(format!("Ask later: {}", ext::said(&error)));
                 assert!(arrives.send(Err(error)).is_ok());
             }
             None => drop(arrives),
@@ -5226,6 +5230,7 @@ fn app_image_runner(ran: &Arc<Mutex<Vec<String>>>) -> Arc<dyn Extension> {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         },
@@ -5543,6 +5548,7 @@ fn console_opener(console: &Arc<FakeConsole>) -> Arc<dyn Extension> {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         },
@@ -6221,6 +6227,7 @@ mod integration {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: INSTALL_COMMANDS,
             },
@@ -6581,6 +6588,7 @@ mod timeline {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -6803,6 +6811,7 @@ mod timeline {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -7880,6 +7889,7 @@ mod install {
     use super::*;
     use crate::plugins::{Origin, RECORD_FILE, Record};
     use crate::{Offering, PluginStatus, RegistryCommand};
+    use types::Answer;
 
     /// The Rick the tests ask as.
     const RICK: &str = "0.6.0";
@@ -7917,11 +7927,6 @@ mod install {
     /// An index that offers Hello for [`RICK`] on this platform as the
     /// package `described`, served at [`PACKAGE`].
     fn index(server: &Server, described: &[u8]) -> serde_json::Value {
-        index_for(server, described, RICK)
-    }
-
-    /// [`index`] with the build made for the release `rick` of Rick.
-    fn index_for(server: &Server, described: &[u8], rick: &str) -> serde_json::Value {
         json!({
             "schema": 1,
             "generated": "2026-11-19T02:00:00Z",
@@ -7933,7 +7938,7 @@ mod install {
                 "meta": { "points": ["action"], "triggers": { "markers": [".hello"] } },
                 "builds": [{
                     "version": "1.2.0",
-                    "app_version": rick,
+                    "app_version": RICK,
                     "api_version": API_VERSION,
                     "platform": plugins_registry::platform(),
                     "url": server.url(PACKAGE),
@@ -8209,7 +8214,9 @@ mod install {
         let file = h.root.path().join("hello.rkp");
         fs::write(&file, &bytes).unwrap_or_else(|e| panic!("{e}"));
         h.send(Command::InstallPlugin(file));
-        h.settle();
+        // It came with no list to vouch for it, so the user is asked.
+        answer(&mut h, Answer::Cancelled);
+        assert_eq!(h.app.plugins()[0].status, PluginStatus::Untrusted);
         let plugins_dir = h.app.plugins_dir();
         let folder = plugins_dir.join("hello");
         let noted = h.app.installed().get(&folder).cloned();
@@ -8229,6 +8236,22 @@ mod install {
         assert_eq!(again.app.installed(), &Record::default());
         assert_eq!(Record::read(&plugins_dir), Record::default());
         assert!(plugins_dir.join("by-hand").is_dir());
+    }
+
+    /// Waits for the question whether a plugin of others may be loaded and
+    /// answers it.
+    fn answer(h: &mut Harness, picked: Answer) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.app.model().questions.is_empty() {
+            assert!(Instant::now() < deadline, "nothing is asked");
+            runtime::block_on(async {
+                let tick = h.app.tick(&mut h.events);
+                let _ = tokio::time::timeout(Duration::from_millis(20), tick).await;
+            });
+        }
+        let id = h.app.model().questions[0].id;
+        h.send(Command::AnswerQuestion { id, answer: picked });
+        h.settle();
     }
 
     /// A config directory whose per-user plugins folder holds Hello in
@@ -8261,6 +8284,7 @@ mod install {
             connections: Vec::new(),
             status,
             unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             path: folder.to_owned(),
             built_in: false,
             removed: false,
@@ -8362,6 +8386,19 @@ mod install {
         assert_eq!(again.app.updates().len(), 1);
         assert_eq!(announced(&again.take_events()), None);
         drop(again);
+
+        // Switched off and on again it is what it was: asking whether it
+        // may be loaded would promise what the host refuses.
+        for enabled in [false, true] {
+            h.send(Command::Settings(SettingsChange::Plugin {
+                id: "hello".to_owned(),
+                enabled,
+            }));
+            h.settle();
+        }
+        assert_eq!(h.app.model().questions, []);
+        assert_eq!(h.app.plugins()[0].status, refused());
+        assert_eq!(h.app.updates().len(), 1);
 
         // Update all: an install over the old folder.
         h.send(Command::UpdateAll);
@@ -8470,50 +8507,77 @@ mod install {
         assert_eq!(announced(&h.take_events()), Some(1));
     }
 
-    #[test]
-    fn the_updates_of_another_release_of_rick_are_said_again() {
-        let (server, signer) = (Server::start(), Signer::new(1));
-        let bytes = package("1.2.0");
-        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        let folder = installed_before(&fake, "1.1.0", "registry");
-        let refused = || PluginStatus::Refused("Built for Rick 0.5.0".to_owned());
+    /// [`index`] with the build behind the C interface, in `version`.
+    fn index_speaking(server: &Server, version: &str) -> serde_json::Value {
+        let mut index = index(server, &package(version));
+        let build = &mut index["apps"]["rick"]["plugins"][0]["builds"][0];
+        build["version"] = json!(version);
+        (build["protocol"], build["protocol_min"]) = (json!(2), json!(1));
+        index
+    }
 
-        server.publish(&signer, &index_for(&server, &bytes, "0.6.0"));
-        let mut h = start_with(
-            &fake,
-            &server,
-            &signer,
-            "0.6.0",
-            vec![row(&folder, "1.1.0", refused())],
-        );
+    /// The list is fetched again, as a day later.
+    fn a_day_later(h: &mut Harness) {
+        let after_start = crate::REGISTRY_AFTER_START;
+        h.app.set_registry_schedule(after_start, Duration::ZERO);
+        h.send(Command::Registry(RegistryCommand::Daily));
+        // The timer the check sets again is not due at once.
+        h.app
+            .set_registry_schedule(after_start, plugins_registry::CHECK_EVERY);
+        h.settle();
+    }
+
+    #[test]
+    fn an_update_of_rick_asks_no_plugin_for_its_build() {
+        let (server, signer) = (Server::start(), Signer::new(1));
+        server.publish(&signer, &index_speaking(&server, "1.2.0"));
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let folder = installed_before(&fake, "1.2.0", "registry");
+        let rows = vec![row(&folder, "1.2.0", PluginStatus::Loaded)];
+
+        // The release the plugin came with, and two that came later.
+        for rick in [RICK, "0.7.0", "1.0.0"] {
+            let mut h = start_with(&fake, &server, &signer, rick, rows.clone());
+            h.app.set_plugin_protocols((3, 1));
+            a_day_later(&mut h);
+            assert_eq!(h.app.updates(), [], "{rick}");
+            assert_eq!(announced(&h.take_events()), None, "{rick}");
+            assert_eq!(jobs(&h.app), [], "nothing is downloaded for {rick}");
+        }
+        assert!(folder.join("old.txt").exists(), "the plugin is untouched");
+    }
+
+    #[test]
+    fn a_newer_version_of_a_plugin_is_said_once() {
+        let (server, signer) = (Server::start(), Signer::new(1));
+        server.publish(&signer, &index_speaking(&server, "1.3.0"));
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let folder = installed_before(&fake, "1.2.0", "registry");
+        let start = || {
+            let rows = vec![row(&folder, "1.2.0", PluginStatus::Loaded)];
+            let mut h = start_with(&fake, &server, &signer, "0.7.0", rows);
+            h.app.set_plugin_protocols((2, 1));
+            a_day_later(&mut h);
+            h
+        };
+        let mut h = start();
+        let updates = h.app.updates();
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        assert_eq!(updates[0].version, "1.3.0");
+        assert!(!updates[0].refused);
         assert_eq!(announced(&h.take_events()), Some(1));
-        drop(h);
-        // Rick is updated again before the plugin was: the new release's
-        // builds are another occasion.
-        server.publish(&signer, &index_for(&server, &bytes, "0.6.1"));
-        let cached = fake
-            .config_dir()
-            .join(crate::CACHE_DIR)
-            .join(plugins_registry::CACHE_DIR)
-            .join(plugins_registry::INDEX_FILE);
-        fs::remove_file(cached).unwrap_or_else(|e| panic!("{e}"));
-        let mut h = start_with(
-            &fake,
-            &server,
-            &signer,
-            "0.6.1",
-            vec![row(&folder, "1.1.0", refused())],
-        );
-        assert_eq!(announced(&h.take_events()), Some(1));
-        drop(h);
-        let mut h = start_with(
-            &fake,
-            &server,
-            &signer,
-            "0.6.1",
-            vec![row(&folder, "1.1.0", refused())],
-        );
+        // Neither the next day nor the next start says it again.
+        a_day_later(&mut h);
         assert_eq!(announced(&h.take_events()), None);
+        drop(h);
+        let mut h = start();
+        assert_eq!(announced(&h.take_events()), None);
+        // The version after it is another update, in a Rick that stays open.
+        server.publish(&signer, &index_speaking(&server, "1.4.0"));
+        a_day_later(&mut h);
+        assert_eq!(announced(&h.take_events()), Some(1));
+        drop(h);
+        assert_eq!(announced(&start().take_events()), None);
     }
 
     #[test]
@@ -8527,7 +8591,7 @@ mod install {
         let mut h = start(&server, &signer);
         h.take_events();
         h.send(Command::InstallPluginFrom(format!("  {address} ")));
-        h.settle();
+        answer(&mut h, Answer::Choice(1));
 
         assert_eq!(
             jobs(&h.app),
@@ -8558,6 +8622,41 @@ mod install {
         assert_eq!(fs::read_dir(&downloads).map(Iterator::count).ok(), Some(0));
         // Installed from an address, it is nobody's to update.
         assert_eq!(h.app.updates(), []);
+    }
+
+    #[test]
+    fn a_download_that_leads_nowhere_or_does_not_fit_has_its_own_words() {
+        use plugins_registry::Error;
+        ext::i18n::add_bundled("en", crate::LOCALE_EN);
+        // The reason is `plugins-registry`'s own: reworded there, it would
+        // stay English without a word.
+        let server = Server::start();
+        let url = server.url("downloads/loop.rkp");
+        server.redirect("downloads/loop.rkp", &url);
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let to = dir.path().join("loop.rkp");
+        let answer = runtime::block_on(plugins_registry::download(
+            &url,
+            &to,
+            "0.4.0",
+            None,
+            &mut |_| {},
+        ));
+        let Err(Error::Fetch(reason)) = answer else {
+            panic!("a loop: {answer:?}");
+        };
+        let said = crate::registry::led_nowhere(&reason);
+        assert_eq!(said, Some(format!("{url}: more than 10 redirects")));
+        assert_eq!(crate::registry::led_nowhere("HTTP 404"), None);
+
+        let full = Error::Io {
+            path: "loop.rkp".into(),
+            source: std::io::ErrorKind::StorageFull.into(),
+        };
+        assert_eq!(
+            ext::said(&crate::registry::failure(&full)),
+            "loop.rkp: no space is left on the drive"
+        );
     }
 
     #[test]
@@ -8781,6 +8880,7 @@ mod suggest {
             connections: Vec::new(),
             status,
             unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             path: std::path::PathBuf::from("/plugins").join(id),
             built_in: false,
             removed: false,
@@ -9050,6 +9150,7 @@ mod suggest {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             }))
@@ -9089,6 +9190,60 @@ mod suggest {
             Some(install("preview-3d", 2048))
         );
         assert_eq!(kinds(&h.app, ConnectionSection::Network).len(), 1);
+    }
+
+    /// The language is the process's, and the other tests read English in
+    /// it: this one runs again in a process of its own and chooses German
+    /// there.
+    #[test]
+    fn a_plugin_that_is_off_and_an_error_are_said_in_german() {
+        const TEST: &str = "tests::suggest::a_plugin_that_is_off_and_an_error_are_said_in_german";
+        const MARK: &str = "RICK_TEST_GERMAN";
+        if std::env::var_os(MARK).is_none() {
+            let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
+            let output = std::process::Command::new(&exe)
+                .args([TEST, "--exact", "--nocapture"])
+                .env(MARK, "1")
+                .output()
+                .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let mut pdf = row("preview-pdf", "PDF preview", PluginStatus::Disabled);
+        pdf.previews = vec!["pdf".to_owned()];
+        let settings = "language = \"de\"\n[plugins]\ndisabled = [\"preview-pdf\"]\n";
+        let mut h = rick(&fake(), settings, vec![pdf]);
+        let suggestion = h.app.suggestion_for_file("a.pdf");
+        assert_eq!(
+            suggestion.map(|found| (found.name, found.description)),
+            Some((
+                "PDF-Vorschau".to_owned(),
+                "Zeigt PDF-Dateien Seite für Seite mit pdfium, mit Suche im Text.".to_owned()
+            ))
+        );
+
+        h.take_events();
+        h.send(Command::SwitchLayout(Some("Arbeit".to_owned())));
+        let events = h.take_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notify { text, .. } if text == "Layout Arbeit: nicht gefunden"
+            )),
+            "{events:?}"
+        );
+        assert_eq!(crate::plugins::package_filter().name, "Rick-Plugin-Paket");
+        let turning = crate::registry::led_nowhere("https://a.example: more than 10 redirects");
+        assert_eq!(
+            turning.as_deref(),
+            Some("https://a.example: mehr als 10 Weiterleitungen")
+        );
     }
 
     #[test]
@@ -9958,6 +10113,32 @@ mod shares {
     }
 }
 
+/// A plugin whose file is missing in the list keeps its English name until it
+/// is loaded.
+#[test]
+fn every_plugins_german_file_is_bundled() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or_else(|| panic!("the crates folder"));
+    let mut found = 0;
+    for folder in fs::read_dir(crates).unwrap_or_else(|e| panic!("{e}")) {
+        let folder = folder.unwrap_or_else(|e| panic!("{e}"));
+        if !folder.file_name().to_string_lossy().starts_with("ext-") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(folder.path().join("locales/de.ftl")) else {
+            continue;
+        };
+        found += 1;
+        assert!(
+            crate::PLUGIN_LOCALES_DE.contains(&text.as_str()),
+            "{} is not in PLUGIN_LOCALES_DE",
+            folder.path().display()
+        );
+    }
+    assert_eq!(found, crate::PLUGIN_LOCALES_DE.len());
+}
+
 /// What the decorators are handed, and what follows when one says that it
 /// changed.
 mod decorators {
@@ -10083,6 +10264,7 @@ mod decorators {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

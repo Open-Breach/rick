@@ -87,6 +87,7 @@ impl MediaPreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM],
                 connections: &[],
                 commands: &[],
             },
@@ -700,7 +701,7 @@ impl Previewer for MediaPreviewer {
         // The whole head, not the start the score was given for: the format
         // behind a long ID3 tag is only seen here.
         let (kind, _) = detect(&entry.name, &head)
-            .ok_or(Error::Unsupported("not a media file this previewer plays"))?;
+            .ok_or_else(|| Error::Unsupported(ext::i18n::label(t!("preview-media-not-media"))))?;
         let size = entry.size;
         let file_size = size.unwrap_or(head.len() as u64);
         // GStreamer takes a path: the local file, or a temporary copy of a

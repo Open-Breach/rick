@@ -19,6 +19,9 @@ preview-code-plain-text = Reiner Text
 preview-code-language = Sprache
 preview-code-pretty-print = Formatiert anzeigen
 
+preview-code-json-ends = das JSON bricht in Zeile { $line } ab
+preview-code-json-syntax = Syntaxfehler in Zeile { $line }, Spalte { $column }
+
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-preview-code-name = Code-Vorschau
 plugin-preview-code-description = Zeigt Quelltext mit farbiger Syntax, auch den von Markdown- und HTML-Dateien.

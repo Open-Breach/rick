@@ -1,6 +1,6 @@
 [package]
 name = "ext-vfs-s3"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's S3 provider: Amazon S3, Cloudflare R2, MinIO and other S3-compatible stores as locations, buckets as folders and key prefixes as folders below them, with server-side copies for moves and copies inside an account."
 edition.workspace = true
 license.workspace = true

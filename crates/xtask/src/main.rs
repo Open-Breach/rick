@@ -107,7 +107,7 @@ fn main() -> ExitCode {
         Some("readme") if args.len() == 1 => readme(),
         _ => Err(
             "usage: cargo xtask bundle [--release] [--features <spec>]\n       \
-             cargo xtask package [--release]\n       \
+             cargo xtask package [--release] [--published <index>]\n       \
              cargo xtask boundary [--release] [--features <spec>]\n       cargo xtask readme"
                 .into(),
         ),
@@ -318,15 +318,22 @@ fn own_files_only(out: &Path) -> Result<()> {
     .into())
 }
 
-/// `cargo xtask package [--release]`: the packages of the separate plugins
-/// of the bundle in `target/<profile>/bundle/`, and their manifest, into
-/// `target/<profile>/packages/`, which is emptied first.
+/// `cargo xtask package [--release] [--published <index>]`: the packages of
+/// the separate plugins of the bundle in `target/<profile>/bundle/`, and
+/// their manifest, into `target/<profile>/packages/`, which is emptied first.
+/// `index` is the registry's `index.json`; a plugin it has in the version of
+/// the bundle gets no package.
 fn packages(args: &[String]) -> Result<()> {
-    let release = match args {
-        [] => false,
-        [flag] if flag == "--release" => true,
-        _ => return Err("usage: cargo xtask package [--release]".into()),
-    };
+    let mut release = false;
+    let mut index = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--release" => release = true,
+            "--published" => index = Some(rest.next().ok_or("--published names a file")?),
+            _ => return Err("usage: cargo xtask package [--release] [--published <index>]".into()),
+        }
+    }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let meta = metadata(&cargo)?;
     let profile_dir = meta
@@ -349,6 +356,14 @@ fn packages(args: &[String]) -> Result<()> {
     // the platform is this build's own.
     let os = std::env::consts::OS;
     let platform = package::platform_name(os, std::env::consts::ARCH);
+    let published = match index {
+        Some(file) => {
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            package::Published::read(&text, &platform, env!("CARGO_PKG_VERSION"))
+                .map_err(|e| format!("{file}: {e}"))?
+        }
+        None => package::Published::default(),
+    };
     let made = package::write(
         &plugins_dir,
         &out,
@@ -356,6 +371,7 @@ fn packages(args: &[String]) -> Result<()> {
         os,
         env!("CARGO_PKG_VERSION"),
         &meta.separate,
+        &published,
     )?;
     for package in &made {
         println!(
@@ -949,7 +965,7 @@ mod tests {
     }
 
     /// The marks of the workspace's own crates (specs/plugin-distribution.md
-    /// §4): fourteen separate plugins everywhere, and the media previewer with
+    /// §4): fifteen separate plugins everywhere, and the media previewer with
     /// them on macOS and Windows, where the GStreamer runtime travels with
     /// it.
     #[test]
@@ -969,6 +985,7 @@ mod tests {
             "ext_preview_psd",
             "ext_preview_data",
             "ext_preview_raw",
+            "ext_preview_heic",
             "ext_preview_mail",
             "ext_preview_notebook",
         ]

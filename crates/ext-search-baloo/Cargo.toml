@@ -1,6 +1,6 @@
 [package]
 name = "ext-search-baloo"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Baloo search connector: the KDE file index queried through baloosearch, feeding the title-row search box on Linux."
 edition.workspace = true
 license.workspace = true

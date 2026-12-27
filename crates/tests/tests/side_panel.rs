@@ -1021,6 +1021,7 @@ impl Restorer {
             platforms: ext::Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         };

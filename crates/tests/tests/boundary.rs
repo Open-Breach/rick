@@ -288,7 +288,7 @@ fn the_hex_view_behind_the_interface_shows_what_it_shows_without() {
 
 /// The commit of the compiler `library` was built with: the standard library
 /// it carries names its own source files by it, `/rustc/<commit>/library/…`.
-fn compiler(library: &Path) -> String {
+pub(crate) fn compiler(library: &Path) -> String {
     let bytes = std::fs::read(library).unwrap_or_else(|e| panic!("{e}"));
     let found = bytes.windows(47).find_map(|w| {
         let commit = w.strip_prefix(b"/rustc/")?;
@@ -296,27 +296,6 @@ fn compiler(library: &Path) -> String {
         hex.then(|| String::from_utf8_lossy(commit).into_owned())
     });
     found.unwrap_or_else(|| panic!("no compiler in {}", library.display()))
-}
-
-/// The proof of issue 392. `.github/scripts/old-plugin.sh` builds the
-/// library from an older commit with an older compiler; nothing here
-/// touches it. CI runs this in tier 2.
-#[test]
-fn a_plugin_of_an_older_commit_and_another_compiler_shows_a_file() {
-    let Some(library) = std::env::var_os("RICK_OLD_PLUGIN").map(PathBuf::from) else {
-        eprintln!("RICK_OLD_PLUGIN is not set; the check is not run here");
-        return;
-    };
-    assert_ne!(
-        compiler(&library),
-        compiler(crate::boundary::library("ext_preview_hex"))
-    );
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    install_library(dir.path(), &library);
-    let host = load(dir.path());
-    assert_eq!(host.plugins()[0].status, PluginStatus::Loaded);
-    println!("{} loaded", library.display());
-    shows_what_it_shows_without(&host);
 }
 
 #[test]

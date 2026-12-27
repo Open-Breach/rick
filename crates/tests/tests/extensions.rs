@@ -40,6 +40,7 @@ fn plugin(id: &str, name: &str, points: Points, dir: &Path) -> Plugin {
         markers: Vec::new(),
         connections: Vec::new(),
         unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join(id),
         built_in: true,
@@ -91,6 +92,7 @@ fn plugins(beside: &Path, per_user: &Path) -> Vec<Plugin> {
             icon: String::new(),
             version: "1.0.0".to_owned(),
             unknown_kinds: vec!["widget".to_owned(), "hologram".to_owned()],
+            permissions: Vec::new(),
             ..plugin("hello", "Hello", Points::ACTION, per_user)
         },
     ]
@@ -440,7 +442,33 @@ fn install_from_file_unpacks_a_package_and_remove_deletes_a_user_s_plugin() {
     harness.get_by_label("User plugin");
     harness.get_by_label("Just unpacked.");
     harness.get_by_label("Previewer  ·  fr");
-    harness.get_by_label("Installed; loads at the next start");
+    // Nobody vouches for it, so Rick asks. *Not now* leaves it where it is,
+    // and its card has the question again.
+    let asked = "Allow the plugin Fresh?";
+    let ask = |harness: &mut Harness<'_, RickUi>| {
+        step_until(harness, "nothing was asked", |h| {
+            h.query_by_label(asked).is_some()
+        });
+    };
+    ask(&mut harness);
+    click(&mut harness, "Not now");
+    step_until(&mut harness, "the question stays", |h| {
+        h.query_by_label(asked).is_none()
+    });
+    harness.get_by_label("Not allowed yet; not loaded");
+    harness.get_by_label("nothing declared");
+    harness.get_by_label(
+        "The plugin interface may still change: a later Rick may need this plugin to be built again.",
+    );
+    assert_eq!(count(&harness, "restart"), 0, "a start changes nothing");
+    harness.get_by_label("8 installed  ·  7 enabled  ·  2 need attention");
+    click(&mut harness, "Allow…");
+    ask(&mut harness);
+    click(&mut harness, "Allow");
+    step_until(&mut harness, "it is not allowed", |h| {
+        h.query_by_label("Installed; loads at the next start")
+            .is_some()
+    });
     assert_eq!(count(&harness, "restart"), 2, "the row and the details");
     harness.get_by_label("8 installed  ·  7 enabled  ·  1 needs attention");
 
@@ -630,7 +658,9 @@ fn every_plugin_declares_the_icon_and_the_section_it_had() {
         "ext-vfs-trash" => icons::TRASH,
         "ext-vfs-azure" | "ext-vfs-s3" | "ext-vfs-gcs" => icons::CLOUD,
         name if name.starts_with("ext-search-") => icons::SEARCH,
-        "ext-preview-image" | "ext-preview-icons" | "ext-preview-psd" => icons::PREVIEW,
+        "ext-preview-image" | "ext-preview-icons" | "ext-preview-psd" | "ext-preview-heic" => {
+            icons::PREVIEW
+        }
         "ext-preview-media" => icons::FILM,
         "ext-preview-hex" | "ext-preview-code" => icons::CODE,
         "ext-preview-text" | "ext-preview-markup" | "ext-preview-mail" | "ext-preview-notebook" => {
@@ -765,11 +795,14 @@ fn a_plugin_is_named_in_the_language_in_use() {
         scratch: _scratch,
         ..
     } = setup();
-    for (language, name, described) in [
-        ("en", "Azure Blob", "Browse Azure Blob Storage"),
-        ("de", "PDF-Vorschau", "Zeigt PDF-Dateien"),
-        ("en", "Azure Blob", "Browse Azure Blob Storage"),
-    ] {
+    let english = (
+        "en",
+        "Azure Blob",
+        "Browse Azure Blob Storage",
+        "Office preview",
+    );
+    let german = ("de", "PDF-Vorschau", "Zeigt PDF-Dateien", "Office-Vorschau");
+    for (language, name, described, off) in [english, german, english] {
         harness.state_mut().app_mut().handle(
             app::Command::Settings(model::SettingsChange::Language(Some(language.to_owned()))),
             &mut Vec::new(),
@@ -780,7 +813,7 @@ fn a_plugin_is_named_in_the_language_in_use() {
             harness.query_by_label_contains(described).is_some(),
             "{described}"
         );
-        // One that is not loaded has only its manifest.
-        assert!(harness.query_by_label("Office preview").is_some());
+        // So is one that is not loaded.
+        assert!(harness.query_by_label(off).is_some());
     }
 }

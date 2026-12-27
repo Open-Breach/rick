@@ -109,6 +109,7 @@ fn the_photoshop_plugin_loads_through_the_host_and_opens_a_file() {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     let row = host
         .plugins()
@@ -385,7 +386,13 @@ fn the_icons_view_shows_the_picture() {
         loop {
             app.poll(&mut events);
             for event in events.drain(..) {
-                if let Event::Thumbnail { frame, .. } = event {
+                if let Event::Thumbnail {
+                    id: of,
+                    size: 96,
+                    frame,
+                } = event
+                    && of == id
+                {
                     return frame;
                 }
             }

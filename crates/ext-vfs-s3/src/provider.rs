@@ -855,7 +855,7 @@ fn part_number(done: usize) -> Result<u32, Error> {
     u32::try_from(done + 1)
         .ok()
         .filter(|n| *n <= 10_000)
-        .ok_or(Error::Unsupported("an object has at most 10 000 parts"))
+        .ok_or_else(|| Error::Unsupported(ext::i18n::label(ext::t!("s3-too-many-parts"))))
 }
 
 /// Reads the pipe into parts and uploads them; a pipe that closes before

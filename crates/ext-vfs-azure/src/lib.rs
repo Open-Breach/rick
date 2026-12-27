@@ -169,6 +169,7 @@ impl AzureExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::NETWORK, ext::permission::CREDENTIALS],
                 connections: &[ConnectionSpec {
                     provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,

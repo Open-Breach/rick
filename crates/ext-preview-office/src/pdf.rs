@@ -233,7 +233,7 @@ pub fn missing(detail: &str) -> MissingLibrary {
         install: DOWNLOADS.to_owned(),
         setting: (PDF_PREVIEWER, LIBRARY_SETTING),
         filters: vec![DialogFilter {
-            name: "pdfium library",
+            name: ext::i18n::label(t!("preview-office-pdfium-filter")),
             extensions: &["so", "dylib", "dll"],
         }],
         detail: format!(
@@ -262,10 +262,13 @@ pub fn dir_of(path: &Path) -> PathBuf {
     path.parent().map_or_else(PathBuf::new, Path::to_path_buf)
 }
 
-fn pdf_error(error: impl std::fmt::Display) -> Error {
+/// A PDF of LibreOffice that pdfium does not read; pdfium's own words are
+/// for the log.
+fn pdf_error(error: impl std::fmt::Debug) -> Error {
+    tracing::debug!(?error, "office: PDF not read");
     Error::Io(std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        error.to_string(),
+        t!("preview-office-pdf-unread"),
     ))
 }
 
