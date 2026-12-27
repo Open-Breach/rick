@@ -44,8 +44,6 @@ pub struct Options {
     pub forwarding: bool,
     /// Answer keyboard-interactive with a password prompt.
     pub keyboard_interactive: bool,
-    /// The loopback port to listen on; 0 picks a free one.
-    pub port: u16,
 }
 
 impl Default for Options {
@@ -57,7 +55,6 @@ impl Default for Options {
             home: std::env::temp_dir(),
             forwarding: true,
             keyboard_interactive: false,
-            port: 0,
         }
     }
 }
@@ -108,7 +105,20 @@ impl FakeSshd {
     ///
     /// The I/O error of binding the port.
     pub async fn start(options: Options, key_seed: u8) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", options.port)).await?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        Self::start_on(listener, options, key_seed)
+    }
+
+    /// [`start`](Self::start) on a socket that listens already.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of asking the socket for its port.
+    pub fn start_on(
+        listener: TcpListener,
+        options: Options,
+        key_seed: u8,
+    ) -> std::io::Result<Self> {
         let port = listener.local_addr()?.port();
         let key = test_key(key_seed);
         let host_key = key.public_key().clone();

@@ -1678,16 +1678,13 @@ fn shows_a_lost_connection(plugin: Plugin) {
 
     // The server comes up; Retry lists again, which asks for the host key
     // this time and then shows the listing with the card gone.
-    drop(held);
-    let server = runtime::block_on(FakeSshd::start(
-        Options {
-            home: home.path().to_path_buf(),
-            port,
-            ..Options::default()
-        },
-        23,
-    ))
-    .unwrap_or_else(|e| panic!("{e}"));
+    let options = Options {
+        home: home.path().to_path_buf(),
+        ..Options::default()
+    };
+    // On the socket that was held, so the port is never free in between.
+    let server = runtime::block_on(async { FakeSshd::start_on(held.listen(16)?, options, 23) });
+    let server = server.unwrap_or_else(|e| panic!("{e}"));
     click_label(&mut harness, "Retry");
     assert!(
         step_until(&mut harness, Duration::from_secs(10), |h| {
