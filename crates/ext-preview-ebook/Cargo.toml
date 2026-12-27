@@ -1,0 +1,41 @@
+[package]
+name = "ext-preview-ebook"
+version.workspace = true
+description = "Rick preview plugin for e-books: EPUB with its cover, its facts and its chapters, one at a time."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A plugin: the `cdylib` the host loads from `plugins/preview-ebook/`, and
+# an `rlib` for the binary's opt-in `preview-ebook` feature and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary; `xtask` builds
+# `ext-preview-markup`, which this one links, in another run of cargo.
+boundary = ["dep:plugin-sdk"]
+
+[dependencies]
+plugin-sdk = { workspace = true, optional = true }
+types = { workspace = true }
+ext = { workspace = true }
+# A chapter is a page of HTML: the reader of the markup previewer, so a
+# chapter shows as an HTML file does.
+ext-preview-markup = { workspace = true }
+# How a page in another encoding is read, as in the code previewer.
+ext-preview-code = { workspace = true }
+# An EPUB is a zip file with its table of contents and facts in XML.
+zip = { workspace = true }
+quick-xml = { workspace = true }
+html-escape = { workspace = true }
+encoding_rs = { workspace = true }
+# The cover, for the Icons view.
+image = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

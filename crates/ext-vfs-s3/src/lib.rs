@@ -37,8 +37,8 @@
 //! registers ([`S3Connections`]). Requests are signed with Signature
 //! Version 4 ([`sign`]) and travel over rustls with ring.
 //!
-//! The extension takes the platform from the registry it registers with
-//! ([`Registry::platform`]) for the keychain; without one it refuses to
+//! The extension takes the host's services from the registry it registers with
+//! ([`Registry::host`]) for the keychain; without one it refuses to
 //! register. It builds as a `cdylib` the plugin host loads from
 //! `plugins/vfs-s3/` and as an `rlib` for the binary's opt-in `vfs-s3`
 //! feature and the tests.
@@ -176,6 +176,7 @@ impl S3Extension {
                 id: ID,
                 name: "S3",
                 description: "Browse Amazon S3 and S3-compatible stores as folders. Buckets appear at the root; copy and move inside one account run server-side.",
+                icon: "CLOUD",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -185,8 +186,9 @@ impl S3Extension {
                 previews: &[],
                 markers: &[],
                 connections: &[ConnectionSpec {
+                    provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,
-                    title: "S3",
+                    title: "Amazon S3",
                 }],
                 commands: &[],
             },
@@ -200,21 +202,30 @@ impl Extension for S3Extension {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
-        let platform = reg
-            .platform()
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
+        let host = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the S3 provider needs the platform services the host lends",
+                "the S3 provider needs the services the host lends",
             ))?
             .clone();
-        let connections = Arc::new(S3Connections::new(platform));
+        let connections = Arc::new(S3Connections::new(host));
         reg.provider(Arc::new(S3Provider::new(Arc::clone(&connections))) as Arc<dyn Provider>);
         reg.connector(connections as Arc<dyn Connector>);
         Ok(())
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(S3Extension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(S3Extension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

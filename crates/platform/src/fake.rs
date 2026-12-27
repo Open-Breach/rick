@@ -9,21 +9,24 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use tempfile::TempDir;
-use types::Error;
+use types::{CancelToken, Error};
 
+use crate::ImageFormat;
+use crate::clipboard::formats::{self, TEXTS};
 use crate::instance::Endpoint;
 use crate::integration::{self, FakeIntegration, Integration};
 use crate::perms::{
     FilePermissions, PermissionChange, Permissions, Principal, PrincipalKind, Principals,
 };
 use crate::traits::{
-    Activation, Application, Chrome, Clipboard, ConfigDir, ControlsSide, DesktopBackground,
-    DialogFilter, DragSource, DropTarget, Elevate, ElevatedOutput, ImageFormat, IncomingFiles,
-    Monitor, Mount, MountWatch, MountsChanged, NativeDialogs, OpenWith, Point, Properties,
-    PropertiesOutcome, RecentItem, RecentlyUsed, Secrets, SingleInstance, StandardFolder,
-    StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
-    WindowRef,
+    Activation, Application, Chrome, Clipboard, ClipboardFiles, ConfigDir, ControlsSide,
+    DesktopBackground, DragSource, DropTarget, Elevate, IncomingFiles, Monitor, Mount, MountWatch,
+    MountsChanged, NativeDialogs, OpenWith, Point, Properties, PropertiesOutcome, RecentItem,
+    RecentlyUsed, Secrets, SingleInstance, StandardFolder, StandardFolders, Terminal, Trash,
+    UnmountedVolume, Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
+use crate::{AskShare, ShareAddress, ShareAnswer, ShareQuestion};
+use crate::{DialogFilter, ElevatedOutput, TrashedItem};
 
 /// The applications the fake offers for every file, the default first.
 pub const FAKE_APPLICATIONS: [(&str, &str); 2] = [
@@ -38,6 +41,20 @@ pub const FAKE_STANDARD_FOLDERS: [StandardFolder; 3] = [
     StandardFolder::Downloads,
     StandardFolder::Pictures,
 ];
+
+/// How the host behind [`Volumes::connect_share`] of a [`Fake`] behaves.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FakeShareHost {
+    /// It lets everybody in.
+    #[default]
+    Open,
+    /// It asks for this password until it gets it.
+    Password(String),
+    /// It answers nothing, until the attempt is cancelled.
+    Silent,
+    /// The connection fails with these words.
+    Refuses(String),
+}
 
 /// A platform that touches nothing outside its own temporary directory.
 ///
@@ -76,6 +93,7 @@ pub struct Fake {
     edited: Mutex<Vec<Vec<PathBuf>>>,
     /// Whether an execute bit makes a program here; it does at first.
     execute_bit: Mutex<bool>,
+    runs_fail: Mutex<bool>,
     /// The tokens handed to [`Activation::activate_window`], oldest first;
     /// nothing is raised.
     activations: Mutex<Vec<Option<String>>>,
@@ -87,7 +105,18 @@ pub struct Fake {
     /// user: for a test of the helper itself.
     elevate_runs: Mutex<bool>,
     revealed: Mutex<Vec<PathBuf>>,
-    clipboard: Mutex<Option<String>>,
+    /// The clipboard: the formats on it by name, as a Linux one has them,
+    /// so what tests copy and paste goes through the real bytes.
+    clipboard: Mutex<Vec<(String, Vec<u8>)>>,
+    /// The clipboard holds what [`Clipboard::set_files`] wrote, not what a
+    /// test put there for another program.
+    clipboard_own: Mutex<bool>,
+    /// The next [`Clipboard::files`] waits: a test holds it back, as a
+    /// program that is slow to answer would.
+    clipboard_held: (Mutex<bool>, Condvar),
+    /// What Rick puts on the clipboard once the next [`Clipboard::files`]
+    /// has read it.
+    clipboard_next: Mutex<Option<ClipboardFiles>>,
     /// Whether [`Permissions::permissions`] waits: a test holds the
     /// Properties dialogue's read back with it, as a slow volume would.
     permissions_held: (Mutex<bool>, Condvar),
@@ -101,6 +130,14 @@ pub struct Fake {
     answers: Mutex<Answers>,
     volumes: Mutex<Vec<Volume>>,
     ejected: Mutex<Vec<PathBuf>>,
+    /// The drives [`Volumes::unmounted_volumes`] lists.
+    unmounted: Mutex<Vec<UnmountedVolume>>,
+    /// What [`Volumes::mount_volume`] answers instead of mounting.
+    mount_refusal: Mutex<Option<String>>,
+    /// The addresses handed to [`Volumes::connect_share`], oldest first.
+    shares: Mutex<Vec<String>>,
+    /// How [`Volumes::connect_share`] behaves.
+    share_host: Mutex<FakeShareHost>,
     /// Whether a disk utility is installed, for *Format…*.
     format_tool: Mutex<bool>,
     /// The formats the desktop takes as its background; none for a
@@ -127,6 +164,21 @@ pub struct Fake {
     /// What [`Motion::reduce_motion`](crate::traits::Motion) answers; off
     /// unless a test turns it on.
     reduce_motion: Mutex<bool>,
+    /// The characters `fallback_fonts` was asked for, one text a call.
+    fallbacks_asked: Mutex<Vec<String>>,
+    /// What the fake desktop answers for light or dark; `None`, no answer,
+    /// at first.
+    color_scheme: Mutex<Option<crate::traits::ColorScheme>>,
+    /// Who follows that answer.
+    scheme_watchers: Mutex<SchemeWatchers>,
+    /// The fake desktop's accent colour; none at first.
+    accent: Mutex<Option<[u8; 3]>>,
+    /// Who follows that accent.
+    accent_watchers: Mutex<AccentWatchers>,
+    /// The colours of the fake desktop's theme; none at first.
+    theme: Mutex<Option<crate::traits::ThemeColours>>,
+    /// Who follows that theme.
+    theme_watchers: Mutex<ThemeWatchers>,
     /// The keychain: secrets by key.
     secrets: Mutex<std::collections::BTreeMap<String, String>>,
     /// Who answers [`Integration`]: a [`FakeIntegration`] without items
@@ -181,12 +233,16 @@ impl Fake {
             ran: Mutex::new(Vec::new()),
             edited: Mutex::new(Vec::new()),
             execute_bit: Mutex::new(true),
+            runs_fail: Mutex::new(false),
             activations: Mutex::new(Vec::new()),
             terminals: Mutex::new(Vec::new()),
             elevated: Mutex::new(Vec::new()),
             elevate_runs: Mutex::new(false),
             revealed: Mutex::new(Vec::new()),
-            clipboard: Mutex::new(None),
+            clipboard: Mutex::new(Vec::new()),
+            clipboard_own: Mutex::new(false),
+            clipboard_held: (Mutex::new(false), Condvar::new()),
+            clipboard_next: Mutex::new(None),
             permissions_held: (Mutex::new(false), Condvar::new()),
             dragged: Mutex::new(Vec::new()),
             drag_running: Mutex::new(false),
@@ -195,6 +251,10 @@ impl Fake {
             answers: Mutex::new(Answers::default()),
             volumes: Mutex::new(Vec::new()),
             ejected: Mutex::new(Vec::new()),
+            unmounted: Mutex::new(Vec::new()),
+            mount_refusal: Mutex::new(None),
+            shares: Mutex::new(Vec::new()),
+            share_host: Mutex::new(FakeShareHost::Open),
             format_tool: Mutex::new(true),
             background_formats: Mutex::new(&["jpg", "jpeg", "png"]),
             background_refusal: Mutex::new(None),
@@ -207,6 +267,13 @@ impl Fake {
             recent: Mutex::new(Vec::new()),
             unlistable: Mutex::new(false),
             reduce_motion: Mutex::new(false),
+            fallbacks_asked: Mutex::new(Vec::new()),
+            color_scheme: Mutex::new(None),
+            scheme_watchers: Mutex::new(SchemeWatchers::default()),
+            accent: Mutex::new(None),
+            accent_watchers: Mutex::new(AccentWatchers::default()),
+            theme: Mutex::new(None),
+            theme_watchers: Mutex::new(ThemeWatchers::default()),
             secrets: Mutex::new(std::collections::BTreeMap::new()),
             integration: Mutex::new(IntegrationSlot(Arc::new(FakeIntegration::new(
                 &crate::os_description(),
@@ -253,6 +320,12 @@ impl Fake {
         *lock(&self.execute_bit) = on;
     }
 
+    /// Makes [`OpenWith::run_detached`] refuse every program from here on,
+    /// as the system does one it has no loader for.
+    pub fn fail_runs(&self, fail: bool) {
+        *lock(&self.runs_fail) = fail;
+    }
+
     /// The folders and commands handed to [`Terminal::open_terminal`],
     /// oldest first.
     #[must_use]
@@ -297,7 +370,38 @@ impl Fake {
     /// The text last put on the clipboard, if any.
     #[must_use]
     pub fn clipboard_text(&self) -> Option<String> {
+        let clipboard = lock(&self.clipboard);
+        let (_, text) = clipboard.iter().find(|(name, _)| *name == TEXTS[0])?;
+        Some(String::from_utf8_lossy(text).into_owned())
+    }
+
+    /// The formats on the clipboard by name, as a Linux one has them.
+    #[must_use]
+    pub fn clipboard_formats(&self) -> Vec<(String, Vec<u8>)> {
         lock(&self.clipboard).clone()
+    }
+
+    /// Puts `formats` on the clipboard as another program would, in place
+    /// of what is there.
+    pub fn copy_elsewhere(&self, formats: &[(&str, &[u8])]) {
+        *lock(&self.clipboard_own) = false;
+        *lock(&self.clipboard) = formats
+            .iter()
+            .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
+            .collect();
+    }
+
+    /// Holds every [`Clipboard::files`] back, or lets them go: a program
+    /// that takes its time to hand its contents over.
+    pub fn hold_clipboard(&self, held: bool) {
+        *lock(&self.clipboard_held.0) = held;
+        self.clipboard_held.1.notify_all();
+    }
+
+    /// Has the user copy `files` in Rick as soon as the next
+    /// [`Clipboard::files`] has read the clipboard.
+    pub fn copy_after_reading(&self, files: ClipboardFiles) {
+        *lock(&self.clipboard_next) = Some(files);
     }
 
     /// The file URIs of every drag handed to [`DragSource::start_drag`],
@@ -376,7 +480,33 @@ impl Fake {
         lock(&self.volumes).retain(|v| v.mount_point != mount_point);
     }
 
-    /// The mount points handed to [`Volumes::eject`], oldest first.
+    /// The plugged-in drives that are not mounted from now on;
+    /// [`Volumes::mount_volume`] turns one into a volume under the fake's
+    /// own directory.
+    pub fn set_unmounted(&self, volumes: Vec<UnmountedVolume>) {
+        *lock(&self.unmounted) = volumes;
+    }
+
+    /// What the system answers from now on when it is to mount a drive:
+    /// `Some` words of refusal, or `None` to mount it.
+    pub fn set_mount_refusal(&self, refusal: Option<&str>) {
+        *lock(&self.mount_refusal) = refusal.map(str::to_owned);
+    }
+
+    /// How the hosts of network shares behave from now on.
+    pub fn set_share_host(&self, host: FakeShareHost) {
+        *lock(&self.share_host) = host;
+    }
+
+    /// The addresses handed to [`Volumes::connect_share`], as URIs, oldest
+    /// first.
+    #[must_use]
+    pub fn shares_connected(&self) -> Vec<String> {
+        lock(&self.shares).clone()
+    }
+
+    /// The mount points handed to [`Volumes::eject`], and those of the
+    /// shares that were disconnected, oldest first.
     #[must_use]
     pub fn ejected(&self) -> Vec<PathBuf> {
         lock(&self.ejected).clone()
@@ -489,6 +619,119 @@ impl Volumes for Fake {
         Ok(())
     }
 
+    fn unmounted_volumes(&self) -> Result<Vec<UnmountedVolume>, Error> {
+        Ok(lock(&self.unmounted).clone())
+    }
+
+    /// Mounts nothing: the drive becomes a volume at a directory of the
+    /// fake's own, named after it.
+    fn mount_volume(&self, device: &str, cancel: &CancelToken) -> Result<PathBuf, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if let Some(refusal) = lock(&self.mount_refusal).clone() {
+            return Err(Error::Io(std::io::Error::other(refusal)));
+        }
+        let mut unmounted = lock(&self.unmounted);
+        let at = unmounted
+            .iter()
+            .position(|volume| volume.device == device)
+            .ok_or(Error::NotFound)?;
+        let mount_point = self.dir.path().join("mounts").join(&unmounted[at].name);
+        fs::create_dir_all(&mount_point).map_err(Error::from_io)?;
+        let volume = unmounted.remove(at);
+        lock(&self.volumes).push(Volume {
+            name: volume.name,
+            mount_point: mount_point.clone(),
+            kind: volume.kind,
+            fs_type: volume.fs_type,
+            device: Some(volume.device),
+            total: volume.size,
+            free: volume.size,
+            read_only: false,
+            system: false,
+        });
+        Ok(mount_point)
+    }
+
+    /// Connects to nothing: records the address, asks what the host set
+    /// with [`Fake::set_share_host`] asks, and adds the share as a volume
+    /// of the Network section, at a directory of the fake's own where the
+    /// folders the address names are created.
+    fn connect_share(
+        &self,
+        address: &ShareAddress,
+        ask: &AskShare<'_>,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, Error> {
+        lock(&self.shares).push(address.uri());
+        let host = lock(&self.share_host).clone();
+        match host {
+            FakeShareHost::Open => {}
+            FakeShareHost::Password(right) => {
+                let mut again = false;
+                loop {
+                    let answer = ask(ShareQuestion::Password {
+                        user: address.user.clone(),
+                        guest: address.user.is_none(),
+                        again,
+                    });
+                    match answer {
+                        Some(ShareAnswer::Password(typed)) if typed == right => break,
+                        Some(_) => again = true,
+                        None => return Err(Error::Cancelled),
+                    }
+                }
+            }
+            FakeShareHost::Silent => {
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                return Err(Error::Cancelled);
+            }
+            FakeShareHost::Refuses(words) => {
+                return Err(Error::Io(std::io::Error::other(words)));
+            }
+        }
+        let share = address.path.first().cloned().unwrap_or_default();
+        let mount_point = self
+            .dir
+            .path()
+            .join("gvfs")
+            .join(format!("{}-{share}", address.host));
+        let folder = address
+            .path
+            .iter()
+            .skip(1)
+            .fold(mount_point.clone(), |path, name| path.join(name));
+        fs::create_dir_all(&folder).map_err(Error::from_io)?;
+        let mut volumes = lock(&self.volumes);
+        if !volumes.iter().any(|v| v.mount_point == mount_point) {
+            volumes.push(Volume {
+                name: address.label(),
+                mount_point,
+                kind: VolumeKind::Network,
+                fs_type: address.scheme.name().to_owned(),
+                device: None,
+                total: None,
+                free: None,
+                read_only: false,
+                system: false,
+            });
+        }
+        Ok(folder)
+    }
+
+    /// Records the share with the ejected volumes and forgets it.
+    fn disconnect_share(&self, volume: &Volume) -> Result<(), Error> {
+        if !volume.can_disconnect() {
+            return Err(Error::Unsupported("this share cannot be disconnected here"));
+        }
+        self.remove_volume(&volume.mount_point);
+        lock(&self.ejected).push(volume.mount_point.clone());
+        Ok(())
+    }
+
     fn has_format_tool(&self) -> bool {
         *lock(&self.format_tool)
     }
@@ -582,6 +825,7 @@ impl Mount for Fake {
             total: None,
             free: None,
             read_only: format == ImageFormat::Iso,
+            system: false,
         };
         lock(&self.mounted).push(path.to_path_buf());
         lock(&self.volumes).push(volume.clone());
@@ -723,6 +967,9 @@ impl OpenWith for Fake {
 
     /// Records the call; nothing is started.
     fn run_detached(&self, program: &Path, args: &[OsString], dir: &Path) -> Result<(), Error> {
+        if *lock(&self.runs_fail) {
+            return Err(Error::Io(std::io::Error::other("Exec format error")));
+        }
         lock(&self.ran).push((program.to_path_buf(), args.to_vec(), dir.to_path_buf()));
         Ok(())
     }
@@ -807,12 +1054,54 @@ impl Properties for Fake {
 
 impl Clipboard for Fake {
     fn set_text(&self, text: &str) -> Result<(), Error> {
-        *lock(&self.clipboard) = Some(text.to_owned());
+        let text: Vec<_> = formats::encode_text(text).collect();
+        let text: Vec<(&str, &[u8])> = text.iter().map(|(n, b)| (*n, &b[..])).collect();
+        self.copy_elsewhere(&text);
         Ok(())
     }
 
     fn text(&self) -> Result<Option<String>, Error> {
-        Ok(lock(&self.clipboard).clone())
+        Ok(self.clipboard_text())
+    }
+
+    fn set_files(&self, files: &ClipboardFiles) -> Result<(), Error> {
+        *lock(&self.clipboard) = formats::encode_linux(files)
+            .into_iter()
+            .map(|(name, bytes)| (name.to_owned(), bytes))
+            .collect();
+        *lock(&self.clipboard_own) = true;
+        Ok(())
+    }
+
+    fn files(&self) -> Result<Option<ClipboardFiles>, Error> {
+        let (held, released) = &self.clipboard_held;
+        let held = released
+            .wait_while(lock(held), |held| *held)
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(held);
+        let offered = self.clipboard_formats();
+        let next = lock(&self.clipboard_next).take();
+        if let Some(next) = next {
+            self.set_files(&next)?;
+        }
+        let names: Vec<&str> = offered.iter().map(|(name, _)| &**name).collect();
+        formats::read_linux(&names, |name| {
+            let found = offered.iter().find(|(n, _)| n == name);
+            Ok(found.map(|(_, bytes)| bytes.clone()))
+        })
+    }
+
+    fn holds_files(&self) -> bool {
+        let clipboard = lock(&self.clipboard);
+        let names: Vec<&str> = clipboard.iter().map(|(name, _)| &**name).collect();
+        formats::names_files(&names)
+    }
+
+    fn clear_files(&self) -> Result<(), Error> {
+        if std::mem::take(&mut *lock(&self.clipboard_own)) {
+            lock(&self.clipboard).clear();
+        }
+        Ok(())
     }
 }
 
@@ -908,15 +1197,149 @@ impl crate::traits::SystemFonts for Fake {
     fn system_fonts(&self) -> crate::traits::Fonts {
         crate::fonts::system()
     }
+
+    /// The fallbacks of that machine as well.
+    fn fallback_fonts(&self, missing: &str, language: &str) -> Vec<crate::traits::FontSource> {
+        self.fallbacks_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(missing.to_owned());
+        crate::fonts::fallbacks(missing, language)
+    }
 }
 
 impl Fake {
+    /// The characters a font was looked for, one text a call.
+    #[must_use]
+    pub fn fallbacks_asked(&self) -> Vec<String> {
+        self.fallbacks_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Makes the fake report the system's reduce-motion setting as `on`.
     pub fn set_reduce_motion(&self, on: bool) {
         *self
             .reduce_motion
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = on;
+    }
+}
+
+/// The callers following the fake desktop's light-or-dark answer.
+#[derive(Default)]
+struct SchemeWatchers(Vec<crate::traits::SchemeChanged>);
+
+impl std::fmt::Debug for SchemeWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+/// The callers following the fake desktop's accent colour.
+#[derive(Default)]
+struct AccentWatchers(Vec<crate::traits::AccentChanged>);
+
+impl std::fmt::Debug for AccentWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+/// The callers following the fake desktop's theme.
+#[derive(Default)]
+struct ThemeWatchers(Vec<crate::traits::ThemeChanged>);
+
+impl std::fmt::Debug for ThemeWatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} watchers", self.0.len())
+    }
+}
+
+impl Fake {
+    /// Gives the fake desktop a theme with these colours, or none, now
+    /// and to every watcher, as a desktop switching its theme does.
+    pub fn set_theme(&self, theme: Option<crate::traits::ThemeColours>) {
+        *self.theme.lock().unwrap_or_else(PoisonError::into_inner) = theme;
+        let watchers = self
+            .theme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(theme);
+        }
+    }
+
+    /// Makes the fake desktop report `accent` as its accent colour, now
+    /// and to every watcher.
+    pub fn set_accent(&self, accent: Option<[u8; 3]>) {
+        *self.accent.lock().unwrap_or_else(PoisonError::into_inner) = accent;
+        let watchers = self
+            .accent_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(accent);
+        }
+    }
+
+    /// Makes the fake desktop answer `scheme` for light or dark, now and
+    /// to every watcher, as a desktop switching its theme does.
+    pub fn set_color_scheme(&self, scheme: Option<crate::traits::ColorScheme>) {
+        *self
+            .color_scheme
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = scheme;
+        let watchers = self
+            .scheme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        for changed in watchers {
+            changed(scheme);
+        }
+    }
+}
+
+impl crate::traits::Appearance for Fake {
+    fn watch_color_scheme(&self, changed: crate::traits::SchemeChanged) {
+        let now = *self
+            .color_scheme
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.scheme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&changed));
+        changed(now);
+    }
+
+    fn watch_colours(
+        &self,
+        accent: crate::traits::AccentChanged,
+        theme: crate::traits::ThemeChanged,
+    ) {
+        let now = *self.theme.lock().unwrap_or_else(PoisonError::into_inner);
+        self.theme_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&theme));
+        theme(now);
+        let now = *self.accent.lock().unwrap_or_else(PoisonError::into_inner);
+        self.accent_watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push(std::sync::Arc::clone(&accent));
+        accent(now);
     }
 }
 
@@ -1101,6 +1524,7 @@ mod tests {
         assert!(fake.config_dir().starts_with(fake.dir.path()));
         fake.set_text("/a\n/b").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(fake.clipboard_text().as_deref(), Some("/a\n/b"));
+        assert!(!fake.holds_files());
         assert!(matches!(
             fake.show(fake.dir.path()),
             Ok(PropertiesOutcome::Rows(rows)) if rows[0].0 == "Name"
@@ -1115,6 +1539,7 @@ mod tests {
             total: Some(10),
             free: Some(5),
             read_only: false,
+            system: false,
         };
         assert_eq!(usb.used(), Some(5));
         assert!(usb.utilisation().is_some_and(|u| (u - 0.5).abs() < 1e-6));

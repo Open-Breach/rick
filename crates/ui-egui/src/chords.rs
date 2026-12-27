@@ -46,6 +46,9 @@ pub(crate) struct ClipboardChords {
     pressed: [bool; 3],
     /// The modifiers when Mod was last seen held, and when that was.
     with_mod: Option<(Instant, Modifiers)>,
+    /// The modifiers held when the frame last tracked began and when it
+    /// ended.
+    held: [Modifiers; 2],
     /// The paste chord completed in the frame last tracked.
     paste: Option<Chord>,
 }
@@ -56,10 +59,17 @@ impl ClipboardChords {
     /// Nothing is taken from the events.
     pub(crate) fn track(&mut self, input: &egui::InputState, now: Instant) {
         self.paste = None;
+        self.held = [self.held[1], input.modifiers];
         if input.modifiers.command {
             self.with_mod = Some((now, input.modifiers));
         }
         for event in &input.events {
+            // A quick chord in a slow frame: Mod went down and up within it.
+            if let Event::ModifiersChanged(held) = event
+                && held.command
+            {
+                self.with_mod = Some((now, *held));
+            }
             let Event::Key {
                 key,
                 pressed,
@@ -114,9 +124,20 @@ impl ClipboardChords {
     /// [`track`](Self::track) found. The three kinds of event are taken out
     /// of `input`; a paste event is dropped, its release being the chord.
     pub(crate) fn take(&mut self, input: &mut egui::InputState) -> Vec<Chord> {
-        let held = input.modifiers;
+        // The modifiers at each event: those of the frame where it tells of
+        // no change of them.
+        let is_change = |event: &Event| matches!(event, Event::ModifiersChanged(_));
+        let mut held = if input.events.iter().any(is_change) {
+            self.held[0]
+        } else {
+            input.modifiers
+        };
         let mut chords = Vec::new();
         input.events.retain(|event| match event {
+            Event::ModifiersChanged(now) => {
+                held = *now;
+                true
+            }
             Event::Copy => {
                 chords.push(Chord {
                     modifiers: with_mod(held),
@@ -290,6 +311,31 @@ mod tests {
             vec![key(Key::V, false, Modifiers::COMMAND)],
         );
         assert_eq!(taken, [paste(Modifiers::COMMAND)], "one paste per press");
+    }
+
+    /// A frame that takes longer than the tap on the keys has the whole
+    /// chord in it, Mod down and up again included.
+    #[test]
+    fn a_chord_within_one_frame_is_the_chord() {
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        let release = |held| key(Key::V, false, held);
+        let cases = [
+            // Mod is let go before the key, and after it.
+            (vec![release(Modifiers::NONE)], Key::V),
+            (vec![release(both)], Key::V),
+            (vec![Event::Copy], Key::C),
+            (vec![Event::Cut], Key::X),
+        ];
+        for (mut events, key) in cases {
+            let let_go = Event::ModifiersChanged(Modifiers::NONE);
+            let at = usize::from(events != [release(Modifiers::NONE)]);
+            events.insert(at, let_go);
+            events.insert(0, Event::ModifiersChanged(both));
+            let mut chords = ClipboardChords::default();
+            let (taken, _) = frame(&mut chords, Instant::now(), Modifiers::NONE, events);
+            let modifiers = both;
+            assert_eq!(taken, [Chord { modifiers, key }]);
+        }
     }
 
     #[test]

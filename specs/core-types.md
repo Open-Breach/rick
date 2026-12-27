@@ -140,6 +140,8 @@ pub trait Provider: Send + Sync + 'static {
     async fn open_read(&self, loc: &Location) -> Result<Box<dyn AsyncRead + Send + Unpin>, Error>;
     async fn open_write(&self, loc: &Location, opts: WriteOptions) -> Result<Box<dyn AsyncWrite + Send + Unpin>, Error>;
     async fn create_dir(&self, loc: &Location) -> Result<Entry, Error>;
+    /// Nothing is replaced: a `to` that is taken is an `AlreadyExists` I/O
+    /// error, with both entries as they were.
     async fn rename(&self, from: &Location, to: &Location) -> Result<Entry, Error>;
     async fn remove(&self, loc: &Location, mode: RemoveMode) -> Result<(), Error>;   // Trash | Permanent
     async fn link(&self, target: &Location, at: &Location, kind: LinkKind) -> Result<Entry, Error>;
@@ -212,7 +214,7 @@ pub struct ActionCtx {
     pub pane: PaneId,
     pub location: Location,
     pub selection: Vec<Entry>,
-    pub invoked_from: Invocation,          // ContextMenu | Palette | Shortcut | Menu
+    pub invoked_from: Invocation,          // ContextMenu | Palette | Shortcut | Menu | Script
 }
 
 pub enum ActionOutcome { Done, Started(JobId), Undoable(Box<dyn UndoCommand>) }
@@ -259,7 +261,7 @@ pub trait PreviewDoc: Send {
     fn controls(&self) -> Vec<PreviewControl>;
     /// A toolbar control was used; the next `render` reflects it.
     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error>;
-    fn transport(&mut self) -> Option<&mut dyn Transport>;  // media only: play/pause/seek
+    fn transport(&self) -> Option<Arc<dyn Transport>>;      // media only: play/pause/seek; works while a frame is drawn
 }
 
 pub struct InfoSection { pub id: &'static str, pub title: &'static str, pub icon: Icon, pub rows: Vec<(String, String)> }
@@ -267,6 +269,12 @@ pub struct InfoSection { pub id: &'static str, pub title: &'static str, pub icon
 pub enum PreviewControl {
     Toggle { id: ControlId, icon: Icon, label: &'static str, on: bool },
     Button { id: ControlId, icon: Icon, label: &'static str, enabled: bool },
+    /// One of a list by name: the document's part that is shown (a sheet, a
+    /// table, a chapter). Picking one sends `ControlValue::Choice { index, cancel }`,
+    /// the only value set on a worker thread, where the document may read; a
+    /// cancelled or failed choice leaves it on the part it had.
+    Choice { id: ControlId, label: Text, names: Arc<[String]>, current: usize },
+    // A pane leaves out a control it does not know.
 }
 
 pub enum Frame { Rgba { width: u32, height: u32, data: Arc<[u8]> }, Text(TextBlock), External(TextureId) }
@@ -285,6 +293,7 @@ pub trait SearchIndex: Send + Sync + 'static {
     fn id(&self) -> ExtId;
     fn availability(&self) -> Availability;                 // platform backend present?
     fn scope(&self) -> SearchScope;                         // Everywhere | Under(Location)
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>); // called when the index comes or goes
     fn query(&self, q: &Query, cancel: CancelToken) -> BoxStream<'static, Result<Vec<SearchHit>, Error>>;
 }
 
@@ -339,6 +348,9 @@ pub enum Command {
     /// Thumbnail for the icon view, rendered by the best-scoring previewer as an
     /// internal job; answered by Event::Thumbnail.
     Thumbnail { pane: PaneId, id: EntryId, size: u32 },
+    /// The cells on screen without a picture yet, in reading order: they are
+    /// drawn next, and what else the pane asked for is dropped.
+    ThumbnailsVisible { pane: PaneId, cells: Vec<(EntryId, u32)> },
     /// Session, layouts and windows (General behaviour).
     TabOrder { pane: PaneId, tabs: Vec<TabId>, active: TabId }, Layout(DockLayout), Scroll { pane: PaneId, offset: f32 },
     WindowGeometry { window: WindowId, rect: Rect, maximised: bool, monitor: Option<MonitorId> }, SidePanel { window: WindowId, state: SidePanelState },

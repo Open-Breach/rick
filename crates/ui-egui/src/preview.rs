@@ -26,10 +26,17 @@
 //! the gesture through `set_control` instead of the pane's pan, scroll or
 //! 1:1, and a control change keeps the last frame on screen, marked stale,
 //! until the next render lands, so an orbit never drops to a spinner.
+//!
+//! Another part of a document (a sheet, a chapter:
+//! [`PreviewControl::Choice`]) is read on the same blocking pool: the
+//! document goes to the task and comes back on the new part, and the pane
+//! shows the loading state meanwhile. A choice made while one is being read
+//! cancels it, and only the last is shown.
 
 use ext::t;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -39,13 +46,28 @@ use ext::{
     RenderRequest, TextBlock, TextLayer, Transport,
 };
 use model::{PaneId, TextPreview};
+use platform::fs::SpecialKind;
 use runtime::oneshot;
-use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId};
+use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Error, ExtId};
 
 use crate::info_card::{self, Action, Card, Row};
 use crate::{content, format, icons, portal, theme};
 
 type Rendered = (Box<dyn PreviewDoc>, Result<Frame, Error>);
+
+/// A part of the document being read, after a choice in the toolbar.
+struct Choosing {
+    cancel: CancelToken,
+    rx: oneshot::Receiver<(Box<dyn PreviewDoc>, Result<(), Error>)>,
+}
+
+impl Drop for Choosing {
+    /// Nobody waits for the part any more: another file was selected, or
+    /// the pane closed.
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
 
 /// Requests are rounded up to this many pixels so a slow resize does not
 /// re-render on every frame.
@@ -66,6 +88,14 @@ const TAB_COLUMNS: u32 = 4;
 pub const KIND_TEXT: &str = "text";
 /// Content kind of a single raster, for the pinned section setting.
 pub const KIND_IMAGE: &str = "image";
+
+/// The previewers whose pictures show over the checkerboard where they are
+/// transparent.
+const PICTURES: [ExtId; 3] = [
+    ExtId("preview-image"),
+    ExtId("preview-icons"),
+    ExtId("preview-psd"),
+];
 /// Content kind of a paged document, for the pinned section setting.
 pub const KIND_PAGES: &str = "pages";
 
@@ -89,11 +119,16 @@ struct Cached {
     texture: TextureHandle,
     /// The frame's size in pixels, which is at most the requested one.
     size: (u32, u32),
+    /// Some of it shows what is behind it.
+    transparent: bool,
     /// The slot's tick when it was last drawn, for eviction.
     used: u64,
     /// Rendered before a control changed the document: shown until the
     /// next frame for its key lands, which `request` starts.
     stale: bool,
+    /// What the document said of the page when it was rendered.
+    sections: Vec<InfoSection>,
+    status: Vec<String>,
 }
 
 /// Wrapped row counts per line at one column width, with prefix sums so a
@@ -253,9 +288,15 @@ impl TextOptions<'_> {
 
 /// One pane's document and its frames.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Slot {
     entry: Option<EntryId>,
     doc: Option<Box<dyn PreviewDoc>>,
+    /// The document's playback, also while the document is out.
+    transport: Option<Arc<dyn Transport>>,
+    /// Playback was stopped or started while a frame was drawn, which may
+    /// show the moment before.
+    outrun: bool,
     pending: Option<(RenderKey, oneshot::Receiver<Rendered>)>,
     textures: Vec<Cached>,
     tick: u64,
@@ -265,10 +306,13 @@ pub struct Slot {
     /// document), when the document offers it; the frame is not rendered
     /// then.
     content: Option<Content>,
+    /// Whether the document offers content the pane lays out, also while a
+    /// part of it is read or could not be.
+    laid_out: bool,
     /// The layout state of that content: folds, picture textures.
     content_state: content::State,
-    /// The page shown, zero-based.
-    pub page: usize,
+    /// The page shown, zero-based; [`turn`](Self::turn) changes it.
+    page: usize,
     pages: Option<usize>,
     text_layer: Option<TextLayer>,
     sections: Vec<InfoSection>,
@@ -298,8 +342,19 @@ pub struct Slot {
     card: info_card::State,
     /// Control changes made while the document was out rendering.
     queued: Vec<(ControlId, ControlValue)>,
+    /// The part being read.
+    choosing: Option<Choosing>,
+    /// The part to read next, by its control and its position: the last
+    /// one picked, until the document is there to read it.
+    wanted: Option<(ControlId, usize)>,
+    /// The pass a picked part was first shown in. What scrolls in it is
+    /// remembered under this number, so every part starts at its top.
+    part: Option<u64>,
     /// Rasters at actual pixels instead of fitted to the pane.
     pub actual_size: bool,
+    /// The language the frames were rendered in: one may have a text of the
+    /// interface in it, such as the sample of a font.
+    language: String,
     /// How far the picture is panned at actual size.
     pan: egui::Vec2,
     drawn: Vec<DrawnLine>,
@@ -329,12 +384,43 @@ impl Slot {
         };
     }
 
+    /// Shows the page `delta` further on, within the document. What was
+    /// said of the page before goes: its error, which its own render brings
+    /// back, and the facts of the footer and of File info, for those of the
+    /// page shown now when it was rendered already.
+    pub fn turn(&mut self, delta: isize) {
+        let last = self.pages.unwrap_or(1).saturating_sub(1);
+        let page = self.page.saturating_add_signed(delta).min(last);
+        if page == self.page || (self.doc.is_none() && self.pending.is_none()) {
+            return;
+        }
+        self.page = page;
+        self.error = None;
+        if let Some(cached) = self
+            .textures
+            .iter()
+            .filter(|cached| cached.key.page == page)
+            .max_by_key(|cached| cached.used)
+        {
+            self.sections.clone_from(&cached.sections);
+            self.status.clone_from(&cached.status);
+        }
+    }
+
+    /// The page shown, zero-based.
+    #[must_use]
+    pub fn page(&self) -> usize {
+        self.page
+    }
+
     fn take_facts(&mut self, doc: &dyn PreviewDoc) {
         self.pages = doc.pages().or(self.pages);
         self.sections = doc.sections();
         self.status = doc.status();
         self.controls = doc.controls();
         self.content = doc.content();
+        self.laid_out = self.content.is_some();
+        self.transport = doc.transport();
         // The layer grows as pages render; copy it when it changed.
         let size = |layer: &TextLayer| {
             (
@@ -361,6 +447,9 @@ impl Slot {
         self.textures.clear();
         self.text = None;
         self.content_state = content::State::default();
+        self.choosing = None;
+        self.wanted = None;
+        self.part = None;
         self.doc = Some(doc);
     }
 
@@ -438,7 +527,18 @@ impl Slot {
     /// Whether a document is open or on its way.
     #[must_use]
     pub fn has_doc(&self) -> bool {
-        self.doc.is_some() || self.pending.is_some()
+        self.doc.is_some() || self.out()
+    }
+
+    /// Whether the document is with a task and comes back.
+    fn out(&self) -> bool {
+        self.pending.is_some() || self.choosing.is_some()
+    }
+
+    /// Whether a picked part of the document is being read or waits for it.
+    #[must_use]
+    pub fn choosing(&self) -> bool {
+        self.choosing.is_some() || self.wanted.is_some()
     }
 
     /// The document's page count, when it has pages.
@@ -467,10 +567,11 @@ impl Slot {
         self.kind() == Some(KIND_TEXT)
     }
 
-    /// Whether the content is a raster without pages.
+    /// Whether the content is a raster without pages: not a table or a
+    /// document, which the pane lays out and which has no size of its own.
     #[must_use]
     pub fn is_raster(&self) -> bool {
-        self.kind() == Some(KIND_IMAGE)
+        self.kind() == Some(KIND_IMAGE) && !self.laid_out
     }
 
     /// The previewer that opened the document, by its extension's id.
@@ -526,10 +627,10 @@ impl Slot {
             .map(|c| c.size)
     }
 
-    /// The document's playback control, when it is media and the document
-    /// is not out rendering.
-    pub fn transport(&mut self) -> Option<&mut dyn Transport> {
-        self.doc.as_mut()?.transport()
+    /// The document's playback control, when it is media.
+    #[must_use]
+    pub fn transport(&self) -> Option<&dyn Transport> {
+        self.transport.as_deref()
     }
 
     /// What went wrong, if anything.
@@ -576,9 +677,127 @@ impl Slot {
                 self.content = doc.content();
                 self.outdate();
             }
-            None if self.pending.is_some() => self.queued.push((id, value)),
+            None if self.pending.is_some() || self.choosing.is_some() => {
+                self.queued.push((id, value));
+            }
             None => {}
         }
+    }
+
+    /// Picks the part at `index` of the document's [`PreviewControl::Choice`]
+    /// `id`. The toolbar names it from now on and what was shown goes; the
+    /// pane's next frame has it read. A part that is still being
+    /// read for an earlier choice is given up.
+    pub fn choose(&mut self, id: ControlId, index: usize) {
+        if !self.has_doc() {
+            return;
+        }
+        let failed = self.error.is_some();
+        let Some(current) = self.controls.iter_mut().find_map(|control| match control {
+            PreviewControl::Choice {
+                id: this, current, ..
+            } if *this == id => Some(current),
+            _ => None,
+        }) else {
+            return;
+        };
+        // The current part again is read again only when it could not be.
+        if *current == index && !failed {
+            return;
+        }
+        *current = index;
+        self.wanted = Some((id, index));
+        if let Some(choosing) = &self.choosing {
+            choosing.cancel.cancel();
+        }
+        self.clear_shown();
+    }
+
+    /// Drops what is shown of the document.
+    fn clear_shown(&mut self) {
+        self.content = None;
+        self.text = None;
+        self.textures.clear();
+        self.error = None;
+    }
+
+    /// Hands the document to a task that reads the wanted part, when there
+    /// is one and the document is here.
+    fn read_wanted(&mut self, ctx: &egui::Context) {
+        if self.doc.is_none() {
+            return;
+        }
+        let Some((id, index)) = self.wanted.take() else {
+            return;
+        };
+        let Some(mut doc) = self.doc.take() else {
+            return;
+        };
+        let cancel = CancelToken::new();
+        let value = ControlValue::Choice {
+            index,
+            cancel: cancel.clone(),
+        };
+        let (tx, rx) = oneshot::channel();
+        runtime::handle().spawn_blocking(move || {
+            let result = doc.set_control(id, value);
+            let _ = tx.send((doc, result));
+        });
+        self.choosing = Some(Choosing { cancel, rx });
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    /// Takes the document back from the task that read a part, if it is
+    /// done, and shows the part, unless another one was picked meanwhile.
+    fn poll_choice(&mut self, ctx: &egui::Context) {
+        let Some(choosing) = self.choosing.as_mut() else {
+            return;
+        };
+        match choosing.rx.try_recv() {
+            Ok((mut doc, result)) => {
+                self.choosing = None;
+                set_queued(&mut *doc, std::mem::take(&mut self.queued));
+                if self.wanted.is_none() {
+                    match result {
+                        Ok(()) => {
+                            self.clear_shown();
+                            self.pages = None;
+                            self.text_layer = None;
+                            self.page = 0;
+                            self.content_state = content::State::default();
+                            self.part = Some(ctx.cumulative_pass_nr());
+                            self.take_facts(&*doc);
+                        }
+                        Err(error) => self.error = Some(error.to_string()),
+                    }
+                }
+                self.doc = Some(doc);
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            Err(oneshot::error::TryRecvError::Closed) => {
+                self.choosing = None;
+                self.wanted = None;
+                self.transport = None;
+                self.error = Some(t!("preview-part-lost"));
+            }
+        }
+    }
+
+    /// Starts playback, or pauses it, and has the picture drawn once more:
+    /// it stays where playback stands then.
+    pub fn play_pause(&mut self) {
+        let Some(transport) = self.transport() else {
+            return;
+        };
+        if transport.playing() {
+            transport.pause();
+        } else {
+            transport.play();
+        }
+        self.outrun = self.pending.is_some();
+        self.outdate();
     }
 
     /// Marks every frame stale, to be rendered again, and drops the text
@@ -667,8 +886,16 @@ impl Slot {
         source
     }
 
-    /// Takes a finished render back, if any.
+    /// Takes a finished render or a part that was read back, if any, and
+    /// has the wanted part read.
     fn poll(&mut self, ctx: &egui::Context, pane: PaneId) {
+        self.poll_choice(ctx);
+        self.poll_render(ctx, pane);
+        self.read_wanted(ctx);
+    }
+
+    /// Takes a finished render back, if any.
+    fn poll_render(&mut self, ctx: &egui::Context, pane: PaneId) {
         let Some((key, rx)) = self.pending.as_mut() else {
             return;
         };
@@ -678,11 +905,15 @@ impl Slot {
                 self.pending = None;
                 let queued = std::mem::take(&mut self.queued);
                 let changed = !queued.is_empty();
-                for (id, value) in queued {
-                    if let Err(error) = doc.set_control(id, value) {
-                        tracing::warn!(%error, control = id.0, "control not set");
-                    }
+                set_queued(&mut *doc, queued);
+                if self.wanted.is_some() {
+                    // A frame of the part before.
+                    self.doc = Some(doc);
+                    return;
                 }
+                // Another page may be shown by now, and keeps its own facts.
+                let before =
+                    (key.page != self.page).then(|| (self.sections.clone(), self.status.clone()));
                 self.take_facts(&*doc);
                 self.doc = Some(doc);
                 match result {
@@ -695,12 +926,13 @@ impl Slot {
                             [width as usize, height as usize],
                             &data,
                         );
+                        let transparent = image.pixels.iter().any(|p| !p.is_opaque());
                         let texture = ctx.load_texture(
                             format!("preview-{}-{}-{}", pane.0, key.page, key.width),
                             image,
                             TextureOptions::LINEAR,
                         );
-                        self.remember(key, texture, (width, height));
+                        self.remember(key, texture, (width, height), transparent);
                         self.text = None;
                         self.error = None;
                     }
@@ -710,11 +942,15 @@ impl Slot {
                         self.error = None;
                     }
                     Ok(Frame::External(_)) => {
-                        self.error = Some("external textures are not supported".to_owned());
+                        self.error = Some(t!("preview-external-textures"));
                     }
-                    Err(error) => self.error = Some(error.to_string()),
+                    Err(error) if before.is_none() => self.error = Some(error.to_string()),
+                    Err(_) => {}
                 }
-                if changed {
+                if let Some((sections, status)) = before {
+                    (self.sections, self.status) = (sections, status);
+                }
+                if std::mem::take(&mut self.outrun) || changed {
                     // The frame is of the document before the change: shown
                     // until the next request renders it again.
                     self.outdate();
@@ -725,13 +961,20 @@ impl Slot {
             }
             Err(oneshot::error::TryRecvError::Closed) => {
                 self.pending = None;
-                self.error = Some("the render task ended without a frame".to_owned());
+                self.transport = None;
+                self.error = Some(t!("preview-frame-lost"));
             }
         }
     }
 
     /// Keeps a frame, dropping the least recently drawn one past the cap.
-    fn remember(&mut self, key: RenderKey, texture: TextureHandle, size: (u32, u32)) {
+    fn remember(
+        &mut self,
+        key: RenderKey,
+        texture: TextureHandle,
+        size: (u32, u32),
+        transparent: bool,
+    ) {
         self.textures.retain(|c| c.key != key);
         if self.textures.len() >= CACHE
             && let Some(oldest) = self
@@ -748,8 +991,11 @@ impl Slot {
             key,
             texture,
             size,
+            transparent,
             used: self.tick,
             stale: false,
+            sections: self.sections.clone(),
+            status: self.status.clone(),
         });
     }
 
@@ -758,7 +1004,17 @@ impl Slot {
     /// content is text already laid out for the theme. `scale` is the
     /// display's.
     pub fn request(&mut self, ctx: &egui::Context, key: RenderKey, scale: f32) {
-        if self.pending.is_some() || self.textures.iter().any(|c| c.key == key && !c.stale) {
+        if self.pending.is_some() {
+            return;
+        }
+        // Looked at with no render under way: one that was when the language
+        // changed is of the language before.
+        let language = ext::i18n::language();
+        if self.language != language {
+            self.outdate();
+            self.language = language;
+        }
+        if self.textures.iter().any(|c| c.key == key && !c.stale) {
             return;
         }
         // Text lays itself out; one render per document and theme is enough.
@@ -796,6 +1052,18 @@ impl Slot {
         Some((cached.texture.clone(), cached.size))
     }
 
+    /// Whether a frame shows over the checkerboard: a picture or an icon
+    /// that is transparent somewhere. The frames of the other previewers
+    /// keep the pane's background, such as the waveform of a song.
+    #[must_use]
+    pub fn over_checkerboard(&self, texture: &TextureHandle) -> bool {
+        self.previewer.is_some_and(|id| PICTURES.contains(&id))
+            && self
+                .textures
+                .iter()
+                .any(|c| c.transparent && c.texture.id() == texture.id())
+    }
+
     /// The most recently drawn frame of `page` at any size, to show while
     /// the right size renders.
     pub fn any_texture(&mut self, page: usize) -> Option<(TextureHandle, (u32, u32))> {
@@ -808,6 +1076,15 @@ impl Slot {
             .max_by_key(|c| c.used)?;
         cached.used = tick;
         Some((cached.texture.clone(), cached.size))
+    }
+}
+
+/// Sets the control changes that waited for the document.
+fn set_queued(doc: &mut dyn PreviewDoc, queued: Vec<(ControlId, ControlValue)>) {
+    for (id, value) in queued {
+        if let Err(error) = doc.set_control(id, value) {
+            tracing::warn!(%error, control = id.0, "control not set");
+        }
     }
 }
 
@@ -839,6 +1116,11 @@ pub struct Previews {
 }
 
 impl Previews {
+    /// Drops what is shown for the panes `keep` says no to.
+    pub fn retain(&mut self, keep: impl Fn(PaneId) -> bool) {
+        self.slots.retain(|pane, _| keep(*pane));
+    }
+
     fn slot(&mut self, pane: PaneId) -> &mut Slot {
         self.slots.entry(pane).or_default()
     }
@@ -892,14 +1174,33 @@ impl Previews {
             slot.reset(entry);
         }
         slot.doc = None;
+        slot.transport = None;
         slot.previewer = None;
         slot.error = None;
         slot.capped = None;
         slot.download = None;
         slot.placeholder = Some(Placeholder {
             empty: false,
+            special: None,
             permissions,
         });
+    }
+
+    /// `pane`'s selection is a socket, a pipe or a device, or a link to
+    /// one, which is never read: the pane shows the File info card with
+    /// what the entry is — `kind`, where the platform says — and no
+    /// button.
+    pub fn special(
+        &mut self,
+        pane: PaneId,
+        kind: Option<SpecialKind>,
+        permissions: Option<String>,
+        entry: Option<EntryId>,
+    ) {
+        self.none(pane, permissions, entry);
+        if let Some(placeholder) = &mut self.slot(pane).placeholder {
+            placeholder.special = Some(kind);
+        }
     }
 
     /// `pane`'s selection is an empty file, which no previewer is given:
@@ -934,6 +1235,7 @@ impl Previews {
             slot.reset(entry);
         }
         slot.doc = None;
+        slot.transport = None;
         slot.previewer = None;
         slot.error = None;
         slot.placeholder = None;
@@ -1003,6 +1305,11 @@ impl Previews {
     ) -> Option<PreviewAct> {
         let slot = self.slot(pane);
         let shown = entry.filter(|e| Some(e.id) == target);
+        // A picked part under an id of its own: it starts at its top.
+        let mut part = slot
+            .part
+            .map(|part| ui.new_child(egui::UiBuilder::new().id_salt(("preview-part", part))));
+        let ui = part.as_mut().unwrap_or(ui);
         if let Some((size, cap)) = slot.capped
             && let Some(entry) = shown
         {
@@ -1083,6 +1390,36 @@ impl Previews {
     }
 }
 
+/// The side of a square of the checkerboard, in points.
+const CHECKER: f32 = 8.0;
+
+/// Draws the checkerboard behind a picture that is transparent somewhere,
+/// as far as it is seen, so that a picture far larger than the pane costs
+/// no more than the pane.
+fn draw_checkerboard(ui: &egui::Ui, rect: Rect) {
+    let scheme = theme::scheme(ui);
+    let seen = rect.intersect(ui.clip_rect());
+    if !seen.is_positive() {
+        return;
+    }
+    ui.painter().rect_filled(seen, 0.0, scheme.bg_card);
+    let mut squares = egui::Mesh::default();
+    let first = ((seen.min - rect.min) / CHECKER).floor();
+    let count = ((seen.max - rect.min) / CHECKER).ceil();
+    #[allow(clippy::cast_possible_truncation)] // whole, and as small as the screen is
+    for row in first.y as i64..count.y as i64 {
+        for column in first.x as i64..count.x as i64 {
+            if (row + column) % 2 != 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let min = rect.min + vec2(column as f32, row as f32) * CHECKER;
+                let square = Rect::from_min_size(min, egui::Vec2::splat(CHECKER));
+                squares.add_colored_rect(square.intersect(seen), scheme.bg_track);
+            }
+        }
+    }
+    ui.painter().add(squares);
+}
+
 /// Draws a rendered frame into `body`: fitted and centred, or at actual
 /// pixels in a scroll area that pans; the gestures the document claims go
 /// to it. While media plays, every frame is rendered again.
@@ -1097,6 +1434,7 @@ fn draw_texture(
 ) {
     let ctx = ui.ctx().clone();
     let native = vec2(w as f32 / ppp, h as f32 / ppp);
+    let checkers = slot.over_checkerboard(texture);
     // The gestures the document claims are sensed under one stable id,
     // so a drag survives the frame being rendered again under it.
     let gestures = slot
@@ -1112,7 +1450,11 @@ fn draw_texture(
             .scroll_source(source)
             .on_drag_cursor(egui::CursorIcon::Grabbing)
             .show(ui, |ui| {
-                let image = ui.add(egui::Image::from_texture(texture).fit_to_exact_size(native));
+                let (rect, image) = ui.allocate_exact_size(native, egui::Sense::hover());
+                if checkers {
+                    draw_checkerboard(ui, rect);
+                }
+                egui::Image::from_texture(texture).paint_at(ui, rect);
                 match gestures {
                     Some(id) => ui.interact(image.rect, id, egui::Sense::click_and_drag()),
                     None => image,
@@ -1134,6 +1476,9 @@ fn draw_texture(
         let size = native * scale;
         // Centred in the content both ways.
         let rect = Rect::from_center_size(body.center(), size);
+        if checkers {
+            draw_checkerboard(ui, rect);
+        }
         let response = ui.put(
             rect,
             egui::Image::from_texture(texture).fit_to_exact_size(size),
@@ -1146,7 +1491,7 @@ fn draw_texture(
         slot.forward_gestures(ui, &response);
     }
     // Media plays: every frame is rendered again while it does.
-    if slot.transport().is_some_and(|t| t.playing()) {
+    if slot.transport().is_some_and(<dyn Transport>::playing) {
         slot.outdate();
         ctx.request_repaint_after(Duration::from_millis(16));
     }
@@ -1254,12 +1599,18 @@ fn draw_loading(ui: &mut egui::Ui, still: bool, download: Option<(u64, Option<u6
 }
 
 /// Why the pane shows the centred card instead of a preview: no previewer
-/// claims the file, or the file is empty and is given to none.
+/// claims the file, the file is empty and is given to none, or it is a
+/// socket, a pipe or a device and is not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placeholder {
     /// The file is empty (SPEC.md *An empty file*): the head reads *This
     /// file is empty* and the card's button is *Move to trash*.
     pub empty: bool,
+    /// The entry is a socket, a pipe or a device, or a link to one
+    /// (SPEC.md *A socket, a pipe or a device*): the head names which,
+    /// *Special file* where the platform does not say, and the card has
+    /// no button.
+    pub special: Option<Option<SpecialKind>>,
     /// The file's mode string and `owner:group`, where they could be read.
     pub permissions: Option<String>,
 }
@@ -1324,6 +1675,9 @@ fn no_previewer_card(
     around: &Around<'_>,
     state: &mut info_card::State,
 ) -> Option<PreviewAct> {
+    if let Some(kind) = placeholder.special {
+        return special_card(ui, entry, kind, placeholder, around, state);
+    }
     let extension = entry
         .name
         .rsplit_once('.')
@@ -1399,6 +1753,51 @@ fn no_previewer_card(
     };
     let outcome = info_card::show_centred(ui, &card, state, info_card::CENTRED);
     outcome.action.and_then(|index| acts.get(index).cloned())
+}
+
+/// What a special file is called: *Socket*, *Pipe*, *Character device*,
+/// *Block device*, and *Special file* for one the platform does not name.
+#[must_use]
+pub fn special_name(kind: Option<SpecialKind>) -> String {
+    match kind {
+        Some(SpecialKind::Socket) => t!("special-socket"),
+        Some(SpecialKind::Pipe) => t!("special-pipe"),
+        Some(SpecialKind::CharDevice) => t!("special-char-device"),
+        Some(SpecialKind::BlockDevice) => t!("special-block-device"),
+        None => t!("type-special-file"),
+    }
+}
+
+/// The card of SPEC.md's *A socket, a pipe or a device*: the name and,
+/// under it, what the entry is and *not read for a preview*; *Location*,
+/// *Modified* and *Permissions*. It has no button: there is nothing to
+/// open such an entry with, and no plugin is suggested for it.
+fn special_card(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    kind: Option<SpecialKind>,
+    placeholder: &Placeholder,
+    around: &Around<'_>,
+    state: &mut info_card::State,
+) -> Option<PreviewAct> {
+    let line = format!(
+        "{}  ·  {}",
+        special_name(kind),
+        t!("preview-special-not-read")
+    );
+    let mut rows = file_rows(entry, around.home, around.dates);
+    if let Some(permissions) = &placeholder.permissions {
+        rows.push(Row::new(t!("permissions"), permissions).mono());
+    }
+    let card = Card {
+        glyph: icons::for_entry(entry),
+        name: &entry.name,
+        line: &line,
+        rows: &rows,
+        ..Card::default()
+    };
+    info_card::show_centred(ui, &card, state, info_card::CENTRED);
+    None
 }
 
 /// Whether `text` is an address to open in the browser, not a command.
@@ -1557,12 +1956,12 @@ pub fn prefix_bar(ui: &mut egui::Ui, served: u64, total: Option<u64>) -> Option<
     );
     foot.add_space(6.0);
     foot.weak(match total {
-        Some(total) => format!(
-            "Showing the first {} of {}",
-            crate::format::size(Some(served)),
-            crate::format::size(Some(total))
+        Some(total) => t!(
+            "preview-showing-first-of",
+            shown = format::size(Some(served)),
+            total = format::size(Some(total))
         ),
-        None => format!("Showing the first {}", crate::format::size(Some(served))),
+        None => t!("preview-showing-first", shown = format::size(Some(served))),
     });
     let act = foot
         .button(t!("preview-load-more"))
@@ -1576,7 +1975,7 @@ pub fn prefix_bar(ui: &mut egui::Ui, served: u64, total: Option<u64>) -> Option<
 fn limit_text(cap: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if cap >= MIB && cap.is_multiple_of(MIB) {
-        format!("{} MiB", cap / MIB)
+        format!("{} MiB", cap / MIB) // i18n: ok
     } else {
         format::size(Some(cap))
     }

@@ -13,15 +13,15 @@
 //! [`verify`], [`copy_all`] — are what the dialogue draws with; the format
 //! is read and written through [`remembered`] and [`remember`].
 
+use ext::t;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use ext::t;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Algorithm, Availability, Digests,
-    Hashes, Provider, Shortcut, UiHost,
+    Hashes, Provider, Shortcut, Text, UiHost,
 };
 use md5::Md5;
 use platform::Platform;
@@ -332,8 +332,8 @@ impl Action for Hash {
     fn id(&self) -> ActionId {
         ActionId("core.hash")
     }
-    fn label(&self) -> String {
-        t!("action-compute-hash")
+    fn label(&self) -> Text {
+        Text("action-compute-hash")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -384,9 +384,10 @@ impl Action for Hash {
             .collect();
         let hashes = Hashes::pending_sized(files);
         let filled = Arc::clone(&hashes);
-        let handle = jobs.spawn_named(format!("Hash {}", describe(&ctx.selection)), move |job| {
-            hash_all(targets, filled, job)
-        });
+        let handle = jobs.spawn_named(
+            t!("job-hash", what = describe(&ctx.selection)),
+            move |job| hash_all(targets, filled, job),
+        );
         hashes.set_job(handle.id);
         Ok(ActionOutcome::Hashes(hashes))
     }

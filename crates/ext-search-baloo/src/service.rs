@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ext::BoxStream;
+use ext::t;
 use futures::StreamExt;
 use futures::stream;
 use types::{CancelToken, Error};
@@ -82,6 +83,15 @@ pub fn tool_error(text: impl Into<String>) -> Error {
     }
 }
 
+/// The words for a tool that could not be started.
+fn not_run(program: &str, error: &std::io::Error) -> String {
+    t!(
+        "search-baloo-tool-not-run",
+        program = program,
+        error = error.to_string()
+    )
+}
+
 /// The real service: child processes. The lines are read on the blocking
 /// pool, since the shared runtime drives no I/O of its own; cancelling, or
 /// dropping the stream, kills the child.
@@ -100,7 +110,7 @@ impl Service for Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("{} could not be run: {e}", command.program))?;
+            .map_err(|e| not_run(&command.program, &e))?;
         if let (Some(input), Some(mut stdin)) = (&command.stdin, child.stdin.take()) {
             // A tool that stops reading is reported through its exit status.
             let _ = stdin.write_all(input.as_bytes());
@@ -135,7 +145,7 @@ impl Service for Process {
         {
             Ok(child) => child,
             Err(error) => {
-                let text = format!("{} could not be run: {error}", command.program);
+                let text = not_run(&command.program, &error);
                 return stream::once(async move { Err(tool_error(text)) }).boxed();
             }
         };
@@ -259,7 +269,11 @@ impl Reader {
                 }
                 let text = text.trim();
                 let _ = self.tx.blocking_send(Err(tool_error(if text.is_empty() {
-                    format!("{} exited with {status}", self.program)
+                    t!(
+                        "search-baloo-tool-failed",
+                        program = self.program.as_str(),
+                        status = status.to_string()
+                    )
                 } else {
                     format!("{}: {text}", self.program)
                 })));

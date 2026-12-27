@@ -25,8 +25,8 @@ const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 /// How many objects one listing page asks for.
 const PAGE: &str = "1000";
 
-/// Installs ring as the process's rustls crypto provider, once; a second
-/// plugin doing the same is told it is done already and that is fine.
+/// Installs ring as the crypto provider of the rustls linked here, once;
+/// where another did the same, that it is done already is fine.
 pub(crate) fn install_crypto() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
@@ -297,7 +297,13 @@ impl GcsClient {
         } else {
             format!("https://{}/", endpoint.trim_end_matches('/'))
         };
-        let base = Url::parse(&base).map_err(|e| message(format!("endpoint {base}: {e}")))?;
+        let base = Url::parse(&base).map_err(|e| {
+            message(ext::t!(
+                "gcs-endpoint-invalid",
+                endpoint = base.as_str(),
+                error = e.to_string()
+            ))
+        })?;
         install_crypto();
         let http = reqwest::Client::builder().build().map_err(transport)?;
         Ok(Self {

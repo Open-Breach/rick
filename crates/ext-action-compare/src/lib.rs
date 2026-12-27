@@ -24,8 +24,8 @@ use std::sync::Arc;
 
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Compare, Extension, JobRunner, Manifest, Platforms, Points, Registry, Shortcut,
-    UiHost, Version, View,
+    Capabilities, Compare, Extension, JobRunner, Manifest, MenuPlace, Platforms, Points, Registry,
+    Shortcut, Text, UiHost, Version, View,
 };
 use types::{Entry, EntryKind, Error, ExtId, Location, ProviderId};
 
@@ -58,6 +58,7 @@ impl CompareExtension {
                 id: ID,
                 name: "Compare",
                 description: "Compares two files as a side-by-side text diff, and two folders entry by entry.",
+                icon: "ARROWS_LEFT_RIGHT",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -88,7 +89,10 @@ impl Extension for CompareExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(CompareExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(CompareExtension::new()) as Arc<dyn Extension>);
 
 /// What a context offers to compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +106,7 @@ enum Sides {
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId("local"))
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 
@@ -150,11 +154,17 @@ impl Action for CompareAction {
     fn id(&self) -> ActionId {
         COMPARE
     }
-    fn label(&self) -> String {
-        t!("compare-compare")
+    fn label(&self) -> Text {
+        Text("compare-compare")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
+    }
+    fn icon(&self) -> &'static str {
+        "ARROWS_LEFT_RIGHT"
+    }
+    fn menu_place(&self) -> Option<MenuPlace> {
+        Some(MenuPlace::Open)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -197,7 +207,7 @@ impl Action for CompareAction {
         };
         let compare = Compare::pending(title.clone(), left, right);
         let target = Arc::clone(&compare);
-        jobs.spawn_named(format!("Compare {title}"), move |job| async move {
+        jobs.spawn_named(t!("compare-job", title = title), move |job| async move {
             let cancel = job.cancel.clone();
             let result = ext::blocking(move || match sides {
                 Sides::Files(a, b) => compare_files(&a, &b, &cancel),

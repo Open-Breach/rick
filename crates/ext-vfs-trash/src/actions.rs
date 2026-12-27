@@ -5,11 +5,11 @@
 use ext::t;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ext::platform::{Trash, TrashedItem};
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost, UndoCommand,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability, JobRunner,
+    Shortcut, Text, UiHost, UndoCommand,
 };
+use ext::{Host, TrashedItem};
 use types::{Error, Progress};
 
 use crate::TrashProvider;
@@ -21,7 +21,11 @@ pub const RESTORE_ITEMS: ActionId = ActionId("trash.restore_items");
 /// Deletes everything in the trash for good, after confirmation.
 pub const EMPTY: ActionId = ActionId("trash.empty");
 
-const GROUP: ActionGroup = ActionGroup::Extension("Trash");
+/// The submenu every action is in.
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("trash-menu"),
+    icon: "TRASH",
+};
 
 /// The three actions over `provider`.
 pub fn all(provider: &Arc<TrashProvider>) -> Vec<Arc<dyn Action>> {
@@ -49,14 +53,14 @@ fn original_name(item: &TrashedItem) -> String {
 fn describe(items: &[TrashedItem]) -> String {
     match items {
         [one] => original_name(one),
-        many => format!("{} items", many.len()),
+        many => t!("trash-items", count = many.len()),
     }
 }
 
-/// Runs a platform call on the blocking pool.
-async fn on_platform<T: Send + 'static>(
-    trash: &Arc<dyn Trash>,
-    call: impl FnOnce(&dyn Trash) -> Result<T, Error> + Send + 'static,
+/// Runs a call to the host on the blocking pool.
+async fn on_host<T: Send + 'static>(
+    trash: &Arc<dyn Host>,
+    call: impl FnOnce(&dyn Host) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     let trash = Arc::clone(trash);
     ext::blocking(move || call(&*trash)).await
@@ -65,7 +69,7 @@ async fn on_platform<T: Send + 'static>(
 /// Puts trashed items back; undo trashes them again. One command serves
 /// Restore and Restore trash items.
 struct RestoreCommand {
-    trash: Arc<dyn Trash>,
+    trash: Arc<dyn Host>,
     /// The items as they are in the trash now; an undo that trashes them
     /// anew writes their new trash paths back here for the next redo.
     items: Arc<Mutex<Vec<TrashedItem>>>,
@@ -87,20 +91,23 @@ impl UndoCommand for RestoreCommand {
         let trash = Arc::clone(&self.trash);
         let items = self.current();
         let slot = Arc::clone(&self.items);
-        jobs.spawn_named(format!("Undo {}", self.label), move |job| async move {
-            let total = items.len() as u64;
-            let mut again = Vec::with_capacity(items.len());
-            for (done, item) in items.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                let original = item.original.clone();
-                again.push(on_platform(&trash, move |t| t.trash(&original)).await?);
-            }
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = again;
-            Ok(())
-        });
+        jobs.spawn_named(
+            t!("trash-undo", step = self.label.as_str()),
+            move |job| async move {
+                let total = items.len() as u64;
+                let mut again = Vec::with_capacity(items.len());
+                for (done, item) in items.iter().enumerate() {
+                    job.progress.report(Progress::Items {
+                        done: done as u64,
+                        total: Some(total),
+                    });
+                    let original = item.original.clone();
+                    again.push(on_host(&trash, move |t| t.trash(&original)).await?);
+                }
+                *slot.lock().unwrap_or_else(PoisonError::into_inner) = again;
+                Ok(())
+            },
+        );
         Ok(())
     }
 
@@ -118,7 +125,7 @@ impl UndoCommand for RestoreCommand {
                     return Err(Error::Cancelled);
                 }
                 let item = item.clone();
-                on_platform(&trash, move |t| t.restore(&item)).await?;
+                on_host(&trash, move |t| t.restore_trashed(&item)).await?;
             }
             job.progress.report(Progress::Items {
                 done: total,
@@ -146,7 +153,7 @@ fn restore(
     }
     let command = RestoreCommand {
         trash: Arc::clone(provider.trash()),
-        label: format!("Restore {}", describe(&items)),
+        label: t!("trash-restore-named", what = describe(&items)),
         items: Arc::new(Mutex::new(items)),
     };
     command.redo(jobs)?;
@@ -161,8 +168,8 @@ impl Action for Restore {
     fn id(&self) -> ActionId {
         RESTORE
     }
-    fn label(&self) -> String {
-        t!("trash-restore")
+    fn label(&self) -> Text {
+        Text("trash-restore")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -197,11 +204,14 @@ impl Action for RestoreItems {
     fn id(&self) -> ActionId {
         RESTORE_ITEMS
     }
-    fn label(&self) -> String {
-        t!("trash-restore-trash-items")
+    fn label(&self) -> Text {
+        Text("trash-restore-trash-items")
     }
     fn group(&self) -> ActionGroup {
         GROUP
+    }
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::Restore)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -232,8 +242,8 @@ impl Action for Empty {
     fn id(&self) -> ActionId {
         EMPTY
     }
-    fn label(&self) -> String {
-        t!("trash-empty-trash")
+    fn label(&self) -> Text {
+        Text("trash-empty-trash")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -256,17 +266,13 @@ impl Action for Empty {
         jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        if !ui.confirm(
-            "Empty trash",
-            "Delete everything in the trash? This cannot be undone.",
-        ) {
+        if !ui.confirm(&t!("trash-empty-trash"), &t!("trash-empty-question")) {
             return Ok(ActionOutcome::Done);
         }
         let trash = Arc::clone(self.0.trash());
-        let handle = jobs.spawn_named("Empty trash", move |job| async move {
-            job.progress
-                .report(Progress::Message("Emptying the trash".into()));
-            on_platform(&trash, |t| t.empty()).await
+        let handle = jobs.spawn_named(t!("trash-empty-trash"), move |job| async move {
+            job.progress.report(Progress::Message(t!("trash-emptying")));
+            on_host(&trash, |t| t.empty_trash()).await
         });
         Ok(ActionOutcome::Started(handle.id))
     }

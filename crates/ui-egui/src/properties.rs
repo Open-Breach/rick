@@ -33,7 +33,7 @@ use types::{Attrs, EntryKind};
 use crate::copy_button::CopyButton;
 use crate::shell::Request;
 use crate::theme::{self, CARD_RADIUS, ICON, TEXT_BODY, TEXT_SECONDARY};
-use crate::{dialog, format, icons, widgets};
+use crate::{dialog, format, icons, row, widgets};
 
 /// The dialogue's width.
 const WIDTH: f32 = dialog::FORM_WIDTH;
@@ -620,15 +620,14 @@ impl Card<'_> {
     /// where the value starts.
     fn label(&mut self, rect: Rect, label: &str) -> f32 {
         let scheme = theme::scheme(self.ui);
-        widgets::line(
-            self.ui,
-            pos2(rect.left() + INSET, rect.center().y),
-            label,
-            FontId::proportional(TEXT_BODY),
-            scheme.text_secondary,
-            LABEL,
-        );
-        rect.left() + INSET + LABEL + 12.0
+        let left = rect.left() + INSET;
+        row::Text::new(label, None)
+            .colour(scheme.text_secondary)
+            .show(
+                self.ui,
+                Rect::from_min_max(pos2(left, rect.top()), pos2(left + LABEL, rect.bottom())),
+            );
+        left + LABEL + 12.0
     }
 
     /// A row of a label and its value, the value cut with an ellipsis.
@@ -676,18 +675,18 @@ impl Card<'_> {
     /// A row of a label and a switch that shows `on` and takes no click:
     /// read aloud as a checkbox that cannot be changed.
     fn state(&mut self, label: &str, on: bool) {
-        let scheme = theme::scheme(self.ui);
         let rect = self.take(ROW + 2.0);
-        self.ui.painter().text(
-            pos2(rect.left() + INSET, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(TEXT_BODY),
-            scheme.text_primary,
-        );
         let switch = Rect::from_center_size(
             pos2(rect.right() - INSET - 16.0, rect.center().y),
             vec2(32.0, 18.0),
+        );
+        // Painted only: the row is read aloud as the checkbox it shows.
+        row::Text::new(label, None).unspoken_title().show(
+            self.ui,
+            Rect::from_min_max(
+                pos2(rect.left() + INSET, rect.top()),
+                pos2(switch.left() - 12.0, rect.bottom()),
+            ),
         );
         let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(switch));
         widgets::switch(&mut child, on);

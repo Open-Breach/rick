@@ -15,8 +15,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
-    Capabilities, Extension, Field, Form, Manifest, Platforms, Points, Registry, Shortcut, UiHost,
-    Version,
+    Capabilities, Extension, Field, Form, Manifest, Platforms, Points, Registry, Shortcut, Text,
+    UiHost, Version,
 };
 use platform::{Clipboard as _, ConfigDir, Fake};
 use runtime::JobRunner;
@@ -47,8 +47,8 @@ impl Action for LinkIssue {
     fn id(&self) -> ActionId {
         LINK
     }
-    fn label(&self) -> String {
-        "Link an issue…".to_owned()
+    fn label(&self) -> Text {
+        Text("Link an issue…")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -96,6 +96,7 @@ fn window(start: &Path) -> (Harness<'static, RickUi>, Arc<Fake>, Taken) {
             id: ExtId("test-link"),
             name: "Link",
             description: "",
+            icon: "",
             version: Version::new(1, 0, 0),
             api_version: API_VERSION,
             requires: Capabilities::empty(),

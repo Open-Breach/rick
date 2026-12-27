@@ -24,6 +24,11 @@ conflict-same-for-all-remaining = Do the same for all remaining conflicts
 conflict-replace = Replace
 conflict-merge = Merge
 conflict-keep-both = Keep both
+failed-copy = This item could not be copied
+failed-move = This item could not be moved
+failed-delete = This item could not be deleted
+failed-waits = The operation waits for your answer
+failed-skip-all = Skip all
 skip = Skip
 cancel = Cancel
 inspector-select-a-file-to-preview = Select a file to preview it here
@@ -94,9 +99,6 @@ pane-edit-path = Edit path
 pane-path-missing = { $path } does not exist here
 pane-view-options = View options
 pane-drag-pane = Drag pane
-pane-group-view = View
-pane-group-refresh = Refresh
-pane-group-filter = Filter
 pane-view-details = Details
 pane-view-list = List
 pane-view-icons = Icons
@@ -122,6 +124,20 @@ timeline-missing = { $folder } did not exist then; showing the nearest folder th
 pane-refresh-now = Refresh now
 pane-show-all = Show all
 pane-type-folders = Folders
+pane-types-all = All
+pane-columns = Columns
+pane-columns-details-only = The columns are chosen here in the Details view only
+pane-file-types = File types
+kind-images = Images
+kind-documents = Documents
+kind-audio = Audio
+kind-video = Video
+kind-archives = Archives
+kind-programs = Programs
+kind-code = Code
+kind-other = Other
+kind-unfold = Show the types of { $kind }
+kind-fold = Hide the types of { $kind }
 footer-hide-hidden = Hide hidden files
 footer-folders = { $count ->
     [one] { $count } folder
@@ -132,19 +148,57 @@ footer-files = { $count ->
    *[other] { $count } files
 }
 footer-of = { $shown } of { $total }
-footer-folders-of = { $shown } of { $total } folders
-footer-files-of = { $shown } of { $total } files
-footer-total-size = { $size } in files
+footer-folders-of = { $total ->
+    [one] { $shown } of { $total } folder
+   *[other] { $shown } of { $total } folders
+}
+footer-files-of = { $total ->
+    [one] { $shown } of { $total } file
+   *[other] { $shown } of { $total } files
+}
+footer-counts = { $folders }, { $files }
+footer-counts-size = { $counts } · { $size }
+footer-empty = Empty
 footer-listing = listing…
 footer-selected = { $count } selected · { $size }
+footer-selected-unsized = { $count } selected
 footer-filter = Filter
 footer-subtree = Include subfolders
 footer-subtree-on = Searching the subfolders too; click to filter this folder only
 footer-subtree-off = Search the subfolders too
+list-name = File list
+footer-contents = Search inside files
+footer-contents-on = Searching for the text inside the files; click to search their names
+footer-contents-off = Search for the text inside the files, not in their names
+footer-contents-local-only = Searching inside files works in the folders of this computer only
 list-column-name = Name
 list-column-size = Size
 list-column-type = Type
 list-column-modified = Modified
+list-column-created = Created
+list-column-accessed = Accessed
+list-column-name-stays = The name always shows
+# Group by, in the view options and over the groups of the list.
+group-by = Group by
+group-by-none = None
+group-by-name = Name
+group-by-size = Size
+group-by-created = Date created
+group-by-modified = Date modified
+group-by-type = Type
+group-details-only = Only the Details view shows groups
+group-size-empty = Empty
+group-size-tiny = Tiny (under 16 KiB)
+group-size-small = Small (under 1 MiB)
+group-size-medium = Medium (under 128 MiB)
+group-size-large = Large (under 1 GiB)
+group-size-huge = Huge (1 GiB and more)
+group-date-today = Today
+group-date-yesterday = Yesterday
+group-date-week = This week
+group-date-month = This month
+group-date-earlier = Earlier
+group-unknown = Unknown
 list-empty-title = This folder is empty
 list-empty-hint = Drop files here, or press { $shortcut } for a new folder.
 list-no-match = No entries match the filter
@@ -152,7 +206,6 @@ list-reading = Reading folder…
 list-reading-count = Reading folder… { $count } items so far
 preview-load-more = Load more
 preview-file-info = File info
-preview-size = Size
 preview-modified = Modified
 preview-plugin-available = plugin available
 suggest-plugin = { $name } plugin
@@ -170,6 +223,11 @@ preview-plugin-enabled = plugin enabled, restart Rick to use it
 preview-no-previewer-for = no previewer for .{ $extension }
 preview-no-previewer-for-type = no previewer for this type
 preview-file-empty = This file is empty
+preview-special-not-read = not read for a preview
+special-socket = Socket
+special-pipe = Pipe
+special-char-device = Character device
+special-block-device = Block device
 preview-no-file-selected = No file selected
 preview-loading = Loading preview…
 preview-location = Location
@@ -202,7 +260,7 @@ preview-library-choose = Choose the { $name } file
 preview-pause = Pause
 preview-volume = Volume
 preview-copied = Copied { $count } characters
-preview-copy-too-large = The file is larger than { $limit }; nothing was copied
+preview-copy-too-large = The text is larger than { $limit }; nothing was copied
 preview-more-columns = +{ $count } more columns
 preview-always-preview-on = Always preview on { $source }
 preview-preview-this-file = Preview this file
@@ -321,7 +379,6 @@ properties-group = (group)
 properties-inherited = (inherited)
 properties-block-inheritance-from-the-parent = Block inheritance from the parent folder
 properties-trustee-name = Trustee name
-question-question = question
 question-remember-in-the-keychain = Remember in the keychain
 ok = OK
 settings = Settings
@@ -402,6 +459,7 @@ extensions-action = Action
 extensions-decorator = Decorator
 extensions-plugin = Plugin
 extensions-point-of = { $point }  ·  { $of }
+extensions-point-unknown = { $kind } (unknown to this Rick)
 extensions-built-in = Built-in plugin
 extensions-user = User plugin
 extensions-restart = restart
@@ -479,22 +537,20 @@ extensions-updates-toast = { $count ->
     [one] 1 plugin needs its build for Rick { $version }
    *[other] { $count } plugins need their build for Rick { $version }
 }
-shell-phosphor-fill = phosphor-fill
 close = Close
 shell-restore = Restore
 shell-minimise = Minimise
 shell-close-window = Close window
 shell-toggle-preview-pane = Toggle preview pane
 shell-toggle-side-panel = Toggle side panel
-shell-ask = ask
 shell-browse = Browse…
-shell-layout-name = layout-name
 shell-layout-name-2 = Layout name
 shell-this-tab-s-content-is = This tab's content is gone; close it.
 shell-new-tab = New tab
 shell-all-tabs = All tabs
 shell-close-tab = Close tab
 shell-drop-for-new-tab = Drop for new tab
+dnd-move = Move
 shell-dragging-pane = Dragging pane { $title }
 shell-dragging-tab = Dragging tab { $title }
 shell-preview-tab = Preview
@@ -526,6 +582,9 @@ settings-theme-light = Light
 settings-theme-dark = Dark
 settings-titlebar-colour = Title bar colour
 settings-titlebar-colour-desc = The band behind the workspace tabs. Each preset is a light and a dark value; Custom lets you set both.
+settings-titlebar-follow-system = Follow system
+settings-titlebar-follow-system-tip = The band takes its colour from the system's theme
+settings-titlebar-follow-system-none = The desktop has no theme Rick follows: the band is Rick's Dusty rose
 settings-titlebar-dusty-rose = Dusty rose
 settings-titlebar-warm-grey = Warm grey
 settings-titlebar-slate-teal = Slate teal
@@ -545,8 +604,10 @@ about-version = Version { $version }
 panel-open-overview = Open the { $section } overview
 panel-fold-section = Fold { $section }
 panel-unfold-section = Unfold { $section }
-panel-add = Add…
-panel-add-connection = Add connection…
+panel-connect-row = Connect…
+panel-connect-share = Network share
+panel-current-place = Current place
+panel-dragging-place = Moving { $title }
 panel-add-a-connection = Add { $kind } connection…
 panel-connect = Connect
 panel-disconnect = Disconnect
@@ -564,6 +625,10 @@ shell-maximise = Maximise
 search-index-did-not-answer = this index did not answer
 search-hits-appear-as-the-index-answers = hits appear as the index answers
 search-narrow-the-search = narrow the search
+search-in-names = Names
+search-in-contents = Contents
+search-contents-none = No file in the index contains this text
+search-contents-needs-an-index = No search index was found on this computer. To search inside the files of a folder, turn on Include subfolders beside the filter at the foot of the list, then Search inside files.
 settings-language = Language
 settings-language-system = System default
 language-name = English
@@ -572,6 +637,15 @@ settings-show-hidden-files = Show hidden files
 settings-show-system-files = Show system files
 settings-show-file-extensions = Show file extensions
 settings-zebra-stripes = Zebra stripes
+
+# A settings file that could not be read, and what became of it.
+config-unread-line = { $path } cannot be read, line { $line }: { $error }
+config-unread = { $path } cannot be read: { $error }
+config-unread-defaults = Rick started with the defaults and leaves the file as it is. A change you make in Rick replaces it and keeps a copy beside it.
+config-unread-kept = Rick goes on with what it had and leaves the file as it is. A change you make in Rick replaces it and keeps a copy beside it.
+config-kept = { $name } was replaced. What could not be read is kept as { $copy }.
+config-not-saved = { $path } was not saved: { $error }
+config-open-file = Open file
 
 # The core actions of the context menu and the palette, and why one is greyed out.
 action-copy = Copy
@@ -592,6 +666,9 @@ action-set-desktop-background = Set as desktop background
 run-script-title = Run script?
 run-script-edit = Edit
 run-script-run = Run
+run-disguised-title = Run this program?
+run-disguised-text = { $name } is a program, although its name is that of a document, a picture, a recording or an archive. Run it only if you know where it comes from.
+run-failed = { $name } could not be started: { $error }
 action-reveal = Open in system file manager
 action-open-containing-folder = Open containing folder
 action-open-containing-folder-in-new-tab = Open containing folder in new tab
@@ -616,6 +693,36 @@ pane-connection-lost = Connection lost to { $source }
 pane-connection-error = Error
 reason-select-an-entry-first = select an entry first
 reason-nothing-to-paste = nothing to paste
+ops-into-itself = “{ $name }” cannot be put into itself
+ops-same-item = “{ $name }” cannot replace itself: both names are the same item
+ops-replaces-its-folder = “{ $name }” cannot replace the folder that holds it
+ops-name-taken = “{ $name }” exists already and was not replaced
+ops-merge-mismatch = “{ $name }” is a file in one folder and a folder in the other; it was left out
+ops-left-out = { $count ->
+    [one] One item was left out: { $items }
+   *[other] { $count } items were left out: { $items }
+}
+ops-left-out-more = { $items }; and { $count } more
+ops-left-out-item = { $path } ({ $reason })
+ops-reason-permission = permission denied
+ops-reason-not-found = it is not there
+ops-reason-no-space = no space is left at the destination
+ops-reason-read-only = the file system is read-only
+ops-reason-too-large = it is too large for the file system at the destination
+ops-reason-name = the destination does not allow this name
+ops-reason-special = a socket, a pipe or a device has no content to copy
+ops-reason-old-kept = the replaced item could not be removed and is still there
+ops-reason-changed = it was added or changed while the rest was moved, and was not removed
+ops-reason-copy-gone = its copy was removed before the move was done, so it was not removed
+ops-undo-not-empty = “{ $name }” is no longer empty; nothing was removed
+ops-undo-gone = “{ $name }” is no longer where it was moved to
+ops-undo-other-item = “{ $name }” is not the item that was moved there; it stays
+ops-undo-other-link = “{ $name }” is no longer the link that was made; it stays
+ops-undo-place-taken = “{ $name }” was not moved back: its old place is taken
+ops-undo-and-more = { $count ->
+    [one] { $first } (and { $count } more was not undone)
+   *[other] { $first } (and { $count } more were not undone)
+}
 reason-selection-in-this-folder = the selection is in this folder already
 reason-select-one-entry-to-rename = select one entry to rename
 reason-only-local-files-open-elsewhere = only local files open in another program
@@ -646,15 +753,47 @@ hash-from-clipboard = from clipboard
 menu-copy-as = Copy as
 menu-select-all = Select all
 menu-refresh = Refresh
+menu-calculate-size = Calculate size
+# Why "Calculate size" is grey in the command box.
+calculate-size-no-folder = No folder on this computer is selected
 menu-folder-properties = Folder properties
 menu-copy-as-name = Name
 menu-copy-as-path = Path
 menu-copy-as-path-and-name = Path and name
+menu-duplicate-tab = Duplicate tab
+menu-duplicate-tab-to-window = Duplicate tab to new window
+menu-close-other-tabs = Close other tabs
+menu-close-tabs-left = Close tabs to the left
+menu-close-tabs-right = Close tabs to the right
+menu-close-all-tabs = Close all tabs
+menu-reopen-closed-tab = Reopen closed tab
 shell-ok = OK
 dialog-choose = Choose…
 dialog-nothing-to-preview = Nothing to preview
 dialog-entries = { $count } entries
 dialog-entries-with-problems = { $count } entries, { $problems } with a problem
+dialog-copy = Copy
+dialog-copy-row = Copy { $row }
+dialog-copy-from-to = { $from } → { $to }
+dialog-required = { $field } is required
+dialog-held-back = Can't { $action }: { $reason }
+dialog-and-more = { $reason } and { $count } more
+dialog-anyway = { $action } anyway
+
+# The rows of the install dialogue's summary card.
+dialog-row-app-files = App files
+dialog-row-archive = Archive
+dialog-row-checksum = Checksum
+dialog-row-command = Command
+dialog-row-desktop-entry = Desktop entry
+dialog-row-hint = Hint
+dialog-row-icon = Icon
+dialog-row-main-executable = Main executable
+dialog-row-mode = Mode
+dialog-row-not-run = Not run
+dialog-row-scope = Scope
+dialog-row-variable = Variable
+dialog-row-warning = Warning
 
 # The Settings window (issue 60).
 settings-general = General
@@ -680,6 +819,14 @@ settings-order = Order
 settings-show-side-panel = Show side panel
 settings-position = Position
 settings-theme-desc = System follows the desktop's light or dark setting
+settings-group-window = Window
+settings-window-controls = Window buttons
+settings-window-controls-desc = Minimise, maximise and close in the title row. Hide them where the desktop draws its own around the window
+settings-window-controls-auto = Automatic
+settings-window-controls-shown = Shown
+settings-window-controls-hidden = Hidden
+settings-system-accent = Follow system colours (experimental)
+settings-system-accent-desc = The whole theme on Omarchy, the accent elsewhere. Colours may be harder to read
 settings-group-type = Type and spacing
 settings-density-desc = Comfortable rows and controls, or Compact ones
 settings-milliseconds = { $value } ms
@@ -847,3 +994,309 @@ connection-test-not-good = The test did not pass, so the connection is not saved
 connection-back-to-fields = Back to the fields
 connection-save-anyway = Save anyway
 job-test-connection = Test connection { $name }
+
+# Network shares the system connects to, and plugged-in drives that are not
+# mounted (SPEC.md *This Machine*, *Network file systems*).
+job-connect-share = Connect { $name }
+job-connecting-share = Connecting to { $name }
+job-disconnect-share = Disconnect { $name }
+job-disconnecting-share = Disconnecting { $name }
+job-mount-drive = Mount { $name }
+job-mounting-drive = Mounting { $name }
+notice-drive-gone = { $device } is not there any more
+share-password-title = Password for { $name }
+share-password-refused = That was not accepted.
+share-password-text = { $name } asks for a password.
+share-password-of = { $name } asks for the password of { $user }.
+share-password-guest = Leave it empty to connect as a guest.
+share-password-kept-nowhere = Rick hands it to the system and does not keep it.
+share-add-title = Add network share
+share-address = Address
+share-user = User name
+share-user-hint = Optional
+share-connect = Connect
+share-address-note = smb://server/share, \\server\share, nfs://server/export or davs://server/folder
+share-problem-empty = The share needs an address.
+share-problem-scheme = The address starts with smb://, nfs://, dav:// or davs://, or is written \\server\share.
+share-problem-host = The address names no valid server.
+share-problem-share = The address names a server and no share on it, as in smb://server/share.
+share-problem-password = Leave the password out of the address. It is asked for when the share needs one.
+share-problem-path = The folder in the address is not valid.
+share-problem-user = That is not a valid user name.
+panel-add-share = Add network share…
+panel-not-mounted = Not mounted
+panel-mount = Mount
+panel-mount-hint = Click to mount and open it
+overview-column-device = Device
+overview-disconnect = Disconnect
+
+# The build line on the About page. The copied details stay English.
+about-build-line = { $commit } · { $os } { $arch } · plugin ABI { $abi } · built { $date }
+
+# The compare tab.
+compare-comparing = Comparing { $left } with { $right }…
+compare-identical = { $left } and { $right } are identical
+compare-binary-differ = { $left } and { $right } are binary files and differ
+compare-files-identical = The files are identical
+compare-changed-lines = { $count } changed lines
+compare-same = same
+compare-only-right = only on the right
+compare-only-left = only on the left
+compare-differs = differs
+compare-folder = folder
+compare-folders-same = The folders hold the same names, sizes and dates
+compare-entries-differ = { $count } of { $total } entries differ
+
+# The console.
+console-lines-back = { $count } lines back
+console-shell-exited = the shell exited with code { $code }
+
+# The progress of an operation.
+jobs-size-of = { $done } of { $total }
+jobs-items = { $count } items
+jobs-items-of = { $done } of { $total } items
+jobs-items-per-second = { $count } items/s
+jobs-left-under-a-second = less than a second left
+jobs-left-seconds = { $count } s left
+jobs-left-minutes = { $count } min left
+jobs-left-hours = { $count } h left
+
+# The preview pane.
+preview-items-selected = { $count } items selected
+preview-line-numbers = Line numbers
+preview-word-wrap = Word wrap
+preview-previous-page = Previous page
+preview-next-page = Next page
+preview-fit = Fit
+preview-showing-first = Showing the first { $shown }
+preview-showing-first-of = Showing the first { $shown } of { $total }
+preview-part-lost = the task ended without the part
+preview-frame-lost = the render task ended without a frame
+preview-external-textures = external textures are not supported
+
+# The names of an access control list's rights and entries.
+properties-acl-full-control = Full control
+properties-acl-modify = Modify
+properties-acl-read-and-execute = Read and execute
+properties-acl-audit = Audit
+properties-acl-alarm = Alarm
+
+# The search box in the title row.
+search-hint = Search, or > for commands
+search-no-command = No matching command
+search-names-none = Nothing by that name here
+search-names-none-in-the-index = Nothing by that name here or in the index
+search-searching-the-index = Searching the index…
+search-more-matches = More matches: keep typing
+
+# The layouts.
+menu-start-layout = { $name } (start layout)
+shell-save-layout-as = Save layout as
+shell-rename-layout = Rename layout { $name }
+
+# The tooltips of the side panel.
+panel-connected = connected
+panel-not-connected = not connected
+panel-free-of = { $free } free of { $total }
+
+# The commands Rick handles itself, as the command search and the
+# Keyboard shortcuts dialogue name them.
+command-go-to-parent = Go to parent
+command-go-to-root = Go to root
+command-focus-path-bar = Focus the path bar
+command-search-commands = Search commands
+command-search-by-name = Search by name
+command-invert-selection = Invert selection
+command-toggle-focused = Toggle selection of the focused entry
+command-context-menu = Open the context menu
+command-play-pause = Play / pause media
+command-clear-selection = Clear selection / close filter
+command-inspect = Inspect
+command-undo = Undo
+command-redo = Redo
+command-next-tab = Next tab
+command-previous-tab = Previous tab
+command-tab = Tab { $number }
+command-move-tab-left = Move tab left
+command-move-tab-right = Move tab right
+command-split-right = Split right
+command-split-down = Split down
+command-focus-pane-left = Focus pane to the left
+command-focus-pane-right = Focus pane to the right
+command-focus-pane-above = Focus pane above
+command-focus-pane-below = Focus pane below
+command-toggle-hidden = Toggle hidden files
+command-toggle-system = Toggle system files
+command-toggle-extensions = Toggle file extensions
+command-toggle-flatten = Toggle flatten subfolders
+command-search-subdirectories = Search in subdirectories
+command-view-list = List view
+command-view-details = Details view
+command-view-tree = Tree view
+command-view-icons = Icons view
+command-larger-icons = Larger icons
+command-smaller-icons = Smaller icons
+command-size-columns = Size columns to fit
+command-sort-name = Sort by name
+command-sort-size = Sort by size
+command-sort-modified = Sort by modified
+command-sort-type = Sort by type
+command-group-name = Group by name
+command-group-size = Group by size
+command-group-created = Group by date created
+command-group-modified = Group by date modified
+command-group-type = Group by type
+command-clear-grouping = Clear grouping
+command-full-screen = Full screen
+command-quit = Quit
+command-cursor-up = Cursor up
+command-cursor-left = Cursor one column left
+command-cursor-right = Cursor one column right
+command-cursor-down = Cursor down
+command-cursor-page-up = Cursor page up
+command-cursor-page-down = Cursor page down
+command-cursor-first = Cursor to first
+command-cursor-last = Cursor to last
+command-extend-up = Extend selection up
+command-extend-down = Extend selection down
+command-extend-page-up = Extend selection a page up
+command-extend-page-down = Extend selection a page down
+command-extend-first = Extend selection to first
+command-extend-last = Extend selection to last
+# A saved layout in the command search.
+palette-layout = Layout: { $name }
+
+# Notices about layouts, the session and settings
+notice-session-not-read = Session file not read: { $error }
+notice-start-layout-not-read = Start layout { $name } not read: { $error }
+notice-no-last-session = No last session: { $error }
+notice-layout-failed = Layout { $name }: { $error }
+notice-layout-name = "{ $name }" cannot name a layout
+notice-layout-saved = Layout { $name } saved
+notice-layout-not-saved = Layout { $name } not saved: { $error }
+notice-layout-not-deleted = Layout { $name } not deleted: { $error }
+notice-layout-not-renamed = Layout { $name } not renamed: { $error }
+notice-ext-settings-not-saved = Settings of { $name } not saved: { $error }
+notice-hash-format = Hash format: { $error }
+notice-extension-refused = Extension { $name } refused: { $error }
+
+# What became of a step, an action or a file operation
+notice-undo-failed = Undo { $step }: { $error }
+notice-redo-failed = Redo { $step }: { $error }
+notice-no-action = No action { $action }
+notice-drop-unanswered = Move or copy? The drop was not answered; nothing was done.
+notice-copying = Copying { $name }; a copy cannot be undone
+notice-copying-items = Copying { $count } items; a copy cannot be undone
+notice-transfer-failed = Transfer: { $error }
+notice-copy-failed = Copy failed: { $error }
+notice-select-to-inspect = Select an entry to inspect
+notice-not-changed = { $name } was not changed: { $error }
+notice-entries-not-changed = { $count } entries were not changed; { $name }: { $error }
+notice-folder-not-listed = Listing folder: { $error }
+list-failed = { $location } could not be listed: { $error }
+
+# Drives and connections
+notice-not-mounted = { $path } is not mounted
+notice-format-failed = Format { $name }: { $error }
+notice-no-connections = No connections for provider { $provider }
+notice-connection-name = A connection needs a name without slashes
+notice-connection-gone = No { $provider } connection called { $name } to edit
+notice-connection-exists = A { $provider } connection called { $name } exists already
+notice-field-required = { $field } needs a value
+
+# The names of jobs, and what they say while they run
+job-ejecting-drive = Ejecting { $name }
+job-add-connection = Add connection { $name }
+job-remove-connection = Remove connection { $name }
+job-calculate-size = Calculate size of { $name }
+job-calculate-sizes = Calculate size of { $count } folders
+job-search = Search { $text } in { $location }
+
+# The note of a tab that could not open where it was
+note-gone = { $path } no longer exists; opened { $folder }
+note-gone-home = { $path } no longer exists; opened Home
+note-not-available = { $provider } is not available; opened Home instead of { $path }
+
+# Why a plugin was not installed or removed
+plugins-not-a-package = { $path } is not a plugin package: { $error }
+plugins-no-folder-name = { $path } names no plugin folder
+plugins-not-in-the-folder = { $path } is not in the plugins folder
+
+# What the jobs and the steps to undo are called. One line each: the tests
+# of `ops` load the job- lines alone.
+job-items = { $count } items
+job-undo = Undo { $step }
+job-copy = Copy { $what }
+job-copy-to = Copy { $what } to { $folder }
+job-move = Move { $what }
+job-move-to = Move { $what } to { $folder }
+job-duplicate = Duplicate { $what }
+job-download = Download { $what } to { $folder }
+job-rename = Rename { $name } to { $new }
+job-new-file = New file { $name }
+job-new-folder = New folder { $name }
+job-trash = Move to trash { $what }
+job-delete = Delete { $what }
+job-link = Link { $what } into { $folder }
+job-hash = Hash { $what }
+job-pin = Pin { $what }
+job-unpin = Unpin { $what }
+job-mounted-at = Mounted { $name } at { $path }
+job-change = Change { $changed } of { $what }
+job-change-and = { $first } and { $second }
+job-change-owner = owner
+job-change-permissions = permissions
+job-change-access-list = access list
+job-collecting-entries = Collecting entries
+job-need-administrator = { $count } entries need the administrator
+job-another = another job
+
+# Delete permanently: the question.
+delete-permanently-question = Delete { $what }? This cannot be undone.
+
+# Create link… and Paste as link.
+link-create-title = Create link to { $what }
+link-create = Create
+link-create-in = Create the link in
+link-kind = Kind of link
+
+# Open with…
+open-with-title = Open { $name } with
+open-with-title-items = Open { $count } items with
+open-with-application = Application
+open-with-other = Another program…
+open-with-program = Program
+open-with-program-hint = a program on the PATH or its full path, for "Another program"
+open-with-remember-folders = Remember for folders
+open-with-remember-no-extension = Remember for files without an extension
+open-with-remember-extension = Remember for .{ $extension } files
+
+# Select by pattern…
+select-pattern-title = Select by pattern
+select-pattern-select = Select
+select-pattern-pattern = Pattern
+select-pattern-hint = *.txt or ^report.*\.pdf$
+select-pattern-kind = Pattern kind
+select-pattern-glob = Glob (* and ?)
+select-pattern-regex = Regular expression
+select-pattern-mode = Selection
+select-pattern-replace = Replace the selection
+select-pattern-add = Add to the selection
+
+# The sections of the side panel.
+panel-section-machine = This machine
+panel-section-network = Network
+panel-section-cloud = Cloud
+
+# The places Rick starts with and its own locations.
+place-home = Home
+place-documents = Documents
+place-pictures = Pictures
+place-music = Music
+place-video = Video
+place-downloads = Downloads
+place-desktop = Desktop
+place-favorites = Favorites
+place-recent = Recent
+place-trash = Trash
+place-machine = This Machine

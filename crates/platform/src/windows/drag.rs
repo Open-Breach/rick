@@ -48,33 +48,51 @@ struct FileList {
     block: Vec<u8>,
 }
 
-impl FileList {
-    fn new(paths: &[PathBuf]) -> Self {
-        use std::os::windows::ffi::OsStrExt as _;
-        let header = std::mem::size_of::<DROPFILES>();
-        // The header is a handful of bytes; it fits the u32 the struct has.
-        #[allow(clippy::cast_possible_truncation)]
-        let dropfiles = DROPFILES {
-            pFiles: header as u32,
-            pt: POINT::default(),
-            fNC: BOOL(0),
-            fWide: BOOL(1),
-        };
-        // SAFETY: `DROPFILES` is plain data of `header` bytes, read as bytes
-        // for as long as `dropfiles` lives.
-        let header_bytes =
-            unsafe { std::slice::from_raw_parts((&raw const dropfiles).cast::<u8>(), header) };
-        let mut block = header_bytes.to_vec();
-        for path in paths {
-            for unit in crate::dnd::absolute(path).as_os_str().encode_wide() {
-                block.extend_from_slice(&unit.to_ne_bytes());
-            }
-            block.extend_from_slice(&0u16.to_ne_bytes());
+/// The `DROPFILES` block of `paths`, for a drag and for the clipboard.
+pub(super) fn hdrop(paths: &[PathBuf]) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt as _;
+    let header = std::mem::size_of::<DROPFILES>();
+    // The header is a handful of bytes; it fits the u32 the struct has.
+    #[allow(clippy::cast_possible_truncation)]
+    let dropfiles = DROPFILES {
+        pFiles: header as u32,
+        pt: POINT::default(),
+        fNC: BOOL(0),
+        fWide: BOOL(1),
+    };
+    // SAFETY: `DROPFILES` is plain data of `header` bytes, read as bytes
+    // for as long as `dropfiles` lives.
+    let header_bytes =
+        unsafe { std::slice::from_raw_parts((&raw const dropfiles).cast::<u8>(), header) };
+    let mut block = header_bytes.to_vec();
+    for path in paths {
+        for unit in crate::dnd::absolute(path).as_os_str().encode_wide() {
+            block.extend_from_slice(&unit.to_ne_bytes());
         }
         block.extend_from_slice(&0u16.to_ne_bytes());
-        Self { block }
     }
+    block.extend_from_slice(&0u16.to_ne_bytes());
+    block
+}
 
+/// A fresh global copy of `block`, which the receiver frees.
+pub(super) fn global(block: &[u8]) -> WinResult<HGLOBAL> {
+    let bytes = block.len();
+    // SAFETY: a moveable, zeroed block of `bytes`, locked for the copy
+    // and unlocked after; the receiver owns it from then on.
+    unsafe {
+        let global = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes)?;
+        let dest = GlobalLock(global);
+        if dest.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(block.as_ptr(), dest.cast::<u8>(), bytes);
+        let _ = GlobalUnlock(global);
+        Ok(global)
+    }
+}
+
+impl FileList {
     fn is_hdrop(format: &FORMATETC) -> bool {
         format.cfFormat == CF_HDROP.0
             && format.tymed & TYMED_HGLOBAL.0 as u32 != 0
@@ -90,23 +108,6 @@ impl FileList {
             tymed: TYMED_HGLOBAL.0 as u32,
         }
     }
-
-    /// A fresh global copy of the block, which the receiver frees.
-    fn global(&self) -> WinResult<HGLOBAL> {
-        let bytes = self.block.len();
-        // SAFETY: a moveable, zeroed block of `bytes`, locked for the copy
-        // and unlocked after; the receiver owns it from then on.
-        unsafe {
-            let global = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes)?;
-            let dest = GlobalLock(global);
-            if dest.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(self.block.as_ptr(), dest.cast::<u8>(), bytes);
-            let _ = GlobalUnlock(global);
-            Ok(global)
-        }
-    }
 }
 
 impl IDataObject_Impl for FileList_Impl {
@@ -117,7 +118,7 @@ impl IDataObject_Impl for FileList_Impl {
         if !FileList::is_hdrop(format) {
             return Err(DV_E_FORMATETC.into());
         }
-        let global = self.global()?;
+        let global = global(&self.block)?;
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,
             u: STGMEDIUM_0 { hGlobal: global },
@@ -214,7 +215,10 @@ pub(super) fn start_drag(window: &WindowRef, paths: &[PathBuf]) -> Result<(), Er
     if paths.is_empty() {
         return Err(Error::Unsupported("nothing to drag"));
     }
-    let data: IDataObject = FileList::new(paths).into();
+    let data: IDataObject = FileList {
+        block: hdrop(paths),
+    }
+    .into();
     let source: IDropSource = Source.into();
     let mut effect = DROPEFFECT(0);
     // SAFETY: both objects are live COM objects of this thread, which has

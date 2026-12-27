@@ -948,10 +948,13 @@ async fn upload(
                         "the service assembled a shorter object than was sent; removing it"
                     );
                     let _ = client.delete(bucket, key).await;
-                    return Err(message(format!(
-                        "{key}: the service kept {kept} of {streamed} bytes from {} parts ({})",
-                        parts.len(),
-                        described.join("; ")
+                    return Err(message(t!(
+                        "s3-upload-short",
+                        key = key,
+                        kept = kept,
+                        sent = streamed,
+                        parts = parts.len(),
+                        list = described.join("; ")
                     )));
                 }
                 Ok(())
@@ -1005,9 +1008,7 @@ impl AsyncWrite for Upload {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(Ok(()))) => Poll::Ready(Ok(())),
             Poll::Ready(Ok(Err(error))) => Poll::Ready(Err(std::io::Error::other(error))),
-            Poll::Ready(Err(_)) => Poll::Ready(Err(std::io::Error::other(
-                "the upload ended without a word",
-            ))),
+            Poll::Ready(Err(_)) => Poll::Ready(Err(std::io::Error::other(t!("s3-upload-ended")))),
         }
     }
 }

@@ -17,7 +17,7 @@ summaries stay on the `benchmark-history` branch. A release run without
 `RICK_BENCH_RECORD` asserts the targets. Since
 issue 277 the summary of a run shows each target beside the median and the
 worst run and marks every benchmark whose median is over it; the run stays
-green. The same issue added `settings-reload`, the last table below, and
+green. The same issue added `settings-reload` and
 made `session-start` an `#[ignore]`d test like the others.
 
 **Targets.** Linux: the spec's (Decisions table, QUESTIONS.md 5, 24 and
@@ -30,16 +30,15 @@ against the target (`tests::bench::runs`, QUESTIONS.md 80): one run on
 those shared runners swings too much for a 1.5 × budget. The tables below
 keep the single-run medians and worsts of the measurement run. Startup,
 cancel and session start have no spec number, so their targets on every OS
-come from the measurements: median × 2 for startup and session start, with a
-5 ms floor, median × 1.5 for cancel. The first run of `pdf-first` on a
-runner pays the cold start (the library and the file in no cache yet); it
-shows in the Worst column where it did.
+come from the measurements: median × 2 for the two startups and session
+start, with a 5 ms floor, median × 1.5 for cancel. The first run of
+`pdf-first` on a runner pays the cold start (the library and the file in no
+cache yet); it shows in the Worst column where it did.
 
 Measured: bench run
 [42488206033](https://github.com/Open-Breach/rick/actions/runs/42488206033),
 2026-11-08, commit `d140302`, five runs per benchmark on every runner
-(issue 25); `3d-first`, which landed on `dev` after that run, waits for the
-next one. It supersedes the 0.1 runs of 2026-11-06 and 2026-11-07
+(issue 25). It supersedes the 0.1 runs of 2026-11-06 and 2026-11-07
 ([42311657502](https://github.com/Open-Breach/rick/actions/runs/42311657502),
 [42328854042](https://github.com/Open-Breach/rick/actions/runs/42328854042)),
 whose numbers are quoted below where a target was set from them. The
@@ -52,7 +51,18 @@ raw logs, the hardware line and the summary of each runner.
 the repository's `RUNNER_*` variables name today, which are not the ones
 under *Runners*: Linux on an AMD EPYC 9R45, 8 vCPU, 31 GB; macOS on an
 Apple M4 (Virtual), 9 vCPU, 17 GB; Windows on an AMD EPYC 9R45, 16 vCPU,
-63 GB. Every other table still holds the run of 2026-11-08.
+63 GB. `startup-plugins` is from bench run
+[51838143372](https://github.com/Open-Breach/rick/actions/runs/51838143372),
+2026-12-25, commit `e4d8c44`, five runs (issue 391), on the same kinds of
+runner: Linux on an AMD EPYC 9R45, 8 vCPU, 31 GB; macOS on an Apple M4
+(Virtual), 8 vCPU, 20 GB; Windows on an AMD EPYC 9R45, 16 vCPU, 63 GB.
+The section *The C interface* is from bench run
+[51870842589](https://github.com/Open-Breach/rick/actions/runs/51870842589),
+2026-12-26, commit `cea657a`, five runs (issue 392), on the same runners.
+`3d-first` is from bench run
+[51892686558](https://github.com/Open-Breach/rick/actions/runs/51892686558),
+2026-12-26, commit `0b0be3f`, five runs (issue 393), on the same runners.
+Every other table still holds the run of 2026-11-08.
 
 **What changed on macOS since 0.1.** 0.1 shipped four macOS targets set to
 what the runner did rather than the spec: the listing's first batch (400 ms)
@@ -241,8 +251,12 @@ Spec target: 500 ms after the uncached request (issue 6). Same test as
 
 Spec target: 500 ms (GUI chrome round). Test:
 `the_icon_view_thumbnails_arrive_within_500_ms_without_long_frames` in
-`chrome.rs`. Three of the five Windows runs found every thumbnail already
-there when the view opened and measured nothing.
+`chrome.rs`: a folder that is open in Icons changes to the large size, in a
+window that shows all of it, until every picture is there in that size.
+The figures here and under `thumbnails-frame` were measured before the test
+did this: it counted the pictures drawn when the folder opened too, and
+three of the five Windows runs found every thumbnail already there and
+measured nothing.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
@@ -289,6 +303,38 @@ moved with their runs.
 | Linux | 25 ms | 10.4 ms | 10.9 ms |
 | macOS | 25 ms | 12.2 ms | 20.7 ms |
 | Windows | 25 ms | 10.6 ms | 11.6 ms |
+
+### `startup-plugins` — startup with the default set loaded from `plugins/`
+
+Issue 391, item 2: the start a user has, the baseline for what a lasting
+plugin boundary may cost (`specs/plugin-boundary.md` §10). As `startup`,
+but only the four previewers of the binary are compiled in, and the default
+set of the platform (`specs/plugin-distribution.md` §4) is found, checked
+and loaded from a plugins directory first. Every start is a process of its
+own that holds no plugin and none of the libraries they bring: the test
+binary has them all, GStreamer too, and would not pay for them. Test:
+`startup_with_the_default_set_to_the_first_frame` in `startup.rs`, which
+also prints how a start divides into loading, building the application and
+the frames, what a start without plugins takes, and the first start after
+the files were written, which is not counted.
+
+Not in it: the window and the GPU surface, as in `startup`; a start whose
+files are not in the system's cache, as the first one after a reboot; and
+reading the About dialogue's `third-party.json`, which a release does at
+every start (the 7 MB of 0.6.2 took about 10 ms on an Intel Xeon at 2.30 GHz).
+
+The targets are the rule's median × 2 on each OS, rounded up. Loading the
+plugins was 4.2 ms of a start on Linux (15 plugins), 10.7 ms on macOS and
+4.6 ms on Windows (13 each), in the median. A start without plugins took
+12.9 ms on Linux and 12.3 ms on Windows; on macOS it took anything from 22
+to 81 ms, 54 ms in the median, so that runner cannot say what the plugins
+add there beyond the loading.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 35 ms | 17.5 ms | 17.8 ms |
+| macOS | 115 ms | 57.2 ms | 68.7 ms |
+| Windows | 35 ms | 16.2 ms | 17.3 ms |
 
 ### `plugin-load` — loading the Git plugin at start
 
@@ -463,20 +509,26 @@ preview pane, LibreOffice and GStreamer included where they are.
 Issue 19's target: 300 ms from opening the file to the first frame, for
 each of its fixtures (a 12-triangle STL, a 500 000-triangle binary STL, an
 OBJ with three objects, a 3MF in millimetres); the heaviest, the binary
-STL, is the one recorded, the other three are held to the same 300 ms in
-the test. Test: `each_fixture_shows_a_frame_within_300_ms` in
+STL, is the one recorded, the others, a STEP assembly of five parts
+among them since issue 411, are held to the same 300 ms in the test. Test: `each_fixture_shows_a_frame_within_300_ms` in
 `preview_3d.rs`, rendered at 800 × 600 through wgpu on the runner's
 software adapter (lavapipe on Linux, WARP on Windows; macOS skips with a
-note when it has no adapter), the device opened once before the runs. Not
-yet measured by the bench workflow; the local development machine opened
-and rendered the fixture in 261 ms on lavapipe (the other three fixtures
-in 8–24 ms).
+note when it has no adapter), the device opened once before the runs.
+Measured with the plugin behind the C interface, as it ships.
+
+Windows is over the target, as it was in 0.6.1 and 0.6.2 (3722 and
+3367 ms): WARP draws the 500 000 triangles on the processor, while the
+12-triangle STL takes 5.5 ms there. On macOS the median was 39.9 ms in the
+run before, without the interface. A file of 150 MB opened 117 ms slower
+there in the same two runs, which for the 25 MB of this one is the
+difference; reading the file through the interface is the likely cause.
+Linux did not change.
 
 | OS | Target | Median | Worst |
 | --- | --- | --- | --- |
-| Linux | 300 ms | — | — |
-| macOS | 300 ms | — | — |
-| Windows | 300 ms | — | — |
+| Linux | 300 ms | 69.9 ms | 72.7 ms |
+| macOS | 300 ms | 60.0 ms | 63.5 ms |
+| Windows | 300 ms | 4013 ms | 4086 ms |
 
 ### `settings-reload` — an edit of `rick.toml` on disk reaching the model
 
@@ -503,3 +555,133 @@ the summary would mark.
 | Linux | 50 ms | 0.3 ms | 0.4 ms |
 | macOS | 50 ms | 12.3 ms | 12.7 ms |
 | Windows | 50 ms | 0.3 ms | 0.3 ms |
+
+## The C interface
+
+Issue 392: what a plugin behind the C interface costs, the gate of
+`specs/plugin-boundary.md` §10. The probe plugin stands in for the plugins:
+it registers one of everything they do. Built with a copy of the kernel crates of its own
+(`cargo xtask boundary`) and loaded by the host, it is asked through the
+same objects Rick asks, so a number holds both adapters and the interface
+between them. The targets are the limits of §10, the same on every OS and
+not set from a measurement. Tests: `boundary_costs.rs`, each of which also
+prints what the same code takes when it is asked directly. A call that
+takes less than a few milliseconds is made 101 times, and the median is the
+sample.
+
+The module measures more that has no target. Three lines per kind of plugin
+time a start with as many probes as the default set has plugins, `old`
+sharing the kernel libraries and `new` behind the interface:
+`probes-<kind>`, loaded before the window; `probes-<kind>-late-window`,
+loaded on another thread, until the first stable frame; and
+`probes-<kind>-late-all`, until every plugin is there. The lines `MEASURED`
+of the log have the memory of an idle plugin, the processor time of an idle
+process and the size of the files.
+
+`boundary-write` and `boundary-read` are what the interface adds to 1 GiB
+written to a provider that throws it away and to as much read from one that
+makes it up, a MiB at a time (issue 393). Neither has a target.
+
+`ssh-<what>-linked` and `ssh-<what>-shipped` are the SSH plugin without the
+interface and behind it, where one thread does all it waits for and
+encrypts (issue 393), against the SSH server of the tests in the same
+process: `upload` and `download` of 512 MiB, as much down in eight files at
+once (`eight-files`) and from four hosts at once (`four-hosts`), 400
+questions of which eight are asked at a time (`questions`), and the longest
+of the questions asked while four hosts send (`question-meanwhile`). None
+has a target. Test: `boundary_ssh.rs`.
+
+All are within their limits but `boundary-menu` on Windows, 0.05 ms over it
+in the median; one of the five runs was within it.
+
+Without a target, the medians, the old kind first and then the new one:
+
+| | Linux (15 probes) | macOS (13) | Windows (13) |
+| --- | --- | --- | --- |
+| `probes-<kind>` | 13.6, 14.7 ms | 52.7, 58.2 ms | 14.6, 17.4 ms |
+| `probes-<kind>-late-window` | 13.3, 13.4 ms | 61.5, 54.1 ms | 12.8, 12.8 ms |
+| `probes-<kind>-late-all` | 13.6, 13.7 ms | 61.8, 60.5 ms | 13.2, 13.1 ms |
+| Memory of an idle probe | 188, 1362 KB | 140, 796 KB | 75, 490 KB |
+| File of the hex preview | 44, 2127 KB | 81, 1850 KB | 37, 1311 KB |
+| File of the probe | 259, 2852 KB | 247, 2495 KB | 166, 1857 KB |
+
+The starts on macOS spread from 22 to 78 ms between the runs, so they do not
+tell the two kinds apart. An idle process with the probes took no more than
+4 ms of processor time in 5 s on Linux with either kind, against up to 1.4 ms
+without plugins; on macOS and Windows it took one tick of the clock (10 and
+15.6 ms) or none, with plugins and without.
+
+### `boundary-listing-first` — the first batch of a plugin's folder
+
+A folder of 200 000 entries that the probe makes up, from the call to the
+first batch of 1024. Test: `a_large_folder_of_a_plugin`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 100 ms | 0.4 ms | 0.4 ms |
+| macOS | 100 ms | 0.3 ms | 0.4 ms |
+| Windows | 100 ms | 0.5 ms | 0.7 ms |
+
+### `boundary-listing` — what the interface adds to a listing of 200 000 entries
+
+The whole of that listing, less the same listing without the interface.
+Test: `a_large_folder_of_a_plugin`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 100 ms | 26.6 ms | 28.6 ms |
+| macOS | 100 ms | 23.3 ms | 24.3 ms |
+| Windows | 100 ms | 24.6 ms | 25.3 ms |
+
+### `boundary-menu` — a plugin with 100 actions, 10 000 entries selected
+
+Whether each action applies, asked as the context menu asks: once for all
+actions of a plugin, with the whole selection. The selection is nearly all
+of it, so every plugin with an action in the menu costs this much. It is
+paid when the menu opens and not in every frame it is open. Test:
+`the_menu_of_a_plugin_for_a_large_selection`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 2 ms | 1.41 ms | 1.45 ms |
+| macOS | 2 ms | 0.97 ms | 1.01 ms |
+| Windows | 2 ms | 2.05 ms | 2.11 ms |
+
+### `boundary-decorate` — a piece of 1024 entries decorated
+
+What the UI thread waits for: the entries handed over, a badge and a number
+for each handed back. Test: `a_piece_of_entries_decorated_by_a_plugin`,
+which also prints 200 000 entries in one go, as Rick asks today for a
+listing that is sorted before it is shown.
+That took 78 ms on Linux, 72 ms on macOS and 91 ms on Windows, where asking
+directly took 11, 10 and 30 ms.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 2 ms | 0.38 ms | 0.39 ms |
+| macOS | 2 ms | 0.31 ms | 0.32 ms |
+| Windows | 2 ms | 0.36 ms | 0.50 ms |
+
+### `boundary-console` — a terminal of 200 × 50 cells that changed
+
+The whole screen, each cell with its colours, after something was printed.
+A screen that did not change is not handed over again. Test:
+`a_terminal_of_a_plugin_redrawn`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 1 ms | 0.04 ms | 0.04 ms |
+| macOS | 1 ms | 0.05 ms | 0.05 ms |
+| Windows | 1 ms | 0.09 ms | 0.09 ms |
+
+### `boundary-video` — a frame of 1920 × 1080
+
+The frame handed over, not its decoding and not the upload to the graphics
+card. The pixels are lent and not copied. Test:
+`a_video_frame_of_a_plugin`.
+
+| OS | Target | Median | Worst |
+| --- | --- | --- | --- |
+| Linux | 2 ms | 0.0006 ms | 0.0007 ms |
+| macOS | 2 ms | 0.0008 ms | 0.0008 ms |
+| Windows | 2 ms | 0.0009 ms | 0.0010 ms |

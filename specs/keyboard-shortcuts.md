@@ -32,7 +32,10 @@ The default `default_shortcut` of every built-in Action. **Mod** is Ctrl on Linu
 | Mod+Shift+S | Select by pattern |
 | Space | Toggle selection of the focused entry |
 | Escape | Clear selection / close filter |
-| Typing | Type-to-filter: the typed text filters the list (Main area); there is no jump-to-letter |
+| Typing | Type-to-filter: the typed text filters the list (Main area), spaces included once a filter has begun; with an empty filter Space toggles the selection; there is no jump-to-letter |
+| Shift+F10, Menu | Open the context menu of the selection, or of the folder when nothing is selected; in the side panel, of the row the keyboard is on; on a tab of the title row, of that tab |
+
+In an open menu Up, Down, Home and End move through the entries, Right or Enter opens a submenu, Left goes back, Enter runs the entry and Escape closes the menu. The Menu key itself cannot be rebound.
 
 **File operations**
 
@@ -76,6 +79,9 @@ The default `default_shortcut` of every built-in Action. **Mod** is Ctrl on Linu
 | Mod+Shift+\\ | Split down |
 | Mod+Alt+Left / Right / Up / Down | Focus pane in that direction |
 | Mod+Shift+W | Close other tabs |
+| — | Duplicate tab to new window (no default; rebindable) |
+| — | Close tabs to the left / to the right (no default; rebindable) |
+| — | Close all tabs (no default; rebindable) |
 
 **View**
 
@@ -94,7 +100,9 @@ The default `default_shortcut` of every built-in Action. **Mod** is Ctrl on Linu
 | Mod+scroll, Mod+Plus / Minus | Icon size |
 | Mod+Shift+R | Size columns to fit |
 | Mod+Alt+N / S / M / T | Sort by name / size / modified / type |
+| — | Group by name / size / date created / date modified / type (no default; rebindable) |
 | Mod+Alt+G | Clear grouping |
+| — | Calculate size (no default; rebindable) |
 
 **Preview pane** (while it has focus)
 

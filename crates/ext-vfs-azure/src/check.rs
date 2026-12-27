@@ -5,9 +5,12 @@
 //! asking for a single name (`GET /?comp=list&maxresults=1`):
 //!
 //! 1. The host is reachable: the request got an answer.
-//! 2. The credentials are accepted: the answer is not `401`, and not
-//!    `AuthenticationFailed`, which is how the service refuses a wrong
-//!    account key.
+//! 2. The credentials are accepted: the request succeeded. `401`,
+//!    `AuthenticationFailed` and `KeyBasedAuthenticationNotPermitted`
+//!    refuse the account key. Any other refusal, such as `InvalidUri` for
+//!    a wrong address or `AuthorizationFailure` from the account's
+//!    firewall, does not say whether the key is good: the check is not
+//!    run, and the third has the reason.
 //! 3. The account's containers can be listed: the answer is the list.
 //!
 //! The test only reads, the request gives up after [`ext::CHECK_TIMEOUT`],
@@ -20,8 +23,8 @@ use std::time::Duration;
 use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
 use types::{CancelToken, Error};
 
-use crate::client::AzureClient;
-use crate::connection::field;
+use crate::client::{AzureClient, AzureError};
+use crate::connection::{field, waiting};
 
 /// What the test checks, in order.
 pub(crate) fn labels() -> [String; 3] {
@@ -63,6 +66,21 @@ fn result(outcomes: [CheckOutcome; 3], detail: String) -> ConnectionTest {
     }
 }
 
+/// How the checks stand after the service refused the request.
+fn refused_at(refused: &AzureError) -> [CheckOutcome; 3] {
+    use CheckOutcome::{Failed, NotRun, Passed};
+    let key_refused = refused.status == 401
+        || matches!(
+            refused.code.as_str(),
+            "AuthenticationFailed" | "KeyBasedAuthenticationNotPermitted"
+        );
+    if key_refused {
+        [Passed, Failed, NotRun]
+    } else {
+        [Passed, NotRun, Failed]
+    }
+}
+
 /// The test on the values of `form`, with `key` the account key typed or,
 /// in *Edit…*, the keychain's. `limit` is how long the request may take.
 pub(crate) async fn run(
@@ -72,10 +90,10 @@ pub(crate) async fn run(
     cancel: &CancelToken,
 ) -> ConnectionTest {
     use CheckOutcome::{Failed, NotRun, Passed};
-    let client = key.and_then(|key| {
-        AzureClient::new(form.get(field::ACCOUNT), &key, form.get(field::ENDPOINT))
-    });
-    let client = match client {
+    let account = form.get(field::ACCOUNT).to_owned();
+    let endpoint = form.get(field::ENDPOINT).to_owned();
+    let client = waiting(move || AzureClient::new(&account, &key?, &endpoint));
+    let client = match client.await {
         Ok(client) => client,
         Err(error) => return result([Failed, NotRun, NotRun], said(&error)),
     };
@@ -94,9 +112,6 @@ pub(crate) async fn run(
     match answer {
         Err(error) => result([Failed, NotRun, NotRun], said(&error)),
         Ok(Ok(())) => result([Passed; 3], String::new()),
-        Ok(Err(refused)) if refused.status == 401 || refused.code == "AuthenticationFailed" => {
-            result([Passed, Failed, NotRun], refused.to_string())
-        }
-        Ok(Err(refused)) => result([Passed, Passed, Failed], refused.to_string()),
+        Ok(Err(refused)) => result(refused_at(&refused), refused.to_string()),
     }
 }

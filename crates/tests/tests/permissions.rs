@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event, PermissionRequest, PropertiesInfo, Recursion};
-use ext::platform::{ConfigDir as _, Fake};
 use model::{JobState, SelectionChange};
 use platform::PermissionChange;
+use platform::{ConfigDir as _, Fake};
 use tests::local;
 use types::Progress;
 

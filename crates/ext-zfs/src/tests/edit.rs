@@ -131,6 +131,7 @@ fn the_form_opens_with_the_current_values_and_inherit_labelled() {
 
 #[test]
 fn an_unusual_current_value_is_kept_selectable() {
+    ext::i18n::add_bundled("en", include_str!("../../locales/en.ftl"));
     let current = Current {
         dataset: "tank".to_owned(),
         properties: vec![Property {
@@ -523,7 +524,7 @@ fn a_refused_change_runs_the_rest_through_the_helper() {
         ),
     );
     let platform = fake();
-    let edit = EditProperties(shared(&fx, Some(platform.clone())));
+    let edit = EditProperties(shared(&fx, Some(platform::lend(platform.clone()))));
     let mut applied = apply(&fx, &edit, |form| Some(zstd(form)));
     let (result, question) = applied.finish();
     assert!(result.is_ok(), "{result:?}");

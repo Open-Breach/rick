@@ -264,8 +264,8 @@ pub fn load_third_party(exe: &Path) -> Option<Vec<Component>> {
     None
 }
 
-/// The bundled runtimes of `about/bundled.toml`: pdfium, GStreamer, 7-Zip
-/// and the fonts. The file is the repository's own and a test parses it;
+/// The bundled runtimes of `about/bundled.toml`: pdfium, GStreamer, 7-Zip,
+/// the fonts and the syntax grammars. The file is the repository's own and a test parses it;
 /// an unreadable one is logged and leaves the section empty.
 #[must_use]
 pub fn bundled() -> Vec<Component> {
@@ -301,15 +301,29 @@ pub fn os_arch(target: &str) -> (String, String) {
 }
 
 /// The build line: `<short commit> · <OS> <arch> · plugin ABI <n> · built
-/// <YYYY-MM-DD>`.
+/// <YYYY-MM-DD>`. In English whatever the language: it is part of the
+/// [`details`], which go into a report.
 #[must_use]
 pub fn build_line(build: &Build) -> String {
     let (os, arch) = os_arch(&build.target);
     format!(
-        "{} · {os} {arch} · plugin ABI {} · built {}",
+        "{} · {os} {arch} · plugin ABI {} · built {}", // i18n: ok
         build.commit,
         ext::API_VERSION,
         build.date
+    )
+}
+
+/// The build line as the About page shows it, in the language in use.
+fn shown_build_line(build: &Build) -> String {
+    let (os, arch) = os_arch(&build.target);
+    t!(
+        "about-build-line",
+        commit = build.commit.as_str(),
+        os = os,
+        arch = arch,
+        abi = ext::API_VERSION,
+        date = build.date.as_str()
     )
 }
 
@@ -318,7 +332,7 @@ fn status_word(status: &PluginStatus) -> String {
     match status {
         PluginStatus::Loaded => "loaded".to_owned(),
         PluginStatus::Disabled => "disabled".to_owned(),
-        PluginStatus::Refused(reason) => format!("refused: {reason}"),
+        PluginStatus::Refused(reason) => format!("refused: {reason}"), // i18n: ok
         PluginStatus::Installed => "installed".to_owned(),
     }
 }
@@ -329,7 +343,7 @@ fn status_word(status: &PluginStatus) -> String {
 #[must_use]
 pub fn details(build: &Build, plugins: &[Plugin]) -> String {
     let mut text = format!(
-        "Rick {}\n{}\n{}\n{}",
+        "Rick {}\n{}\n{}\n{}", // i18n: ok
         build.version,
         build_line(build),
         build.toolchain,
@@ -449,7 +463,7 @@ pub fn credits(names: &str, roles: &str) -> Vec<Credit> {
             role: Some(t!("about-role-serge")),
         },
         Credit {
-            name: "Claude (Anthropic)".to_owned(),
+            name: "Claude (Anthropic)".to_owned(), // i18n: ok
             role: Some(t!("about-role-claude")),
         },
     ];
@@ -939,7 +953,7 @@ impl AboutDialog {
                     );
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(build_line(&self.build))
+                            egui::RichText::new(shown_build_line(&self.build))
                                 .font(FontId::monospace(TEXT_BUILD))
                                 .color(scheme.text_secondary),
                         )
@@ -1418,16 +1432,24 @@ mod tests {
     }
 
     #[test]
+    fn the_page_shows_the_build_line_of_the_details() {
+        crate::english();
+        assert_eq!(shown_build_line(&build()), build_line(&build()));
+    }
+
+    #[test]
     fn the_details_are_the_name_the_lines_and_the_plugins() {
         let plugins = vec![
             Plugin {
                 id: "git".to_owned(),
                 name: "Git".to_owned(),
+                icon: String::new(),
                 version: "0.3.0-dev".to_owned(),
                 points: ext::Points::empty(),
                 previews: Vec::new(),
                 markers: Vec::new(),
                 connections: Vec::new(),
+                unknown_kinds: Vec::new(),
                 status: PluginStatus::Loaded,
                 path: PathBuf::from("/opt/rick/plugins/git"),
                 description: String::new(),
@@ -1437,11 +1459,13 @@ mod tests {
             Plugin {
                 id: "probe".to_owned(),
                 name: "Probe".to_owned(),
+                icon: String::new(),
                 version: "1.0.0".to_owned(),
                 points: ext::Points::empty(),
                 previews: Vec::new(),
                 markers: Vec::new(),
                 connections: Vec::new(),
+                unknown_kinds: Vec::new(),
                 status: PluginStatus::Refused("toolchain".to_owned()),
                 path: PathBuf::from("/home/me/.config/rick/plugins/probe"),
                 description: String::new(),
@@ -1556,7 +1580,8 @@ mod tests {
                 "Hack",
                 "Noto Emoji",
                 "emoji-icon-font",
-                "Phosphor Icons"
+                "Phosphor Icons",
+                "Syntax grammars of bat"
             ]
         );
         for component in &bundled {
@@ -1602,7 +1627,7 @@ mod tests {
             }],
             ..build()
         });
-        assert_eq!(dialog.component_count(), Some(2 + 9 + 1));
+        assert_eq!(dialog.component_count(), Some(2 + 10 + 1));
     }
 
     /// A plugin from outside the release's folder contributes the entries
@@ -1624,11 +1649,13 @@ mod tests {
         let plugin = |id: &str, name: &str, path: &Path| Plugin {
             id: id.to_owned(),
             name: name.to_owned(),
+            icon: String::new(),
             version: "1".to_owned(),
             points: ext::Points::empty(),
             previews: Vec::new(),
             markers: Vec::new(),
             connections: Vec::new(),
+            unknown_kinds: Vec::new(),
             status: PluginStatus::Loaded,
             path: path.to_path_buf(),
             description: String::new(),

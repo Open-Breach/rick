@@ -3,9 +3,9 @@
 Rick is a fast, lean file manager for professionals. It runs on Linux, macOS and Windows from a single codebase and behaves the same on all three. A small core does the basics; everything else comes from an extensible plugin ecosystem.
 
 <!-- generated:status -->
-v0.6.1 · Rick is early and not fully tested yet, so expect bugs. Tab navigation and some performance work are still unfinished. Please help us find what's broken and tell us what you see.
+v0.6.2 · Rick is early and not fully tested yet, so expect bugs. Tab navigation and some performance work are still unfinished. Please help us find what's broken and tell us what you see.
 
-[Download v0.6.1](#install) for Linux, macOS or Windows, try it, and tell us [what breaks](https://github.com/Open-Breach/rick/issues). [Opinions](https://github.com/Open-Breach/rick/issues) welcome too, good or bad, as long as they're respectful.
+[Download v0.6.2](#install) for Linux, macOS or Windows, try it, and tell us [what breaks](https://github.com/Open-Breach/rick/issues). [Opinions](https://github.com/Open-Breach/rick/issues) welcome too, good or bad, as long as they're respectful.
 <!-- /generated:status -->
 
 ## Why Rick exists
@@ -19,7 +19,7 @@ I also believe more and more people will move to Linux, and those coming from Wi
 ## Features
 
 <!-- generated:features -->
-- **Previews 87 file types**, listed by kind below.
+- **Previews 137 file types**, listed by kind below.
 - **Multi-pane, multi-tab view:** split panes side by side, drag them around, keep as many tabs as you like.
 - **Browses** local disks, Archives, SSH, ZFS and the cloud (S3, Azure Blob, Google Cloud Storage), and **searches** through Tracker and Baloo on Linux, Spotlight on macOS and Windows Search on Windows.
 - **Works with the tools you already use**, like Git and SVN: status badges in the file list and actions in the context menu.
@@ -29,30 +29,30 @@ I also believe more and more people will move to Linux, and those coming from Wi
 
 <!-- generated:file-types -->
 <details open>
-<summary>Media (17)</summary>
+<summary>Media (31)</summary>
 
-JPG, PNG, GIF, BMP, WebP, TIFF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, CUR, ICNS, ICO, XPM
-
-</details>
-
-<details>
-<summary>Documents (18)</summary>
-
-PDF, Markdown, HTML, CSV, TSV, TXT, LOG, RST, NFO, SRT, VTT, DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB
+JPG, PNG, GIF, BMP, WebP, TIFF, AVIF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, MKV, WebM, FLAC, OGG, Opus, AAC, CUR, ICNS, ICO, XPM, PSD, PSB, CR2, CR3, NEF, ARW, DNG
 
 </details>
 
 <details>
-<summary>3D (3)</summary>
+<summary>Documents (28)</summary>
 
-STL, OBJ, 3MF
+PDF, Markdown, HTML, CSV, TSV, TXT, LOG, RST, NFO, SRT, VTT, DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, XLSM, XLS, OTC, OTF, TTC, TTF, WOFF, WOFF2, EML, Jupyter Notebook
 
 </details>
 
 <details>
-<summary>Programming (27)</summary>
+<summary>3D (5)</summary>
 
-INI, CFG, CONF, TOML, Diff, .gitignore, .env, JavaScript, TypeScript, Java, Rust, C#, F#, Visual Basic, C, C++, Perl, PHP, JSON, XML, YAML, Shell, Python, Ruby, Go, CSS, SQL
+STL, OBJ, 3MF, STP, STEP
+
+</details>
+
+<details>
+<summary>Programming (51)</summary>
+
+INI, CFG, CONF, TOML, Diff, .gitignore, .env, JavaScript, TypeScript, Java, Rust, C#, F#, Visual Basic, C, C++, Perl, PHP, JSON, XML, YAML, Shell, Python, Ruby, Go, CSS, SQL, Kotlin, Swift, SCSS, Less, Terraform, CMake, Vue, Svelte, Dart, Zig, Nix, GraphQL, Protocol Buffers, Julia, Elixir, Lua, R, Scala, Groovy, Haskell, LaTeX, Batch, SQLite, Parquet
 
 </details>
 
@@ -73,7 +73,7 @@ Coming:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/readme-dark.png">
-  <img alt="Rick with two panes side by side and the preview pane showing a 3D model of a crab" src="docs/screenshots/readme-light.png">
+  <img alt="Rick with two panes side by side and the preview pane showing a 3D model of an octopus" src="docs/screenshots/readme-light.png">
 </picture>
 
 ## Install
@@ -87,19 +87,19 @@ curl -fsSL https://get.openbreach.dev/install.sh | sh -s rick
 
 This adds the Open-Breach repository and installs Rick with apt or dnf; updates then arrive with your system's. [Which releases, and the same steps by hand](https://github.com/Open-Breach/trebuchet/blob/main/docs/install.md).
 
-Or run it from the archive, with nothing installed: [x64](https://github.com/Open-Breach/rick/releases/download/v0.6.1/rick-0.6.1-linux-x64.tar.gz) · [arm64](https://github.com/Open-Breach/rick/releases/download/v0.6.1/rick-0.6.1-linux-arm64.tar.gz)
+Or run it from the archive, with nothing installed: [x64](https://github.com/Open-Breach/rick/releases/download/v0.6.2/rick-0.6.2-linux-x64.tar.gz) · [arm64](https://github.com/Open-Breach/rick/releases/download/v0.6.2/rick-0.6.2-linux-arm64.tar.gz)
 
 ```bash
-tar xzf rick-0.6.1-linux-x64.tar.gz && ./rick-0.6.1-linux-x64/rick
+tar xzf rick-0.6.2-linux-x64.tar.gz && ./rick-0.6.2-linux-x64/rick
 ```
 
 Needs glibc 2.36 or later (Debian 12, Ubuntu 24.04). The first start offers to set Rick up in your desktop: the launcher entry, the default file manager, the `rick` command.
 
-**macOS** · [arm64](https://github.com/Open-Breach/rick/releases/download/v0.6.1/rick-0.6.1-macos-arm64.zip)
+**macOS** · [arm64](https://github.com/Open-Breach/rick/releases/download/v0.6.2/rick-0.6.2-macos-arm64.zip)
 
 Unzip, drag `Rick.app` to Applications and open it. The app is not notarised yet: allow it under System Settings → Privacy & Security.
 
-**Windows** · [x64](https://github.com/Open-Breach/rick/releases/download/v0.6.1/rick-0.6.1-windows-x64.zip)
+**Windows** · [x64](https://github.com/Open-Breach/rick/releases/download/v0.6.2/rick-0.6.2-windows-x64.zip)
 
 Unpack and run `rick.exe`. SmartScreen may warn the first time.
 

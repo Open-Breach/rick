@@ -27,6 +27,8 @@ use tests::local;
 use types::{CancelToken, Entry};
 use ui_egui::{EguiHost, RickUi};
 
+use crate::plugins::library_of;
+
 /// The plugin crates of this milestone, by library stem and extension id.
 const PLUGINS: [(&str, &str); 4] = [
     ("ext_preview_office", "preview-office"),
@@ -34,25 +36,6 @@ const PLUGINS: [(&str, &str); 4] = [
     ("ext_preview_archive", "preview-archive"),
     ("ext_preview_markup", "preview-markup"),
 ];
-
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
 
 /// Installs the library of the crate `stem` into `plugins_dir` with the
 /// manifest the bundler would write.
@@ -159,7 +142,7 @@ fn open(
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-const ALL_MARKDOWN: &str = "# Title\n\nA paragraph with *emphasis*, **strong**, ~~struck~~, `code` and a [link](https://example.org).  \nHard break.\n\n- one\n- two\n  - nested\n\n3. third\n4. fourth\n\n- [x] done\n- [ ] open\n\n> quote\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n![Alt](picture.png)\n\n---\n\n## End\n";
+pub(crate) const ALL_MARKDOWN: &str = "# Title\n\nA paragraph with *emphasis*, **strong**, ~~struck~~, `code` and a [link](https://example.org).  \nHard break.\n\n- one\n- two\n  - nested\n\n3. third\n4. fourth\n\n- [x] done\n- [ ] open\n\n> quote\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n![Alt](picture.png)\n\n---\n\n## End\n";
 
 /// One fixture file and the previewer that must claim it.
 struct Fixture {
@@ -218,11 +201,19 @@ fn fixtures(dir: &Path) -> Vec<Fixture> {
     }
     #[cfg(feature = "gstreamer")]
     {
-        use ext_preview_media::fixtures::encode;
+        use ext_preview_media::{Kind, fixtures::encode};
+        let clip = |kind, name| encode::clip(kind, &dir.join(name), 30, 160, 120);
+        let tone = |kind, name| encode::tone(kind, &dir.join(name), 2);
         for (name, outcome) in [
             ("tone.mp3", encode::mp3(&dir.join("tone.mp3"), 2)),
             ("clip.mp4", encode::mp4(&dir.join("clip.mp4"), 30, 160, 120)),
             ("clip.avi", encode::avi(&dir.join("clip.avi"), 30, 160, 120)),
+            ("clip.mkv", clip(Kind::Mkv, "clip.mkv")),
+            ("clip.webm", clip(Kind::WebM, "clip.webm")),
+            ("tone.flac", tone(Kind::Flac, "tone.flac")),
+            ("tone.ogg", tone(Kind::Ogg, "tone.ogg")),
+            ("tone.opus", tone(Kind::Opus, "tone.opus")),
+            ("tone.aac", tone(Kind::Aac, "tone.aac")),
         ] {
             match outcome {
                 Ok(()) => out.push(Fixture {
@@ -287,6 +278,7 @@ fn check_markup(name: &str, content: Option<Content>, frame: &Frame) {
 }
 
 #[test]
+#[serial_test::serial(libreoffice)]
 fn every_fixture_opens_with_the_right_previewer_by_sniff() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fixtures = fixtures(dir.path());
@@ -619,6 +611,10 @@ fn a_10000_entry_zip_lists_its_first_screen_within_100_ms() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = dir.path().join("many.zip");
     fs::write(&path, archives::big_zip(10_000)).unwrap_or_else(|e| panic!("{e}"));
+    ext::i18n::add_bundled(
+        "en",
+        include_str!("../../ext-preview-archive/locales/en.ftl"),
+    );
     let previewer: Arc<dyn Previewer> = Arc::new(ext_preview_archive::ArchivePreviewer::default());
     let provider = provider();
     let mut samples = Vec::new();

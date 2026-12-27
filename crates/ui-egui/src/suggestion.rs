@@ -32,7 +32,7 @@ use ext::t;
 
 use crate::icons;
 use crate::shell::Request;
-use crate::theme::{self, FOOTER_CONTROL, ICON, Scheme, TEXT_BODY};
+use crate::theme::{self, FOOTER_CONTROL, ICON, TEXT_BODY};
 use crate::widgets;
 
 /// The room between the bar's parts.
@@ -66,7 +66,7 @@ pub enum Place {
     /// On the bar, or on the *No previewer* card: the place stays and
     /// says what came of it.
     Pane,
-    /// In a list of *Add…*, which closes with the choice: what came of
+    /// In the menu of *Connect…*, which closes with the choice: what came of
     /// it is said in a notice.
     List,
 }
@@ -215,8 +215,11 @@ fn button(ui: &egui::Ui, id: egui::Id, rect: Rect, button: &Button) -> bool {
     let enabled = button.enabled;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
     let (fill, fg) = match (button.primary, button.enabled) {
-        (true, true) => (scheme.accent_button, Scheme::ON_BUTTON),
-        (true, false) => (scheme.accent_button.gamma_multiply(0.45), Scheme::ON_BUTTON),
+        (true, true) => (scheme.accent_button, scheme.on_button()),
+        (true, false) => (
+            scheme.accent_button.gamma_multiply(0.45),
+            scheme.on_button(),
+        ),
         (false, true) => (scheme.bg_control, scheme.text_primary),
         (false, false) => (scheme.bg_control, scheme.text_secondary),
     };

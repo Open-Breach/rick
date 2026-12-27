@@ -201,7 +201,8 @@ fn the_context_menu_offers_no_change_inside_a_snapshot() {
     }
 
     // Delete permanently is the core's and checks no capability; its job
-    // fails on the read-only provider and the file stays.
+    // fails on the read-only provider, asking nothing since trying again
+    // would not help, names the file, and the file stays.
     let ctx = d
         .app
         .action_ctx(pane, Invocation::ContextMenu)
@@ -211,7 +212,10 @@ fn the_context_menu_offers_no_change_inside_a_snapshot() {
         ctx,
     });
     let failed = d.events.iter().any(|event| {
-        matches!(event, Event::JobDone { result: Err(types::Error::Unsupported(why)), .. } if why.contains("read-only"))
+        matches!(event, Event::JobDone { result: Err(error), .. } if {
+            let said = ops::said(error);
+            said.contains("read-only") && said.contains("notes/report.txt")
+        })
     });
     assert!(failed, "{:?}", d.events);
     assert!(

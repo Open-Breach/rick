@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ext::{Capabilities, ConnectionFieldKind, Registry};
+use ext::{Capabilities, FieldKind, Registry};
 use platform::Fake;
 use types::{EntryKind, Location};
 
@@ -142,7 +142,7 @@ fn the_schema_and_the_extension_register() {
     assert!(schema.field("account").is_some_and(|f| f.required));
     assert!(matches!(
         schema.field("endpoint").map(|f| &f.kind),
-        Some(ConnectionFieldKind::Text { .. })
+        Some(FieldKind::Text { .. })
     ));
     let ext = AzureExtension::new();
     assert_eq!(ext.manifest().id, ID);
@@ -151,7 +151,7 @@ fn the_schema_and_the_extension_register() {
         Err(types::Error::Unsupported(_))
     ));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake);
+    let mut registry = Registry::with_host(platform::lend(fake));
     registry.load(&ext).unwrap_or_else(|e| panic!("{e}"));
     let provider = &registry.providers()[0];
     assert_eq!(provider.id(), PROVIDER_ID);
@@ -174,7 +174,7 @@ fn the_schema_and_the_extension_register() {
 fn capabilities_say_what_each_place_offers() {
     english();
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = AzureProvider::new(Arc::new(AzureConnections::new(fake)));
+    let provider = AzureProvider::new(Arc::new(AzureConnections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     let creating = Capabilities::CREATE_DIR | Capabilities::CREATE_FILE;
 
@@ -230,7 +230,7 @@ fn a_container_name_is_checked_against_the_naming_rules() {
     // The provider answers for the place a folder would be made at: a
     // container at an account, nothing below one.
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = AzureProvider::new(Arc::new(AzureConnections::new(fake)));
+    let provider = AzureProvider::new(Arc::new(AzureConnections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     assert_eq!(provider.name_problem(&at("/work/New folder")), characters);
     assert_eq!(provider.name_problem(&at("/work/photos")), None);
@@ -402,7 +402,7 @@ fn recording_server(
 fn provider_at(endpoint: &str) -> AzureProvider {
     use platform::Secrets as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake.clone()));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
     let mut conn = ext::Connection {
         name: "test".into(),
         ..ext::Connection::default()
@@ -449,20 +449,18 @@ fn a_put_without_a_body_carries_a_content_length() {
     assert_eq!(put.header("content-length"), Some("0"), "{put:?}");
 }
 
+/// An endpoint on this machine that refuses a connection. The system never
+/// hands out port 1, so no server of another test can come to listen on it,
+/// as it can on a port that was bound and let go.
+const REFUSING: &str = "http://127.0.0.1:1";
+
 /// A store that does not answer is a lost connection, which keeps the pane
 /// where it is, and no error of the plugin's own (SPEC.md *Removed and
 /// unreachable locations*).
 #[test]
 fn a_store_that_refuses_the_connection_is_a_lost_connection() {
     use futures::StreamExt as _;
-    // A port that was free a moment ago and has no listener.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let endpoint = format!(
-        "http://{}",
-        listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
-    );
-    drop(listener);
-    let provider = provider_at(&endpoint);
+    let provider = provider_at(REFUSING);
     let first = runtime::block_on(async {
         provider
             .list(
@@ -550,7 +548,7 @@ fn a_folder_and_a_file_with_a_space_are_put_two_levels_deep() {
 fn the_root_lists_the_accounts_without_a_request() {
     use futures::StreamExt as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake)));
     let provider = AzureProvider::new(Arc::clone(&conns));
     conns.update(vec![ext::Connection {
         name: "work".into(),
@@ -593,7 +591,7 @@ fn store_provider() -> Option<(AzureProvider, Arc<AzureConnections>)> {
         return None;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake.clone()));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
     let provider = AzureProvider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -779,7 +777,7 @@ fn against_a_store_list_upload_download_move_across_containers_and_delete_round_
         return;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake.clone()));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
     let provider = AzureProvider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -991,6 +989,63 @@ fn against_a_store_list_upload_download_move_across_containers_and_delete_round_
 const DEV_KEY: &str =
     "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
 
+/// The address of the blob `a.jpg` in the container `photos` of `account`,
+/// as a client with this endpoint asks for it.
+fn address(account: &str, endpoint: &str) -> String {
+    AzureClient::new(account, DEV_KEY, endpoint)
+        .unwrap_or_else(|e| panic!("{endpoint}: {e}"))
+        .blob_url("photos", "a.jpg")
+        .to_string()
+}
+
+/// The blob address Azure shows for an account, pasted as the endpoint,
+/// has the account in its host already: it is used as it is, and the
+/// account is not added to the path, which the service answered with
+/// `InvalidUri`. The other clouds' hosts are read the same way.
+#[test]
+fn an_endpoint_with_the_account_in_its_host_is_used_as_it_is() {
+    let azure = "https://saphotos.blob.core.windows.net/photos/a.jpg";
+    for endpoint in [
+        "",
+        "https://saphotos.blob.core.windows.net",
+        "https://saphotos.blob.core.windows.net/",
+        "https://SAPhotos.blob.core.windows.net/",
+        "saphotos.blob.core.windows.net",
+    ] {
+        assert_eq!(address("saphotos", endpoint), azure, "{endpoint:?}");
+    }
+    for host in [
+        "saphotos.blob.core.usgovcloudapi.net",
+        "saphotos.blob.core.chinacloudapi.cn",
+        "saphotos.z01.blob.storage.azure.net",
+    ] {
+        assert_eq!(
+            address("saphotos", &format!("https://{host}/")),
+            format!("https://{host}/photos/a.jpg")
+        );
+    }
+}
+
+/// Every other endpoint is an emulator's: the account is the first
+/// segment of the path, also where the host only resembles the account.
+#[test]
+fn an_endpoint_without_the_account_in_its_host_has_it_in_the_path() {
+    for endpoint in [
+        "http://127.0.0.1:10000",
+        "http://[::1]:10000",
+        "http://localhost:10000",
+        // A machine named like the account, and longer names.
+        "http://saphotos:10000",
+        "https://saphotos2.example.com",
+        "https://blob.saphotos.example.com",
+    ] {
+        assert_eq!(
+            address("saphotos", endpoint),
+            format!("{endpoint}/saphotos/photos/a.jpg")
+        );
+    }
+}
+
 /// The outcomes and details of a connection test on `endpoint` with the
 /// account key `key` typed.
 fn tested(
@@ -1075,9 +1130,9 @@ fn a_connection_test_that_lists_the_containers_is_good_and_only_reads() {
 
 /// 3.6: a test that is not good, each outcome of each check. A wrong key
 /// fails the credentials with the service's code and the listing is not
-/// run; a key the service knows but does not let list fails the third; a
-/// host that cannot be reached, a key that is no key and a host that does
-/// not answer in time fail the first.
+/// run; a request that is not authorized fails the third, and says nothing
+/// about the key; a host that cannot be reached, a key that is no key and a
+/// host that does not answer in time fail the first.
 #[test]
 fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     use ext::CheckOutcome::{Failed, NotRun, Passed};
@@ -1101,23 +1156,27 @@ fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     });
     let (good, lines) = test_of(&endpoint);
     assert!(!good);
-    assert_eq!(outcomes(&lines), [Passed, Passed, Failed]);
+    assert_eq!(outcomes(&lines), [Passed, NotRun, Failed]);
     assert!(lines[2].1.contains("AuthorizationFailure"), "{lines:?}");
 
-    // A port that was free a moment ago and has no listener.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let refusing = format!(
-        "http://{}",
-        listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
-    );
-    drop(listener);
-    let (good, lines) = test_of(&refusing);
+    let (endpoint, _) = recording_server(|_, _| {
+        (
+            "403 Forbidden",
+            r#"<?xml version="1.0" encoding="utf-8"?><Error><Code>KeyBasedAuthenticationNotPermitted</Code><Message>Key based authentication is not permitted on this storage account.</Message></Error>"#,
+        )
+    });
+    let (good, lines) = test_of(&endpoint);
+    assert!(!good);
+    assert_eq!(outcomes(&lines), [Passed, Failed, NotRun]);
+    assert!(lines[1].1.contains("not permitted"), "{lines:?}");
+
+    let (good, lines) = test_of(REFUSING);
     assert!(!good);
     assert_eq!(outcomes(&lines), [Failed, NotRun, NotRun]);
     assert_ne!(lines[0].1, "");
 
     let (good, lines) = tested(
-        &refusing,
+        REFUSING,
         "not base64!",
         Duration::from_secs(10),
         &types::CancelToken::new(),
@@ -1125,6 +1184,32 @@ fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     assert!(!good);
     assert_eq!(outcomes(&lines), [Failed, NotRun, NotRun]);
     assert!(lines[0].1.contains("base64"), "{lines:?}");
+}
+
+/// A refusal that says nothing about the account key does not pass the
+/// credentials: the service answers a wrong address with `InvalidUri`
+/// before it looks at the key, and a busy or broken service has not
+/// looked either. The check is not run, and the listing has the reason.
+#[test]
+fn a_refusal_before_the_sign_in_does_not_pass_the_credentials() {
+    use ext::CheckOutcome::{Failed, NotRun, Passed};
+    let (endpoint, _) = recording_server(|_, _| {
+        (
+            "400 Bad Request",
+            r#"<?xml version="1.0" encoding="utf-8"?><Error><Code>InvalidUri</Code><Message>The requested URI does not represent any resource on the server.</Message></Error>"#,
+        )
+    });
+    let (good, lines) = test_of(&endpoint);
+    assert!(!good);
+    assert_eq!(outcomes(&lines), [Passed, NotRun, Failed]);
+    assert_eq!(lines[1].1, "", "{lines:?}");
+    assert!(lines[2].1.contains("InvalidUri (400)"), "{lines:?}");
+
+    let (endpoint, _) = recording_server(|_, _| ("503 Service Unavailable", "busy"));
+    let (good, lines) = test_of(&endpoint);
+    assert!(!good);
+    assert_eq!(outcomes(&lines), [Passed, NotRun, Failed]);
+    assert!(lines[2].1.contains("503"), "{lines:?}");
 }
 
 /// specs/s3-connection.md 3.5: the check gives up after its limit, and a
@@ -1175,7 +1260,7 @@ fn the_connector_tests_with_the_typed_key_or_the_keychain_s() {
         )
     });
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = AzureConnections::new(fake.clone());
+    let conns = AzureConnections::new(platform::lend(fake.clone()));
     fake.store_secret(&ext::secret_key(PROVIDER_ID, "saved", "key"), DEV_KEY)
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(conns.checks().len(), 3);
@@ -1227,4 +1312,62 @@ fn against_a_store_the_connection_test_is_good_and_a_wrong_key_is_not() {
     let (good, lines) = tested(&endpoint, wrong, limit, &types::CancelToken::new());
     assert!(!good, "{lines:?}");
     assert_eq!(lines[0].0, ext::CheckOutcome::Passed, "{lines:?}");
+    // The emulator answers a wrong key with `AuthorizationFailure`.
+    assert_ne!(lines[1].0, ext::CheckOutcome::Passed, "{lines:?}");
+}
+
+/// The interface keeps whether a connection is open until it is told of a
+/// change, and it is told once for each, when it may ask at once.
+#[test]
+fn a_connection_that_opens_or_closes_is_told_of_once() {
+    use std::sync::Mutex;
+
+    use ext::Connector as _;
+    use platform::Secrets as _;
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
+    let connection = |account: &str| {
+        let settings = [("account", account)];
+        let settings = settings.map(|(key, text)| (key.to_owned(), text.to_owned()));
+        ext::Connection {
+            name: "work".into(),
+            settings: settings.into(),
+        }
+    };
+    let key = ext::secret_key(PROVIDER_ID, "work", "key");
+    fake.store_secret(&key, "c2VjcmV0")
+        .unwrap_or_else(|e| panic!("{e}"));
+    // What it answers when it says that it changed.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (tell, asked) = (Arc::clone(&told), Arc::downgrade(&conns));
+    conns.on_change(Arc::new(move || {
+        let open = asked
+            .upgrade()
+            .is_some_and(|conns| conns.is_connected("work"));
+        tell.lock().unwrap_or_else(|e| panic!("{e}")).push(open);
+    }));
+    let said = || std::mem::take(&mut *told.lock().unwrap_or_else(|e| panic!("{e}")));
+    let open = || {
+        let client = runtime::block_on(conns.client("work"));
+        client.map_or_else(|e| panic!("{e}"), drop);
+    };
+
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && !conns.is_connected("work"));
+    // Opened by whoever needs it first, a listing for one.
+    open();
+    open();
+    assert_eq!(said(), [true]);
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && conns.is_connected("work"));
+    conns.disconnect("work");
+    conns.disconnect("work");
+    assert_eq!(said(), [false]);
+    // One that is another now is closed, and one that is gone.
+    open();
+    conns.update(vec![connection("two")]);
+    assert_eq!(said(), [true, false]);
+    open();
+    conns.update(Vec::new());
+    assert_eq!(said(), [true, false]);
 }

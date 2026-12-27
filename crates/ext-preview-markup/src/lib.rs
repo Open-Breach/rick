@@ -26,11 +26,10 @@ pub mod markdown;
 
 use std::sync::Arc;
 
-use ext::Text;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Reads, Registry, RenderRequest, TextLayer, Transport, Version, async_trait,
+    Reads, Registry, RenderRequest, Text, TextLayer, Version, async_trait, t,
 };
 use ext_preview_code::CodeDoc;
 use types::{CancelToken, Entry, Error, ExtId, Location};
@@ -128,7 +127,7 @@ pub(crate) fn rendered_control(on: bool) -> PreviewControl {
     PreviewControl::Toggle {
         id: RENDERED,
         icon: Icon::Rendered,
-        label: "Rendered",
+        label: ext::i18n::label(t!("preview-markup-rendered")),
         on,
     }
 }
@@ -154,6 +153,7 @@ impl MarkupPreview {
                 id: ID,
                 name: "Markup preview",
                 description: "Shows Markdown and HTML as documents and CSV and TSV as a table, each with a switch to the source.",
+                icon: "FILE_TEXT",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -175,7 +175,14 @@ impl Extension for MarkupPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
+        // The source view is the code previewer's document.
+        for (language, source) in ext_preview_code::TRANSLATIONS {
+            ext::i18n::add_bundled(language, source);
+        }
         reg.previewer(Arc::new(MarkdownPreviewer));
         reg.previewer(Arc::new(HtmlPreviewer));
         reg.previewer(Arc::new(CsvPreviewer));
@@ -183,7 +190,10 @@ impl Extension for MarkupPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(MarkupPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(MarkupPreview::new()) as Arc<dyn Extension>);
 
 /// Previews Markdown files as rendered documents.
 #[derive(Debug, Default)]
@@ -284,12 +294,14 @@ impl PreviewDoc for MarkupDoc {
         let mut sections = self.source.sections();
         if let Some(section) = sections.first_mut() {
             section.title = Text("preview-markup-file-info");
-            section
-                .rows
-                .insert(0, ("Format".to_owned(), self.markup.name().to_owned()));
-            section
-                .rows
-                .push(("Blocks".to_owned(), self.document.blocks.len().to_string()));
+            section.rows.insert(
+                0,
+                (t!("preview-markup-format"), self.markup.name().to_owned()),
+            );
+            section.rows.push((
+                t!("preview-markup-blocks"),
+                self.document.blocks.len().to_string(),
+            ));
         }
         sections
     }
@@ -321,10 +333,6 @@ impl PreviewDoc for MarkupDoc {
             (RENDERED, _) => Err(Error::Unsupported("the Rendered toggle takes on or off")),
             (id, value) => self.source.set_control(id, value),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 
@@ -437,7 +445,8 @@ pub fn relative_source(source: &str) -> Option<String> {
 }
 
 /// Decodes `%XX` escapes; invalid ones stay as they are.
-fn percent_decode(text: &str) -> String {
+#[must_use]
+pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

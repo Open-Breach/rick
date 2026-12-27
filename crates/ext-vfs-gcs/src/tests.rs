@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ext::{Capabilities, ConnectionFieldKind, Registry};
+use ext::{Capabilities, FieldKind, Registry};
 use platform::Fake;
 use types::{EntryKind, Location};
 
@@ -144,7 +144,7 @@ fn the_schema_and_the_extension_register() {
     assert!(schema.field("project").is_some_and(|f| f.required));
     assert!(matches!(
         schema.field("key").map(|f| &f.kind),
-        Some(ConnectionFieldKind::Secret)
+        Some(FieldKind::Secret)
     ));
     let ext = GcsExtension::new();
     assert_eq!(ext.manifest().id, ID);
@@ -153,7 +153,7 @@ fn the_schema_and_the_extension_register() {
         Err(types::Error::Unsupported(_))
     ));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake);
+    let mut registry = Registry::with_host(platform::lend(fake));
     registry.load(&ext).unwrap_or_else(|e| panic!("{e}"));
     let provider = &registry.providers()[0];
     assert_eq!(provider.id(), PROVIDER_ID);
@@ -173,7 +173,7 @@ fn the_schema_and_the_extension_register() {
 fn the_root_lists_the_projects_without_a_request() {
     use futures::StreamExt as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(GcsConnections::new(fake));
+    let conns = Arc::new(GcsConnections::new(platform::lend(fake)));
     let provider = GcsProvider::new(Arc::clone(&conns));
     conns.update(vec![ext::Connection {
         name: "proj".into(),
@@ -222,7 +222,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
         return;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(GcsConnections::new(fake));
+    let conns = Arc::new(GcsConnections::new(platform::lend(fake)));
     let provider = GcsProvider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -427,7 +427,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
 fn capabilities_say_what_each_place_offers() {
     ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = GcsProvider::new(Arc::new(GcsConnections::new(fake)));
+    let provider = GcsProvider::new(Arc::new(GcsConnections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     let creating = Capabilities::CREATE_DIR | Capabilities::CREATE_FILE;
 
@@ -488,19 +488,17 @@ fn a_flat_listing_gives_the_files_and_each_folder_once() {
     );
 }
 
-/// An address on this machine that refuses a connection: a port that was
-/// free a moment ago and has no listener.
-fn refusing_address() -> std::net::SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
-}
+/// An address on this machine that refuses a connection. The system never
+/// hands out port 1, so no server of another test can come to listen on it,
+/// as it can on a port that was bound and let go.
+const REFUSING_ADDRESS: &str = "127.0.0.1:1";
 
 /// A request that never reaches the service is a lost connection, which
 /// keeps the pane where it is, and no error of the plugin's own (SPEC.md
 /// *Removed and unreachable locations*).
 #[test]
 fn a_refused_connection_is_a_lost_connection() {
-    let url = format!("http://{}/", refusing_address());
+    let url = format!("http://{REFUSING_ADDRESS}/");
     super::client::install_crypto();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -728,7 +726,7 @@ fn a_connection_test_that_is_not_good_says_which_check_and_why() {
     assert!(lines[1].1.contains("/nowhere/rick-key.json"), "{lines:?}");
 
     // A host that cannot be reached.
-    let (good, lines) = test_of(&format!("http://{}", refusing_address()), "");
+    let (good, lines) = test_of(&format!("http://{REFUSING_ADDRESS}"), "");
     assert!(!good);
     assert_eq!(outcomes(&lines), [Failed, NotRun, NotRun]);
     assert_ne!(lines[0].1, "");
@@ -781,7 +779,7 @@ fn the_connector_tests_with_the_typed_key_or_the_keychain_s() {
         _ => (401, UNAUTHENTICATED),
     });
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = GcsConnections::new(fake.clone());
+    let conns = GcsConnections::new(platform::lend(fake.clone()));
     fake.store_secret(
         &ext::secret_key(PROVIDER_ID, "saved", "key"),
         &test_key(&endpoint),
@@ -824,6 +822,113 @@ fn against_a_store_the_connection_test_is_good() {
     };
     let (good, lines) = test_of(&endpoint, "");
     assert!(good, "{lines:?}");
-    let (good, lines) = test_of(&format!("http://{}", refusing_address()), "");
+    let (good, lines) = test_of(&format!("http://{REFUSING_ADDRESS}"), "");
     assert!(!good, "{lines:?}");
+}
+
+/// The interface keeps whether a connection is open until it is told of a
+/// change, and it is told once for each, when it may ask at once.
+#[test]
+fn a_connection_that_opens_or_closes_is_told_of_once() {
+    use std::sync::Mutex;
+
+    use ext::Connector as _;
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let conns = Arc::new(GcsConnections::new(platform::lend(fake)));
+    let connection = |project: &str| {
+        let settings = [("project", project)];
+        let settings = settings.map(|(key, text)| (key.to_owned(), text.to_owned()));
+        ext::Connection {
+            name: "work".into(),
+            settings: settings.into(),
+        }
+    };
+    // What it answers when it says that it changed.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (tell, asked) = (Arc::clone(&told), Arc::downgrade(&conns));
+    conns.on_change(Arc::new(move || {
+        let open = asked
+            .upgrade()
+            .is_some_and(|conns| conns.is_connected("work"));
+        tell.lock().unwrap_or_else(|e| panic!("{e}")).push(open);
+    }));
+    let said = || std::mem::take(&mut *told.lock().unwrap_or_else(|e| panic!("{e}")));
+    let open = || {
+        let client = runtime::block_on(conns.client("work"));
+        client.map_or_else(|e| panic!("{e}"), drop);
+    };
+
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && !conns.is_connected("work"));
+    // Opened by whoever needs it first, a listing for one.
+    open();
+    open();
+    assert_eq!(said(), [true]);
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && conns.is_connected("work"));
+    conns.disconnect("work");
+    conns.disconnect("work");
+    assert_eq!(said(), [false]);
+    // One that is another now is closed, and one that is gone.
+    open();
+    conns.update(vec![connection("two")]);
+    assert_eq!(said(), [true, false]);
+    open();
+    conns.update(Vec::new());
+    assert_eq!(said(), [true, false]);
+}
+
+/// Neither the key nor a token is in a Debug output or an error, whatever
+/// was typed into the field of the key.
+#[test]
+fn a_key_is_shown_nowhere() {
+    use ext::Connector as _;
+    use platform::Secrets as _;
+    const SECRET: &str = "MIIEvQsecret";
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+    let endpoint = "http://127.0.0.1:9";
+    let account = ServiceAccount {
+        client_email: "rick@example".into(),
+        private_key: format!("-----BEGIN PRIVATE KEY-----\n{SECRET}\n"),
+        token_uri: endpoint.into(),
+    };
+    let token = parse_token(
+        &format!(r#"{{"access_token":"{SECRET}"}}"#),
+        SystemTime::now(),
+    );
+    let mut shown = vec![format!("{account:?} {token:?}")];
+    assert!(shown[0].contains("rick@example"));
+    let said = |error: Option<types::Error>| {
+        let error = error.unwrap_or_else(|| panic!("no error"));
+        format!("{error} {error:?}")
+    };
+    shown.push(said(account.jwt(SystemTime::now()).err()));
+    // An answer that is a text, and a key that is one.
+    let text = format!("\"{SECRET}\"");
+    shown.push(said(parse_token(&text, SystemTime::now()).err()));
+    shown.push(said(ServiceAccount::parse(&text).err()));
+    // The key itself where the JSON or its path belongs, in a test and in
+    // a connection.
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let conns = GcsConnections::new(platform::lend(fake.clone()));
+    conns.update(vec![ext::Connection {
+        name: "work".into(),
+        settings: [("project".to_owned(), "p".to_owned())].into(),
+    }]);
+    for typed in [account.private_key.as_str(), SECRET, &text] {
+        shown.push(said(super::check::account_of(typed).err()));
+        let key = ext::secret_key(PROVIDER_ID, "work", "key");
+        fake.store_secret(&key, typed)
+            .unwrap_or_else(|e| panic!("{e}"));
+        shown.push(said(runtime::block_on(conns.client("work")).err()));
+    }
+    for text in shown {
+        assert!(!text.contains(SECRET), "{text}");
+    }
+    // A path is still named.
+    let nowhere = std::env::temp_dir().join("rick-nowhere");
+    let nowhere = nowhere.display().to_string();
+    let missing = super::check::account_of(&nowhere).err();
+    let missing = missing.map(|error| error.to_string());
+    assert!(missing.is_some_and(|text| text.contains(&nowhere)));
 }

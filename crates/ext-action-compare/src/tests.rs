@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ext::platform::Fake;
 use ext::{
     Action, ActionCtx, ActionOutcome, Availability, Diff, HunkKind, Invocation, Level, PaneId,
     Provider, Registry, RowStatus, UiHost, View,
 };
+use platform::Fake;
 use runtime::JobRunner;
 use types::{CancelToken, Entry, Location};
 
@@ -30,10 +30,7 @@ impl UiHost for Headless {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(
-        vfs_local::PROVIDER_ID,
-        ext::platform::paths::from_path(path),
-    )
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[PathBuf]) -> Vec<Entry> {

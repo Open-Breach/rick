@@ -87,6 +87,8 @@ pub const UNPIN: &str = ph::PUSH_PIN_SLASH;
 pub const RECENT: &str = ph::CLOCK_COUNTER_CLOCKWISE;
 /// The time slider under the toolbar and its view options entry.
 pub const TIMELINE: &str = ph::CLOCK_COUNTER_CLOCKWISE;
+/// *Connect…* in the side panel: a new connection.
+pub const CONNECT: &str = ph::PLUG;
 /// Network.
 pub const NETWORK: &str = ph::NETWORK;
 /// Trash.
@@ -119,6 +121,13 @@ pub const HASH: &str = ph::HASH;
 pub const INSTALL: &str = ph::DOWNLOAD_SIMPLE;
 pub const DUPLICATE: &str = ph::COPY_SIMPLE;
 pub const SELECT_ALL: &str = ph::SELECTION_ALL;
+pub const SELECT_PATTERN: &str = ph::SELECTION;
+/// *Format…* of a drive.
+pub const FORMAT: &str = ph::ERASER;
+pub const COPY_AS: &str = ph::CLIPBOARD_TEXT;
+pub const COPY_NAME: &str = ph::TEXT_T;
+/// *Open in new tab*.
+pub const TAB: &str = ph::TABS;
 pub const NEW_FILE: &str = ph::FILE_PLUS;
 pub const NEW_FOLDER: &str = ph::FOLDER_PLUS;
 pub const REVEAL: &str = ph::ARROW_SQUARE_OUT;
@@ -137,6 +146,8 @@ pub const PAUSE: &str = ph::PAUSE;
 pub const PLAY: &str = ph::PLAY;
 /// The footer's include-subfolders toggle (SPEC.md *Footer*).
 pub const SUBTREE: &str = ph::TREE_STRUCTURE;
+/// The toggle beside it, for the text inside the files.
+pub const CONTENTS: &str = ph::FILE_TEXT;
 /// Removable media.
 pub const USB: &str = ph::USB;
 /// An internal disk.
@@ -183,6 +194,8 @@ pub const PLUGIN: &str = ph::PUZZLE_PIECE;
 pub const FILE_PDF: &str = ph::FILE_PDF;
 /// An office-documents plugin.
 pub const FILE_DOC: &str = ph::FILE_DOC;
+/// A spreadsheet plugin.
+pub const FILE_XLS: &str = ph::FILE_XLS;
 /// A 3D-models plugin.
 pub const CUBE: &str = ph::CUBE;
 /// Edit a place.
@@ -204,6 +217,10 @@ pub const FIT: &str = ph::ARROWS_IN;
 pub const ACTUAL_SIZE: &str = ph::FRAME_CORNERS;
 /// The File info badge.
 pub const INFO: &str = ph::INFO;
+/// Group by.
+pub const GROUP: &str = ph::ROWS;
+/// Calculate size.
+pub const CALCULATE: &str = ph::CALCULATOR;
 /// *Update available* in the application menu.
 pub const UPDATE: &str = ph::ARROW_CIRCLE_UP;
 /// The licence row of the About dialog.
@@ -315,15 +332,6 @@ pub fn for_icon(icon: ext::Icon) -> &'static str {
     }
 }
 
-/// The badge glyph for a decorator's panel section, by the extension's id.
-#[must_use]
-pub fn for_decorator(id: &str) -> &'static str {
-    match id {
-        "git" => BRANCH,
-        _ => TAG,
-    }
-}
-
 /// The font family of the Phosphor fill weight; `fonts::install` registers
 /// it beside the regular weight.
 pub const FILL_FAMILY: &str = "phosphor-fill";
@@ -335,6 +343,24 @@ pub fn for_entry(entry: &Entry) -> &'static str {
         EntryKind::Dir => FOLDER,
         EntryKind::Symlink { .. } => LINK,
         _ => by_extension(&entry.name),
+    }
+}
+
+/// How the icon `glyph` of an entry that is content is drawn at `size`
+/// (specs/gui-look.md *Icons*): a folder filled and in `accent/usage`,
+/// wherever it stands, and everything else as an outline in `other`.
+#[must_use]
+pub fn content(
+    glyph: &str,
+    size: f32,
+    scheme: &crate::theme::Scheme,
+    other: egui::Color32,
+) -> (egui::FontId, egui::Color32) {
+    if glyph == FOLDER {
+        let filled = egui::FontFamily::Name(FILL_FAMILY.into());
+        (egui::FontId::new(size, filled), scheme.accent_usage)
+    } else {
+        (egui::FontId::proportional(size), other)
     }
 }
 
@@ -351,7 +377,7 @@ pub fn by_extension(name: &str) -> &'static str {
         "pdf" => ph::FILE_PDF,
         "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => ph::FILE_ZIP,
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" => ph::FILE_VIDEO,
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => ph::FILE_AUDIO,
+        "mp3" | "flac" | "wav" | "ogg" | "oga" | "m4a" | "aac" | "opus" => ph::FILE_AUDIO,
         "txt" | "log" | "rtf" => ph::FILE_TEXT,
         "md" | "markdown" => ph::MARKDOWN_LOGO,
         "csv" | "tsv" => ph::FILE_CSV,
@@ -365,7 +391,7 @@ pub fn by_extension(name: &str) -> &'static str {
         "cpp" | "cc" | "hpp" => ph::FILE_CPP,
         "sql" => ph::FILE_SQL,
         "doc" | "docx" | "odt" => ph::FILE_DOC,
-        "xls" | "xlsx" | "ods" => ph::FILE_XLS,
+        "xls" | "xlsx" | "xlsm" | "ods" => ph::FILE_XLS,
         "ppt" | "pptx" | "odp" => ph::FILE_PPT,
         "json" | "yaml" | "yml" | "toml" | "xml" | "java" | "go" | "rb" | "sh" | "cs" | "swift"
         | "kt" | "php" | "lua" | "vb" | "fs" => ph::FILE_CODE,
@@ -373,56 +399,79 @@ pub fn by_extension(name: &str) -> &'static str {
     }
 }
 
+/// Whether `extension`, in small letters, is that of a programming or data
+/// language, going by the icon it is drawn with.
+pub(crate) fn is_code(extension: &str) -> bool {
+    [
+        ph::FILE_RS,
+        ph::FILE_TS,
+        ph::FILE_JS,
+        ph::FILE_PY,
+        ph::FILE_HTML,
+        ph::FILE_CSS,
+        ph::FILE_C,
+        ph::FILE_CPP,
+        ph::FILE_SQL,
+        ph::FILE_CODE,
+    ]
+    .contains(&by_extension(&format!("x.{extension}")))
+}
+
+/// The kinds of file in the *File types* submenu, beside [`FOLDER`],
+/// [`OPEN_WITH`] and [`FILE`].
+pub const KIND_IMAGE: &str = ph::FILE_IMAGE;
+pub const KIND_TEXT: &str = ph::FILE_TEXT;
+pub const KIND_AUDIO: &str = ph::FILE_AUDIO;
+pub const KIND_VIDEO: &str = ph::FILE_VIDEO;
+pub const KIND_ARCHIVE: &str = ph::FILE_ZIP;
+pub const KIND_CODE: &str = ph::FILE_CODE;
+/// The *File types* entry of the view options.
+pub const FILE_TYPES: &str = ph::FUNNEL;
+
 /// The Selection category of the Keyboard shortcuts dialogue.
 pub const LIST_CHECKS: &str = ph::LIST_CHECKS;
 /// The Panes & tabs category of the Keyboard shortcuts dialogue.
 pub const COLUMNS: &str = ph::COLUMNS;
 
-/// A plugin's icon, by what its id says it is for: the glyph beside the
-/// plugin's name in the settings' category list, in the Keyboard
-/// shortcuts dialogue and in the Extensions dialogue. A plugin the table
-/// does not know gets the puzzle piece.
+/// The icons a plugin can name beside those of [`PICKABLE`], by the names
+/// the Phosphor set gives them: the kinds of file and the tools.
+const DECLARABLE: &[(&str, &str)] = &[
+    ("ARROWS_LEFT_RIGHT", ph::ARROWS_LEFT_RIGHT),
+    ("CUBE", ph::CUBE),
+    ("FILE_ARCHIVE", ph::FILE_ARCHIVE),
+    ("FILE_DOC", ph::FILE_DOC),
+    ("FILE_XLS", ph::FILE_XLS),
+    ("FILE_PDF", ph::FILE_PDF),
+    ("GIT_BRANCH", ph::GIT_BRANCH),
+    ("HASH", ph::HASH),
+    ("MAGNIFYING_GLASS", ph::MAGNIFYING_GLASS),
+    ("PENCIL_SIMPLE", ph::PENCIL_SIMPLE),
+    ("PLAY", ph::PLAY),
+    ("PUZZLE_PIECE", ph::PUZZLE_PIECE),
+    ("TERMINAL_WINDOW", ph::TERMINAL_WINDOW),
+    ("TEXT_AA", ph::TEXT_AA),
+    ("WARNING", ph::WARNING),
+];
+
+/// A plugin's icon, by the name its manifest declares: the glyph beside
+/// the plugin's name in the settings' category list, in the Keyboard
+/// shortcuts dialogue and in the Extensions dialogue. A dialogue's header
+/// names its glyph the same way. A plugin that names
+/// none, or one this Rick does not know, gets the puzzle piece.
 #[must_use]
-pub fn for_plugin(id: &str) -> &'static str {
-    let id = id.to_lowercase();
-    let has = |part: &str| id.contains(part);
-    if has("pdf") {
-        FILE_PDF
-    } else if has("office") {
-        FILE_DOC
-    } else if has("3d") {
-        CUBE
-    } else if has("console") || has("terminal") {
-        TERMINAL
-    } else if has("ssh") || has("network") {
-        NETWORK
-    } else if has("archive") || has("compress") {
-        ARCHIVE
-    } else if has("git") || has("svn") {
-        BRANCH
-    } else if has("rename") {
-        RENAME
-    } else if has("compare") {
-        COMPARE
-    } else if has("installer") {
-        INSTALL
-    } else if has("trash") {
-        TRASH
-    } else if has("azure") || has("s3") || has("gcs") || has("cloud") {
-        CLOUD
-    } else if has("search") {
-        SEARCH
-    } else if has("image") || has("icons") {
-        PREVIEW
-    } else if has("media") {
-        FILM
-    } else if has("hex") || has("code") {
-        CODE
-    } else if has("text") || has("markup") {
-        DOCUMENT
-    } else {
-        PLUGIN
-    }
+pub fn declared(name: &str) -> &'static str {
+    PICKABLE
+        .iter()
+        .chain(DECLARABLE)
+        .find(|(known, _)| *known == name)
+        .map_or(PLUGIN, |(_, glyph)| glyph)
+}
+
+/// The icon a menu entry or a submenu declares, by the same names; `None`
+/// for one that names none, whose slot stays empty.
+#[must_use]
+pub fn in_menu(name: &str) -> Option<&'static str> {
+    (!name.is_empty()).then(|| declared(name))
 }
 
 #[cfg(test)]
@@ -496,6 +545,18 @@ mod tests {
         INSTALL,
         DUPLICATE,
         SELECT_ALL,
+        SELECT_PATTERN,
+        COPY_AS,
+        FORMAT,
+        COPY_NAME,
+        TAB,
+        KIND_IMAGE,
+        KIND_TEXT,
+        KIND_AUDIO,
+        KIND_VIDEO,
+        KIND_ARCHIVE,
+        KIND_CODE,
+        FILE_TYPES,
         NEW_FILE,
         NEW_FOLDER,
         REVEAL,
@@ -512,6 +573,7 @@ mod tests {
         RENDERED,
         VOLUME,
         SUBTREE,
+        CONTENTS,
         USB,
         DISK,
         DISC,
@@ -529,8 +591,10 @@ mod tests {
         WAITING,
         GEAR,
         PLUGIN,
+        CONNECT,
         FILE_PDF,
         FILE_DOC,
+        FILE_XLS,
         CUBE,
         LIST_CHECKS,
         COLUMNS,
@@ -542,7 +606,7 @@ mod tests {
         let text: String = ALL
             .iter()
             .copied()
-            .chain(PICKABLE.iter().map(|(_, glyph)| *glyph))
+            .chain(PICKABLE.iter().chain(DECLARABLE).map(|(_, glyph)| *glyph))
             .chain(
                 ["a.png", "b.pdf", "c.zip", "d.rs", "e.unknownext", "f"]
                     .iter()
@@ -551,10 +615,17 @@ mod tests {
             .collect();
         assert_eq!(named("STAR"), STAR);
         assert_eq!(named("nope"), FOLDER);
+        assert_eq!(declared("GIT_BRANCH"), BRANCH);
+        assert_eq!(declared("CLOUD"), CLOUD);
+        assert_eq!(declared("CODE"), CODE);
+        assert_eq!(declared("HASH"), HASH);
+        assert_eq!(declared("WARNING"), FAILED);
+        assert_eq!(declared("nope"), PLUGIN);
+        assert_eq!(declared(""), PLUGIN);
         let mut harness = egui_kittest::Harness::new_ui(|ui| {
             ui.label(&text);
         });
-        crate::fonts::install(&harness.ctx, &platform::Fonts::default());
+        crate::fonts::install(&harness.ctx, &platform::Fonts::default(), None);
         harness.run();
     }
 

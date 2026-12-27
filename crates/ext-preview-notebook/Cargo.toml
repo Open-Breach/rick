@@ -1,0 +1,48 @@
+[package]
+name = "ext-preview-notebook"
+version.workspace = true
+description = "Rick preview plugin for Jupyter notebooks: the text, the code and its results as a document, the source one toggle away."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A separate plugin: a release publishes it as a package of its own and its
+# archives do not carry it (specs/plugin-distribution.md §4).
+[package.metadata.rick]
+separate = true
+
+# A plugin: the `cdylib` the host loads from `plugins/preview-notebook/`, and
+# an `rlib` for the binary's opt-in `preview-notebook` feature and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
+[dependencies]
+plugin-sdk = { workspace = true, optional = true }
+types = { workspace = true }
+ext = { workspace = true }
+# The Markdown and HTML readers, so a cell shows as such a file does.
+ext-preview-markup = { workspace = true }
+# The source view: the code previewer's highlighted text.
+ext-preview-code = { workspace = true }
+# A notebook is JSON, read piece by piece so that what it holds is bounded.
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Its pictures are base64.
+base64 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+runtime = { workspace = true }
+vfs-local = { workspace = true }
+platform = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

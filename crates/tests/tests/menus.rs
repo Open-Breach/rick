@@ -1,11 +1,13 @@
 //! Acceptance (issue 60, context menu): the file menu's groups in the
 //! spec's order with Open, Edit, Change and Info, the *Copy as* submenu,
 //! the empty area's menu with Select all, Refresh and Folder properties,
-//! and the 260 px card.
+//! and the card at least 260 px wide. And (issue 391) the entries of a plugin Rick has
+//! never heard of, where its actions ask to stand.
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -15,12 +17,19 @@ use tests::local;
 use ui_egui::{EguiHost, RickUi};
 
 fn harness(start: &Path) -> Harness<'static, RickUi> {
+    harness_with(start, Vec::new())
+}
+
+fn harness_with(
+    start: &Path,
+    extensions: Vec<Arc<dyn ext::Extension>>,
+) -> Harness<'static, RickUi> {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
         platform: fake.clone(),
         ui: host.clone(),
-        extensions: Vec::new(),
+        extensions,
         config_dir: Some(fake.config_dir()),
         start: Some(local(start)),
     });
@@ -98,7 +107,7 @@ fn y_of(harness: &Harness<'_, RickUi>, label: &str) -> f32 {
 }
 
 #[test]
-fn a_files_menu_has_the_groups_in_the_specs_order_on_a_260_px_card() {
+fn a_files_menu_has_the_groups_in_the_specs_order_on_a_card() {
     let dir = tree();
     let mut harness = harness(dir.path());
     let row = harness.get_by_label("notes.md").rect().center();
@@ -117,19 +126,15 @@ fn a_files_menu_has_the_groups_in_the_specs_order_on_a_260_px_card() {
     ];
     let ys: Vec<f32> = order.iter().map(|l| y_of(&harness, l)).collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
-    // 30 px entries on a card 260 px wide (the entries fill it inside its
-    // 7 px padding).
+    // 30 px entries on a card at least 260 px wide (the entries fill it
+    // inside its 7 px padding).
     let properties = harness.get_by_label("Properties").rect();
     assert!(
         (properties.height() - 30.0).abs() < 1.0,
         "{}",
         properties.height()
     );
-    assert!(
-        (properties.width() - 246.0).abs() < 2.0,
-        "{}",
-        properties.width()
-    );
+    assert!(properties.width() > 245.0, "{}", properties.width());
     // The entries' shortcuts are there, read with the key map's spelling.
     harness.get_by_label("Copy as ⏵").hover();
     harness.step();
@@ -199,6 +204,567 @@ fn the_empty_areas_menu_selects_all_refreshes_and_opens_the_folders_properties()
         }),
         "the folder's Properties dialogue"
     );
+}
+
+/// How many entries each run of an action was given, with its id.
+type Ran = Arc<Mutex<Vec<(&'static str, usize)>>>;
+
+/// An action that is always there and only notes that it ran.
+struct Declared {
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    group: ext::ActionGroup,
+    place: Option<ext::MenuPlace>,
+    role: Option<ext::ActionRole>,
+    ran: Ran,
+    together: Option<Arc<Questions>>,
+}
+
+/// Answers for all actions of a plugin at once, and counts how often.
+/// The switch is that of [`Now`].
+#[derive(Default)]
+struct Questions(AtomicUsize, AtomicBool);
+
+/// An action that applies while its switch is on, and answers for itself.
+struct Now(Arc<Questions>);
+
+impl ext::Action for Now {
+    fn id(&self) -> ext::ActionId {
+        ext::ActionId("s.now")
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text("Now and then")
+    }
+    fn group(&self) -> ext::ActionGroup {
+        ext::ActionGroup::Core
+    }
+    fn menu_place(&self) -> Option<ext::MenuPlace> {
+        Some(ext::MenuPlace::Change)
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _: &ext::ActionCtx) -> ext::Availability {
+        if self.0.1.load(Ordering::Relaxed) {
+            ext::Availability::Enabled
+        } else {
+            ext::Availability::Hidden
+        }
+    }
+    fn run(
+        &self,
+        _: ext::ActionCtx,
+        _: &ext::JobRunner,
+        _: &dyn ext::UiHost,
+    ) -> Result<ext::ActionOutcome, types::Error> {
+        Ok(ext::ActionOutcome::Done)
+    }
+}
+
+impl ext::Together for Questions {
+    fn availabilities(
+        &self,
+        actions: &[ext::ActionId],
+        _: &ext::ActionCtx,
+    ) -> Vec<ext::Availability> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        vec![ext::Availability::Enabled; actions.len()]
+    }
+}
+
+impl ext::Action for Declared {
+    fn id(&self) -> ext::ActionId {
+        ext::ActionId(self.id)
+    }
+    fn label(&self) -> ext::Text {
+        ext::Text(self.label)
+    }
+    fn group(&self) -> ext::ActionGroup {
+        self.group
+    }
+    fn icon(&self) -> &'static str {
+        self.icon
+    }
+    fn menu_place(&self) -> Option<ext::MenuPlace> {
+        self.place
+    }
+    /// In the application menu, too, where the questions are counted.
+    fn app_menu(&self) -> bool {
+        self.together.is_some()
+    }
+    fn role(&self) -> Option<ext::ActionRole> {
+        self.role
+    }
+    fn default_shortcut(&self) -> Option<ext::Shortcut> {
+        None
+    }
+    fn availability(&self, _ctx: &ext::ActionCtx) -> ext::Availability {
+        assert!(self.together.is_none(), "{} asked by itself", self.id);
+        ext::Availability::Enabled
+    }
+    fn together(&self) -> Option<Arc<dyn ext::Together>> {
+        self.together.clone().map(|together| together as _)
+    }
+    fn run(
+        &self,
+        ctx: ext::ActionCtx,
+        _jobs: &ext::JobRunner,
+        _ui: &dyn ext::UiHost,
+    ) -> Result<ext::ActionOutcome, types::Error> {
+        self.ran
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((self.id, ctx.selection.len()));
+        Ok(ext::ActionOutcome::Done)
+    }
+}
+
+/// A plugin nobody knows, with an action for each place and two submenus;
+/// the one without a place renames several entries.
+struct Stranger(ext::Manifest, Ran, &'static str, Option<Arc<Questions>>);
+
+impl Stranger {
+    fn new(ran: &Ran) -> Self {
+        Self::renaming_as("s.unplaced", ran)
+    }
+
+    /// With `id` for the action that renames several entries.
+    fn renaming_as(id: &'static str, ran: &Ran) -> Self {
+        let manifest = ext::Manifest {
+            id: types::ExtId("stranger"),
+            name: "Stranger",
+            description: "",
+            icon: "",
+            version: ext::Version::new(0, 1, 0),
+            api_version: ext::API_VERSION,
+            requires: ext::Capabilities::empty(),
+            points: ext::Points::ACTION,
+            platforms: ext::Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[],
+            commands: &[],
+        };
+        Self(manifest, Arc::clone(ran), id, None)
+    }
+}
+
+impl ext::Extension for Stranger {
+    fn manifest(&self) -> &ext::Manifest {
+        &self.0
+    }
+    fn register(&self, reg: &mut ext::Registry) -> Result<(), types::Error> {
+        use ext::{ActionGroup, MenuPlace, Text};
+        let tools = ActionGroup::Extension {
+            label: Text("Tools"),
+            icon: "WRENCH",
+        };
+        let alone = ActionGroup::Extension {
+            label: Text("Alone"),
+            icon: "ROCKET",
+        };
+        for (id, label, icon, group, place) in [
+            (self.2, "Unplaced", "STAR", ActionGroup::Core, None),
+            (
+                "s.change",
+                "Shuffle",
+                "STAR",
+                ActionGroup::Core,
+                Some(MenuPlace::Change),
+            ),
+            (
+                "s.open",
+                "Look at",
+                "STAR",
+                ActionGroup::Core,
+                Some(MenuPlace::Open),
+            ),
+            (
+                "s.folder",
+                "Go in",
+                "STAR",
+                ActionGroup::Core,
+                Some(MenuPlace::Folder),
+            ),
+            ("s.one", "First tool", "", tools, None),
+            // A place is not asked of an action with a submenu.
+            ("s.two", "Second tool", "", tools, Some(MenuPlace::Open)),
+            ("s.alone", "Lift off", "", alone, None),
+        ] {
+            reg.action(Arc::new(Declared {
+                id,
+                label,
+                icon,
+                group,
+                place,
+                role: (id == self.2).then_some(ext::ActionRole::RenameSeveral),
+                ran: Arc::clone(&self.1),
+                together: self.3.clone(),
+            }));
+        }
+        if let Some(questions) = &self.3 {
+            reg.action(Arc::new(Now(Arc::clone(questions))));
+        }
+        Ok(())
+    }
+}
+
+/// A plugin whose one entry has a very long name.
+struct Wordy(Stranger);
+
+const WORDY: &str = "Turn everything in this folder into one very long list of the names of all \
+                     the things that are in it";
+
+impl ext::Extension for Wordy {
+    fn manifest(&self) -> &ext::Manifest {
+        self.0.manifest()
+    }
+    fn register(&self, reg: &mut ext::Registry) -> Result<(), types::Error> {
+        reg.action(Arc::new(Declared {
+            id: "s.wordy",
+            label: WORDY,
+            icon: "STAR",
+            group: ext::ActionGroup::Core,
+            place: Some(ext::MenuPlace::Open),
+            role: None,
+            ran: Arc::clone(&self.0.1),
+            together: None,
+        }));
+        Ok(())
+    }
+}
+
+/// A menu is as wide as its longest entry needs and no label of Rick's own
+/// is cut; only a name from outside is, where the card would grow past
+/// 400 px (specs/gui-look.md *Controls*).
+#[test]
+fn a_menu_is_as_wide_as_it_needs_and_only_a_name_from_outside_is_cut() {
+    fn cut(shape: &egui::Shape, within: egui::Rect, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) if within.contains(text.pos) && text.galley.elided => {
+                found.push(text.galley.job.text.clone());
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| cut(s, within, found)),
+            _ => {}
+        }
+    }
+    let dir = tree();
+    for wordy in [false, true] {
+        let extensions: Vec<Arc<dyn ext::Extension>> = if wordy {
+            vec![Arc::new(Wordy(Stranger::new(&Ran::default())))]
+        } else {
+            Vec::new()
+        };
+        let mut harness = harness_with(dir.path(), extensions);
+        let row = harness.get_by_label("notes.md").rect().center();
+        click_at(&mut harness, row, egui::PointerButton::Secondary);
+        let first = harness.get_by_label("Open").rect();
+        let last = harness.get_by_label("Properties").rect();
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            cut(&clipped.shape, first.union(last), &mut found);
+        }
+        // The entries fill the card inside its 7 px padding.
+        if wordy {
+            assert!((first.width() - 386.0).abs() < 1.0, "{first:?}");
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].ends_with(WORDY), "{found:?}");
+        } else {
+            assert!(first.width() < 385.0, "{first:?}");
+            assert_eq!(found, Vec::<String>::new());
+        }
+    }
+}
+
+/// The text of the row the entry named `label` is painted as, icon first.
+fn painted(harness: &Harness<'_, RickUi>, label: &str) -> String {
+    fn walk(shape: &egui::Shape, at: egui::Rect, label: &str, found: &mut Option<String>) {
+        match shape {
+            egui::Shape::Text(text)
+                if at.contains(text.pos + egui::vec2(1.0, 1.0))
+                    && text.galley.job.text.ends_with(label) =>
+            {
+                *found = Some(text.galley.job.text.clone());
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, at, label, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let at = harness.get_by_label_contains(label).rect();
+    let mut found = None;
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, at, label, &mut found);
+    }
+    found.unwrap_or_else(|| panic!("{label} is not painted"))
+}
+
+/// Issue 391: *Rename* on several entries is the action whose role that is,
+/// by whatever id; on one entry it stays the edit in the list.
+#[test]
+fn renaming_several_entries_is_the_action_that_says_it_does_that() {
+    let dir = tree();
+    let ran = Ran::default();
+    let mut harness = harness_with(dir.path(), vec![Arc::new(Stranger::new(&ran))]);
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Primary);
+    harness.key_press(egui::Key::F2);
+    harness.step();
+    harness.step();
+    let seen = || ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen(), [], "one entry is renamed in the list");
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    harness.step();
+    harness.key_press(egui::Key::F2);
+    harness.step();
+    harness.step();
+    assert_eq!(seen(), [("s.unplaced", 3)]);
+}
+
+/// An action for that role under the id of Rick's own *Rename* is not handed
+/// to itself for ever: Rick's own runs, as without a plugin.
+#[test]
+fn an_action_that_renames_under_ricks_own_id_does_not_go_round_in_circles() {
+    let dir = tree();
+    let ran = Ran::default();
+    let stranger = Stranger::renaming_as("core.rename", &ran);
+    let mut harness = harness_with(dir.path(), vec![Arc::new(stranger)]);
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Primary);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    harness.step();
+    harness.key_press(egui::Key::F2);
+    harness.step();
+    harness.step();
+    let seen = ran.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen, []);
+}
+
+/// Issue 391: what an extension's actions declare is all Rick needs to list
+/// them. The plugin here is known to no table of Rick's.
+#[test]
+fn a_plugin_nobody_knows_has_its_entries_where_it_asks_for_them() {
+    use ui_egui::icons;
+    let dir = tree();
+    let mut harness = harness_with(dir.path(), vec![Arc::new(Stranger::new(&Ran::default()))]);
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Secondary);
+    let order = [
+        "Open",
+        "Go in",
+        "Look at",
+        "Open in system file manager",
+        "Cut",
+        "Rename",
+        "Shuffle",
+        "Move to trash",
+        "Lift off",
+        "Tools ⏵",
+        "Properties",
+    ];
+    let ys: Vec<f32> = order.iter().map(|l| y_of(&harness, l)).collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    // The icon each declares; a group of one shows the group's.
+    let glyph = icons::declared;
+    assert_eq!(
+        painted(&harness, "Go in"),
+        format!("{}Go in", glyph("STAR"))
+    );
+    assert_eq!(
+        painted(&harness, "Lift off"),
+        format!("{}Lift off", glyph("ROCKET"))
+    );
+    assert_eq!(
+        painted(&harness, "Tools"),
+        format!("{}Tools", glyph("WRENCH"))
+    );
+    assert!(harness.query_by_label("Unplaced").is_none());
+    assert!(harness.query_by_label("Second tool").is_none());
+    harness.get_by_label("Tools ⏵").hover();
+    harness.step();
+    harness.step();
+    assert!(y_of(&harness, "First tool") < y_of(&harness, "Second tool"));
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(harness.query_by_label("Go in").is_none(), "closed");
+
+    // The empty area: only what opens the folder, and the submenus.
+    let below = harness.get_by_label("sub").rect().center() + egui::vec2(0.0, 120.0);
+    click_at(&mut harness, below, egui::PointerButton::Secondary);
+    let order = [
+        "Select all",
+        "Go in",
+        "Open in system file manager",
+        "Refresh",
+        "Lift off",
+        "Tools ⏵",
+        "Folder properties",
+    ];
+    let ys: Vec<f32> = order.iter().map(|l| y_of(&harness, l)).collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    for label in ["Look at", "Shuffle"] {
+        assert!(harness.query_by_label(label).is_none(), "{label}");
+    }
+}
+
+/// A shell on `start` with a plugin that answers for its actions together,
+/// and what counts its questions.
+fn asked_harness(start: &Path) -> (Harness<'static, RickUi>, Arc<Questions>) {
+    let questions = Arc::new(Questions::default());
+    let mut plugin = Stranger::new(&Ran::default());
+    plugin.3 = Some(Arc::clone(&questions));
+    (harness_with(start, vec![Arc::new(plugin)]), questions)
+}
+
+/// More frames than a menu has reasons to ask again: the folder's watch may
+/// still report the files the test has just written, a few times at most.
+const FRAMES: usize = 30;
+const FEW: usize = 6;
+
+fn some_frames(harness: &mut Harness<'_, RickUi>) {
+    for _ in 0..FRAMES {
+        harness.step();
+    }
+}
+
+/// How often `counter` counts while `steps` go on.
+fn asked_during(
+    harness: &mut Harness<'_, RickUi>,
+    counter: &AtomicUsize,
+    steps: impl FnOnce(&mut Harness<'_, RickUi>),
+) -> usize {
+    let before = counter.load(Ordering::Relaxed);
+    steps(harness);
+    counter.load(Ordering::Relaxed) - before
+}
+
+/// The plugin is asked while `steps` go on, but not in each of their
+/// frames.
+fn asked_a_few_times(
+    harness: &mut Harness<'_, RickUi>,
+    questions: &Questions,
+    steps: impl FnOnce(&mut Harness<'_, RickUi>),
+) {
+    let asked = asked_during(harness, &questions.0, steps);
+    assert!((1..=FEW).contains(&asked), "asked {asked} times");
+}
+
+/// A plugin that answers for its actions together is asked once about what
+/// a context menu is for, however many actions it has and however long the
+/// menu is open, and never about one of them: behind the C interface each
+/// question brings the whole selection along (issues 392 and 393). A menu
+/// that is opened again asks again.
+#[test]
+fn a_context_menu_asks_a_plugin_when_it_opens_and_not_in_every_frame() {
+    let dir = tree();
+    let (mut harness, questions) = asked_harness(dir.path());
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Primary);
+    some_frames(&mut harness);
+
+    let secondary = egui::PointerButton::Secondary;
+    let open = |h: &mut Harness<'_, RickUi>| {
+        click_at(h, row, secondary);
+        some_frames(h);
+    };
+    asked_a_few_times(&mut harness, &questions, open);
+    for label in ["Go in", "Look at", "Shuffle", "Lift off", "Tools ⏵"] {
+        harness.get_by_label(label);
+    }
+    let asked = asked_during(&mut harness, &questions.0, some_frames);
+    assert!(asked <= FEW, "asked {asked} times by an open menu");
+
+    // Under the open menu the selection becomes another one: the answers
+    // were about the one before.
+    let pane = harness.state().app().model().focused;
+    let select_all = |h: &mut Harness<'_, RickUi>| {
+        let all = app::Command::Select {
+            pane,
+            change: model::SelectionChange::All,
+        };
+        h.state_mut().app_mut().handle(all, &mut Vec::new());
+        some_frames(h);
+        h.get_by_label("Look at");
+    };
+    asked_a_few_times(&mut harness, &questions, select_all);
+
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    assert!(harness.query_by_label("Look at").is_none(), "closed");
+    asked_a_few_times(&mut harness, &questions, open);
+
+    // The menu of the empty area is about the folder alone.
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    let below = harness.get_by_label("notes.md").rect().center() + egui::vec2(0.0, 250.0);
+    let open = |h: &mut Harness<'_, RickUi>| {
+        click_at(h, below, secondary);
+        some_frames(h);
+        h.get_by_label("Tools ⏵");
+    };
+    asked_a_few_times(&mut harness, &questions, open);
+}
+
+/// An action of Rick's own process costs nothing to ask: it is asked in
+/// every frame, so what it says while the menu is open is what it shows.
+#[test]
+fn an_open_menu_follows_what_an_action_without_a_boundary_says() {
+    let dir = tree();
+    let (mut harness, questions) = asked_harness(dir.path());
+    let row = harness.get_by_label("notes.md").rect().center();
+    click_at(&mut harness, row, egui::PointerButton::Secondary);
+    some_frames(&mut harness);
+    assert!(harness.query_by_label("Now and then").is_none());
+    questions.1.store(true, Ordering::Relaxed);
+    harness.step();
+    harness.step();
+    harness.get_by_label("Now and then");
+}
+
+/// The application menu and the command list ask as a context menu does.
+#[test]
+fn the_application_menu_and_the_command_list_ask_a_plugin_when_they_open() {
+    let dir = tree();
+    let (mut harness, questions) = asked_harness(dir.path());
+    let burger = harness.get_by_label("Menu").rect().center();
+    let open = |h: &mut Harness<'_, RickUi>| {
+        click_at(h, burger, egui::PointerButton::Primary);
+        some_frames(h);
+        h.get_by_label("Unplaced");
+    };
+    asked_a_few_times(&mut harness, &questions, open);
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    asked_a_few_times(&mut harness, &questions, open);
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+
+    let commands = |h: &mut Harness<'_, RickUi>| {
+        h.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::P,
+        );
+        some_frames(h);
+        h.event(egui::Event::Text("shuf".to_owned()));
+        some_frames(h);
+        assert_eq!(h.state().search_text(), ">shuf");
+    };
+    asked_a_few_times(&mut harness, &questions, commands);
+    harness.key_press(egui::Key::Escape);
+    some_frames(&mut harness);
+    asked_a_few_times(&mut harness, &questions, commands);
 }
 
 /// A shell with the Git extension on `start`, in a window of `size`.
@@ -310,7 +876,8 @@ const ENTRIES: [&str; 9] = [
 #[test]
 fn a_context_menu_taller_than_the_window_scrolls_8_px_clear_of_its_edges() {
     let dir = repository();
-    let mut harness = git_harness(dir.path(), egui::vec2(900.0, 400.0));
+    // Wide enough for the submenus at the right in any font.
+    let mut harness = git_harness(dir.path(), egui::vec2(1400.0, 400.0));
     let room = room(&harness);
     let row = harness.get_by_label("notes.md").rect().center();
     click_at(&mut harness, row, egui::PointerButton::Secondary);
@@ -407,7 +974,7 @@ fn a_submenu_scrolls_too_and_a_menu_that_fits_is_placed_as_before() {
     }
 
     // A low window: the Git submenu has more entries than room.
-    let mut low = git_harness(dir.path(), egui::vec2(900.0, 260.0));
+    let mut low = git_harness(dir.path(), egui::vec2(1400.0, 260.0));
     let room = room(&low);
     let row = low.get_by_label("notes.md").rect().center();
     click_at(&mut low, row, egui::PointerButton::Secondary);
@@ -585,8 +1152,9 @@ fn the_application_menu_scrolls_in_a_low_window() {
 }
 
 /// The list of the address bar's folded ancestors is the menu card every
-/// menu is (SPEC.md *Context menu* and *Sizes*): 260 px wide, a folder to
-/// an entry, each 30 px high. It was the toolkit's plain menu, as narrow
+/// menu is (SPEC.md *Context menu* and *Sizes*): 260 px wide, or up to
+/// 400 px for a long name, as the system's folder for temporary files has
+/// on macOS; a folder to an entry, each 30 px high. It was the toolkit's plain menu, as narrow
 /// as its longest name. Choosing a folder goes there.
 #[test]
 fn the_folded_ancestors_are_listed_on_the_menu_card() {
@@ -608,9 +1176,15 @@ fn the_folded_ancestors_are_listed_on_the_menu_card() {
     let entries: Vec<egui::Rect> = harness
         .query_all_by_role(egui::accesskit::Role::Button)
         .map(|n| n.rect())
-        .filter(|r| (r.height() - 30.0).abs() < 1.0 && (r.width() - 246.0).abs() < 2.0)
+        .filter(|r| (r.height() - 30.0).abs() < 1.0 && (244.0..388.0).contains(&r.width()))
         .collect();
     assert!(entries.len() >= 2, "the folded ancestors: {entries:?}");
+    assert!(
+        entries
+            .iter()
+            .all(|r| (r.width() - entries[0].width()).abs() < 0.5),
+        "of one width: {entries:?}"
+    );
     assert!(
         entries
             .windows(2)

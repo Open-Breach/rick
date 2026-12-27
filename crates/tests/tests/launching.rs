@@ -20,6 +20,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use model::SelectionChange;
+use platform::process::in_terminal;
 use platform::{ConfigDir, Fake};
 use tests::local;
 use ui_egui::{EguiHost, RickUi};
@@ -31,12 +32,17 @@ struct Window {
 
 /// A window on `start`.
 fn window(start: &Path) -> Window {
+    window_with(start, Vec::new())
+}
+
+/// A window on `start` with `extensions` loaded besides the core.
+fn window_with(start: &Path, extensions: Vec<Arc<dyn ext::Extension>>) -> Window {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
         platform: fake.clone(),
         ui: host.clone(),
-        extensions: Vec::new(),
+        extensions,
         config_dir: Some(fake.config_dir()),
         start: Some(local(start)),
     });
@@ -204,7 +210,114 @@ fn a_double_click_starts_a_binary_and_asks_about_a_script() {
     });
     assert_eq!(
         fake.terminals(),
-        [(bin, Some(vec![script.to_string_lossy().into_owned()]))]
+        [(bin, Some(in_terminal(&script.to_string_lossy())))]
+    );
+    assert!(harness.query_by_label("Run script?").is_none());
+}
+
+/// With the console plugin loaded and its setting on the system's terminal,
+/// *Run* opened that terminal without the script. It runs the script; *Open
+/// console* with the script selected still opens a terminal alone.
+#[test]
+fn run_starts_a_script_in_the_system_terminal_the_setting_names() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let script = executable(dir.path(), "deploy.sh", b"#!/bin/sh\necho deployed\n");
+    let console = Arc::new(ext_action_terminal::TerminalExtension::new());
+    let mut w = window_with(dir.path(), vec![console]);
+    let fake = Arc::clone(&w.fake);
+    let config = fake.config_dir();
+    fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(
+        config.join("action-terminal.toml"),
+        "console = \"system\"\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let harness = &mut w.harness;
+    step_until(harness, "the setting is read", |h| {
+        let settings = h.state().app().ext_settings();
+        settings.get("action-terminal", "console") == Some(ext::Value::Choice(1))
+    });
+
+    let at = row(harness, "deploy.sh");
+    double_click(harness, at);
+    step_until(harness, "the question", |h| {
+        h.query_by_label("Run script?").is_some()
+    });
+    harness.get_by_role_and_label(Role::Button, "Run").click();
+    step_until(harness, "a terminal", |_| !fake.terminals().is_empty());
+    let run = (
+        dir.path().to_path_buf(),
+        Some(in_terminal(&script.to_string_lossy())),
+    );
+    assert_eq!(fake.terminals(), std::slice::from_ref(&run));
+
+    select(harness, "deploy.sh");
+    let pane = pane(harness);
+    let open = ui_egui::Intent::Action(ext::ActionId("terminal.console"));
+    harness.state_mut().queue(open, pane);
+    step_until(harness, "another terminal", |_| fake.terminals().len() > 1);
+    assert_eq!(fake.terminals(), [run, (dir.path().to_path_buf(), None)]);
+}
+
+/// Issue 370: *Run script?* was the toolkit's plain window, its buttons
+/// small and at the left. It is drawn as Rick's question dialogue, in the
+/// dialogue frame (SPEC.md *Dialogues*): the title in the header, the
+/// script's name in the body, and in the footer the buttons at 36 px,
+/// right-aligned 10 px apart in their order, Run last, at the frame's
+/// padding from its edge. Enter picks Run.
+#[test]
+fn run_script_is_asked_in_the_dialogue_frame() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let script = executable(dir.path(), "deploy.sh", b"#!/bin/sh\necho deployed\n");
+    let mut w = window(dir.path());
+    let fake = Arc::clone(&w.fake);
+    let harness = &mut w.harness;
+    let at = row(harness, "deploy.sh");
+    double_click(harness, at);
+    step_until(harness, "the question", |h| {
+        h.query_by_label("Run script?").is_some()
+    });
+    let title = harness.get_by_label("Run script?").rect();
+    let [cancel, edit, run] = ["Cancel", "Edit", "Run"]
+        .map(|label| harness.get_by_role_and_label(Role::Button, label).rect());
+    for button in [cancel, edit, run] {
+        assert!(
+            (button.height() - 36.0).abs() < 0.5,
+            "a dialogue button is 36 px tall: {button:?}"
+        );
+        assert!(button.top() > title.bottom(), "in the footer: {button:?}");
+        assert!((button.center().y - run.center().y).abs() < 0.5, "one row");
+    }
+    assert!(
+        (edit.left() - cancel.right() - 10.0).abs() < 0.5,
+        "{cancel:?} {edit:?}"
+    );
+    assert!(
+        (run.left() - edit.right() - 10.0).abs() < 0.5,
+        "{edit:?} {run:?}"
+    );
+    // The header keeps 64 px at its right for a close button, the footer
+    // 24 px: Run ends at the frame's padding from its right edge.
+    assert!(
+        (run.right() - (title.right() + 40.0)).abs() < 1.0,
+        "right-aligned: {run:?} under {title:?}"
+    );
+    // The script's name is the question's text, between the two bands.
+    let named = harness
+        .query_all_by_label("deploy.sh")
+        .map(|node| node.rect())
+        .any(|rect| rect.top() > title.bottom() && rect.bottom() < run.top());
+    assert!(named, "the body names the script");
+    harness.key_press(egui::Key::Enter);
+    step_until(harness, "Enter runs the script", |_| {
+        !fake.terminals().is_empty()
+    });
+    assert_eq!(
+        fake.terminals(),
+        [(
+            dir.path().to_path_buf(),
+            Some(in_terminal(&script.to_string_lossy()))
+        )]
     );
     assert!(harness.query_by_label("Run script?").is_none());
 }
@@ -222,7 +335,7 @@ fn f4_opens_the_configured_editor_and_the_menu_offers_it_for_files() {
     let fake = Arc::clone(&w.fake);
     let harness = &mut w.harness;
 
-    // Nothing named: the system's default text editor.
+    // Nothing named: the files go to the system's own choice.
     select(harness, "notes.txt");
     harness.key_press(egui::Key::F4);
     step_until(harness, "the system's editor", |_| {

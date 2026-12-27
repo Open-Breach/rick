@@ -1,12 +1,11 @@
 //! The "SSH" action group: *Open console here* and *Open in external
 //! terminal*, on a remote folder and on a host row of the Network section.
 
-use ext::t;
 use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost, View,
+    Text, UiHost, View, t,
 };
 use types::{EntryKind, Error, Location};
 
@@ -15,7 +14,10 @@ use crate::console::SshConsole;
 use crate::{message, split};
 
 /// The group every action belongs to.
-pub const GROUP: ActionGroup = ActionGroup::Extension("SSH");
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("ssh-menu"),
+    icon: "",
+};
 /// *Open console here*.
 pub const CONSOLE: ActionId = ActionId("ssh.console");
 /// *Open in external terminal*.
@@ -70,8 +72,8 @@ impl Action for OpenConsole {
     fn id(&self) -> ActionId {
         CONSOLE
     }
-    fn label(&self) -> String {
-        t!("ssh-open-console-here")
+    fn label(&self) -> Text {
+        Text("ssh-open-console-here")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -112,8 +114,8 @@ impl Action for OpenTerminal {
     fn id(&self) -> ActionId {
         TERMINAL
     }
-    fn label(&self) -> String {
-        t!("ssh-open-in-external-terminal")
+    fn label(&self) -> Text {
+        Text("ssh-open-in-external-terminal")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -131,11 +133,12 @@ impl Action for OpenTerminal {
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let (alias, remote) = target(&ctx).ok_or(Error::Unsupported("not an SSH location"))?;
+        // The host is that of a row or a folder on show.
         let host = self
             .pool
             .hosts()
             .get(&alias)
-            .ok_or_else(|| message(format!("no host called {alias}")))?;
+            .ok_or_else(|| message(t!("ssh-no-such-host", alias = alias.as_str())))?;
         let mut command = host.ssh_command();
         if !remote.is_empty() {
             // `ssh host command` runs the command instead of a shell: the
@@ -146,8 +149,10 @@ impl Action for OpenTerminal {
             cd.extend_from_slice(b" && exec \"${SHELL:-sh}\" -l");
             command.push(String::from_utf8_lossy(&cd).into_owned());
         }
-        let platform = self.pool.platform();
-        platform.open_terminal(&platform.home_dir(), Some(&command))?;
+        let hosts = self.pool.hosts();
+        hosts
+            .services()
+            .open_terminal(hosts.home(), Some(&command))?;
         Ok(ActionOutcome::Done)
     }
 }

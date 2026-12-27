@@ -133,6 +133,12 @@ pub const BENCHMARKS: &[Benchmark] = &[
         windows: ms(25),
     },
     Benchmark {
+        key: "startup-plugins",
+        linux: ms(35),
+        macos: ms(115),
+        windows: ms(35),
+    },
+    Benchmark {
         key: "plugin-load",
         linux: ms(50),
         macos: ms(50),
@@ -209,6 +215,42 @@ pub const BENCHMARKS: &[Benchmark] = &[
         linux: ms(50),
         macos: ms(50),
         windows: ms(50),
+    },
+    Benchmark {
+        key: "boundary-listing-first",
+        linux: ms(100),
+        macos: ms(100),
+        windows: ms(100),
+    },
+    Benchmark {
+        key: "boundary-listing",
+        linux: ms(100),
+        macos: ms(100),
+        windows: ms(100),
+    },
+    Benchmark {
+        key: "boundary-menu",
+        linux: ms(2),
+        macos: ms(2),
+        windows: ms(2),
+    },
+    Benchmark {
+        key: "boundary-decorate",
+        linux: ms(2),
+        macos: ms(2),
+        windows: ms(2),
+    },
+    Benchmark {
+        key: "boundary-console",
+        linux: ms(1),
+        macos: ms(1),
+        windows: ms(1),
+    },
+    Benchmark {
+        key: "boundary-video",
+        linux: ms(2),
+        macos: ms(2),
+        windows: ms(2),
     },
 ];
 
@@ -306,6 +348,22 @@ pub fn line(key: &str, os: &str, target: Duration, samples: &[Duration]) -> Stri
         "BENCH {key} {os} {} {measured:?} (target {target:?}; runs {samples:?})",
         measured.as_micros()
     )
+}
+
+/// Prints a measurement no target is set for yet: the line of [`record`]
+/// without its brackets. The summary of the bench workflow lists it and
+/// says that it was not compared.
+///
+/// # Panics
+///
+/// On no samples.
+pub fn note(key: &str, samples: &[Duration]) {
+    let measured = median(samples);
+    println!(
+        "BENCH {key} {} {} {measured:?}",
+        std::env::consts::OS,
+        measured.as_micros()
+    );
 }
 
 /// Prints the measurement of `key`, the median of `samples` (one per run,

@@ -253,9 +253,14 @@ impl App {
         let settings = &self.model.settings.integration;
         let (records, rows) =
             model::fold_check(&settings.items, &listed.items, &found, model::day_of(now));
-        let ask = startup && settings.ask && rows.iter().any(|row| row.status.asked());
+        // What the user declined is in the settings file: while that could
+        // not be read, nobody is asked about it again.
+        let ask = startup
+            && settings.ask
+            && !self.unread.contains_key(&self.settings_path)
+            && rows.iter().any(|row| row.status.asked());
         if records != settings.items {
-            self.change_settings(SettingsChange::IntegrationRecords(records));
+            self.record_settings(SettingsChange::IntegrationRecords(records));
         }
         self.model.integration = Integration {
             system: listed.system,
@@ -265,6 +270,7 @@ impl App {
             at_startup: startup,
             checking: false,
             applying: self.model.integration.applying.take(),
+            failures: std::mem::take(&mut self.model.integration.failures),
         };
         events.push(Event::IntegrationChecked { ask });
     }
@@ -316,6 +322,7 @@ impl App {
             self.integration.generation += 1;
         }
         let total = order.len();
+        self.model.integration.failures.clear();
         if let Some(at) = order.iter().position(|item| *item == Item::InstallLocation) {
             order.remove(at);
             self.model.integration.applying = Some(Applying {
@@ -399,9 +406,16 @@ impl App {
             return;
         };
         if let Err(error) = result {
-            // The job's own failure was shown with its name already.
+            // The job's own failure was shown with its name already; the
+            // dialog says it too, and the rows that waited for the install
+            // are left alone: they would act on the folder Rick was meant
+            // to leave (issue 335).
             tracing::warn!(%error, "Rick was not installed to the standard location");
             self.model.integration.applying = None;
+            self.model
+                .integration
+                .failures
+                .push((Item::InstallLocation, error.to_string()));
             events.push(Event::IntegrationApplied {
                 failed: vec![Item::InstallLocation],
                 relaunch: None,
@@ -531,6 +545,10 @@ impl App {
                 Ok(receipt) => model::set_up(&mut records, item, receipt, day),
                 Err(error) => {
                     tracing::warn!(item = item.key(), %error, "integration item not set up");
+                    self.model
+                        .integration
+                        .failures
+                        .push((item, error.to_string()));
                     events.push(Event::Notify {
                         // Best effort: reported, never retried, never in
                         // the way of the other rows.

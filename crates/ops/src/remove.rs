@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Key,
-    Modifiers, RemoveMode, Shortcut, UiHost, UndoCommand,
+    Modifiers, RemoveMode, Shortcut, Text, UiHost, UndoCommand,
 };
 use platform::TrashedItem;
 use runtime::JobRunner;
-use types::{Error, Location, Progress};
+use types::{Error, FailedStep, Location, Progress};
 
+use crate::failed::{Failed, attempt};
 use crate::{State, describe, is_virtual, local_path, location_of, needs_entries};
 
 /// Sends the selection to the platform trash; hidden where the provider
@@ -21,8 +22,8 @@ impl Action for Trash {
     fn id(&self) -> ActionId {
         ActionId("core.trash")
     }
-    fn label(&self) -> String {
-        t!("action-move-to-trash")
+    fn label(&self) -> Text {
+        Text("action-move-to-trash")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -54,7 +55,7 @@ impl Action for Trash {
             state: Arc::clone(&self.0),
             sources: ctx.selection.iter().map(location_of).collect(),
             trashed: Arc::new(Mutex::new(Vec::new())),
-            label: format!("Move to trash {}", describe(&ctx.selection)),
+            label: t!("job-trash", what = describe(&ctx.selection)),
         };
         command.redo(jobs)?;
         Ok(ActionOutcome::Undoable(Box::new(command)))
@@ -74,26 +75,29 @@ impl UndoCommand for TrashCommand {
     fn undo(&self, jobs: &JobRunner) -> Result<(), Error> {
         let state = Arc::clone(&self.state);
         let trashed = Arc::clone(&self.trashed);
-        jobs.spawn_named(format!("Undo {}", self.label), move |job| async move {
-            let items: Vec<TrashedItem> = {
-                let mut guard = trashed.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.drain(..).rev().collect()
-            };
-            let total = items.len() as u64;
-            for (done, item) in items.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                let platform = Arc::clone(&state.platform);
-                let item = item.clone();
-                runtime::handle()
-                    .spawn_blocking(move || platform.restore(&item))
-                    .await
-                    .map_err(|join| Error::Io(std::io::Error::other(join)))??;
-            }
-            Ok(())
-        });
+        jobs.spawn_named(
+            t!("job-undo", step = self.label.as_str()),
+            move |job| async move {
+                let items: Vec<TrashedItem> = {
+                    let mut guard = trashed.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.drain(..).rev().collect()
+                };
+                let total = items.len() as u64;
+                for (done, item) in items.iter().enumerate() {
+                    job.progress.report(Progress::Items {
+                        done: done as u64,
+                        total: Some(total),
+                    });
+                    let platform = Arc::clone(&state.platform);
+                    let item = item.clone();
+                    runtime::handle()
+                        .spawn_blocking(move || platform.restore(&item))
+                        .await
+                        .map_err(|join| Error::Io(std::io::Error::other(join)))??;
+                }
+                Ok(())
+            },
+        );
         Ok(())
     }
 
@@ -155,8 +159,8 @@ impl Action for Delete {
     fn id(&self) -> ActionId {
         ActionId("core.delete")
     }
-    fn label(&self) -> String {
-        t!("action-delete-permanently")
+    fn label(&self) -> Text {
+        Text("action-delete-permanently")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -184,33 +188,37 @@ impl Action for Delete {
     ) -> Result<ActionOutcome, Error> {
         let what = describe(&ctx.selection);
         if !ui.confirm(
-            "Delete permanently",
-            &format!("Delete {what}? This cannot be undone."),
+            &t!("action-delete-permanently"),
+            &t!("delete-permanently-question", what = what.as_str()),
         ) {
             return Ok(ActionOutcome::Done);
         }
         let mounts = Arc::clone(&self.0.mounts);
+        let conflicts = Arc::clone(&self.0.conflicts);
         let sources: Vec<Location> = ctx.selection.iter().map(location_of).collect();
-        let handle = jobs.spawn_named(format!("Delete {what}"), move |job| async move {
+        let handle = jobs.spawn_named(t!("job-delete", what = what), move |job| async move {
             let total = sources.len() as u64;
+            let failed = Failed::new(&conflicts, &job, FailedStep::Delete);
             for (done, source) in sources.iter().enumerate() {
-                job.progress.report(Progress::Items {
-                    done: done as u64,
-                    total: Some(total),
-                });
-                if job.cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                mounts
-                    .resolve(source)?
-                    .remove(source, RemoveMode::Permanent)
-                    .await?;
+                let remove = || async {
+                    // Again after a question, whose text was in its place.
+                    job.progress.report(Progress::Items {
+                        done: done as u64,
+                        total: Some(total),
+                    });
+                    if job.cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let provider = mounts.resolve(source)?;
+                    provider.remove(source, RemoveMode::Permanent).await
+                };
+                attempt(&failed, source, remove).await?;
             }
             job.progress.report(Progress::Items {
                 done: total,
                 total: Some(total),
             });
-            Ok(())
+            failed.finish()
         });
         Ok(ActionOutcome::Started(handle.id))
     }

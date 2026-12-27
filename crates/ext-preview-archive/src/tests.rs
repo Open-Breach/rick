@@ -9,6 +9,11 @@ use ext::SettingsStore;
 use ext_vfs_archive::Resolver;
 use types::{Attrs, EntryId, ProviderId};
 
+/// The English messages, for the tests that read a text.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
+
 fn entry(name: &str) -> Entry {
     Entry {
         id: EntryId::new(ProviderId("t"), 1),
@@ -124,6 +129,7 @@ fn detects_formats_by_magic_then_by_name() {
 
 #[test]
 fn the_listing_is_a_folders_first_tree_with_implicit_parents() {
+    english();
     let entries = vec![
         raw("b.txt", EntryKind::File, 10),
         raw("deep/er/file.bin", EntryKind::File, 100),
@@ -205,6 +211,7 @@ fn dates_convert() {
 
 #[test]
 fn zip_lists_entries_sizes_encryption_and_comment() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = write(dir.path(), "a.zip", &sample_zip());
     let listed =
@@ -256,6 +263,7 @@ fn zip_lists_entries_sizes_encryption_and_comment() {
 
 #[test]
 fn every_tar_flavour_lists_the_same_tree() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let tar = sample_tar(100_000);
     let flavours: [(&str, Vec<u8>, Compression); 6] = [
@@ -304,6 +312,7 @@ fn every_tar_flavour_lists_the_same_tree() {
 
 #[test]
 fn a_tar_walk_stops_at_the_limit_and_says_so() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let mut builder = ::tar::Builder::new(Vec::new());
     for i in 0..300 {
@@ -353,6 +362,7 @@ fn a_tar_walk_stops_at_the_limit_and_says_so() {
 
 #[test]
 fn sevenz_lists_entries_and_marks_encryption() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plain = write(dir.path(), "p.7z", &sample_7z(false, false));
     let listed = list(&Resolver::shared(), &plain, Format::SevenZ, &limit())
@@ -398,6 +408,7 @@ fn sevenz_lists_entries_and_marks_encryption() {
 
 #[test]
 fn rar_lists_entries_and_marks_encrypted_content() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = write(dir.path(), "a.rar", &sample_rar());
     assert_eq!(
@@ -421,6 +432,7 @@ fn rar_lists_entries_and_marks_encrypted_content() {
 
 #[test]
 fn iso_lists_the_tree_with_rock_ridge_or_joliet_names() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plain = write(dir.path(), "p.iso", &sample_iso(false));
     let listed =
@@ -483,6 +495,7 @@ fn iso_lists_the_tree_with_rock_ridge_or_joliet_names() {
 /// runners): Joliet and Rock Ridge as the tool writes them.
 #[test]
 fn a_genisoimage_image_lists_when_the_tool_is_present() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let tree = dir.path().join("tree");
     std::fs::create_dir_all(tree.join("Sub Folder")).unwrap_or_else(|e| panic!("{e}"));
@@ -514,6 +527,7 @@ fn a_genisoimage_image_lists_when_the_tool_is_present() {
 
 #[test]
 fn the_fallback_text_lists_the_tree() {
+    english();
     let (listing, _) = build_listing(
         vec![
             raw("dir/", EntryKind::Dir, 0),
@@ -535,11 +549,12 @@ fn the_fallback_text_lists_the_tree() {
 
 #[test]
 fn open_lists_through_the_provider_and_renders_text() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = write(dir.path(), "fixture.zip", &sample_zip());
     let fake = Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+    let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
     let mut doc =
         runtime::block_on(ArchivePreviewer::default().open(&loc, provider, CancelToken::new()))
             .unwrap_or_else(|e| panic!("{e}"));
@@ -580,9 +595,9 @@ fn open_lists_through_the_provider_and_renders_text() {
 /// with a note otherwise, a failure where CI requires it.
 fn sevenzip_library() -> Option<std::path::PathBuf> {
     let found = std::env::var_os("RICK_SEVENZIP_DIR")
-        .map(|dir| std::path::PathBuf::from(dir).join(ext::platform::sevenzip::LIBRARY_FILE))
+        .map(|dir| std::path::PathBuf::from(dir).join(sys::sevenzip::LIBRARY_FILE))
         .into_iter()
-        .chain(ext::platform::sevenzip::usual_locations())
+        .chain(sys::sevenzip::usual_locations())
         .find(|p| p.is_file());
     if found.is_none() {
         eprintln!("no 7-Zip library on this machine; the disk image tests are skipped");
@@ -596,7 +611,9 @@ fn sevenzip_library() -> Option<std::path::PathBuf> {
 
 #[test]
 fn disk_images_are_detected_by_signature_or_name() {
-    use ext::platform::ImageFormat;
+    use sys::ImageFormat;
+
+    english();
     assert_eq!(
         detect("disk.vhdx", b"vhdxfile"),
         Some((Format::Disk(ImageFormat::Vhdx), 150))
@@ -644,8 +661,10 @@ fn disk_images_are_detected_by_signature_or_name() {
 
 #[test]
 fn every_disk_image_fixture_lists_its_files_through_the_library() {
-    use ext::platform::ImageFormat;
     use ext_vfs_archive::fixtures as disks;
+    use sys::ImageFormat;
+
+    english();
     let Some(library) = sevenzip_library() else {
         return;
     };
@@ -694,7 +713,7 @@ fn every_disk_image_fixture_lists_its_files_through_the_library() {
             listed.facts.rows
         );
         // Through the previewer, as the pane does: by sniff, then open.
-        let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+        let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
         let sniff = &bytes[..bytes.len().min(4096)];
         assert!(previewer.score(&entry(name), sniff) >= 120, "{name}");
         let mut doc =
@@ -725,7 +744,9 @@ fn every_disk_image_fixture_lists_its_files_through_the_library() {
 
 #[test]
 fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_lists() {
-    use ext::platform::ImageFormat;
+    use sys::ImageFormat;
+
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = write(
         dir.path(),
@@ -742,7 +763,7 @@ fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_list
     ));
     let previewer = ArchivePreviewer::new(Arc::clone(&resolver));
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
-    let loc = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(&path));
+    let loc = Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(&path));
     // The document is the message the pane lays out, not an error.
     let mut doc =
         runtime::block_on(previewer.open(&loc, Arc::clone(&provider), CancelToken::new()))
@@ -751,7 +772,7 @@ fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_list
         panic!("no missing-library content: {:?}", doc.status());
     };
     assert_eq!(missing.name, ext_vfs_archive::LIBRARY_NAME);
-    assert_eq!(missing.install, ext::platform::sevenzip::install_hint());
+    assert_eq!(missing.install, sys::sevenzip::install_hint());
     assert_eq!(
         missing.setting,
         (ext_vfs_archive::ID, ext_vfs_archive::LIBRARY_SETTING)
@@ -779,7 +800,7 @@ fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_list
     };
     assert!(block.text.contains("7-Zip library"), "{}", block.text);
     assert!(
-        block.text.contains(ext::platform::sevenzip::install_hint()),
+        block.text.contains(sys::sevenzip::install_hint()),
         "{}",
         block.text
     );
@@ -809,7 +830,7 @@ fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_list
         .set(
             ext_vfs_archive::ID,
             ext_vfs_archive::LIBRARY_SETTING,
-            ext::SettingValue::Text(library.display().to_string()),
+            ext::Value::Text(library.display().to_string()),
         )
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(resolver.setting().as_deref(), Some(library.as_path()));
@@ -821,10 +842,10 @@ fn a_disk_image_without_the_library_says_what_to_install_and_browsing_to_it_list
 /// A store of one extension's values in memory: the registry's
 /// `SettingsStore` for a test without the application.
 #[derive(Default)]
-struct Memory(std::sync::Mutex<Vec<(String, ext::SettingValue)>>);
+struct Memory(std::sync::Mutex<Vec<(String, ext::Value)>>);
 
 impl SettingsStore for Memory {
-    fn get(&self, ext: ExtId, key: &str) -> Option<ext::SettingValue> {
+    fn get(&self, ext: ExtId, key: &str) -> Option<ext::Value> {
         assert_eq!(ext, ext_vfs_archive::ID);
         self.0
             .lock()
@@ -834,7 +855,7 @@ impl SettingsStore for Memory {
             .map(|(_, v)| v.clone())
     }
 
-    fn set(&self, ext: ExtId, key: &str, value: ext::SettingValue) -> Result<(), Error> {
+    fn set(&self, ext: ExtId, key: &str, value: ext::Value) -> Result<(), Error> {
         assert_eq!(ext, ext_vfs_archive::ID);
         let mut values = self
             .0

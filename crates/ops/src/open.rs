@@ -1,12 +1,11 @@
 //! Copy name, Copy path, Copy path and name, Open with the system default,
 //! Open in the system file manager.
 
-use ext::t;
 use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Capabilities, Key,
-    Modifiers, Shortcut, UiHost,
+    Modifiers, Shortcut, Text, UiHost,
 };
 use runtime::JobRunner;
 use types::{Entry, EntryKind, Error};
@@ -53,8 +52,8 @@ impl Action for CopyName {
     fn id(&self) -> ActionId {
         ActionId("core.copy_name")
     }
-    fn label(&self) -> String {
-        t!("action-copy-name")
+    fn label(&self) -> Text {
+        Text("action-copy-name")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -89,8 +88,8 @@ impl Action for CopyPath {
     fn id(&self) -> ActionId {
         ActionId("core.copy_path")
     }
-    fn label(&self) -> String {
-        t!("action-copy-path")
+    fn label(&self) -> Text {
+        Text("action-copy-path")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -134,8 +133,8 @@ impl Action for CopyPathAndName {
     fn id(&self) -> ActionId {
         ActionId("core.copy_path_and_name")
     }
-    fn label(&self) -> String {
-        t!("action-copy-path-and-name")
+    fn label(&self) -> Text {
+        Text("action-copy-path-and-name")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -168,8 +167,8 @@ impl Action for OpenDefault {
     fn id(&self) -> ActionId {
         ActionId("core.open_default")
     }
-    fn label(&self) -> String {
-        t!("action-open")
+    fn label(&self) -> Text {
+        Text("action-open")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -218,7 +217,7 @@ impl Action for OpenDefault {
 /// the settings and hands the actions this view.
 pub trait OpenSettings: Send + Sync {
     /// The command of *Open in editor*, with its arguments; empty for the
-    /// system's default text editor.
+    /// system's own choice, the default application for each file's type.
     fn editor(&self) -> String;
 }
 
@@ -257,8 +256,9 @@ pub fn split_command(command: &str) -> Vec<String> {
 
 /// Opens the selected files in the editor (SPEC.md *Open in editor*): the
 /// command the user named in Settings → Behaviour → Editor, with the files'
-/// paths appended, or the system's default text editor where they named
-/// none. Offered for files with a path on the machine: local files and
+/// paths appended, or where they named none the system's own choice for
+/// each file ([`platform::OpenWith::open_in_text_editor`]): the default
+/// application for its type, then the one for plain text. Offered for files with a path on the machine: local files and
 /// those a provider names one for, as in a ZFS snapshot; a file on a
 /// remote location or in an archive has none.
 pub(crate) struct OpenInEditor(pub(crate) Arc<State>);
@@ -267,8 +267,8 @@ impl Action for OpenInEditor {
     fn id(&self) -> ActionId {
         ActionId("core.open_in_editor")
     }
-    fn label(&self) -> String {
-        t!("action-open-in-editor")
+    fn label(&self) -> Text {
+        Text("action-open-in-editor")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core
@@ -331,8 +331,8 @@ impl Action for Reveal {
     fn id(&self) -> ActionId {
         ActionId("core.reveal")
     }
-    fn label(&self) -> String {
-        t!("action-reveal")
+    fn label(&self) -> Text {
+        Text("action-reveal")
     }
     fn group(&self) -> ActionGroup {
         ActionGroup::Core

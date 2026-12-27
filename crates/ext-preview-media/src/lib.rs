@@ -1,12 +1,12 @@
-//! Audio and video previews: MP3, WAV, MP4 and AVI through GStreamer, one
-//! code path on every platform (system GStreamer on Linux, the runtime a
+//! Audio and video previews: MP3, WAV, FLAC, Ogg, Opus, AAC, MP4, AVI, MKV
+//! and `WebM` through GStreamer, one code path on every platform (system GStreamer on Linux, the runtime a
 //! bundle carries on macOS and Windows, QUESTIONS.md 106).
 //!
 //! `open` reads what the file says about itself without decoding (the
 //! headers and tags, [`probe`]), then, when the plugin was built with the
 //! `gstreamer` feature and GStreamer initialises, asks the Discoverer for
 //! the streams and tags, opens a `gst::Player` that prerolls the first
-//! frame and becomes the document's [`Transport`] (play, pause, seek,
+//! frame and becomes the document's [`ext::Transport`] (play, pause, seek,
 //! volume, speed, frame step, loop), and for audio decodes the file to a
 //! [`Waveform`] inside the preview job. `render` returns the latest video
 //! frame, or the waveform with the position marked and the cover art above
@@ -28,10 +28,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ext::Text;
+#[cfg(feature = "gstreamer")]
+use ext::Transport;
+use ext::t;
 use ext::{
-    API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
-    Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, TextBlock, TextLayer, Transport, Version, async_trait,
+    API_VERSION, Buffer, Capabilities, ControlId, ControlValue, Extension, Frame, Icon,
+    InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
+    Registry, RenderRequest, TextBlock, TextLayer, Version, async_trait,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -49,7 +52,10 @@ pub const PROBE_BYTES: usize = 4 * 1024 * 1024;
 pub const REMOTE_LIMIT: usize = 256 * 1024 * 1024;
 
 /// The file name extensions the manifest claims: every [`Kind`]'s.
-const PREVIEWS: &[&str] = &["mp3", "wav", "wave", "mp4", "m4v", "m4a", "mov", "avi"];
+const PREVIEWS: &[&str] = &[
+    "mp3", "wav", "wave", "mp4", "m4v", "m4a", "mov", "avi", "mkv", "webm", "flac", "ogg", "oga",
+    "opus", "aac",
+];
 
 /// The extension: registers [`MediaPreviewer`].
 #[derive(Debug)]
@@ -72,6 +78,7 @@ impl MediaPreview {
                 id: ID,
                 name: "Media preview",
                 description: "Plays audio and video with GStreamer: transport, waveform, cover art, tags and stream details.",
+                icon: "FILM_STRIP",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -93,13 +100,19 @@ impl Extension for MediaPreview {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.previewer(Arc::new(MediaPreviewer));
         Ok(())
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(MediaPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(MediaPreview::new()) as Arc<dyn Extension>);
 
 /// Previews audio and video files.
 #[derive(Debug, Default)]
@@ -122,8 +135,7 @@ pub enum Playback {
 }
 
 /// The reason shown when the plugin was built without GStreamer.
-pub const NOT_BUILT: &str = "Playback is not available: this build of the media previewer has no \
-                             GStreamer support.";
+pub const NOT_BUILT: Text = Text("preview-media-not-built");
 
 /// The decoded first frame of a video, kept for `render`.
 #[derive(Debug, Clone)]
@@ -133,7 +145,7 @@ pub struct Poster {
     /// Height in pixels.
     pub height: u32,
     /// Tightly packed RGBA.
-    pub data: Arc<[u8]>,
+    pub data: Buffer,
 }
 
 /// An opened media file.
@@ -142,15 +154,15 @@ pub struct MediaDoc {
     probe: Probe,
     size: Option<u64>,
     playback: Playback,
-    streams: Vec<(String, String)>,
-    tags: Vec<(String, String)>,
+    streams: Vec<(Text, String)>,
+    tags: Vec<(Text, String)>,
     waveform: Option<Waveform>,
     /// The playing time measured by decoding the whole file for the
     /// waveform, exact where the headers only estimate.
     measured: Option<Duration>,
     cover: Option<Cover>,
     #[cfg(feature = "gstreamer")]
-    player: Option<gst::Player>,
+    player: Option<Arc<gst::Player>>,
     poster: Option<Poster>,
 }
 
@@ -239,7 +251,7 @@ impl MediaDoc {
 
     /// The text shown when nothing can be drawn: the reason and the facts.
     fn fallback_text(&self) -> String {
-        let mut text = format!("{}\n\n", self.kind.name());
+        let mut text = format!("{}\n\n", self.kind.label());
         if let Playback::Unavailable(reason) = &self.playback {
             text.push_str(reason);
             text.push_str("\n\n");
@@ -251,7 +263,7 @@ impl MediaDoc {
             text.push('\n');
         }
         for (key, value) in &self.tags {
-            text.push_str(key);
+            text.push_str(&key.get());
             text.push_str(": ");
             text.push_str(value);
             text.push('\n');
@@ -263,42 +275,55 @@ impl MediaDoc {
     fn facts(&self) -> Vec<(String, String)> {
         let mut rows = Vec::new();
         if let Some(duration) = self.duration() {
-            rows.push(("Duration".to_owned(), format_duration(duration)));
+            rows.push((t!("preview-media-duration"), format_duration(duration)));
         }
         if let Some((w, h)) = self.probe.dimensions {
-            rows.push(("Dimensions".to_owned(), format!("{w} × {h}")));
+            rows.push((t!("preview-media-dimensions"), format!("{w} × {h}")));
         }
         if let Some(fps) = self.probe.frame_rate {
             let precision = if fps.fract() == 0.0 { 0 } else { 2 };
-            rows.push(("Frame rate".to_owned(), format!("{fps:.precision$} fps")));
+            rows.push((
+                t!("preview-media-frame-rate"),
+                format!("{fps:.precision$} fps"),
+            ));
         }
         if let Some(codec) = &self.probe.video_codec {
-            rows.push(("Video codec".to_owned(), codec.clone()));
+            rows.push((t!("preview-media-video-codec"), codec.clone()));
         }
         if let Some(codec) = &self.probe.audio_codec {
-            rows.push(("Audio codec".to_owned(), codec.clone()));
+            rows.push((t!("preview-media-audio-codec"), codec.clone()));
         }
         if let Some(rate) = self.probe.sample_rate {
-            rows.push(("Sample rate".to_owned(), format!("{rate} Hz")));
+            rows.push((t!("preview-media-sample-rate"), format!("{rate} Hz")));
         }
         if let Some(channels) = self.probe.channels {
             rows.push((
-                "Channels".to_owned(),
+                t!("preview-media-channels"),
                 match channels {
-                    1 => "mono".to_owned(),
-                    2 => "stereo".to_owned(),
+                    1 => t!("preview-media-mono"),
+                    2 => t!("preview-media-stereo"),
                     n => n.to_string(),
                 },
             ));
         }
         if let Some(bits) = self.probe.bit_rate {
-            rows.push(("Bit rate".to_owned(), format!("{} kb/s", bits / 1000)));
+            rows.push((
+                t!("preview-media-bit-rate"),
+                format!("{} kb/s", bits / 1000),
+            ));
         }
         if let Some(size) = self.size {
-            rows.push(("Size".to_owned(), format_size(size)));
+            rows.push((t!("preview-media-size"), format_size(size)));
         }
         rows
     }
+}
+
+/// Rows with their names in the user's language.
+fn labelled(rows: &[(Text, String)]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|(label, value)| (label.get(), value.clone()))
+        .collect()
 }
 
 /// A byte count as `n B`, `n.n KiB` or `n.n MiB`.
@@ -328,8 +353,8 @@ impl PreviewDoc for MediaDoc {
             return Err(Error::NotFound);
         }
         #[cfg(feature = "gstreamer")]
-        if let Some(player) = &mut self.player {
-            if let Some(error) = player.error().cloned() {
+        if let Some(player) = &self.player {
+            if let Some(error) = player.error() {
                 self.playback = Playback::Unavailable(error.to_string());
                 self.player = None;
             } else if !self.kind.is_audio()
@@ -338,7 +363,7 @@ impl PreviewDoc for MediaDoc {
                 self.poster = Some(Poster {
                     width: frame.width,
                     height: frame.height,
-                    data: Arc::clone(&frame.data),
+                    data: frame.data.clone(),
                 });
                 return Ok(Frame::Rgba {
                     width: frame.width,
@@ -361,7 +386,7 @@ impl PreviewDoc for MediaDoc {
             return Ok(Frame::Rgba {
                 width: poster.width,
                 height: poster.height,
-                data: Arc::clone(&poster.data),
+                data: poster.data.clone(),
             });
         }
         if let Some(cover) = &self.cover {
@@ -386,10 +411,10 @@ impl PreviewDoc for MediaDoc {
     }
 
     fn sections(&self) -> Vec<InfoSection> {
-        let mut rows = vec![("Kind".to_owned(), self.kind.name().to_owned())];
+        let mut rows = vec![(t!("preview-media-kind"), self.kind.label())];
         rows.extend(self.facts());
         rows.push((
-            "Playback".to_owned(),
+            t!("preview-media-playback"),
             match &self.playback {
                 Playback::Ready {
                     version,
@@ -398,7 +423,7 @@ impl PreviewDoc for MediaDoc {
                 Playback::Ready {
                     version,
                     muted: true,
-                } => format!("{version}, no audio device"),
+                } => format!("{version}, {}", t!("preview-media-no-audio-device")),
                 Playback::Unavailable(reason) => reason.clone(),
             },
         ));
@@ -413,7 +438,7 @@ impl PreviewDoc for MediaDoc {
                 id: "tags",
                 title: Text("preview-media-tags"),
                 icon: Icon::Tag,
-                rows: self.tags.clone(),
+                rows: labelled(&self.tags),
             });
         }
         if !self.streams.is_empty() {
@@ -421,14 +446,14 @@ impl PreviewDoc for MediaDoc {
                 id: "streams",
                 title: Text("preview-media-stream-details"),
                 icon: Icon::Film,
-                rows: self.streams.clone(),
+                rows: labelled(&self.streams),
             });
         }
         sections
     }
 
     fn status(&self) -> Vec<String> {
-        let mut status = vec![self.kind.name().to_owned()];
+        let mut status = vec![self.kind.label()];
         if let Some(duration) = self.duration() {
             status.push(format_duration(duration));
         }
@@ -457,14 +482,19 @@ impl PreviewDoc for MediaDoc {
         ))
     }
 
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        #[cfg(feature = "gstreamer")]
-        {
-            self.player.as_mut().map(|p| p as &mut dyn Transport)
-        }
-        #[cfg(not(feature = "gstreamer"))]
-        {
-            None
+    #[cfg(feature = "gstreamer")]
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        let player = Arc::clone(self.player.as_ref()?);
+        Some(player)
+    }
+}
+
+/// Playback ends with the document, whoever still holds the transport.
+#[cfg(feature = "gstreamer")]
+impl Drop for MediaDoc {
+    fn drop(&mut self) {
+        if let Some(player) = &self.player {
+            player.close();
         }
     }
 }
@@ -474,40 +504,50 @@ fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider.0 == "local").then(|| PathBuf::from(loc.path.to_string_lossy().into_owned()))
 }
 
-/// The headers of a local file: the start, and for an MP4 whose `moov`
-/// box sits at the end, the end too.
+/// The last `length` bytes of the file at `path`, `size` bytes long.
+fn read_tail(path: &std::path::Path, length: usize, size: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(size.saturating_sub(length as u64)))?;
+    let mut tail = Vec::new();
+    // No further than asked, should the file be growing.
+    file.take(length as u64).read_to_end(&mut tail)?;
+    Ok(tail)
+}
+
+/// The headers of a local file: the start, and the end too for an MP4
+/// whose `moov` box sits there and for Ogg, whose last pages give the
+/// playing time.
 fn probe_local(kind: Kind, path: &std::path::Path, head: &[u8], size: u64) -> Probe {
     let mut probe = probe::read(kind, head, size);
+    if matches!(kind, Kind::Ogg | Kind::Opus | Kind::OggVideo)
+        && size > head.len() as u64
+        && let Ok(tail) = read_tail(path, probe::ogg::TAIL_BYTES, size)
+    {
+        probe.duration = probe::ogg::duration(head, &tail);
+    }
     if kind == Kind::Mp4 && probe.duration.is_none() && size > head.len() as u64 {
-        use std::io::{Read, Seek, SeekFrom};
-        let tail_len = (PROBE_BYTES as u64).min(size);
-        if let Ok(mut file) = std::fs::File::open(path)
-            && file.seek(SeekFrom::Start(size - tail_len)).is_ok()
+        // The tail starts mid-box; scan for `moov` from every plausible
+        // offset.
+        if let Ok(tail) = read_tail(path, PROBE_BYTES, size)
+            && let Some(at) = tail
+                .windows(4)
+                .position(|w| w == b"moov")
+                .filter(|&at| at >= 4)
         {
-            let mut tail = Vec::new();
-            if file.read_to_end(&mut tail).is_ok() {
-                // The tail starts mid-box; scan for `moov` from every
-                // plausible offset.
-                if let Some(at) = tail
-                    .windows(4)
-                    .position(|w| w == b"moov")
-                    .filter(|&at| at >= 4)
-                {
-                    let from_moov = probe::read(kind, &tail[at - 4..], size);
-                    if from_moov.duration.is_some() {
-                        probe.duration = from_moov.duration;
-                        probe.dimensions = probe.dimensions.or(from_moov.dimensions);
-                        probe.video_codec = probe.video_codec.or(from_moov.video_codec);
-                        probe.audio_codec = probe.audio_codec.or(from_moov.audio_codec);
-                        probe.sample_rate = probe.sample_rate.or(from_moov.sample_rate);
-                        probe.channels = probe.channels.or(from_moov.channels);
-                        if probe.tags.is_empty() {
-                            probe.tags = from_moov.tags;
-                        }
-                        if probe.cover.is_none() {
-                            probe.cover = from_moov.cover;
-                        }
-                    }
+            let from_moov = probe::read(kind, &tail[at - 4..], size);
+            if from_moov.duration.is_some() {
+                probe.duration = from_moov.duration;
+                probe.dimensions = probe.dimensions.or(from_moov.dimensions);
+                probe.video_codec = probe.video_codec.or(from_moov.video_codec);
+                probe.audio_codec = probe.audio_codec.or(from_moov.audio_codec);
+                probe.sample_rate = probe.sample_rate.or(from_moov.sample_rate);
+                probe.channels = probe.channels.or(from_moov.channels);
+                if probe.tags.is_empty() {
+                    probe.tags = from_moov.tags;
+                }
+                if probe.cover.is_none() {
+                    probe.cover = from_moov.cover;
                 }
             }
         }
@@ -520,8 +560,8 @@ fn probe_local(kind: Kind, path: &std::path::Path, head: &[u8], size: u64) -> Pr
 #[cfg(feature = "gstreamer")]
 fn merge_discovery(
     probe: &mut Probe,
-    tags: &mut Vec<(String, String)>,
-    streams: &mut Vec<(String, String)>,
+    tags: &mut Vec<(Text, String)>,
+    streams: &mut Vec<(Text, String)>,
     found: gst::Discovered,
 ) -> Option<String> {
     // The headers estimate (a VBR MP3 without a Xing header); the
@@ -537,9 +577,9 @@ fn merge_discovery(
     }
     for (video_or_audio, text) in &found.streams {
         let name = text.split(' ').next().unwrap_or("").to_owned();
-        if video_or_audio == "Video" && probe.video_codec.is_none() && !name.is_empty() {
+        if *video_or_audio == gst::VIDEO && probe.video_codec.is_none() && !name.is_empty() {
             probe.video_codec = Some(name);
-        } else if video_or_audio == "Audio" && probe.audio_codec.is_none() && !name.is_empty() {
+        } else if *video_or_audio == gst::AUDIO && probe.audio_codec.is_none() && !name.is_empty() {
             probe.audio_codec = Some(name);
         }
     }
@@ -572,7 +612,7 @@ fn with_gstreamer(
                 kind,
                 probe,
                 size,
-                format!("GStreamer could not be initialised: {reason}"),
+                t!("preview-media-not-initialised", reason = reason),
             ));
         }
     };
@@ -596,7 +636,7 @@ fn with_gstreamer(
     let (player, playback) = match gst::Player::open(path, !kind.is_audio(), cancel) {
         Ok(player) => {
             let muted = player.is_muted();
-            (Some(player), Playback::Ready { version, muted })
+            (Some(Arc::new(player)), Playback::Ready { version, muted })
         }
         Err(gst::GstError::Cancelled) => return Err(Error::Cancelled),
         Err(error) => {
@@ -657,7 +697,9 @@ impl Previewer for MediaPreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let entry = provider.stat(loc).await?;
         let head = ext::read_bytes(&*provider, loc, Some(PROBE_BYTES), &cancel).await?;
-        let (kind, _) = detect(&entry.name, &head[..head.len().min(4096)])
+        // The whole head, not the start the score was given for: the format
+        // behind a long ID3 tag is only seen here.
+        let (kind, _) = detect(&entry.name, &head)
             .ok_or(Error::Unsupported("not a media file this previewer plays"))?;
         let size = entry.size;
         let file_size = size.unwrap_or(head.len() as u64);
@@ -702,7 +744,7 @@ impl Previewer for MediaPreviewer {
                         kind,
                         probe,
                         size,
-                        "the file is on another provider and larger than 256 MiB".to_owned(),
+                        t!("preview-media-too-large", limit = "256 MiB"),
                     )),
                 }
             }
@@ -713,7 +755,7 @@ impl Previewer for MediaPreviewer {
                     kind,
                     probe,
                     size,
-                    NOT_BUILT.to_owned(),
+                    NOT_BUILT.get(),
                 ))
             }
         })

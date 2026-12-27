@@ -5,17 +5,45 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ext::{ActionCtx, ActionId, Continuation, Decoration, FsChange, Level, PreviewDoc, Values};
+use ext::{
+    ActionCtx, ActionId, Continuation, Decoration, Document, FsChange, Grid, Level, PreviewDoc,
+    Values,
+};
 use model::{
     Column, Dock, DockTarget, Geometry, PaneId, Place, SelectionChange, SettingsChange, Side,
     SidePanelChange, SortDir, SplitDir, TabId, ViewMode, WindowId, WorkspaceId,
 };
 use ops::PermissionRequest;
-use platform::{FilePermissions, Principals};
+use platform::{FilePermissions, Principals, ShareAddress};
 use types::{
     Answer, Conflict, ConflictAnswer, ConflictId, Entry, EntryId, Error, ExtId, JobId, Location,
     Progress, ProviderId, Question, QuestionId,
 };
+
+/// The table a preview shows, as a [`Command`] carries it.
+#[derive(Clone)]
+pub struct PreviewTable(pub Arc<dyn Grid>);
+
+impl fmt::Debug for PreviewTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreviewTable")
+            .field("columns", &self.0.header().len())
+            .field("rows", &self.0.rows())
+            .finish()
+    }
+}
+
+/// The document a preview shows, as a [`Command`] carries it.
+#[derive(Clone)]
+pub struct PreviewDocument(pub Arc<Document>);
+
+impl fmt::Debug for PreviewDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreviewDocument")
+            .field("blocks", &self.0.blocks.len())
+            .finish_non_exhaustive()
+    }
+}
 
 /// Whether a transfer moves or copies, or asks on drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +70,8 @@ pub enum ConnectionOp {
 }
 
 /// A command as the log shows it: a command that carries a connection's
-/// field values names the fields and never a value, since one of them is a
-/// secret key; every other command is shown as it is.
+/// or a form's field values names the fields and never a value, since one of
+/// them may be a secret; every other command is shown as it is.
 pub(crate) struct Logged<'a>(pub &'a Command);
 
 impl fmt::Debug for Logged<'_> {
@@ -65,6 +93,20 @@ impl fmt::Debug for Logged<'_> {
                 values,
                 ..
             } => ("TestConnection", provider, name.as_deref(), values),
+            Command::Continue {
+                pane,
+                values: Some(values),
+                ..
+            } => {
+                return f
+                    .debug_struct("Continue")
+                    .field("pane", pane)
+                    .field(
+                        "fields",
+                        &values.0.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+                    )
+                    .finish_non_exhaustive();
+            }
             other => return other.fmt(f),
         };
         f.debug_struct(kind)
@@ -125,6 +167,9 @@ pub enum Command {
     Forward(PaneId),
     /// List the pane's location again.
     Refresh(PaneId),
+    /// Count what is in the pane's selected folders of the local file
+    /// system, as a job, for the Size column.
+    CalculateSizes(PaneId),
     /// Change the pane's selection.
     Select {
         /// The pane.
@@ -155,6 +200,25 @@ pub enum Command {
         /// The column, or `None` for a flat list.
         by: Option<Column>,
     },
+    /// Hide or show the rows of one group of a grouped list.
+    CollapseGroup {
+        /// The pane.
+        pane: PaneId,
+        /// The group.
+        group: model::GroupKey,
+        /// Whether its rows are hidden under the header.
+        collapsed: bool,
+    },
+    /// Show the rows of the groups these entries are in.
+    Uncover {
+        /// The pane.
+        pane: PaneId,
+        /// The entries.
+        entries: Vec<EntryId>,
+    },
+    /// When today and the days before it begin where the user is, for the
+    /// groups by date: at the start and after every midnight.
+    Days(model::Days),
     /// Narrow a pane to the entries of these file types, as the Type
     /// column names them, from the view options menu; `None` shows every
     /// type again. The filter is per pane and clears on navigation.
@@ -189,8 +253,17 @@ pub enum Command {
         /// On or off.
         on: bool,
     },
+    /// The pane's search in subdirectories looks for the text inside the
+    /// files, or in their names. Only where a search index walks the
+    /// location ([`App::contents_search`](crate::App::contents_search)).
+    SubtreeContents {
+        /// The pane.
+        pane: PaneId,
+        /// Contents, or names.
+        on: bool,
+    },
     /// The title-row search box: query every available search index for
-    /// `text` by name, after a short pause for the next keystroke, and
+    /// `text`, by name or in the files' contents, after a short pause for the next keystroke, and
     /// stream the hits into the model's [`IndexSearch`](model::IndexSearch)
     /// with their paths; an empty text ends the search. Without an
     /// available index the box searches the current location alone, as in
@@ -198,6 +271,8 @@ pub enum Command {
     IndexSearch {
         /// What to look for; empty clears.
         text: String,
+        /// Look inside the files, not at their names.
+        contents: bool,
     },
     /// Tree view: expand a folder of the pane's active tab in place; its
     /// children are listed lazily on the first expand.
@@ -241,15 +316,34 @@ pub enum Command {
         /// The new Phosphor icon name; empty keeps the old one.
         icon: String,
     },
-    /// Eject the removable volume mounted at this path, as a job.
+    /// Eject the removable volume mounted at this path, or disconnect the
+    /// network share there ([`Volume::can_disconnect`](platform::Volume::can_disconnect)),
+    /// as a job.
     Eject(PathBuf),
+    /// Mount a plugged-in drive that is not mounted, through the system,
+    /// and open it in the pane, as a job.
+    MountVolume {
+        /// The pane.
+        pane: PaneId,
+        /// The device, that of one of the model's unmounted drives.
+        device: String,
+    },
+    /// Connect to a network share through the system and open it in the
+    /// pane, as a job. A password is asked for while the job runs; Rick
+    /// keeps none.
+    ConnectShare {
+        /// The pane.
+        pane: PaneId,
+        /// The address, checked.
+        address: ShareAddress,
+    },
     /// Open the system's own format tool on the volume mounted at this
     /// path (SPEC.md *This Machine*, *Format…*). Rick formats nothing
     /// itself.
     Format(PathBuf),
     /// Add a connection of a network or cloud provider, as its *Add
     /// connection…* dialogue filled it in: the fields of
-    /// [`ConnectionFieldKind::Secret`](ext::ConnectionFieldKind::Secret) go into the platform
+    /// [`FieldKind::Secret`](ext::FieldKind::Secret) go into the platform
     /// keychain (as a job, since a keychain may ask to be unlocked), the
     /// rest into `rick.toml`, and the provider's connector is told.
     AddConnection {
@@ -334,6 +428,19 @@ pub enum Command {
     ActivateWorkspace(WorkspaceId),
     /// Close a workspace with every pane in it; the neighbour shows.
     CloseWorkspace(WorkspaceId),
+    /// Open the workspace that was closed last again, in this window, and
+    /// show it; nothing when none is left.
+    ReopenWorkspace(WindowId),
+    /// Open a copy of a workspace and show it: right after the workspace,
+    /// or in a new window. Of one that shows only a console or a
+    /// comparison, which cannot be copied, a tab at its folder opens
+    /// instead.
+    DuplicateWorkspace {
+        /// The workspace.
+        id: WorkspaceId,
+        /// Into a new window.
+        new_window: bool,
+    },
     /// Move a workspace tab to a position in its window's title row.
     MoveWorkspace {
         /// The workspace.
@@ -419,6 +526,10 @@ pub enum Command {
     Redo,
     /// Change one setting and save the settings file.
     Settings(SettingsChange),
+    /// Open a file of the machine in the editor, as *Open in editor*
+    /// does: *Open file* on the notice about a configuration file that
+    /// does not parse.
+    EditFile(PathBuf),
     /// Change one setting an extension declared and save its TOML file.
     ExtSetting {
         /// The extension's id.
@@ -426,7 +537,7 @@ pub enum Command {
         /// The setting's key.
         key: String,
         /// The new value.
-        value: ext::SettingValue,
+        value: ext::Value,
     },
     /// A remote file shown as a prefix (`Event::PreviewPrefix`): serve the
     /// next chunk too and open the preview again.
@@ -513,6 +624,13 @@ pub enum Command {
     /// file (read again as a job, not the window the pane has loaded), the
     /// raw source for a rendered format, never the file itself.
     PreviewCopy(PaneId),
+    /// The pane's *Copy* for a table whose file has no text of its own, a
+    /// sheet of a workbook: put the rows shown on the clipboard as
+    /// tab-separated text.
+    PreviewCopyTable(PaneId, PreviewTable),
+    /// The pane's *Copy* for a document whose file has no text of its own,
+    /// a chapter of a book: put the text shown on the clipboard.
+    PreviewCopyDocument(PaneId, PreviewDocument),
     /// Open Properties on the pane's selected entry: its location, sizes
     /// and dates, what a link resolves to and, for a local entry, its
     /// owner, group, mode bits and ACL; answered by `Event::Properties`,
@@ -520,6 +638,11 @@ pub enum Command {
     /// folder's contents are counted in the background and follow with
     /// `Event::PropertiesCounted`.
     ShowProperties(PaneId),
+    /// The scheme the window shows now, light or dark, as the window
+    /// system resolved the `theme` setting: what everything else that asks
+    /// "dark or light" goes by (issue 336). The UI sends it when it
+    /// changes.
+    SchemeShown(platform::ColorScheme),
     /// The Properties dialogue closed: a later change does not report
     /// back, and a count still running is cancelled.
     PropertiesClosed,
@@ -548,6 +671,15 @@ pub enum Command {
         id: EntryId,
         /// Width and height in pixels.
         size: u32,
+    },
+    /// The cells the pane shows that have no picture yet, in reading order:
+    /// they are drawn next, and what else the pane asked for with
+    /// [`Command::Thumbnail`] is dropped, and cancelled where it runs.
+    ThumbnailsVisible {
+        /// The pane.
+        pane: PaneId,
+        /// The entries on screen, each with the size it was asked for.
+        cells: Vec<(EntryId, u32)>,
     },
     /// Drag-and-drop (and later Move to / Copy to): move or copy `items`
     /// into `to`. `Ask` opens the move/copy prompt first. Runs as one job;
@@ -632,6 +764,22 @@ pub enum Command {
         tab: TabId,
         /// The widths in logical points.
         columns: std::collections::BTreeMap<String, f32>,
+    },
+    /// The order the user gave a tab's details columns (SPEC.md *File
+    /// list*).
+    ColumnOrder {
+        /// The tab.
+        tab: TabId,
+        /// The ids of all columns, the hidden ones included.
+        order: Vec<String>,
+    },
+    /// Show or hide columns of a tab's details list (SPEC.md *File list*);
+    /// Name always shows.
+    ShowColumns {
+        /// The tab.
+        tab: TabId,
+        /// Whether each of these columns shows, by column id.
+        columns: std::collections::BTreeMap<String, bool>,
     },
     /// Where a window is on the screen.
     WindowGeometry {
@@ -730,6 +878,14 @@ pub enum Event {
         /// The pane.
         pane: PaneId,
     },
+    /// An extension was registered after the start
+    /// ([`App::extension_arrived`](crate::App::extension_arrived)): what
+    /// is kept from the registry, such as the shortcuts of its actions and
+    /// which files have no thumbnail, is out of date.
+    ExtensionArrived {
+        /// The extension.
+        id: ExtId,
+    },
     /// A decorator produced badges or cells.
     Decorated {
         /// The pane.
@@ -819,6 +975,21 @@ pub enum Event {
         /// [`Event::PreviewNone`].
         permissions: Option<String>,
     },
+    /// The pane's selection is a socket, a pipe or a device, or a link to
+    /// one, which is never read (SPEC.md *A socket, a pipe or a device*);
+    /// the pane shows the File info card, centred, with what the entry is
+    /// and no button. No plugin is suggested for it.
+    PreviewSpecial {
+        /// The pane.
+        pane: PaneId,
+        /// What the entry is, or what its link leads to; `None` where the
+        /// platform does not say, as for an entry on another provider.
+        kind: Option<platform::fs::SpecialKind>,
+        /// The entry's mode string and `owner:group`, as in
+        /// [`Event::PreviewNone`], with the kind's letter in the first
+        /// place: `srw-rw---- root:docker`.
+        permissions: Option<String>,
+    },
     /// The preview just opened for the pane shows a prefix of a file on a
     /// remote provider; the pane offers *Load more*
     /// (`specs/ext-ssh.md`, "Previews over SSH").
@@ -890,6 +1061,19 @@ pub enum Event {
         /// The text.
         text: String,
     },
+    /// Something to show the user about a file, which stays until it is
+    /// dismissed and offers to open the file ([`Command::EditFile`]).
+    NotifyFile {
+        /// How serious.
+        level: Level,
+        /// The text.
+        text: String,
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file an [`Event::NotifyFile`] was about can be read again: that
+    /// notice has nothing left to say.
+    FileReadable(PathBuf),
     /// Raise and focus a window through the windowing backend and the
     /// platform's activation (`Command::Activate`).
     Activate {
@@ -1058,6 +1242,9 @@ impl fmt::Debug for Event {
                 .field("done", done)
                 .finish(),
             Self::Changed { pane, change } => pane_struct(f, "Changed", *pane, "change", change),
+            Self::ExtensionArrived { id } => {
+                f.debug_struct("ExtensionArrived").field("id", id).finish()
+            }
             Self::Decorated { pane, items } => {
                 pane_struct(f, "Decorated", *pane, "items", &items.len())
             }
@@ -1100,6 +1287,16 @@ impl fmt::Debug for Event {
             Self::PreviewEmpty { pane, permissions } => {
                 pane_struct(f, "PreviewEmpty", *pane, "permissions", permissions)
             }
+            Self::PreviewSpecial {
+                pane,
+                kind,
+                permissions,
+            } => f
+                .debug_struct("PreviewSpecial")
+                .field("pane", pane)
+                .field("kind", kind)
+                .field("permissions", permissions)
+                .finish(),
             Self::PreviewPrefix {
                 pane,
                 served,
@@ -1163,6 +1360,13 @@ impl fmt::Debug for Event {
                 .field("tab", tab)
                 .field("view", view)
                 .finish(),
+            Self::NotifyFile { level, text, path } => f
+                .debug_struct("NotifyFile")
+                .field("level", level)
+                .field("text", text)
+                .field("path", path)
+                .finish(),
+            Self::FileReadable(path) => f.debug_tuple("FileReadable").field(path).finish(),
             Self::Notify { level, text } => f
                 .debug_struct("Notify")
                 .field("level", level)

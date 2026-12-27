@@ -12,6 +12,7 @@ ext = { workspace = true }
 encoding_rs = { workspace = true }
 serde_json = { workspace = true }
 syntect = { workspace = true }
+two-face = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

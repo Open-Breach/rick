@@ -30,7 +30,7 @@ use crate::copy_button::{self, CopyButton, Hover};
 use crate::operations::{self, Rate};
 use crate::shell::Request;
 use crate::theme::{self, CARD_RADIUS, ICON, TEXT_BODY, TEXT_SECONDARY};
-use crate::{dialog, format, icons, portal, widgets};
+use crate::{dialog, format, icons, portal, row, widgets};
 
 /// The dialogue's width.
 const WIDTH: f32 = 620.0;
@@ -251,7 +251,7 @@ impl HashDialog {
         let verdict = verdict(&hashes, &expected);
         let mut asked = Asked::default();
         let modal = dialog::modal(ctx, egui::Id::new("hash"), WIDTH, |ui| {
-            let header = Header::new(HeaderIcon::Glyph(icons::HASH)).subtitle(subtitle(&hashes));
+            let header = Header::new(HeaderIcon::Glyph("HASH")).subtitle(subtitle(&hashes));
             if dialog::header(ui, &t!("hash-title"), Some(&header), true) {
                 asked.close = true;
             }
@@ -760,22 +760,10 @@ fn fraction(progress: &Progress) -> Option<f32> {
 fn format_row(ui: &mut egui::Ui, open: &mut Open) {
     let scheme = theme::scheme(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SEGMENTED.y), Sense::hover());
-    let mut label = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                rect.min,
-                pos2(rect.left() + LABEL_COLUMN, rect.bottom()),
-            ))
-            .layout(egui::Layout::left_to_right(Align::Center)),
-    );
-    label.add(
-        egui::Label::new(
-            egui::RichText::new(t!("hash-format"))
-                .size(TEXT_BODY)
-                .color(scheme.text_primary),
-        )
-        .selectable(false),
-    );
+    let label = t!("hash-format");
+    let text = row::Text::new(&label, None).colour(scheme.text_primary);
+    // The segmented control keeps its own size at the column's start.
+    let _column = row::labelled(ui, rect, LABEL_COLUMN, &text);
     let control = Rect::from_min_size(pos2(rect.left() + LABEL_COLUMN, rect.top()), SEGMENTED);
     let options: Vec<String> = Format::ALL.into_iter().map(format_label).collect();
     let selected = Format::ALL
@@ -882,6 +870,7 @@ mod tests {
 
     #[test]
     fn the_detail_line_grows_with_what_is_known() {
+        crate::english();
         let progress = Progress::Bytes {
             done: 64 << 20,
             total: Some(343 << 20),

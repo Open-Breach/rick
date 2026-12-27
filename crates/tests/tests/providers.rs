@@ -23,7 +23,7 @@ use ext_vfs_archive::ArchiveProvider;
 use futures::StreamExt;
 use model::{OnOpen, SelectionChange, SettingsChange};
 use platform::{ConfigDir, Fake, Trash as _};
-use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
+use plugins_native::{Host, Options, PluginStatus, Source};
 use tests::local;
 use types::{CancelToken, Entry, EntryId, Error, Location, ProviderId};
 
@@ -346,6 +346,20 @@ fn archive_and_text() -> Vec<Arc<dyn ext::Extension>> {
     ]
 }
 
+/// The plugin `stem` as it ships, lent `platform`.
+fn shipped(stem: &str, platform: Option<Arc<Fake>>) -> Arc<dyn ext::Extension> {
+    let plugin = crate::boundary::shipped_on(stem, platform);
+    plugin.unwrap_or_else(|| panic!("{stem} is for every platform"))
+}
+
+/// The same two, with the archives as they ship.
+fn shipped_archive_and_text() -> Vec<Arc<dyn ext::Extension>> {
+    vec![
+        Arc::new(ext_preview_text::TextPreview::new()),
+        shipped("ext_vfs_archive", None),
+    ]
+}
+
 #[test]
 #[ignore = "timing; run with --ignored in release"]
 fn a_10_000_entry_zip_lists_its_first_batch_within_50_ms() {
@@ -376,10 +390,20 @@ fn a_10_000_entry_zip_lists_its_first_batch_within_50_ms() {
 
 #[test]
 fn a_tar_zst_opens_a_file_inside_for_preview() {
+    a_tar_zst_opens(archive_and_text());
+}
+
+/// The same behind the C interface.
+#[test]
+fn a_tar_zst_opens_through_the_plugin_that_ships() {
+    a_tar_zst_opens(shipped_archive_and_text());
+}
+
+fn a_tar_zst_opens(extensions: Vec<Arc<dyn ext::Extension>>) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = dir.path().join("bundle.tar.zst");
     tar_zst(&path);
-    let mut d = Driver::new(dir.path(), archive_and_text());
+    let mut d = Driver::new(dir.path(), extensions);
     // Opening the archive from the folder listing enters it as a location.
     let id = d.id_of("bundle.tar.zst");
     d.step(Command::Open { pane: d.pane, id });
@@ -419,13 +443,23 @@ fn a_tar_zst_opens_a_file_inside_for_preview() {
 
 #[test]
 fn adding_a_file_to_a_zip_rewrites_it_and_the_new_entry_lists() {
+    a_file_is_added_to_a_zip(archive_and_text());
+}
+
+/// The same behind the C interface.
+#[test]
+fn a_file_is_added_to_a_zip_through_the_plugin_that_ships() {
+    a_file_is_added_to_a_zip(shipped_archive_and_text());
+}
+
+fn a_file_is_added_to_a_zip(extensions: Vec<Arc<dyn ext::Extension>>) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = dir.path().join("small.zip");
     big_zip(&path, 3);
     let before = fs::metadata(&path).map_or_else(|e| panic!("{e}"), |m| m.len());
     let new_file = dir.path().join("new.txt");
     fs::write(&new_file, "the new entry\n").unwrap_or_else(|e| panic!("{e}"));
-    let mut d = Driver::new(dir.path(), archive_and_text());
+    let mut d = Driver::new(dir.path(), extensions);
     // Dropped from outside, as a copy into the archive's root.
     d.step(Command::Receive {
         items: vec![local(&new_file)],
@@ -557,14 +591,22 @@ fn a_folder_copied_out_of_a_7z_round_trips_byte_identical() {
 
 #[test]
 fn the_trash_location_lists_restores_and_empties() {
+    the_trash_lists_restores_and_empties(|_| Arc::new(ext_vfs_trash::TrashExtension::new()));
+}
+
+/// The same behind the C interface.
+#[test]
+fn the_trash_that_ships_lists_restores_and_empties() {
+    the_trash_lists_restores_and_empties(|fake| shipped("ext_vfs_trash", Some(fake)));
+}
+
+fn the_trash_lists_restores_and_empties(trash: impl FnOnce(Arc<Fake>) -> Arc<dyn ext::Extension>) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     for name in ["a.txt", "b.txt"] {
         fs::write(dir.path().join(name), name).unwrap_or_else(|e| panic!("{e}"));
     }
-    let mut d = Driver::new(
-        dir.path(),
-        vec![Arc::new(ext_vfs_trash::TrashExtension::new())],
-    );
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut d = Driver::with_fake(fake.clone(), dir.path(), vec![trash(fake)]);
     d.select("b.txt");
     d.run("core.trash");
     assert!(!dir.path().join("b.txt").exists());
@@ -599,34 +641,10 @@ fn the_trash_location_lists_restores_and_empties() {
     assert_eq!(d.names(), [] as [String; 0]);
 }
 
-/// The library file of the crate `stem` beside the test binary.
-fn library_of(stem: &str) -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    let path = exe
-        .parent()
-        .unwrap_or_else(|| panic!("no parent"))
-        .join(format!(
-            "{}{stem}{}",
-            std::env::consts::DLL_PREFIX,
-            std::env::consts::DLL_SUFFIX
-        ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
-
-/// Installs the plugin `stem` into `plugins_dir` as the bundler would.
+/// Installs the plugin `stem`, as it ships, into `plugins_dir` as the
+/// bundler would.
 fn install(plugins_dir: &Path, stem: &str) {
-    let library = library_of(stem);
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
-    toml.library = Library::for_crate(stem);
-    let dir = plugins_dir.join(&toml.id);
-    toml.write(&dir.join(MANIFEST_FILE))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let file = toml
-        .library
-        .for_os(std::env::consts::OS)
-        .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    crate::plugins::install(plugins_dir, stem, |_| {});
 }
 
 #[test]
@@ -684,6 +702,49 @@ fn both_plugins_load_through_the_host() {
     );
     drop(app);
     drop(host);
+}
+
+/// An entry whose path climbs is not listed, so copying what is around it
+/// out of the archive, over what is there, writes nothing beside the
+/// folder it goes to.
+#[test]
+fn a_folder_copied_out_of_an_archive_stays_where_it_is_copied_to() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.path().join("made.zip");
+    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap_or_else(|e| panic!("{e}")));
+    let options = zip::write::SimpleFileOptions::default();
+    for name in ["docs/good", "docs/../../marker", "../marker"] {
+        zip.start_file(name, options)
+            .unwrap_or_else(|e| panic!("{e}"));
+        zip.write_all(b"x").unwrap_or_else(|e| panic!("{e}"));
+    }
+    zip.finish().unwrap_or_else(|e| panic!("{e}"));
+
+    let archive = Arc::new(ArchiveProvider::new());
+    let names: Vec<String> = list(&*archive, &inside(&path, ""))
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["docs"]);
+    let mounts = vfs::Mounts::new();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    mounts.mount(Arc::new(vfs_local::LocalProvider::new(fake)));
+    mounts.mount(archive);
+    let target = dir.path().join("a/b/docs");
+    fs::create_dir_all(&target).unwrap_or_else(|e| panic!("{e}"));
+    let (sink, _rx) = runtime::ProgressSink::channel();
+    runtime::block_on(vfs::copy(
+        &mounts,
+        &inside(&path, "docs"),
+        &local(&target),
+        ext::CopyOptions { overwrite: true },
+        sink,
+        CancelToken::new(),
+        &runtime::PauseGate::open(),
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(target.join("good").is_file());
+    assert!(!dir.path().join("a/marker").exists());
 }
 
 /// Issue 264: the archive plugin as it is installed, in its folder of the
@@ -759,7 +820,7 @@ fn the_archive_plugin_the_host_loaded_opens_a_7z_an_iso_and_a_disk_image() {
 /// `RICK_SEVENZIP_DIR` (test infrastructure; the plugins read no
 /// environment variable), else the platform's usual locations; `None` with
 /// a note otherwise, a failure where CI requires it.
-fn sevenzip_library() -> Option<PathBuf> {
+pub(crate) fn sevenzip_library() -> Option<PathBuf> {
     let found = std::env::var_os("RICK_SEVENZIP_DIR")
         .map(|dir| PathBuf::from(dir).join(platform::sevenzip::LIBRARY_FILE))
         .into_iter()
@@ -941,6 +1002,7 @@ fn a_vhdx_without_the_library_shows_the_instructions_and_browsing_to_it_lists() 
             id: types::ExtId("test-preview-archive"),
             name: "Archive preview over a chosen resolver",
             description: "",
+            icon: "",
             version: ext::Version::new(0, 1, 0),
             api_version: ext::API_VERSION,
             requires: ext::Capabilities::empty(),
@@ -1003,7 +1065,7 @@ fn a_vhdx_without_the_library_shows_the_instructions_and_browsing_to_it_lists() 
     d.step(Command::ExtSetting {
         ext: ext.0.to_owned(),
         key: key.to_owned(),
-        value: ext::SettingValue::Text(library.display().to_string()),
+        value: ext::Value::Text(library.display().to_string()),
     });
     let settings = fs::read_to_string(fake.config_dir().join("vfs-archive.toml"))
         .unwrap_or_else(|e| panic!("{e}"));

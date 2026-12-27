@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, CliCommand, CliCtx,
-    CliOutcome, CommandSpec, Continuation, Field, Form, FormLater, Header, HeaderIcon, JobRunner,
-    PreviewRow, Shortcut, UiHost, Values,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability, CliCommand,
+    CliCtx, CliOutcome, CommandSpec, Continuation, Field, Form, FormLater, Header, HeaderIcon,
+    JobRunner, PreviewRow, Shortcut, Text, UiHost, Values,
 };
 use types::{CancelToken, Entry, EntryKind, Error, Location, Progress, ProviderId};
 
@@ -29,14 +29,14 @@ use crate::detect::{self, CATEGORIES, Detected};
 use crate::error::{InstallError, err};
 use crate::install::{self, CommandLink, IconSource, Libraries, Plan};
 use crate::provider::AppsProvider;
-use crate::record::{Installed, Kind, Layout, PathMode, Scan, glob_matches};
+use crate::record::{Installed, Kind, Layout, PathMode, Scan, Scope, glob_matches};
 use crate::{is_view, location};
 
 /// Install the selected archive as an application.
 pub const INSTALL: ActionId = ActionId("installer.install");
-/// Run the selected AppImage as it is. The application names this id: Enter
-/// and a double-click on an AppImage run this action
-/// (specs/ext-installer.md "AppImages").
+/// Run the selected AppImage as it is. It has the role
+/// [`ActionRole::Run`], so Enter and a double-click on an AppImage run it
+/// too (specs/ext-installer.md "AppImages").
 pub const RUN: ActionId = ActionId("installer.run");
 /// Open the Installed Apps view.
 pub const APPS: ActionId = ActionId("installer.apps");
@@ -59,7 +59,10 @@ pub const FORGET: ActionId = ActionId("installer.forget");
 /// Delete an orphaned staging folder.
 pub const REMOVE_STAGING: ActionId = ActionId("installer.remove_staging");
 
-const GROUP: ActionGroup = ActionGroup::Extension("Installer");
+const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("installer-menu"),
+    icon: "DOWNLOAD_SIMPLE",
+};
 
 /// The form's field keys.
 const K_NAME: &str = "name";
@@ -109,6 +112,10 @@ pub struct Installer {
     /// Whether the files asked about carry the AppImage magic: a menu asks
     /// on every frame, and a file's header is read once.
     appimages: Mutex<HashMap<PathBuf, (Listed, bool)>>,
+    /// Whether the folders named like the mount of a running AppImage are
+    /// one: asked of the host's volumes once for a folder, where a menu
+    /// asks on every frame.
+    mounted: Arc<Mutex<HashMap<PathBuf, bool>>>,
     /// The libraries a test puts in the place of the machine's; `None`
     /// everywhere else.
     libraries: Option<Libraries>,
@@ -134,6 +141,7 @@ impl Installer {
             provider,
             detections: Mutex::new(HashMap::new()),
             appimages: Mutex::new(HashMap::new()),
+            mounted: Arc::default(),
             libraries: None,
         }
     }
@@ -179,6 +187,47 @@ impl Installer {
         answer
     }
 
+    /// Whether the file at `path` is inside the mount of a running
+    /// AppImage, by the host's volumes. The mount is there only while
+    /// that application runs, so *Run* is not offered on anything in it
+    /// (specs/gui-windows.md, *Executables and scripts*). The volumes are
+    /// read in the background, since a menu waits for this, and only for a
+    /// file in a folder that is named like such a mount: until they are
+    /// known, the folder counts as one. Its answer is kept: a mount point
+    /// is a folder of its own, made for the one run.
+    #[must_use]
+    pub fn in_appimage_mount(&self, path: &Path) -> bool {
+        let named = |dir: &&Path| {
+            let name = dir.file_name().map(|name| name.to_string_lossy());
+            name.is_some_and(|name| name.starts_with(".mount_"))
+        };
+        let mut folders = path.ancestors().skip(1).filter(named);
+        folders.any(|dir| self.is_appimage_mount(dir))
+    }
+
+    fn is_appimage_mount(&self, dir: &Path) -> bool {
+        let mut kept = lock(&self.mounted);
+        if let Some(answer) = kept.get(dir) {
+            return *answer;
+        }
+        if kept.len() >= APPIMAGES_KEPT {
+            kept.clear();
+        }
+        kept.insert(dir.to_path_buf(), true);
+        drop(kept);
+        let host = Arc::clone(self.provider.host());
+        let (kept, dir) = (Arc::clone(&self.mounted), dir.to_path_buf());
+        ext::runtime::handle().spawn(async move {
+            let volumes = ext::blocking(move || host.volumes()).await;
+            let mounted = volumes.is_ok_and(|volumes| {
+                let mut volumes = volumes.iter();
+                volumes.any(|volume| volume.app_image && volume.mount_point == dir)
+            });
+            lock(&kept).insert(dir, mounted);
+        });
+        true
+    }
+
     /// The detection kept from an earlier look at the file at `path`, when
     /// its size and modification time have not changed since.
     #[must_use]
@@ -213,8 +262,12 @@ impl Installer {
     }
 }
 
-/// The subcommand `rick install <archive>`.
+/// The subcommand `rick install [--force-arch] <archive>`.
 pub const INSTALL_COMMAND: &str = "install";
+
+/// The flag of `rick install` that installs a program built for another
+/// machine anyway. It is the only one: a hard problem has no flag.
+pub const FORCE_ARCH: &str = "--force-arch";
 
 /// The subcommand `rick install-rick <folder> <version>`: what the
 /// integration dialog's *Install to the standard location* runs
@@ -265,7 +318,7 @@ pub fn all(installer: &Arc<Installer>) -> Vec<Arc<dyn Action>> {
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId::LOCAL)
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 
@@ -360,12 +413,22 @@ pub fn matching(scan: &Scan, detected: &Detected) -> Option<Installed> {
 
 /// The commands the archive offers to link for `kind`: one named after
 /// the app id pointing at the main executable for a GUI application, the
-/// `bin/` contents for a toolchain (or the same one command when it has
-/// no `bin/`).
-fn offered_commands(detected: &Detected, kind: Kind, id: &str, main: &str) -> Vec<CommandLink> {
+/// `bin/` contents for a toolchain, and for a command-line tool with no
+/// `bin/` one command named after the main executable's file name, which
+/// is what the user types.
+pub(crate) fn offered_commands(
+    detected: &Detected,
+    kind: Kind,
+    id: &str,
+    main: &str,
+) -> Vec<CommandLink> {
     if kind == Kind::Gui || detected.bins.is_empty() {
+        let name = match kind {
+            Kind::Gui => id,
+            Kind::Cli => command_name(main).unwrap_or(id),
+        };
         return vec![CommandLink {
-            name: id.to_owned(),
+            name: name.to_owned(),
             target: main.to_owned(),
         }];
     }
@@ -379,13 +442,36 @@ fn offered_commands(detected: &Detected, kind: Kind, id: &str, main: &str) -> Ve
         .collect()
 }
 
-/// The text of an icon in the form's list: its path and pixel size.
-fn icon_option(icon: &detect::IconFile) -> String {
+/// The command a command-line tool's main executable is typed as: its
+/// file name, without the `.AppImage` ending an AppImage's copy carries.
+/// `None` while no main executable is chosen.
+fn command_name(main: &str) -> Option<&str> {
+    let file = main.rsplit('/').next().unwrap_or(main);
+    let file = if appimage::has_extension(file) {
+        &file[..file.len() - ".AppImage".len()]
+    } else {
+        file
+    };
+    (!file.is_empty()).then_some(file)
+}
+
+/// The text of an icon in the form's list: its path and pixel size, or
+/// `scalable`, the word for an SVG.
+fn icon_option(icon: &detect::IconFile, scalable: &str) -> String {
     match (icon.ext.as_str(), icon.size) {
-        ("svg", _) => format!("{} · scalable", icon.rel),
+        ("svg", _) => format!("{} · {scalable}", icon.rel),
         (_, Some((w, h))) => format!("{} · {w}×{h}", icon.rel),
         (_, None) => icon.rel.clone(),
     }
+}
+
+/// The categories by name, in the order of [`CATEGORIES`], whose words are
+/// the ones a desktop entry is written with.
+fn category_options() -> Vec<String> {
+    CATEGORIES
+        .iter()
+        .map(|c| t!(&format!("installer-category-{}", c.to_ascii_lowercase())))
+        .collect()
 }
 
 /// What the form's values make of the archive: the plan when every row is
@@ -422,6 +508,14 @@ fn chosen_main(values: &Values, detected: &Detected) -> Option<usize> {
 /// Builds the plan and the summary from the form's values. `libraries` is
 /// the machine's: an AppImage that needs FUSE 2 where there is none gets
 /// the warning as a row, which holds nothing back.
+///
+/// A main executable built for another machine is the one problem that can
+/// be overridden (issue 377): an emulator may run it. It holds the plan
+/// back until the override is given, by `force_arch` — `--force-arch` on
+/// the command line — or by the values, once the user chose *Install
+/// anyway* ([`Values::anyway`]). The plan is then built to install it, and
+/// the summary keeps the mismatch as a warning. Every other problem is
+/// hard: nothing overrides it.
 #[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn assemble(
@@ -431,15 +525,9 @@ pub fn assemble(
     layout: &Layout,
     forced_update_of: Option<&Installed>,
     libraries: &Libraries,
+    force_arch: bool,
 ) -> Assembled {
     let mut rows: Vec<PreviewRow> = Vec::new();
-    let mut row = |from: &str, to: String, problem: Option<String>| {
-        rows.push(PreviewRow {
-            from: from.to_owned(),
-            to,
-            problem,
-        });
-    };
 
     // The archive itself, or the AppImage: one file, copied as it is.
     let appimage = detected.format == Format::AppImage;
@@ -447,43 +535,63 @@ pub fn assemble(
         (
             crate::elf::machine_name(found),
             crate::elf::current_machine()
-                .map_or_else(|| "unknown".to_owned(), crate::elf::machine_name),
+                .map_or_else(|| t!("installer-unknown-machine"), crate::elf::machine_name),
         )
     };
-    let archive_problem = if detected.source {
-        Some(InstallError::Source.to_string())
-    } else if let Some(found) = detected.arch_mismatch {
+    // Built for another machine: the one problem the user may override.
+    let other_machine = detected.arch_mismatch.map(|found| {
         let (found, running) = machines(found);
-        Some(if appimage {
+        if appimage {
             InstallError::AppImageArchitecture { found, running }.to_string()
         } else {
             InstallError::Architecture { found, running }.to_string()
-        })
+        }
+    });
+    let any_arch = other_machine.is_some() && (force_arch || values.anyway());
+    let (archive_problem, overridable) = if detected.source {
+        (Some(InstallError::Source.to_string()), false)
+    } else if let Some(problem) = &other_machine {
+        ((!any_arch).then(|| problem.clone()), !any_arch)
     } else if detected.candidates.is_empty() {
-        Some("the archive holds no program this machine can run".to_owned())
+        (Some(t!("installer-no-program")), false)
     } else {
-        None
+        (None, false)
     };
-    if appimage {
-        row(
+    let (archive_label, archive_text) = if appimage {
+        (
             "AppImage",
-            format!(
-                "{}, copied as it is; nothing in it is run",
-                detected.archive_name()
+            t!(
+                "installer-copied-as-it-is",
+                name = detected.archive_name().as_str()
             ),
-            archive_problem,
-        );
+        )
     } else {
-        let mut archive_text = format!("{} ({})", detected.archive_name(), detected.format.name());
+        let mut text = format!("{} ({})", detected.archive_name(), detected.format.name());
         if !detected.hostile.is_empty() {
             let _ = write!(
-                archive_text,
-                "; {} entries with unsafe paths will be left out",
-                detected.hostile.len()
+                text,
+                "; {}",
+                t!("installer-unsafe-entries", count = detected.hostile.len())
             );
         }
-        row("Archive", archive_text, archive_problem);
-    }
+        ("Archive", text)
+    };
+    rows.push(PreviewRow {
+        from: archive_label.to_owned(),
+        to: archive_text,
+        problem: archive_problem,
+        overridable,
+    });
+
+    // Every other row: its problem, where it has one, is hard.
+    let mut row = |from: &str, to: String, problem: Option<String>| {
+        rows.push(PreviewRow {
+            from: from.to_owned(),
+            to,
+            problem,
+            overridable: false,
+        });
+    };
 
     // Update or new install.
     let update_of: Option<Installed> = forced_update_of.cloned().or_else(|| {
@@ -502,24 +610,27 @@ pub fn assemble(
         Some(installed) => {
             let old = &installed.record.version;
             let order = detect::compare_versions(&version, old);
-            let problem = (order == std::cmp::Ordering::Less && !values.check(K_DOWNGRADE)).then(
-                || {
-                    format!(
-                        "{} {old} is installed and {version} is older; tick Allow downgrade to continue",
-                        installed.record.name
+            let problem =
+                (order == std::cmp::Ordering::Less && !values.check(K_DOWNGRADE)).then(|| {
+                    t!(
+                        "installer-older-version",
+                        name = installed.record.name.as_str(),
+                        old = old.as_str(),
+                        version = version.as_str()
                     )
-                },
-            );
+                });
             row(
                 "Mode",
-                format!(
-                    "update: {} {old} is installed, update to {version}",
-                    installed.record.name
+                t!(
+                    "installer-mode-update",
+                    name = installed.record.name.as_str(),
+                    old = old.as_str(),
+                    version = version.as_str()
                 ),
                 problem,
             );
         }
-        None => row("Mode", "new install".to_owned(), None),
+        None => row("Mode", t!("installer-mode-new"), None),
     }
 
     let kind = if values.choice(K_KIND) == 1 {
@@ -529,16 +640,14 @@ pub fn assemble(
     };
     let scope_problem =
         (values.choice(K_SCOPE) == 1).then(|| InstallError::SystemUnavailable.to_string());
-    row("Scope", "user space".to_owned(), scope_problem);
+    row("Scope", Scope::User.label(), scope_problem);
 
     let files_problem = if name.is_empty() {
-        Some("the name is empty".to_owned())
+        Some(t!("installer-name-empty"))
     } else if !detect::valid_id(&id) {
-        Some(format!(
-            "the app id {id:?} must be lowercase letters, digits and hyphens"
-        ))
+        Some(t!("installer-app-id-invalid", id = id.as_str()))
     } else if !detect::valid_version(&version) {
-        Some(format!("the version {version:?} cannot name a folder"))
+        Some(t!("installer-version-invalid", version = version.as_str()))
     } else {
         None
     };
@@ -568,9 +677,8 @@ pub fn assemble(
     row(
         "Main executable",
         main.clone()
-            .map_or_else(|| "none chosen".to_owned(), |m| format!("current/{m}")),
-        main.is_none()
-            .then(|| "pick the main executable".to_owned()),
+            .map_or_else(|| t!("installer-none-chosen"), |m| format!("current/{m}")),
+        main.is_none().then(|| t!("installer-pick-main-executable")),
     );
 
     // Desktop entry and icon: the icon is one of the archive's or none.
@@ -588,20 +696,18 @@ pub fn assemble(
     let wm_class = values.text(K_WM_CLASS).trim().to_owned();
     if kind == Kind::Gui {
         let desktop_path = layout.desktop_path(if id.is_empty() { "<id>" } else { &id });
-        let own = update_of.as_ref().is_some_and(|u| {
-            u.record
-                .external_files
-                .iter()
-                .any(|f| layout.expand(&f.path) == desktop_path)
-        });
-        let collides =
-            std::fs::symlink_metadata(&desktop_path).is_ok() && !scan.owns(&desktop_path) && !own;
+        let collides = install::is_in_the_way(&desktop_path, scan, layout, update_of.as_ref());
         if collides {
             collisions.push(desktop_path.clone());
         }
         let problem = (collides && !values.check(K_OVERWRITE)).then(|| {
             InstallError::Collision {
                 what: desktop_path.display().to_string(),
+                holder: install::in_the_way(&desktop_path),
+                fix: t!(
+                    "installer-tick-to-replace",
+                    option = t!("installer-overwrite-command-links-and-desktop-entries")
+                ),
             }
             .to_string()
         });
@@ -611,9 +717,9 @@ pub fn assemble(
                 "{} ({})",
                 desktop_path.display(),
                 match (&detected.desktop, appimage) {
-                    (Some(_), true) => "the AppImage's own, with Exec and Icon through current",
-                    (Some(_), false) => "the vendor's, with Exec and Icon through current",
-                    (None, _) => "generated",
+                    (Some(_), true) => t!("installer-entry-of-the-appimage"),
+                    (Some(_), false) => t!("installer-entry-of-the-vendor"),
+                    (None, _) => t!("installer-entry-generated"),
                 }
             ),
             problem,
@@ -627,8 +733,12 @@ pub fn assemble(
                     file.size_dir(),
                     file.ext
                 ),
-                IconSource::File(path) => format!("{} → hicolor theme as {id}", path.display()),
-                IconSource::None => "none".to_owned(),
+                IconSource::File(path) => t!(
+                    "installer-icon-into-theme",
+                    path = path.display().to_string(),
+                    id = id.as_str()
+                ),
+                IconSource::None => t!("installer-icon-none"),
             },
             None,
         );
@@ -665,20 +775,19 @@ pub fn assemble(
         PathMode::Symlinks => {
             for command in &commands {
                 let link = layout.bin_dir().join(&command.name);
-                let own = update_of.as_ref().is_some_and(|u| {
-                    u.record
-                        .external_files
-                        .iter()
-                        .any(|f| layout.expand(&f.path) == link)
-                });
-                let collides =
-                    std::fs::symlink_metadata(&link).is_ok() && !scan.owns(&link) && !own;
+                let collides = install::is_in_the_way(&link, scan, layout, update_of.as_ref());
                 if collides {
                     collisions.push(link.clone());
                 }
                 let problem = (collides && !values.check(K_OVERWRITE)).then(|| {
                     InstallError::Collision {
                         what: link.display().to_string(),
+                        holder: install::in_the_way(&link),
+                        fix: t!(
+                            "installer-tick-or-untick",
+                            option = t!("installer-overwrite-command-links-and-desktop-entries"),
+                            name = command.name.as_str()
+                        ),
                     }
                     .to_string()
                 });
@@ -691,9 +800,9 @@ pub fn assemble(
             if !commands.is_empty() && !install::on_path(&layout.bin_dir()) {
                 row(
                     "Hint",
-                    format!(
-                        "{} is not on your PATH; Rick does not edit shell profiles",
-                        layout.bin_dir().display()
+                    t!(
+                        "installer-not-on-your-path",
+                        dir = layout.bin_dir().display().to_string()
                     ),
                     None,
                 );
@@ -703,16 +812,17 @@ pub fn assemble(
             let bin = bin_dir.clone().unwrap_or_else(|| "bin".to_owned());
             row(
                 "PATH",
-                format!(
-                    "{} adds current/{bin} to the PATH of new shells",
-                    layout.path_file().display()
+                t!(
+                    "installer-adds-to-path",
+                    file = layout.path_file().display().to_string(),
+                    folder = format!("current/{bin}")
                 ),
                 None,
             );
             let env_problem = env_var
                 .chars()
                 .any(|c| !(c.is_ascii_alphanumeric() || c == '_'))
-                .then(|| format!("{env_var:?} is not a variable name"));
+                .then(|| t!("installer-not-a-variable-name", name = env_var.as_str()));
             if !env_var.is_empty() {
                 row(
                     "Variable",
@@ -729,21 +839,30 @@ pub fn assemble(
         let valid = sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit());
         row(
             "Checksum",
-            "verified before extraction".to_owned(),
-            (!valid).then(|| "the expected SHA-256 is 64 hex digits".to_owned()),
+            t!("installer-verified-before-extraction"),
+            (!valid).then(|| t!("installer-sha-256-invalid")),
         );
     }
     if let Some(script) = &detected.install_script {
         row(
             "Not run",
-            format!("{script} is in the archive and will not be run"),
+            t!("installer-script-not-run", script = script.as_str()),
             None,
         );
     }
     // The install works without FUSE 2; the app will not start without it,
     // and the user is told before installing.
     if detected.needs_fuse2 && !libraries.has(appimage::FUSE2) {
-        row("Warning", appimage::FUSE2_WARNING.to_owned(), None);
+        row("Warning", appimage::fuse2_warning(), None);
+    }
+    // Installed on the user's word: the summary still says what stands in
+    // the way of a start.
+    if let Some(problem) = other_machine.filter(|_| any_arch) {
+        row(
+            "Warning",
+            t!("installer-needs-an-emulator", problem = problem),
+            None,
+        );
     }
 
     let plan = (rows.iter().all(|r| r.problem.is_none()) && main.is_some()).then(|| Plan {
@@ -783,6 +902,7 @@ pub fn assemble(
         overwrite: values.check(K_OVERWRITE) || collisions.is_empty(),
         bins: detected.bins.clone(),
         launcher: true,
+        any_arch,
     });
     Assembled { plan, rows }
 }
@@ -793,7 +913,10 @@ pub fn assemble(
 /// Icon; the *WHAT RICK WILL DO* card from the live summary; for a
 /// toolchain the *Commands to link* disclosure; the *Advanced options*
 /// disclosure with the rest. The archive is named in the footer.
+/// `force_arch` is [`assemble`]'s: the summary is drawn with the override
+/// of an architecture mismatch given.
 #[allow(clippy::too_many_lines)]
+#[must_use]
 pub fn install_form(
     detected: &Arc<Detected>,
     scan: &Scan,
@@ -801,21 +924,26 @@ pub fn install_form(
     update_of: Option<&Installed>,
     forced: bool,
     libraries: &Libraries,
+    force_arch: bool,
 ) -> Form {
     let matched = update_of;
     let id = matched.map_or_else(|| detected.app_id(), |m| m.record.id.clone());
     let title = match matched {
-        Some(m) => format!(
-            "{} {} is installed — update to {}?",
-            m.record.name,
-            m.record.version,
-            if detected.version.is_empty() {
-                "a new version"
-            } else {
-                &detected.version
-            }
+        Some(m) if detected.version.is_empty() => t!(
+            "installer-update-title-no-version",
+            name = m.record.name.as_str(),
+            old = m.record.version.as_str()
         ),
-        None => format!("Install {} as application", detected.archive_name()),
+        Some(m) => t!(
+            "installer-update-title",
+            name = m.record.name.as_str(),
+            old = m.record.version.as_str(),
+            version = detected.version.as_str()
+        ),
+        None => t!(
+            "installer-install-title",
+            name = detected.archive_name().as_str()
+        ),
     };
     let version_text = if detected.version.is_empty() {
         "?"
@@ -869,9 +997,17 @@ pub fn install_form(
             K_NAME,
             t!("installer-name"),
             &detected.name,
-            "The name in the launcher",
+            t!("installer-name-hint"),
         ))
-        .field(Field::text(K_ID, t!("installer-app-id"), &id, "lowercase-with-hyphens").mono())
+        .field(
+            Field::text(
+                K_ID,
+                t!("installer-app-id"),
+                &id,
+                t!("installer-app-id-hint"),
+            )
+            .mono(),
+        )
         .field(
             Field::text(
                 K_VERSION,
@@ -879,7 +1015,7 @@ pub fn install_form(
                 &detected.version,
                 t!("installer-version-hint"),
             )
-            .required(version_missing),
+            .warning(version_missing),
         )
         .field(Field::segmented(
             K_SCOPE,
@@ -891,19 +1027,22 @@ pub fn install_form(
         .field(Field::choice(
             K_KIND,
             t!("installer-kind"),
-            vec!["GUI application".to_owned(), "Command-line tool".to_owned()],
+            vec![
+                t!("installer-gui-application"),
+                t!("installer-command-line-tool"),
+            ],
             usize::from(detected.kind == Kind::Cli),
         ));
     let mut exe_options: Vec<String> = detected.candidates.iter().map(|c| c.rel.clone()).collect();
     let exe_selected = match detected.main {
         Some(i) => i,
         None if exe_options.len() > 1 => {
-            exe_options.insert(0, "(choose one)".to_owned());
+            exe_options.insert(0, t!("installer-choose-one"));
             0
         }
         None => {
             if exe_options.is_empty() {
-                exe_options.push("(no program found)".to_owned());
+                exe_options.push(t!("installer-no-program-found"));
             }
             0
         }
@@ -926,10 +1065,11 @@ pub fn install_form(
     let none = if detected.icons.is_empty() {
         t!("installer-no-icon-generated")
     } else {
-        "(none)".to_owned()
+        t!("installer-no-icon")
     };
     let mut icon_options = vec![none];
-    icon_options.extend(detected.icons.iter().map(icon_option));
+    let scalable = t!("installer-icon-scalable");
+    icon_options.extend(detected.icons.iter().map(|i| icon_option(i, &scalable)));
     form = form.field(
         Field::choice(
             K_ICON,
@@ -963,36 +1103,64 @@ pub fn install_form(
             break;
         };
         let target = if command.target.is_empty() {
-            "<main executable>"
+            t!("installer-main-executable-to-pick")
         } else {
-            &command.target
+            command.target.clone()
         };
         // An AppImage gets no command unless it is asked for.
         command_fields.push(Field::check(
             key,
-            format!("Link command {} → current/{target}", command.name),
+            t!(
+                "installer-link-command",
+                name = command.name.as_str(),
+                target = target
+            ),
             !appimage,
         ));
     }
     if offered.len() > CMD_KEYS.len() {
         command_fields.push(Field::check(
             "cmd_more",
-            format!(
-                "{} more commands in bin/ are not linked; PATH mode puts them all on the PATH",
-                offered.len() - CMD_KEYS.len()
+            t!(
+                "installer-more-commands",
+                count = offered.len() - CMD_KEYS.len()
             ),
             false,
         ));
     }
+    // What the defaults would replace: a command link or the launcher
+    // entry that something Rick did not create already holds. Then the
+    // way out is shown, not left in Advanced options: the replace box
+    // above them, and the commands to untick opened.
+    let bin_dir = layout.bin_dir();
+    let command_in_the_way = !appimage
+        && offered
+            .iter()
+            .any(|c| install::is_in_the_way(&bin_dir.join(&c.name), scan, layout, matched));
+    let entry_in_the_way = detected.kind == Kind::Gui
+        && install::is_in_the_way(&layout.desktop_path(&id), scan, layout, matched);
+    let in_the_way = command_in_the_way || entry_in_the_way;
     let toolchain = detected.kind == Kind::Cli;
     if toolchain && !command_fields.is_empty() {
         form = form.field(
-            Field::disclosure(K_COMMANDS_OPEN, t!("installer-commands-to-link"), "", false)
-                .counted(),
+            Field::disclosure(
+                K_COMMANDS_OPEN,
+                t!("installer-commands-to-link"),
+                "",
+                command_in_the_way,
+            )
+            .counted(),
         );
         for field in command_fields.drain(..) {
             form = form.field(field);
         }
+    }
+    if in_the_way {
+        form = form.field(Field::check(
+            K_OVERWRITE,
+            t!("installer-overwrite-command-links-and-desktop-entries"),
+            false,
+        ));
     }
     let category_index = detected
         .desktop
@@ -1013,14 +1181,14 @@ pub fn install_form(
         .field(Field::choice(
             K_CATEGORY,
             t!("installer-category-gui"),
-            CATEGORIES.iter().map(|c| (*c).to_owned()).collect(),
+            category_options(),
             category_index,
         ))
         .field(Field::text(
             K_WM_CLASS,
             t!("installer-startupwmclass-gui"),
             detected.wm_class().unwrap_or_default(),
-            "editable later in Installed Apps",
+            t!("installer-startupwmclass-hint"),
         ));
     for field in command_fields {
         form = form.field(field);
@@ -1030,8 +1198,11 @@ pub fn install_form(
             K_PATH_MODE,
             t!("installer-commands-cli"),
             vec![
-                format!("Symlinks in {}", layout.bin_dir().display()),
-                "Add the bin folder to the PATH of new shells".to_owned(),
+                t!(
+                    "installer-symlinks-in",
+                    dir = layout.bin_dir().display().to_string()
+                ),
+                t!("installer-bin-folder-on-path"),
             ],
             0,
         ))
@@ -1039,19 +1210,19 @@ pub fn install_form(
             K_ENV,
             t!("installer-variable-path-mode"),
             "",
-            "JAVA_HOME, pointing at the version folder",
+            t!("installer-variable-hint"),
         ))
         .field(
             Field::text(
                 K_SHA,
                 t!("installer-expected-sha-256"),
                 "",
-                "optional; the hash the vendor publishes",
+                t!("installer-expected-sha-256-hint"),
             )
             .mono(),
         );
     if !forced {
-        let mut update_options = vec!["New install".to_owned()];
+        let mut update_options = vec![t!("installer-new-install")];
         update_options.extend(
             scan.apps
                 .iter()
@@ -1067,17 +1238,18 @@ pub fn install_form(
             selected,
         ));
     }
-    form = form
-        .field(Field::check(
+    if !in_the_way {
+        form = form.field(Field::check(
             K_OVERWRITE,
             t!("installer-overwrite-command-links-and-desktop-entries"),
             false,
-        ))
-        .field(Field::check(
-            K_DOWNGRADE,
-            t!("installer-allow-downgrade"),
-            false,
         ));
+    }
+    form = form.field(Field::check(
+        K_DOWNGRADE,
+        t!("installer-allow-downgrade"),
+        false,
+    ));
     let preview_detected = Arc::clone(detected);
     let preview_scan = scan.clone();
     let preview_layout = layout.clone();
@@ -1091,6 +1263,7 @@ pub fn install_form(
             &preview_layout,
             preview_forced.as_ref(),
             &preview_libraries,
+            force_arch,
         )
         .rows
     }))
@@ -1132,20 +1305,28 @@ fn spawn_install(
     jobs: &JobRunner,
 ) -> ActionOutcome {
     let name = if plan.is_update() {
-        format!("Update {} to {}", plan.name, plan.version)
+        t!(
+            "installer-job-update",
+            name = plan.name.as_str(),
+            version = plan.version.as_str()
+        )
     } else {
-        format!("Install {} {}", plan.name, plan.version)
+        t!(
+            "installer-job-install",
+            name = plan.name.as_str(),
+            version = plan.version.as_str()
+        )
     };
     let staging = plan.layout.staging(&plan.id, &plan.version);
     installer.provider.set_busy(&staging, true);
-    let platform = Arc::clone(installer.provider.platform());
+    let host = Arc::clone(installer.provider.host());
     let installer = Arc::clone(installer);
     let handle = jobs.spawn_named(name, move |job| async move {
         let progress = job.progress.clone();
         let cancel = job.cancel.clone();
         let libraries = installer.libraries();
         let result = ext::blocking(move || {
-            install::install(&plan, &scan, &*platform, &libraries, &progress, &cancel).map(drop)
+            install::install(&plan, &scan, &*host, &libraries, &progress, &cancel).map(drop)
         })
         .await;
         installer.provider.set_busy(&staging, false);
@@ -1154,10 +1335,12 @@ fn spawn_install(
     ActionOutcome::Started(handle.id)
 }
 
-/// The name of the job that reads an archive for its install form.
+/// The English name of the job that reads an archive for its install form,
+/// by which the acceptance tests find it.
 pub const READING_ARCHIVE: &str = "Reading archive…";
 
-/// The name of the job that reads an AppImage for its install form.
+/// The English name of the job that reads an AppImage for its install
+/// form, by which the acceptance tests find it.
 pub const READING_APPIMAGE: &str = "Reading AppImage…";
 
 /// Opens the install form once the archive is read and, on confirmation,
@@ -1166,10 +1349,13 @@ pub const READING_APPIMAGE: &str = "Reading AppImage…";
 /// an earlier look at the same file opens the form at once. The form and
 /// the rest of the action travel through the [`FormLater`] the outcome
 /// carries: the host shows the form, the application runs the rest.
+/// `force_arch` gives the override of an architecture mismatch before the
+/// form opens ([`assemble`]).
 fn install_through_form(
     installer: &Arc<Installer>,
     archive: &Path,
     update_of: Option<&Installed>,
+    force_arch: bool,
     jobs: &JobRunner,
 ) -> ActionOutcome {
     let (sender, later) = FormLater::channel();
@@ -1196,6 +1382,7 @@ fn install_through_form(
                 matched.as_ref(),
                 forced,
                 &libraries,
+                force_arch,
             );
             let then = Continuation::new(label, move |values| {
                 let Some(values) = values else {
@@ -1208,14 +1395,15 @@ fn install_through_form(
                     &layout,
                     update_of.as_ref(),
                     &libraries,
+                    force_arch,
                 );
                 if let Some(problem) = assembled.problem() {
                     return Err(err(InstallError::Invalid(problem.to_owned())));
                 }
                 let Some(plan) = assembled.plan else {
-                    return Err(err(InstallError::Invalid(
-                        "pick the main executable".to_owned(),
-                    )));
+                    return Err(err(InstallError::Invalid(t!(
+                        "installer-pick-main-executable"
+                    ))));
                 };
                 Ok(spawn_install(&installer, plan, scan, &jobs))
             });
@@ -1232,9 +1420,9 @@ fn install_through_form(
         .file_name()
         .map_or_default(|n| n.to_string_lossy().into_owned());
     let reading = if appimage::is_appimage(&archive, &listed_as) {
-        READING_APPIMAGE
+        t!("installer-reading-appimage")
     } else {
-        READING_ARCHIVE
+        t!("installer-reading-archive")
     };
     jobs.spawn_named(reading, move |job| async move {
         let total = std::fs::metadata(&archive).ok().map(|m| m.len());
@@ -1253,12 +1441,18 @@ fn install_through_form(
     ActionOutcome::Later(later)
 }
 
-/// `rick install <archive>`: *Install as application…* from the command
-/// line. The archive, resolved against the caller's working directory, is
-/// read by the job *Reading archive…* and the install form opens in the
-/// running Rick with every guess editable; the caller's terminal gets
-/// exit status zero at once, and an error (no such file, not an archive,
-/// another platform) with status 1.
+/// `rick install [--force-arch] <archive>`: *Install as application…*
+/// from the command line. The archive, resolved against the caller's
+/// working directory, is read by the job *Reading archive…* and the
+/// install form opens in the running Rick with every guess editable; the
+/// caller's terminal gets exit status zero at once, and an error (no such
+/// file, not an archive, another platform) with status 1.
+///
+/// A program built for another machine is refused as from the menu: the
+/// form holds the install back. With `--force-arch`, before or after the
+/// archive, the form opens with that override given, as if *Install
+/// anyway* had been chosen: the mismatch is a warning in the summary and
+/// the install goes ahead. The flag overrides nothing else.
 pub struct InstallCommand(Arc<Installer>);
 
 impl CliCommand for InstallCommand {
@@ -1270,8 +1464,12 @@ impl CliCommand for InstallCommand {
         if !crate::supported() {
             return Err(err(InstallError::Unsupported));
         }
-        let [archive] = ctx.args.as_slice() else {
-            return Err(Error::Unsupported("usage: rick install <archive>"));
+        let force_arch = ctx.args.iter().any(|arg| arg == FORCE_ARCH);
+        let rest: Vec<&String> = ctx.args.iter().filter(|arg| *arg != FORCE_ARCH).collect();
+        let [archive] = rest.as_slice() else {
+            return Err(Error::Unsupported(
+                "usage: rick install [--force-arch] <archive>",
+            ));
         };
         let path = Path::new(archive);
         let path = if path.is_absolute() {
@@ -1287,7 +1485,7 @@ impl CliCommand for InstallCommand {
             return Err(Error::Unsupported("the archive must be a file"));
         }
         Ok(CliOutcome::Outcome(install_through_form(
-            &self.0, &path, None, jobs,
+            &self.0, &path, None, force_arch, jobs,
         )))
     }
 }
@@ -1330,8 +1528,9 @@ impl CliCommand for InstallRickCommand {
             return Err(Error::Unsupported("the folder must hold the rick binary"));
         }
         if !detect::valid_version(version) {
-            return Err(err(InstallError::Invalid(format!(
-                "the version {version:?} cannot name a folder"
+            return Err(err(InstallError::Invalid(t!(
+                "installer-version-invalid",
+                version = version.as_str()
             ))));
         }
         let version = version.clone();
@@ -1339,8 +1538,12 @@ impl CliCommand for InstallRickCommand {
         let layout = installer.provider.user_layout();
         let staging = layout.staging(install::RICK_ID, &version);
         installer.provider.set_busy(&staging, true);
-        let platform = Arc::clone(installer.provider.platform());
-        let name = format!("Install Rick {version}");
+        let host = Arc::clone(installer.provider.host());
+        let name = t!(
+            "installer-job-install",
+            name = "Rick",
+            version = version.as_str()
+        );
         let handle = jobs.spawn_named(name, move |job| async move {
             let progress = job.progress.clone();
             let cancel = job.cancel.clone();
@@ -1364,7 +1567,7 @@ impl CliCommand for InstallRickCommand {
                     .map(|app| app.record.clone());
                 let plan =
                     install::rick_plan(layout, &folder, &version, Arc::new(index), update_of);
-                install::install(&plan, &scan, &*platform, &libraries, &progress, &cancel).map(drop)
+                install::install(&plan, &scan, &*host, &libraries, &progress, &cancel).map(drop)
             })
             .await;
             installer.provider.set_busy(&staging, false);
@@ -1381,11 +1584,14 @@ impl Action for Install {
     fn id(&self) -> ActionId {
         INSTALL
     }
-    fn label(&self) -> String {
-        t!("installer-install-as-application")
+    fn label(&self) -> Text {
+        Text("installer-install-as-application")
     }
     fn group(&self) -> ActionGroup {
         GROUP
+    }
+    fn icon(&self) -> &'static str {
+        "DOWNLOAD_SIMPLE"
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -1409,7 +1615,7 @@ impl Action for Install {
         let archive = selected_source(&self.0, &ctx).ok_or(Error::Unsupported(
             "select one tar or zip archive or one AppImage on the local disk",
         ))?;
-        Ok(install_through_form(&self.0, &archive, None, jobs))
+        Ok(install_through_form(&self.0, &archive, None, false, jobs))
     }
 }
 
@@ -1417,24 +1623,39 @@ impl Action for Install {
 /// [`appimage::run`]. Nothing is installed. Where the file needs FUSE 2
 /// and the machine does not have it, nothing is started and the warning
 /// is shown: what is missing, the install line of each distribution and
-/// where to read more.
+/// where to read more. It is not offered on a file inside the mount of a
+/// running AppImage, from where nothing is started.
 pub struct Run(Arc<Installer>);
+
+impl Run {
+    /// The AppImage *Run* would start: the one selected, unless it is
+    /// inside the mount of a running AppImage.
+    fn runnable(&self, ctx: &ActionCtx) -> Option<PathBuf> {
+        selected_appimage(&self.0, ctx).filter(|path| !self.0.in_appimage_mount(path))
+    }
+}
 
 impl Action for Run {
     fn id(&self) -> ActionId {
         RUN
     }
-    fn label(&self) -> String {
-        t!("installer-run")
+    fn label(&self) -> Text {
+        Text("installer-run")
     }
     fn group(&self) -> ActionGroup {
         GROUP
+    }
+    fn icon(&self) -> &'static str {
+        "PLAY"
+    }
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::Run)
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
     }
     fn availability(&self, ctx: &ActionCtx) -> Availability {
-        if !crate::supported() || selected_appimage(&self.0, ctx).is_none() {
+        if !crate::supported() || self.runnable(ctx).is_none() {
             Availability::Hidden
         } else {
             Availability::Enabled
@@ -1449,10 +1670,11 @@ impl Action for Run {
         if !crate::supported() {
             return Err(err(InstallError::Unsupported));
         }
-        let path = selected_appimage(&self.0, &ctx)
+        let path = self
+            .runnable(&ctx)
             .ok_or(Error::Unsupported("select one AppImage on the local disk"))?;
-        let platform = self.0.provider.platform();
-        match appimage::run(&**platform, &self.0.libraries(), &path)? {
+        let host = self.0.provider.host();
+        match appimage::run(&**host, &self.0.libraries(), &path)? {
             appimage::Ran::Started => {}
             appimage::Ran::NeedsFuse2 => ui.show(
                 &t!("installer-fuse2-title"),
@@ -1471,8 +1693,8 @@ impl Action for Apps {
     fn id(&self) -> ActionId {
         APPS
     }
-    fn label(&self) -> String {
-        t!("installer-installed-apps")
+    fn label(&self) -> Text {
+        Text("installer-installed-apps")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1519,8 +1741,8 @@ impl Action for OpenFolder {
     fn id(&self) -> ActionId {
         OPEN_FOLDER
     }
-    fn label(&self) -> String {
-        t!("installer-open-install-folder")
+    fn label(&self) -> Text {
+        Text("installer-open-install-folder")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1544,7 +1766,7 @@ impl Action for OpenFolder {
         let installed = selected_app(&self.0, &ctx).ok_or(Error::NotFound)?;
         Ok(ActionOutcome::Navigate(Location::new(
             ProviderId::LOCAL,
-            ext::platform::paths::from_path(&installed.dir),
+            sys::paths::from_path(&installed.dir),
         )))
     }
 }
@@ -1556,8 +1778,8 @@ impl Action for Launch {
     fn id(&self) -> ActionId {
         LAUNCH
     }
-    fn label(&self) -> String {
-        t!("installer-launch")
+    fn label(&self) -> Text {
+        Text("installer-launch")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1591,8 +1813,8 @@ impl Action for Update {
     fn id(&self) -> ActionId {
         UPDATE
     }
-    fn label(&self) -> String {
-        t!("installer-update-from-archive")
+    fn label(&self) -> Text {
+        Text("installer-update-from-archive")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1615,7 +1837,10 @@ impl Action for Update {
     ) -> Result<ActionOutcome, Error> {
         let installed = selected_app(&self.0, &ctx).ok_or(Error::NotFound)?;
         let Some(text) = ui.prompt(
-            &format!("Update {} from archive", installed.record.name),
+            &t!(
+                "installer-update-from-archive-title",
+                name = installed.record.name.as_str()
+            ),
             "",
         ) else {
             return Ok(ActionOutcome::Done);
@@ -1635,6 +1860,7 @@ impl Action for Update {
             &self.0,
             &archive,
             Some(&installed),
+            false,
             jobs,
         ))
     }
@@ -1647,8 +1873,8 @@ impl Action for Revert {
     fn id(&self) -> ActionId {
         REVERT
     }
-    fn label(&self) -> String {
-        t!("installer-revert-to-previous-version")
+    fn label(&self) -> Text {
+        Text("installer-revert-to-previous-version")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1677,7 +1903,11 @@ impl Action for Revert {
             .previous_version
             .clone()
             .ok_or_else(|| err(InstallError::NoPrevious(installed.record.name.clone())))?;
-        let name = format!("Revert {} to {previous}", installed.record.name);
+        let name = t!(
+            "installer-job-revert",
+            name = installed.record.name.as_str(),
+            version = previous
+        );
         let handle = jobs.spawn_named(name.clone(), move |job| async move {
             job.progress.report(Progress::Message(name));
             ext::blocking(move || install::revert(&installed).map(drop)).await
@@ -1693,8 +1923,8 @@ impl Action for EditLauncher {
     fn id(&self) -> ActionId {
         EDIT_LAUNCHER
     }
-    fn label(&self) -> String {
-        t!("installer-edit-launcher")
+    fn label(&self) -> Text {
+        Text("installer-edit-launcher")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1728,8 +1958,11 @@ impl Action for EditLauncher {
             })
             .unwrap_or(0);
         let form = Form::new(
-            format!("Edit launcher of {}", installed.record.name),
-            "Save",
+            t!(
+                "installer-edit-launcher-title",
+                name = installed.record.name.as_str()
+            ),
+            t!("installer-save"),
         )
         .field(Field::text(
             K_NAME,
@@ -1741,12 +1974,12 @@ impl Action for EditLauncher {
             K_ICON_FILE,
             t!("installer-icon-file"),
             "",
-            "a PNG or SVG path, to replace the icon",
+            t!("installer-icon-file-hint"),
         ))
         .field(Field::choice(
             K_CATEGORY,
             t!("installer-category"),
-            CATEGORIES.iter().map(|c| (*c).to_owned()).collect(),
+            category_options(),
             category_index,
         ))
         .field(Field::text(
@@ -1757,7 +1990,7 @@ impl Action for EditLauncher {
                 .startup_wm_class
                 .clone()
                 .unwrap_or_default(),
-            "the window class, once the app has run",
+            t!("installer-window-class-hint"),
         ));
         let Some(values) = ui.form(form) else {
             return Ok(ActionOutcome::Done);
@@ -1785,8 +2018,8 @@ impl Action for Uninstall {
     fn id(&self) -> ActionId {
         UNINSTALL
     }
-    fn label(&self) -> String {
-        t!("installer-uninstall")
+    fn label(&self) -> Text {
+        Text("installer-uninstall")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1818,28 +2051,38 @@ impl Action for Uninstall {
         let last_path_mode = installed.record.path_mode == Some(PathMode::Path)
             && !others.iter().any(|r| r.path_mode == Some(PathMode::Path))
             && install::has_profile_line(&installed.layout);
-        let mut text = format!(
-            "Uninstall {} {}? This removes exactly:\n",
-            installed.record.name, installed.record.version
+        let mut text = t!(
+            "installer-uninstall-question",
+            name = installed.record.name.as_str(),
+            version = installed.record.version.as_str()
         );
+        text.push('\n');
         for path in install::uninstall_list(&installed) {
             let _ = writeln!(text, "  {}", path.display());
         }
-        text.push_str(
-            "The app's own settings and data, for instance under ~/.config and ~/.local/share, are left untouched.",
-        );
+        text.push_str(&t!("installer-uninstall-data-stays"));
         if last_path_mode {
-            text.push_str(
-                "\nThis is the last PATH-mode toolchain: the line Rick added to ~/.profile is removed too.",
-            );
+            text.push('\n');
+            text.push_str(&t!("installer-uninstall-profile-line"));
         }
         if !ui.confirm(&t!("installer-uninstall-2"), &text) {
             return Ok(ActionOutcome::Done);
         }
-        let name = format!("Uninstall {}", installed.record.name);
+        let name = t!(
+            "installer-job-uninstall",
+            name = installed.record.name.as_str()
+        );
         let handle = jobs.spawn_named(name.clone(), move |job| async move {
             job.progress.report(Progress::Message(name));
-            ext::blocking(move || install::uninstall(&installed, &others, last_path_mode)).await
+            let layout = installed.layout.clone();
+            let left =
+                ext::blocking(move || install::uninstall(&installed, &others, last_path_mode))
+                    .await?;
+            if !left.is_empty() {
+                job.progress
+                    .report(Progress::Message(install::left_text(&layout, &left)));
+            }
+            Ok(())
         });
         Ok(ActionOutcome::Started(handle.id))
     }
@@ -1852,8 +2095,8 @@ impl Action for Repair {
     fn id(&self) -> ActionId {
         REPAIR
     }
-    fn label(&self) -> String {
-        t!("installer-repair")
+    fn label(&self) -> Text {
+        Text("installer-repair")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1877,13 +2120,18 @@ impl Action for Repair {
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let installed = selected_app(&self.0, &ctx).ok_or(Error::NotFound)?;
-        let name = format!("Repair {}", installed.record.name);
+        let name = t!(
+            "installer-job-repair",
+            name = installed.record.name.as_str()
+        );
         let handle = jobs.spawn_named(name, move |job| async move {
             job.progress
                 .report(Progress::Message(install::repair_text(&installed.problems)));
             let done = ext::blocking(move || install::repair(&installed)).await?;
-            job.progress
-                .report(Progress::Message(format!("Repaired: {}", done.join(", "))));
+            job.progress.report(Progress::Message(t!(
+                "installer-repaired",
+                done = done.join(", ")
+            )));
             Ok(())
         });
         Ok(ActionOutcome::Started(handle.id))
@@ -1897,8 +2145,8 @@ impl Action for Forget {
     fn id(&self) -> ActionId {
         FORGET
     }
-    fn label(&self) -> String {
-        t!("installer-forget")
+    fn label(&self) -> Text {
+        Text("installer-forget")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1921,10 +2169,10 @@ impl Action for Forget {
     ) -> Result<ActionOutcome, Error> {
         let installed = selected_app(&self.0, &ctx).ok_or(Error::NotFound)?;
         if !ui.confirm(
-            "Forget",
-            &format!(
-                "Forget {}? Only its record is deleted; the files stay where they are.",
-                installed.record.name
+            &t!("installer-forget"),
+            &t!(
+                "installer-forget-question",
+                name = installed.record.name.as_str()
             ),
         ) {
             return Ok(ActionOutcome::Done);
@@ -1942,8 +2190,8 @@ impl Action for RemoveStaging {
     fn id(&self) -> ActionId {
         REMOVE_STAGING
     }
-    fn label(&self) -> String {
-        t!("installer-remove-staging-folder")
+    fn label(&self) -> Text {
+        Text("installer-remove-staging-folder")
     }
     fn group(&self) -> ActionGroup {
         GROUP
@@ -1964,25 +2212,32 @@ impl Action for RemoveStaging {
     fn run(
         &self,
         ctx: ActionCtx,
-        _jobs: &JobRunner,
+        jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let orphan = selected_entry(&ctx)
             .and_then(|e| self.0.provider.orphan_of(e))
             .ok_or(Error::NotFound)?;
         if !ui.confirm(
-            "Remove staging folder",
-            &format!(
-                "Remove {}? It is what an interrupted install of {} {} left behind.",
-                orphan.dir.display(),
-                orphan.app_id,
-                orphan.version
+            &t!("installer-remove-staging-folder"),
+            &t!(
+                "installer-remove-staging-question",
+                folder = orphan.dir.display().to_string(),
+                id = orphan.app_id.as_str(),
+                version = orphan.version.as_str()
             ),
         ) {
             return Ok(ActionOutcome::Done);
         }
-        std::fs::remove_dir_all(&orphan.dir).map_err(Error::from_io)?;
-        self.0.provider.rescan();
-        Ok(ActionOutcome::Done)
+        let provider = Arc::clone(&self.0.provider);
+        let name = t!("installer-remove-staging-folder");
+        let handle = jobs.spawn_named(name, move |_| {
+            ext::blocking(move || {
+                let removed = std::fs::remove_dir_all(&orphan.dir).map_err(Error::from_io);
+                provider.rescan();
+                removed
+            })
+        });
+        Ok(ActionOutcome::Started(handle.id))
     }
 }

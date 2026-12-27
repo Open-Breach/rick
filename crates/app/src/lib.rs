@@ -39,7 +39,8 @@
 //!
 //! The session (every window, pane and tab, see [`model::Session`]) is
 //! written to `session.toml` after every change, at most once per second,
-//! and once more by [`App::save_session`] on exit. A start restores it, or
+//! and once more by [`App::save_session`] on exit, with a change of
+//! `rick.toml` or `places.toml` still on its way. A start restores it, or
 //! the start layout the settings name; saved layouts live in `layouts/`.
 //!
 //! ```no_run
@@ -76,23 +77,31 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod config_file;
+mod decor;
 mod ext_settings;
 mod external;
 mod integration;
+mod late;
 mod places;
 pub mod plugins;
+mod program;
 mod registry;
 mod session;
 pub mod settings;
+mod shares;
 mod suggest;
+pub mod thumbnails;
 mod timeline;
 
 pub use command::{
-    Command, ConnectionOp, Contents, Event, FolderContents, PropertiesInfo, TransferMode,
+    Command, ConnectionOp, Contents, Event, FolderContents, PreviewDocument, PreviewTable,
+    PropertiesInfo, TransferMode,
 };
 pub use ext_settings::ExtSettings;
 pub use external::{External, ExternalReceiver, ExternalSender, external_channel};
 pub use integration::{INSTALL_RICK_COMMAND, IntegrationCommand};
+pub use late::Awaited;
 /// What the Hash dialogue draws with (the format, the rendering, the
 /// Verify logic), re-exported for the UI.
 pub use ops::hash;
@@ -112,19 +121,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use config_file::Save;
 use ext::{
-    ActionCtx, ActionOutcome, Availability, Capabilities, CliCtx, CliOutcome, DecorateCtx,
-    Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState, FsChange,
-    Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query, QueryKind,
-    Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
+    ActionCtx, ActionId, ActionOutcome, ActionRole, Availability, Capabilities, CliCtx, CliOutcome,
+    ConnectionSection, Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState,
+    FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query,
+    QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
 };
 use futures::StreamExt;
 use model::{
     Column, ConnectionEntry, JobState, Model, PaneId, Place, SelectionChange, Session, Settings,
-    SettingsChange, SortDir, TabId, Volume,
+    SettingsChange, SortDir, TabId, TabSession, UnmountedVolume, Volume, WindowId, WorkspaceId,
 };
 use ops::{Applied, Conflicts, PermissionsCommand, PinStore, Scheduler};
 use platform::{Platform, TrashedItem};
+use program::Program;
 use runtime::{JobEvent, JobRunner, mpsc};
 use tracing::{debug, warn};
 use types::{
@@ -160,6 +171,9 @@ pub struct Plugin {
     pub name: String,
     /// What its manifest says it does; empty when it says nothing.
     pub description: String,
+    /// The name of its icon, as its manifest gives it; empty when it gives
+    /// none.
+    pub icon: String,
     /// The version its manifest gives.
     pub version: String,
     /// The extension points its manifest lists.
@@ -170,9 +184,12 @@ pub struct Plugin {
     /// The names of an entry directly inside a folder that make the folder
     /// its business, as its manifest lists them: `.git`.
     pub markers: Vec<String>,
-    /// The kinds of connection it adds to *Add…* in the side panel, as its
-    /// manifest lists them.
+    /// The kinds of connection it adds to *Connect…* in the side panel, as
+    /// its manifest lists them.
     pub connections: Vec<ConnectionKind>,
+    /// The kinds of contribution its manifest lists that this Rick does not
+    /// know, by the names it gives them.
+    pub unknown_kinds: Vec<String>,
     /// Loaded, disabled or refused.
     pub status: PluginStatus,
     /// The plugin's directory.
@@ -233,6 +250,18 @@ impl Mailbox {
 
 /// A message from a background task to the loop.
 enum Msg {
+    /// The form an action asked for later and the rest of the action; none
+    /// when its job failed or was cancelled, which the job said itself.
+    FormArrived(PaneId, Option<Box<(ext::Form, ext::Continuation)>>),
+    /// The title and the text the action with this label shows later, if it
+    /// brings any, or why it could not be read.
+    TextArrived(PaneId, String, Result<Option<(String, String)>, Error>),
+    /// The desktop's light-or-dark answer, now or after a change.
+    SystemScheme(Option<platform::ColorScheme>),
+    /// The desktop's accent colour, now or after a change.
+    SystemAccent(Option<[u8; 3]>),
+    /// The colours of the desktop's theme changed (issue 362).
+    SystemColours(Option<platform::ThemeColours>),
     Batch {
         pane: PaneId,
         generation: u64,
@@ -243,6 +272,12 @@ enum Msg {
         generation: u64,
         result: Result<(), Error>,
     },
+    /// A search index says that its availability changed.
+    SearchIndexes,
+    /// A decorator says that it changed.
+    Decorators,
+    /// The next piece of the entries that decorators are handed.
+    Decorate(decor::Walk),
     /// The wait before a lost connection is tried again is over.
     RetryLost {
         pane: PaneId,
@@ -254,15 +289,19 @@ enum Msg {
         change: FsChange,
     },
     Settings(Result<Settings, Error>),
+    /// `places.toml` changed on the disk and was read again.
+    Places(Result<Option<Vec<Place>>, Error>),
+    /// The settings or the Places file was written, with the copy that was
+    /// made of the file it replaced.
+    ConfigSaved(PathBuf, Result<Option<PathBuf>, Error>),
     Preview {
         pane: PaneId,
         generation: u64,
         result: Result<Box<dyn PreviewDoc>, Error>,
         /// The previewer that was asked.
         previewer: ExtId,
-        /// The previewer is the one of last resort: no other claims the
-        /// file.
-        last_resort: bool,
+        /// What it was chosen by; `None` for one the user named.
+        scored: Option<Box<Scored>>,
         /// The bytes served and the file's size, when the previewer got a
         /// prefix of a remote file.
         prefix: Option<(u64, Option<u64>)>,
@@ -285,10 +324,10 @@ enum Msg {
         pane: PaneId,
         generation: u64,
     },
-    /// A thumbnail render finished.
+    /// The work of a thumbnail ended and its place is free, whether it was
+    /// drawn, failed or was cancelled.
     Thumbnail {
-        id: EntryId,
-        size: u32,
+        ticket: u64,
         frame: Option<ext::Frame>,
     },
     /// A batch of an expanded folder's children, in Tree view.
@@ -318,6 +357,15 @@ enum Msg {
         path: PathBuf,
         contents: FolderContents,
     },
+    /// A folder's contents were counted for the Size column.
+    FolderSized {
+        pane: PaneId,
+        generation: u64,
+        id: EntryId,
+        bytes: u64,
+        /// When the folder was changed last as the count began.
+        modified: Option<std::time::SystemTime>,
+    },
     /// A permission job ended.
     PermissionsApplied {
         pane: PaneId,
@@ -329,6 +377,9 @@ enum Msg {
     PreviewNone {
         pane: PaneId,
         generation: u64,
+        /// What the previewers were asked with; `None` when the user named
+        /// one.
+        scored: Option<Box<Scored>>,
         /// The file's mode string and `owner:group`, where they could be
         /// read.
         permissions: Option<String>,
@@ -341,7 +392,24 @@ enum Msg {
         /// read.
         permissions: Option<String>,
     },
-    /// The pane's *Copy* read the file: its text, for the clipboard.
+    /// The pane's file is a socket, a pipe or a device, or a link to one:
+    /// nothing was read.
+    PreviewSpecial {
+        pane: PaneId,
+        generation: u64,
+        /// Which of them, where the platform says.
+        kind: Option<platform::fs::SpecialKind>,
+        /// The entry's mode string and `owner:group`, where they could be
+        /// read.
+        permissions: Option<String>,
+    },
+    /// The pane's entry is a link to a folder: nothing was read.
+    PreviewFolder {
+        pane: PaneId,
+        generation: u64,
+    },
+    /// The pane's *Copy* read the file or the table: its text, for the
+    /// clipboard.
     PreviewText {
         result: Result<String, Error>,
     },
@@ -349,6 +417,9 @@ enum Msg {
     PreviewCapped {
         pane: PaneId,
         generation: u64,
+        /// What the previewers were asked with; `None` when the user named
+        /// one.
+        scored: Option<Box<Scored>>,
         size: u64,
         cap: u64,
     },
@@ -386,6 +457,9 @@ enum Msg {
     Schedule,
     /// The mounted volumes were enumerated.
     Volumes(Result<Vec<Volume>, Error>),
+    /// The plugged-in drives that are not mounted, as looked up after the
+    /// volumes.
+    Unmounted(Vec<UnmountedVolume>),
     /// Whether the system has a tool for formatting a drive, as looked up
     /// with the volumes: one that is installed while Rick runs is found.
     FormatTool(bool),
@@ -396,6 +470,14 @@ enum Msg {
         /// Run; Edit otherwise.
         run: bool,
     },
+    /// A file with the execute bit turned out to be no program, or the
+    /// user let an AppImage run that is named like a document.
+    Launched {
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        what: Launched,
+    },
     /// Open's job answered: the archive provider browses the file as a
     /// location (navigate there), or does not (the system default).
     Opened {
@@ -403,6 +485,30 @@ enum Msg {
         tab: TabId,
         entry: Entry,
         location: Option<Location>,
+    },
+    /// Open's job answered for a link: it leads to a folder (navigate to
+    /// the link's own path), or it does not (open it as a file).
+    OpenedLink {
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        folder: bool,
+    },
+    /// The clipboard was read for a paste into the context's folder.
+    Clipboard {
+        action: ext::ActionId,
+        ctx: Box<ActionCtx>,
+        result: Result<Option<ops::Clipboard>, Error>,
+    },
+    /// The folders of a closed workspace were looked at: open it again.
+    ClosedLookedAt(Box<model::ClosedWorkspace>),
+    /// What was dropped on the folder `to` was looked at: `sources` are to
+    /// be brought there.
+    Dropped {
+        sources: Vec<Location>,
+        to: Location,
+        kind: ops::TransferKind,
+        pane: PaneId,
     },
     /// `Command::GoTo`'s job answered: where the typed path leads, `None`
     /// where the provider could not say or nothing of it exists.
@@ -413,6 +519,14 @@ enum Msg {
         from: Location,
         typed: Location,
         reached: Option<Reached>,
+    },
+    /// A drive was mounted, or a share connected, for a pane.
+    FolderReached {
+        pane: PaneId,
+        tab: TabId,
+        /// Where the tab was when it was asked for.
+        from: Location,
+        folder: PathBuf,
     },
     /// The pause after the search box's last keystroke is over: ask the
     /// indexes.
@@ -469,6 +583,16 @@ enum Msg {
     },
 }
 
+/// What a job that looks at a program before it starts leaves to do.
+enum Launched {
+    /// It is no program: open it by its type.
+    ByType,
+    /// The user agreed: this action, which is for running it, may.
+    By(ActionId),
+    /// It could not be started.
+    Failed(Error),
+}
+
 /// How long changes are collected before the decorators run again.
 const REDECORATE_AFTER: Duration = Duration::from_millis(150);
 /// How often the mounted volumes are enumerated again, whatever the
@@ -491,34 +615,32 @@ pub const RETRY_LOST_AFTER: [Duration; 3] = [
 /// How long one [`App::poll`] may spend applying messages before it leaves
 /// the rest to the next one.
 const POLL_BUDGET: Duration = Duration::from_millis(8);
+/// How long a drop waits for the look at the one before it: that one may be
+/// from a network share that never answers.
+const DROP_TURN: Duration = Duration::from_secs(1);
+/// How long *Reopen closed tab* looks whether the tab's folders are still
+/// there: a network share may never say.
+const REOPEN_LOOK: Duration = Duration::from_secs(1);
 /// How long a reveal waits for its files to be listed before it selects
 /// what is there.
 const REVEAL_FOR: Duration = Duration::from_secs(5);
 
-/// The line typed into a console to take its shell to `path`: quoted for
-/// the shell, with a leading space so a shell that ignores such lines
-/// keeps it out of its history, and Enter.
-/// The embedded console's action, `ext-action-terminal`'s *Open console*.
-const EMBEDDED_CONSOLE: ext::ActionId = ext::ActionId("terminal.console");
-/// *Run* on an AppImage, `ext-installer`'s action: what Enter and a
-/// double-click on an AppImage do where the plugin is loaded
-/// (specs/ext-installer.md "AppImages").
-const APPIMAGE_RUN: ext::ActionId = ext::ActionId("installer.run");
-/// How much of a file with the execute bit is read to tell a binary from
-/// a script.
-const PROGRAM_PROBE: u64 = 4096;
-
-/// Whether the file is a binary and no script: its first 4 KiB hold a NUL
-/// byte (SPEC.md *Executables and scripts*).
-fn is_binary(path: &Path) -> Result<bool, Error> {
-    use std::io::Read as _;
-    let mut head = Vec::new();
-    std::fs::File::open(path)
-        .map_err(Error::from_io)?
-        .take(PROGRAM_PROBE)
-        .read_to_end(&mut head)
-        .map_err(Error::from_io)?;
-    Ok(head.contains(&0))
+/// Asks before a program starts that goes by the name of a document, a
+/// picture, audio, video or an archive: whether to run it. Cancel is what
+/// Enter picks.
+async fn ask_disguised(prompts: &Prompts, name: &str) -> bool {
+    let answer = prompts
+        .ask(
+            ext::t!("run-disguised-title"),
+            ext::t!("run-disguised-text", name = name),
+            QuestionKind::Choice {
+                options: vec![ext::t!("cancel"), ext::t!("run-script-run")],
+                default: 0,
+            },
+            true,
+        )
+        .await;
+    answer == Answer::Choice(1)
 }
 
 /// The line that runs the script `name` of the console's folder, as it is
@@ -528,6 +650,9 @@ fn run_line(name: &str) -> Vec<u8> {
     format!("'./{quoted}'\r").into_bytes()
 }
 
+/// The line typed into a console to take its shell to `path`: quoted for
+/// the shell, with a leading space so a shell that ignores such lines
+/// keeps it out of its history, and Enter.
 fn cd_command(path: &Path) -> Vec<u8> {
     if ext::Platforms::current() == ext::Platforms::WINDOWS {
         format!(" cd /d \"{}\"\r", path.display()).into_bytes()
@@ -559,8 +684,8 @@ pub const PREVIEW_ALWAYS: &str = "preview_always";
 /// The kernel's English messages, `locales/en.ftl` of the repository:
 /// every key of the shell, the dialogues, the menus and the core actions.
 pub const LOCALE_EN: &str = include_str!("../../../locales/en.ftl");
-/// The kernel's German messages, `locales/de.ftl`: the Settings screen and
-/// the context menus at least, the rest falling back to English.
+/// The kernel's German messages, `locales/de.ftl`; a key it lacks falls
+/// back to English.
 pub const LOCALE_DE: &str = include_str!("../../../locales/de.ftl");
 
 /// The pinned list as the pin actions see it. The list itself lives in the
@@ -660,10 +785,35 @@ struct PreviewJob {
     full: Entry,
     generation: u64,
     cancel: CancelToken,
+    /// How many previewers there were when it was opened: one that came
+    /// since was not asked.
+    asked: usize,
+    /// What its previewer was chosen by, once it answered; `None` for one
+    /// the user named.
+    scored: Option<Box<Scored>>,
     /// No loaded previewer claims the file but the one of last resort,
     /// or none at all: a plugin that is not there may be suggested for
     /// it ([`App::preview_suggestion`]).
     unclaimed: bool,
+}
+
+/// What a previewer was chosen by.
+struct Scored {
+    /// The entry that is shown: the target of a link.
+    shown: Entry,
+    /// The first bytes of its content.
+    sniff: Vec<u8>,
+    /// The score of the one that was chosen, 0 when nobody claimed the file.
+    score: u8,
+}
+
+impl Scored {
+    /// Whether one of `late` would have been chosen, had it been there.
+    fn outscored_by(&self, late: &[Arc<dyn Previewer>]) -> bool {
+        late.iter()
+            .map(|previewer| previewer.score(&self.shown, &self.sniff))
+            .any(|score| score > 0 && score >= self.score)
+    }
 }
 
 /// What a pane's listing was started for; a different key means relist.
@@ -672,8 +822,9 @@ struct ListKey {
     tab: TabId,
     location: Location,
     opts: ListOptions,
-    /// The subtree search text, when the filter searches the subtree.
-    search: Option<String>,
+    /// The subtree search text, when the filter searches the subtree, and
+    /// what it is looked for in.
+    search: Option<(String, QueryKind)>,
 }
 
 /// The running listing of one expanded folder in Tree view.
@@ -702,6 +853,10 @@ struct Live {
     buffer: Option<Vec<Entry>>,
     /// The decorators that apply to the location.
     decorators: Vec<Arc<dyn Decorator>>,
+    /// The locations watched for them.
+    watched: Vec<Location>,
+    /// How often the whole folder was decorated again.
+    round: u64,
     /// A re-decoration is scheduled after the debounce.
     redecorate_scheduled: bool,
     /// The expanded folders' listings in flight.
@@ -744,6 +899,8 @@ pub struct App {
     prompts: Arc<Prompts>,
     /// The per-volume queue the copy and move jobs go through.
     scheduler: Arc<Scheduler>,
+    /// Reads the clipboard for a paste, on another thread.
+    clipboard: ops::ClipboardReader,
     /// The jobs shown as *Waiting* right now.
     waiting: BTreeSet<JobId>,
     /// The `rick://` provider, told when a view's contents changed.
@@ -756,17 +913,26 @@ pub struct App {
     mailbox: Mailbox,
     rx: mpsc::UnboundedReceiver<Msg>,
     live: BTreeMap<PaneId, Live>,
+    /// Numbers the listings, so that what a stopped one still sends is told
+    /// from the pane's next one's.
+    list_generation: u64,
     /// Listing jobs, kept out of the job table.
     internal: BTreeSet<JobId>,
     /// Jobs an action or an undo started, by the pane to refresh when they
     /// finish.
     pane_jobs: BTreeMap<JobId, PaneId>,
+    /// Cancelled once the drop made last was looked at and handed on: the
+    /// next one waits for that, so that drops keep their order.
+    last_drop: Option<CancelToken>,
+    /// The windows a closed workspace is to be opened again in, the first
+    /// of them once its folders are looked at.
+    reopening: VecDeque<WindowId>,
     undo: Vec<Box<dyn UndoCommand>>,
     redo: Vec<Box<dyn UndoCommand>>,
     settings_path: PathBuf,
     settings_watch: CancelToken,
     /// Writes the settings file in order, one at a time.
-    settings_saver: mpsc::UnboundedSender<Settings>,
+    settings_saver: config_file::Saver<Settings>,
     /// What this process wrote lately, after what the file held when it
     /// was read at the start: a reload that matches one is the watcher
     /// reporting our own write, or the file as it was before a change that
@@ -783,16 +949,21 @@ pub struct App {
     /// The entry a pane previews through one previewer whatever the
     /// scores say, after [`Command::PreviewWith`].
     preview_with: BTreeMap<PaneId, (EntryId, ExtId)>,
-    /// Thumbnails being rendered, so a cell asked for twice renders once.
-    thumbnails: BTreeSet<(EntryId, u32)>,
+    /// The link a pane has selected that was found to lead to a folder:
+    /// it has no preview, as a folder has none, while it stays the
+    /// selection.
+    preview_folder: BTreeMap<PaneId, EntryId>,
+    /// The thumbnails waiting and being drawn.
+    thumbnails: thumbnails::Queue,
     /// The time slider's reads, answers and travels.
     timelines: timeline::Timelines,
     /// Events from start-up, delivered on the first poll.
     pending: Vec<Event>,
-    /// The forms actions will show once a job of theirs finishes
-    /// ([`ActionOutcome::Later`]), with the pane each ran in; looked at on
-    /// every poll.
-    later: Vec<(PaneId, FormLater)>,
+    /// How many forms and texts are still to come from a job of an action
+    /// ([`ActionOutcome::Later`], [`ActionOutcome::Text`]).
+    forms_awaited: usize,
+    /// How many walks of decorators over entries wait in the mailbox.
+    walks: usize,
     /// The file names `Command::Reveal` selects in a pane once its folder
     /// is listed, with when it asked; a name that never shows is dropped
     /// after [`REVEAL_FOR`].
@@ -804,7 +975,12 @@ pub struct App {
     /// console's tab.
     console_links: BTreeMap<TabId, ConsoleLink>,
     /// Writes `places.toml`, latest snapshot wins.
-    places_saver: mpsc::UnboundedSender<Vec<Place>>,
+    places_saver: config_file::Saver<Vec<Place>>,
+    places_path: PathBuf,
+    /// The configuration files that are there and could not be read, with
+    /// what is wrong with each: while `rick.toml` is one, nothing
+    /// Rick records by itself is written to it.
+    unread: BTreeMap<PathBuf, String>,
     /// Stops the volume poll.
     volumes_watch: CancelToken,
     /// The line the console that is being opened is to type: the script
@@ -842,6 +1018,8 @@ pub struct App {
     /// What each extension's providers serve, as the schemes of their
     /// locations: `azure://`, `rick://trash`.
     provider_schemes: BTreeMap<ExtId, Vec<String>>,
+    /// The enabled plugins that are still being loaded.
+    awaited: Vec<Awaited>,
     /// The third-party library a plugin's previewer reported missing in
     /// this session, by the plugin's id.
     missing_libraries: BTreeMap<String, String>,
@@ -858,6 +1036,8 @@ pub struct App {
     /// The count of that entry's contents, when it is a folder: running,
     /// or done and kept for as long as the dialogue shows the folder.
     properties_count: Option<PropertiesCount>,
+    /// The running counts of folder sizes for the lists.
+    size_jobs: BTreeMap<JobId, SizeJob>,
     /// The entries whose facts a background thread is still reading for
     /// the Properties dialogue: each ends in one `Msg::Properties`, and
     /// until then the application is busy.
@@ -901,13 +1081,22 @@ impl App {
             .config_dir
             .clone()
             .unwrap_or_else(|| config.platform.config_dir());
-        Self::with_services(config, prompts, Arc::new(ExtSettings::new(&dir)))
+        Self::with_services(
+            config,
+            prompts,
+            Arc::new(ExtSettings::new(&dir)),
+            Vec::new(),
+        )
     }
 
     /// [`with_prompts`](Self::with_prompts) with the extension settings
     /// store the binary created before the plugin host ran, so the plugins
     /// loaded there and the extensions compiled in read and write the same
-    /// values.
+    /// values. `awaited` are the enabled plugins that are not in
+    /// `config.extensions` because they are still being loaded: a tab at a
+    /// place of one of them waits for it, until
+    /// [`extension_arrived`](Self::extension_arrived) or
+    /// [`extension_failed`](Self::extension_failed) says what became of it.
     // Start-up is one straight line: registry, settings, session, loop.
     #[allow(clippy::too_many_lines)]
     #[must_use]
@@ -915,6 +1104,7 @@ impl App {
         config: Config,
         prompts: Arc<Prompts>,
         ext_settings: Arc<ExtSettings>,
+        awaited: Vec<Awaited>,
     ) -> Self {
         let Config {
             platform,
@@ -925,9 +1115,10 @@ impl App {
         } = config;
         let mut pending = Vec::new();
 
-        let mut registry = Registry::with_platform(Arc::clone(&platform) as Arc<dyn Platform>)
-            .with_prompts(Arc::clone(&prompts))
-            .with_settings_store(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>);
+        let mut registry =
+            Registry::with_host(platform::lend(Arc::clone(&platform) as Arc<dyn Platform>))
+                .with_prompts(Arc::clone(&prompts))
+                .with_settings_store(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>);
         let mounts = Arc::new(Mounts::new());
         let trash: Arc<dyn platform::Trash> = Arc::clone(&platform) as Arc<dyn platform::Trash>;
         mounts.mount(Arc::new(LocalProvider::new(trash)));
@@ -945,51 +1136,26 @@ impl App {
             Arc::clone(&scheduler),
         )
         .with_open_settings(Arc::clone(&pins) as Arc<dyn ops::OpenSettings>);
+        let clipboard = core.clipboard_reader();
         // Which extension an action came from, the kernel's own apart: the
         // Keyboard shortcuts dialogue files a plugin's actions under the
         // plugin.
         let mut action_owners = BTreeMap::new();
+        // Told below, in the language the settings name.
+        let mut refused = Vec::new();
         // And what its providers serve, for the Extensions dialogue.
         let mut provider_schemes: BTreeMap<ExtId, Vec<String>> = BTreeMap::new();
         let plugins = extensions.iter().map(|e| (&**e, true));
         for (ext, plugin) in std::iter::once((&core as &dyn Extension, false)).chain(plugins) {
             let id = ext.manifest().id;
-            let before = (
-                registry.actions().len(),
-                registry.providers().len(),
-                registry.views().len(),
-            );
+            let since = late::Mark::of(&registry);
             match registry.load(ext) {
                 Ok(()) if plugin => {
-                    for action in &registry.actions()[before.0..] {
-                        action_owners.insert(action.id().0, id);
-                    }
-                    let mut schemes: Vec<String> = registry.providers()[before.1..]
-                        .iter()
-                        .map(|provider| format!("{}://", provider.id().0))
-                        .chain(
-                            registry.views()[before.2..]
-                                .iter()
-                                .map(|(name, _)| format!("rick://{name}")),
-                        )
-                        .collect();
-                    schemes.dedup();
-                    if !schemes.is_empty() {
-                        provider_schemes.insert(id, schemes);
-                    }
+                    since.own(&registry, id, &mut action_owners, &mut provider_schemes);
                 }
                 Ok(()) => {}
-                Err(error) => {
-                    warn!(%error, ext = id.0, "extension refused");
-                    pending.push(Event::Notify {
-                        level: Level::Error,
-                        text: format!("Extension {} refused: {error}", id.0),
-                    });
-                }
+                Err(error) => refused.push((id, error)),
             }
-        }
-        for provider in registry.providers() {
-            mounts.mount(Arc::clone(provider));
         }
         // The virtual locations go on top of every provider, since the
         // Network and Cloud overviews list the others' roots; the views
@@ -1000,36 +1166,21 @@ impl App {
             Arc::clone(&pins) as Arc<dyn vfs_rick::Favorites>,
             Arc::clone(&mounts),
         ));
-        for (name, provider) in registry.views() {
-            rick.add_view(name, Arc::clone(provider));
-        }
+        late::Mark::default().serve(&registry, &mounts, &rick);
         mounts.mount(Arc::clone(&rick) as Arc<dyn ext::Provider>);
-        let mut cloud_providers: Vec<types::ProviderId> = mounts
-            .ids()
-            .into_iter()
-            .filter(|id| vfs_rick::is_cloud_provider(*id))
-            .collect();
-        cloud_providers.sort();
-        let mut network_providers: Vec<types::ProviderId> = mounts
-            .ids()
-            .into_iter()
-            .filter(|id| vfs_rick::is_network_provider(*id))
-            .collect();
-        network_providers.sort();
 
         let config_dir = config_dir.unwrap_or_else(|| platform.config_dir());
         ext_settings.load(registry.settings_schemas());
         let settings_path = config_dir.join(SETTINGS_FILE);
         let places_path = config_dir.join(PLACES_FILE);
+        // Told below, in the language the settings name.
+        let mut unread = Vec::new();
         let (places, seeded) = match places::load(&places_path) {
             Ok(Some(places)) => (places, false),
             Ok(None) => (places::defaults(&*platform), true),
             Err(error) => {
                 warn!(%error, path = %places_path.display(), "places not read");
-                pending.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Places file not read: {error}"),
-                });
+                unread.push((places_path.clone(), error));
                 (places::defaults(&*platform), false)
             }
         };
@@ -1046,10 +1197,7 @@ impl App {
             }
             Err(error) => {
                 warn!(%error, path = %settings_path.display(), "settings not read");
-                pending.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Settings file not read: {error}"),
-                });
+                unread.push((settings_path.clone(), error));
                 Settings::default()
             }
         };
@@ -1059,6 +1207,15 @@ impl App {
         ext::i18n::add_bundled("de", LOCALE_DE);
         ext::i18n::load_overrides(&config_dir);
         ext::i18n::set_language(settings.language.as_deref());
+        pending.extend(refused.iter().map(|(id, error)| late::refused(*id, error)));
+        let unread: BTreeMap<PathBuf, String> = unread
+            .into_iter()
+            .map(|(path, error)| {
+                let wrong = config_file::wrong_with(&path, &error);
+                pending.push(config_file::unread_notice(&path, &wrong, true));
+                (path, wrong)
+            })
+            .collect();
         pins.sync(&settings.pinned);
         pins.sync_open(&settings);
         for connector in registry.connectors() {
@@ -1078,7 +1235,7 @@ impl App {
                 warn!(%error, path = %session_path.display(), "session not read");
                 pending.push(Event::Notify {
                     level: Level::Warning,
-                    text: format!("Session file not read: {error}"),
+                    text: ext::t!("notice-session-not-read", error = error.to_string()),
                 });
                 None
             }
@@ -1090,7 +1247,11 @@ impl App {
                     warn!(%error, name, "start layout not read");
                     pending.push(Event::Notify {
                         level: Level::Warning,
-                        text: format!("Start layout {name} not read: {error}"),
+                        text: ext::t!(
+                            "notice-start-layout-not-read",
+                            name = name,
+                            error = error.to_string()
+                        ),
                     });
                     None
                 }
@@ -1099,7 +1260,7 @@ impl App {
         let restored = start_layout.or_else(|| last_session.clone());
         let mut model = match restored {
             Some(mut session) => {
-                repair(&mounts, &home, &mut session);
+                repair(&mounts, &awaited, &home, &mut session);
                 let mut model = Model::from_session(settings, &session, &home);
                 if let Some(start) = start {
                     model.new_tab(None, start);
@@ -1110,26 +1271,34 @@ impl App {
         };
         model.set_places(places);
         model.format_tool = platform.has_format_tool();
-        model.cloud_providers = cloud_providers;
-        model.network_providers = network_providers;
-        // The search indexes: the platform's feed the title-row search
-        // box; a walk searches beneath a location, which the filter bar's
-        // toggle asks about per location (`subtree_search`).
-        model.search_indexes = available_indexes(&registry)
-            .iter()
-            .map(|index| index.id())
-            .collect();
+        model.cloud_providers = late::providers_in(ConnectionSection::Cloud, &registry, &mounts);
+        model.network_providers =
+            late::providers_in(ConnectionSection::Network, &registry, &mounts);
         let (tx, rx) = mpsc::unbounded_channel();
-        let settings_saver = settings::saver(settings_path.clone());
         let layouts = session::layouts(&layouts_dir);
-        let places_saver = {
-            let path = places_path;
-            saver(move |places: &Vec<Place>| places::save(&path, places))
-        };
         let mailbox = Mailbox {
             tx,
             waker: Arc::new(std::sync::Mutex::new(None)),
         };
+        // The search indexes: the platform's feed the title-row search
+        // box; a walk searches beneath a location, which the filter bar's
+        // toggle asks about per location (`subtree_search`).
+        follow_indexes(registry.search_indexes(), &mailbox);
+        decor::follow_decorators(registry.decorators(), &mailbox);
+        model.search_indexes = available_indexes(&registry)
+            .iter()
+            .map(|index| index.id())
+            .collect();
+        let saved = |path: &Path| {
+            let (tx, path) = (mailbox.clone(), path.to_path_buf());
+            move |result| {
+                tx.send(Msg::ConfigSaved(path.clone(), result));
+            }
+        };
+        let settings_saver =
+            config_file::Saver::new(settings::kind(settings_path.clone()), saved(&settings_path));
+        let places_saver =
+            config_file::Saver::new(places::kind(places_path.clone()), saved(&places_path));
         {
             let tx = mailbox.clone();
             conflicts.set_waker(Arc::new(move || {
@@ -1148,6 +1317,27 @@ impl App {
                 tx.send(Msg::Prompts);
             }));
         }
+        // The desktop's light or dark, now and live (issue 336).
+        {
+            let tx = mailbox.clone();
+            platform.watch_color_scheme(Arc::new(move |scheme| {
+                tx.send(Msg::SystemScheme(scheme));
+            }));
+        }
+        // And its colours: the accent (issue 339) and the theme where it
+        // has one (issue 362), both experimental.
+        {
+            let accent = mailbox.clone();
+            let theme = mailbox.clone();
+            platform.watch_colours(
+                Arc::new(move |colour| {
+                    accent.send(Msg::SystemAccent(colour));
+                }),
+                Arc::new(move |colours| {
+                    theme.send(Msg::SystemColours(colours));
+                }),
+            );
+        }
         // An entry of the plugin record whose folder is gone is dropped.
         let installed = plugins::Record::prune(&config_dir.join(plugins::PLUGINS_DIR));
         let plugin_registry = registry::RegistryRun::new(
@@ -1164,6 +1354,7 @@ impl App {
             conflicts,
             prompts,
             scheduler,
+            clipboard,
             waiting: BTreeSet::new(),
             rick,
             jobs,
@@ -1173,8 +1364,11 @@ impl App {
             mailbox,
             rx,
             live: BTreeMap::new(),
+            list_generation: 0,
             internal: BTreeSet::new(),
             pane_jobs: BTreeMap::new(),
+            last_drop: None,
+            reopening: VecDeque::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             settings_path,
@@ -1186,13 +1380,17 @@ impl App {
             preview_more: BTreeMap::new(),
             preview_force: BTreeMap::new(),
             preview_with: BTreeMap::new(),
-            thumbnails: BTreeSet::new(),
+            preview_folder: BTreeMap::new(),
+            thumbnails: thumbnails::Queue::default(),
             pending,
-            later: Vec::new(),
+            forms_awaited: 0,
+            walks: 0,
             reveal_pending: BTreeMap::new(),
             reveal_properties: None,
             console_links: BTreeMap::new(),
             places_saver,
+            places_path,
+            unread,
             volumes_watch: CancelToken::new(),
             console_line: None,
             mounts_watch: None,
@@ -1207,12 +1405,14 @@ impl App {
             plugins: Vec::new(),
             action_owners,
             provider_schemes,
+            awaited,
             missing_libraries: BTreeMap::new(),
             config_dir: config_dir.clone(),
             ext_settings,
             index_search: None,
             properties_shown: None,
             properties_count: None,
+            size_jobs: BTreeMap::new(),
             properties_reading: 0,
             properties_asked: 0,
             properties_waiting: None,
@@ -1262,10 +1462,15 @@ impl App {
     /// hook. Every window still in the model is in the file, so closing the
     /// last window leaves it there for the next start.
     ///
+    /// A change of the settings or of the Places list that still waits for
+    /// its writer is written first; without one their files are not touched.
+    ///
     /// # Errors
     ///
-    /// The I/O error.
+    /// The I/O error of the session's file. One of the other two is logged.
     pub fn save_session(&mut self) -> Result<(), Error> {
+        self.settings_saver.flush();
+        self.places_saver.flush();
         let session = self.model.session();
         self.last_sent = Some(session.clone());
         self.session_saver.flush(&session)
@@ -1473,7 +1678,7 @@ impl App {
             .map(str::to_owned)
             .and_then(|name| self.load_layout(&name, events));
         let window = layout.and_then(|mut layout| {
-            repair(&self.mounts, &self.home, &mut layout);
+            repair(&self.mounts, &self.awaited, &self.home, &mut layout);
             let index = layout
                 .focused_window
                 .min(layout.windows.len().saturating_sub(1));
@@ -1495,6 +1700,83 @@ impl App {
         }
     }
 
+    /// Opens the workspace that was closed last again, in `window`. What is
+    /// gone since opens where a restored session would.
+    fn reopen_workspace(&mut self, window: WindowId) {
+        self.reopening.push_back(window);
+        // One after the other, or they would come back in any order.
+        if self.reopening.len() == 1 {
+            self.look_at_closed();
+        }
+    }
+
+    /// Looks, off the application's thread, whether the folders of the
+    /// workspace that was closed last are still there;
+    /// [`Msg::ClosedLookedAt`] opens it.
+    fn look_at_closed(&mut self) {
+        let Some(mut closed) = self.model.closed.pop() else {
+            self.reopening.clear();
+            return;
+        };
+        let (mounts, home) = (Arc::clone(&self.mounts), self.home.clone());
+        let awaited: Arc<[Awaited]> = self.awaited.clone().into();
+        let tx = self.mailbox.clone();
+        let handle = self
+            .jobs
+            .spawn_named("Look for the closed folders", move |_job| async move {
+                let deadline = tokio::time::Instant::now() + REOPEN_LOOK;
+                let tabs = closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs);
+                let looks: Vec<_> = tabs
+                    .map(|tab| {
+                        let (mounts, home, mut there) = (mounts.clone(), home.clone(), tab.clone());
+                        let awaited = Arc::clone(&awaited);
+                        let look = tokio::task::spawn_blocking(move || {
+                            repair_tab(&mounts, &awaited, &home, &mut there);
+                            there
+                        });
+                        (tab, look)
+                    })
+                    .collect();
+                for (tab, look) in looks {
+                    // One that takes longer opens where it was, and its
+                    // listing says what is wrong.
+                    if let Ok(Ok(there)) = tokio::time::timeout_at(deadline, look).await {
+                        *tab = there;
+                    }
+                }
+                tx.send(Msg::ClosedLookedAt(Box::new(closed)));
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Opens a copy of a workspace, or for one with nothing to copy — a
+    /// console — a tab at its folder.
+    fn duplicate_workspace(&mut self, id: WorkspaceId, new_window: bool) {
+        if self.model.duplicate_workspace(id, new_window) {
+            return;
+        }
+        let Some((pane, location)) = self
+            .model
+            .window_of_workspace(id)
+            .and_then(|window| {
+                let mut row = self.model.workspaces(window).iter();
+                row.find(|ws| ws.id == id)
+            })
+            .and_then(|ws| {
+                let (_, tab) = self.model.active_tab(ws.focused)?;
+                Some((ws.focused, tab.location.clone()))
+            })
+        else {
+            return;
+        };
+        if new_window {
+            self.model.new_window(location);
+        } else {
+            self.model.new_tab(Some(pane), location);
+        }
+    }
+
     /// Reads a layout file, reporting failure.
     fn load_layout(&self, name: &str, events: &mut Vec<Event>) -> Option<Session> {
         match session::load(&session::layout_path(&self.layouts_dir, name)) {
@@ -1502,7 +1784,11 @@ impl App {
             Err(error) => {
                 events.push(Event::Notify {
                     level: Level::Error,
-                    text: format!("Layout {name}: {error}"),
+                    text: ext::t!(
+                        "notice-layout-failed",
+                        name = name,
+                        error = error.to_string()
+                    ),
                 });
                 None
             }
@@ -1511,21 +1797,8 @@ impl App {
 
     /// Replaces every window and tab with `session`.
     fn switch_to(&mut self, mut session: Session) {
-        repair(&self.mounts, &self.home, &mut session);
-        let settings = self.model.settings.clone();
-        let jobs = std::mem::take(&mut self.model.jobs);
-        let mut model = Model::from_session(settings, &session, &self.home);
-        model.jobs = jobs;
-        self.model = model;
-        // The new model numbers its panes and tabs from one again: a
-        // listing of the old model under the same numbers would pass for
-        // the new pane's and leave it empty, so every pane lists afresh.
-        for (_, live) in std::mem::take(&mut self.live) {
-            live.cancel.cancel();
-            for child in live.children.values() {
-                child.cancel.cancel();
-            }
-        }
+        repair(&self.mounts, &self.awaited, &self.home, &mut session);
+        self.model.open_session(&session, &self.home);
     }
 
     fn save_layout(&mut self, name: &str, events: &mut Vec<Event>) {
@@ -1533,7 +1806,7 @@ impl App {
         if name.is_empty() || name == model::LAST_SESSION {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("\"{name}\" cannot name a layout"),
+                text: ext::t!("notice-layout-name", name = name),
             });
             return;
         }
@@ -1541,11 +1814,15 @@ impl App {
         match session::save(&path, &self.model.session()) {
             Ok(()) => events.push(Event::Notify {
                 level: Level::Info,
-                text: format!("Layout {name} saved"),
+                text: ext::t!("notice-layout-saved", name = name),
             }),
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Layout {name} not saved: {error}"),
+                text: ext::t!(
+                    "notice-layout-not-saved",
+                    name = name,
+                    error = error.to_string()
+                ),
             }),
         }
         self.layouts = session::layouts(&self.layouts_dir);
@@ -1556,7 +1833,11 @@ impl App {
         if let Err(error) = std::fs::remove_file(&path) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Layout {name} not deleted: {error}"),
+                text: ext::t!(
+                    "notice-layout-not-deleted",
+                    name = name,
+                    error = error.to_string()
+                ),
             });
         }
         if self.model.settings.session.start_layout() == Some(name) {
@@ -1570,7 +1851,7 @@ impl App {
         if to.is_empty() || to == model::LAST_SESSION {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("\"{to}\" cannot name a layout"),
+                text: ext::t!("notice-layout-name", name = to),
             });
             return;
         }
@@ -1582,7 +1863,11 @@ impl App {
         if let Err(error) = std::fs::rename(&source, &target) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Layout {from} not renamed: {error}"),
+                text: ext::t!(
+                    "notice-layout-not-renamed",
+                    name = from,
+                    error = error.to_string()
+                ),
             });
         } else if self.model.settings.session.start_layout() == Some(from) {
             self.change_settings(SettingsChange::StartLayout(Some(to.to_owned())));
@@ -1681,13 +1966,17 @@ impl App {
     /// Whether a listing is still streaming or a job still running, the
     /// decorators' jobs included (a Git status being read, for instance),
     /// or an entry's properties are still being read for the Properties
-    /// dialogue: whether an event is still to come without a new command.
+    /// dialogue, or an action's form or text is still to come, or what is
+    /// listed has not been handed to every decorator: whether an event is
+    /// still to come without a new command.
     #[must_use]
     pub fn is_busy(&self) -> bool {
         self.live.values().any(|l| !l.complete)
             || !self.jobs.running().is_empty()
             || !self.decor_jobs.running().is_empty()
             || self.properties_reading > 0
+            || self.forms_awaited > 0
+            || self.walks > 0
     }
 
     /// The context an action gets for `pane`: its location and selection,
@@ -1711,7 +2000,8 @@ impl App {
 
     /// The location of the first other pane of the pane's window whose
     /// active tab is an explorer: the other side of a two-pane layout.
-    fn other_location(&self, pane: PaneId) -> Option<Location> {
+    #[must_use]
+    pub fn other_location(&self, pane: PaneId) -> Option<Location> {
         let (window, workspace) = self.model.workspace_of(pane)?;
         self.model
             .workspaces(window)
@@ -1801,11 +2091,11 @@ impl App {
                     .iter()
                     .filter_map(|id| self.locate(from, *id))
                     .collect();
-                self.transfer(sources, &to, mode, from, events);
+                self.transfer(sources, to, mode, from, events);
             }
             Command::Receive { items, to, mode } => {
                 let pane = self.model.focused;
-                self.transfer(items, &to, mode, pane, events);
+                self.transfer(items, to, mode, pane, events);
             }
             Command::Pin { items, at } => {
                 let command = ops::pin_command(self.pin_store(), items, at);
@@ -1816,6 +2106,7 @@ impl App {
                 self.apply_undoable(command, events);
             }
             Command::Refresh(pane) => self.refresh(pane),
+            Command::CalculateSizes(pane) => self.calculate_sizes(pane),
             Command::Select { pane, change } => {
                 // Select all selects what the list shows and nothing else;
                 // the hidden entries it leaves out are named by their
@@ -1853,6 +2144,15 @@ impl App {
             Command::GroupBy { pane, by } => {
                 self.model.set_group(pane, by);
             }
+            Command::CollapseGroup {
+                pane,
+                group,
+                collapsed,
+            } => {
+                self.model.collapse_group(pane, group, collapsed);
+            }
+            Command::Uncover { pane, entries } => self.model.uncover(pane, &entries),
+            Command::Days(days) => self.model.set_days(days),
             Command::Filter { pane, text } => {
                 self.model.set_filter(pane, &text);
             }
@@ -1878,7 +2178,17 @@ impl App {
                     Self::selection_cleared(pane, before, events);
                 }
             }
-            Command::IndexSearch { text } => self.index_search(&text, events),
+            Command::SubtreeContents { pane, on } => {
+                let on =
+                    on && self.contents_search(&self.pane_location(pane)) == Availability::Enabled;
+                let before = self.selection_len(pane);
+                if self.model.set_contents(pane, on) {
+                    Self::selection_cleared(pane, before, events);
+                }
+            }
+            Command::IndexSearch { text, contents } => {
+                self.index_search(&text, contents, events);
+            }
             Command::TreeExpand { pane, id } => {
                 if self.model.tree_expand(pane, id) {
                     let location = self
@@ -1925,6 +2235,8 @@ impl App {
                 }
             }
             Command::Eject(mount_point) => self.eject(&mount_point, events),
+            Command::MountVolume { pane, device } => self.mount_volume(pane, &device, events),
+            Command::ConnectShare { pane, address } => self.connect_share(pane, address),
             Command::Format(mount_point) => self.format(&mount_point, events),
             Command::AddConnection {
                 provider,
@@ -1951,7 +2263,6 @@ impl App {
                 let location = self.pane_location(pane);
                 let result = then.run(values);
                 self.outcome(pane, location, &label, result, events);
-                self.check_later(events);
             }
             Command::NewTab(location) => {
                 let recent = Virtual::of(&location) == Some(Virtual::Recent);
@@ -1975,6 +2286,10 @@ impl App {
             }
             Command::CloseWorkspace(id) => {
                 self.model.close_workspace(id);
+            }
+            Command::ReopenWorkspace(window) => self.reopen_workspace(window),
+            Command::DuplicateWorkspace { id, new_window } => {
+                self.duplicate_workspace(id, new_window);
             }
             Command::MoveWorkspace { id, to } => {
                 self.model.move_workspace(id, to);
@@ -2039,6 +2354,7 @@ impl App {
                 self.model.question_closed(id);
             }
             Command::ShowProperties(pane) => self.show_properties(pane, events),
+            Command::SchemeShown(scheme) => self.model.shown_scheme = Some(scheme),
             Command::PropertiesClosed => {
                 self.properties_shown = None;
                 // A request still on its way is called off with it.
@@ -2051,7 +2367,7 @@ impl App {
                 if let Err(error) = ops::hash::remember(&*self.platform, format) {
                     events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Hash format: {error}"),
+                        text: ext::t!("notice-hash-format", error = error.to_string()),
                     });
                 }
             }
@@ -2061,15 +2377,21 @@ impl App {
             Command::Undo => self.undo(events),
             Command::Redo => self.redo(events),
             Command::Settings(change) => self.change_settings(change),
+            Command::EditFile(path) => self.edit_file(&path, events),
             Command::ExtSetting { ext, key, value } => {
                 if let Err(error) = self.ext_settings.set(&ext, &key, value) {
                     events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Settings of {ext} not saved: {error}"),
+                        text: ext::t!(
+                            "notice-ext-settings-not-saved",
+                            name = ext.as_str(),
+                            error = error.to_string()
+                        ),
                     });
                 }
             }
             Command::Thumbnail { pane, id, size } => self.thumbnail(pane, id, size),
+            Command::ThumbnailsVisible { pane, cells } => self.thumbnails.visible(pane, &cells),
             Command::PreviewMore(pane) => {
                 if let Some(job) = self.preview.get(&pane) {
                     let id = job.entry;
@@ -2109,6 +2431,10 @@ impl App {
             }
             Command::PreviewRetry(pane) => self.restart_preview(pane),
             Command::PreviewCopy(pane) => self.copy_preview_text(pane),
+            Command::PreviewCopyTable(pane, table) => self.copy_preview_table(pane, table),
+            Command::PreviewCopyDocument(pane, document) => {
+                self.copy_preview_document(pane, document);
+            }
             Command::Layout { window, dock } => {
                 self.model.set_layout(window, dock);
             }
@@ -2117,6 +2443,12 @@ impl App {
             }
             Command::ColumnWidths { tab, columns } => {
                 self.model.set_column_widths(tab, columns);
+            }
+            Command::ColumnOrder { tab, order } => {
+                self.model.set_column_order(tab, order);
+            }
+            Command::ShowColumns { tab, columns } => {
+                self.model.show_columns(tab, columns);
             }
             Command::WindowGeometry {
                 window,
@@ -2160,7 +2492,10 @@ impl App {
                             Err(error) => {
                                 events.push(Event::Notify {
                                     level: Level::Warning,
-                                    text: format!("No last session: {error}"),
+                                    text: ext::t!(
+                                        "notice-no-last-session",
+                                        error = error.to_string()
+                                    ),
                                 });
                                 None
                             }
@@ -2188,8 +2523,6 @@ impl App {
     pub fn poll(&mut self, events: &mut Vec<Event>) -> usize {
         let started = std::time::Instant::now();
         events.append(&mut self.pending);
-        self.check_later(events);
-        self.sync_search_indexes();
         let mut handled = 0;
         loop {
             let before = handled;
@@ -2234,31 +2567,51 @@ impl App {
         self.poll(events);
     }
 
+    /// Undoes the last step that did something: one whose job was refused,
+    /// skipped everything or was cancelled before it began has nothing to
+    /// undo and leaves the log.
     fn undo(&mut self, events: &mut Vec<Event>) {
-        let Some(command) = self.undo.pop() else {
-            return;
-        };
-        match command.undo(&self.jobs) {
-            Ok(()) => self.redo.push(command),
-            Err(error) => events.push(Event::Notify {
-                level: Level::Error,
-                text: format!("Undo {}: {error}", command.label()),
-            }),
+        loop {
+            let Some(command) = self.undo.pop() else {
+                return;
+            };
+            match command.undo(&self.jobs) {
+                Ok(()) => self.redo.push(command),
+                Err(error) if ops::did_nothing(&error) => continue,
+                Err(error) => events.push(Event::Notify {
+                    level: Level::Error,
+                    text: ext::t!(
+                        "notice-undo-failed",
+                        step = command.label(),
+                        error = ops::said(&error)
+                    ),
+                }),
+            }
+            break;
         }
         self.drain_pins();
         self.attribute(self.model.focused, events);
     }
 
+    /// Does the last undone step again, past those with nothing to do.
     fn redo(&mut self, events: &mut Vec<Event>) {
-        let Some(command) = self.redo.pop() else {
-            return;
-        };
-        match command.redo(&self.jobs) {
-            Ok(()) => self.undo.push(command),
-            Err(error) => events.push(Event::Notify {
-                level: Level::Error,
-                text: format!("Redo {}: {error}", command.label()),
-            }),
+        loop {
+            let Some(command) = self.redo.pop() else {
+                return;
+            };
+            match command.redo(&self.jobs) {
+                Ok(()) => self.undo.push(command),
+                Err(error) if ops::did_nothing(&error) => continue,
+                Err(error) => events.push(Event::Notify {
+                    level: Level::Error,
+                    text: ext::t!(
+                        "notice-redo-failed",
+                        step = command.label(),
+                        error = ops::said(&error)
+                    ),
+                }),
+            }
+            break;
         }
         self.drain_pins();
         self.attribute(self.model.focused, events);
@@ -2352,12 +2705,9 @@ impl App {
     fn enumerate_volumes(&self) {
         let platform = Arc::clone(&self.platform);
         let tx = self.mailbox.clone();
-        runtime::handle().spawn(async move {
-            let result = runtime::handle()
-                .spawn_blocking(move || platform.volumes())
-                .await
-                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-            tx.send(Msg::Volumes(result));
+        runtime::handle().spawn_blocking(move || {
+            tx.send(Msg::Volumes(platform.volumes()));
+            tx.send(Msg::Unmounted(shares::unmounted(&*platform)));
         });
     }
 
@@ -2377,12 +2727,22 @@ impl App {
             .watch_mounts(Box::new(move || ring.notify_one()));
         runtime::handle().spawn(async move {
             loop {
+                let drives = Arc::clone(&platform);
                 let platform = Arc::clone(&platform);
                 let (result, format_tool) = runtime::handle()
                     .spawn_blocking(move || (platform.volumes(), platform.has_format_tool()))
                     .await
                     .unwrap_or_else(|join| (Err(Error::Io(std::io::Error::other(join))), false));
                 if !tx.send(Msg::Volumes(result)) || !tx.send(Msg::FormatTool(format_tool)) {
+                    break;
+                }
+                // After the volumes, which do not wait for the service that
+                // knows this.
+                let unmounted = runtime::handle()
+                    .spawn_blocking(move || shares::unmounted(&*drives))
+                    .await
+                    .unwrap_or_default();
+                if !tx.send(Msg::Unmounted(unmounted)) {
                     break;
                 }
                 tokio::select! {
@@ -2419,7 +2779,10 @@ impl App {
 
     /// Hands the saver the Places list as it is now.
     fn save_places(&self) {
-        let _ = self.places_saver.send(self.model.places.rows().to_vec());
+        self.places_saver.send(Save {
+            value: self.model.places.rows().to_vec(),
+            unread: self.unread.contains_key(&self.places_path),
+        });
     }
 
     /// Opens the system's own format tool on the volume at `mount_point`:
@@ -2435,7 +2798,10 @@ impl App {
         else {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("{} is not mounted", mount_point.display()),
+                text: ext::t!(
+                    "notice-not-mounted",
+                    path = mount_point.display().to_string()
+                ),
             });
             return;
         };
@@ -2451,13 +2817,17 @@ impl App {
         if let Err(error) = self.platform.open_format_tool(&volume) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Format {}: {error}", volume.name),
+                text: ext::t!(
+                    "notice-format-failed",
+                    name = volume.name,
+                    error = error.to_string()
+                ),
             });
         }
     }
 
-    /// Ejects the removable volume at `mount_point` as a job, then lists
-    /// the volumes again.
+    /// Ejects the removable volume at `mount_point`, or disconnects the
+    /// network share there, as a job, then lists the volumes again.
     fn eject(&mut self, mount_point: &Path, events: &mut Vec<Event>) {
         let Some(volume) = self
             .model
@@ -2468,7 +2838,10 @@ impl App {
         else {
             events.push(Event::Notify {
                 level: Level::Warning,
-                text: format!("{} is not mounted", mount_point.display()),
+                text: ext::t!(
+                    "notice-not-mounted",
+                    path = mount_point.display().to_string()
+                ),
             });
             return;
         };
@@ -2483,27 +2856,41 @@ impl App {
         self.sync_panes(events);
         let platform = Arc::clone(&self.platform);
         let name = volume.name.clone();
-        let handle = self
-            .jobs
-            .spawn_named(format!("Eject {name}"), move |job| async move {
-                job.progress
-                    .report(Progress::Message(format!("Ejecting {name}")));
-                runtime::handle()
-                    .spawn_blocking(move || platform.eject(&volume))
-                    .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
-            });
+        let share = volume.can_disconnect();
+        let (title, doing) = if share {
+            (
+                ext::t!("job-disconnect-share", name = name.clone()),
+                ext::t!("job-disconnecting-share", name = name),
+            )
+        } else {
+            (
+                ext::t!("panel-eject", name = name.clone()),
+                ext::t!("job-ejecting-drive", name = name),
+            )
+        };
+        let handle = self.jobs.spawn_named(title, move |job| async move {
+            job.progress.report(Progress::Message(doing));
+            runtime::handle()
+                .spawn_blocking(move || {
+                    if share {
+                        platform.disconnect_share(&volume)
+                    } else {
+                        platform.eject(&volume)
+                    }
+                })
+                .await
+                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
+        });
         let id = handle.id;
         // Whatever happened, the list may have changed.
         let tx = self.mailbox.clone();
         let platform = Arc::clone(&self.platform);
         runtime::handle().spawn(async move {
             let _ = handle.result.await;
-            let result = runtime::handle()
-                .spawn_blocking(move || platform.volumes())
-                .await
-                .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-            tx.send(Msg::Volumes(result));
+            runtime::handle().spawn_blocking(move || {
+                tx.send(Msg::Volumes(platform.volumes()));
+                tx.send(Msg::Unmounted(shares::unmounted(&*platform)));
+            });
         });
         debug!(%id, "eject started");
         self.attribute(self.model.focused, events);
@@ -2563,7 +2950,7 @@ impl App {
 
     /// Lists the rows of the section `provider` belongs to again.
     fn refresh_rows_of(&mut self, provider: ProviderId) {
-        if vfs_rick::is_cloud_provider(provider) {
+        if self.registry.section_of(provider) == Some(ConnectionSection::Cloud) {
             self.rick.changed(Virtual::Cloud);
             self.refresh_cloud();
         } else {
@@ -2587,7 +2974,7 @@ impl App {
         let Some(connector) = self.registry.connector_of(provider).cloned() else {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("No connections for provider {provider}"),
+                text: ext::t!("notice-no-connections", provider = provider.0),
             });
             return;
         };
@@ -2595,7 +2982,7 @@ impl App {
         if name.is_empty() || name.contains(['/', '\\']) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: "A connection needs a name without slashes".to_owned(),
+                text: ext::t!("notice-connection-name"),
             });
             return;
         }
@@ -2606,9 +2993,13 @@ impl App {
             events.push(Event::Notify {
                 level: Level::Error,
                 text: if editing {
-                    format!("No {} connection called {name} to edit", provider.0)
+                    ext::t!("notice-connection-gone", provider = provider.0, name = name)
                 } else {
-                    format!("A {} connection called {name} exists already", provider.0)
+                    ext::t!(
+                        "notice-connection-exists",
+                        provider = provider.0,
+                        name = name
+                    )
                 },
             });
             return;
@@ -2625,7 +3016,7 @@ impl App {
                 continue;
             }
             match schema.field(&key).map(|f| &f.kind) {
-                Some(ext::ConnectionFieldKind::Secret) => {
+                Some(ext::FieldKind::Secret) => {
                     secrets.push((ext::secret_key(provider, &name, &key), value));
                 }
                 Some(_) => {
@@ -2642,7 +3033,7 @@ impl App {
             .filter(|f| f.required)
             .find(|f| match f.kind {
                 // An edit keeps the secret it has when none is typed.
-                ext::ConnectionFieldKind::Secret => {
+                ext::FieldKind::Secret => {
                     !editing
                         && !secrets
                             .iter()
@@ -2653,28 +3044,29 @@ impl App {
         {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{} needs a value", missing.label),
+                text: ext::t!("notice-field-required", field = missing.label.get()),
             });
             return;
         }
         let platform = Arc::clone(&self.platform);
         let tx = self.mailbox.clone();
-        let handle =
-            self.jobs
-                .spawn_named(format!("Add connection {name}"), move |_job| async move {
-                    let stored = runtime::handle()
-                        .spawn_blocking(move || {
-                            for (key, value) in &secrets {
-                                platform.store_secret(key, value)?;
-                            }
-                            Ok::<(), Error>(())
-                        })
-                        .await
-                        .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
-                    stored?;
-                    tx.send(Msg::ConnectionSaved(entry));
-                    Ok(())
-                });
+        let handle = self.jobs.spawn_named(
+            ext::t!("job-add-connection", name = name),
+            move |_job| async move {
+                let stored = runtime::handle()
+                    .spawn_blocking(move || {
+                        for (key, value) in &secrets {
+                            platform.store_secret(key, value)?;
+                        }
+                        Ok::<(), Error>(())
+                    })
+                    .await
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                stored?;
+                tx.send(Msg::ConnectionSaved(entry));
+                Ok(())
+            },
+        );
         self.pane_jobs.insert(handle.id, self.model.focused);
     }
 
@@ -2766,7 +3158,7 @@ impl App {
         let Some(connector) = self.registry.connector_of(provider).cloned() else {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("No connections for provider {provider}"),
+                text: ext::t!("notice-no-connections", provider = provider.0),
             });
             return;
         };
@@ -2774,15 +3166,18 @@ impl App {
             ConnectionOp::Connect => {
                 let name = name.to_owned();
                 let tx = self.mailbox.clone();
-                let handle =
-                    self.jobs
-                        .spawn_named(format!("Connect {name}"), move |job| async move {
-                            job.progress
-                                .report(Progress::Message(format!("Connecting to {name}")));
-                            let result = connector.connect(&name).await;
-                            tx.send(Msg::ConnectionChanged(provider));
-                            result
-                        });
+                let handle = self.jobs.spawn_named(
+                    ext::t!("job-connect-share", name = name.as_str()),
+                    move |job| async move {
+                        job.progress.report(Progress::Message(ext::t!(
+                            "job-connecting-share",
+                            name = name.as_str()
+                        )));
+                        let result = connector.connect(&name).await;
+                        tx.send(Msg::ConnectionChanged(provider));
+                        result
+                    },
+                );
                 self.pane_jobs.insert(handle.id, self.model.focused);
             }
             ConnectionOp::Disconnect => {
@@ -2801,9 +3196,8 @@ impl App {
                 self.save_connections(connections);
                 self.push_connections(provider);
                 let platform = Arc::clone(&self.platform);
-                let label = name.to_owned();
                 let handle = self.jobs.spawn_named(
-                    format!("Remove connection {label}"),
+                    ext::t!("job-remove-connection", name = name),
                     move |_job| async move {
                         runtime::handle()
                             .spawn_blocking(move || {
@@ -2971,7 +3365,8 @@ impl App {
         };
         let loc = Location::new(entry.id.provider, entry.path.clone());
         let cap = provider
-            .remote_preview_cap(&loc)
+            .source_properties(&loc)
+            .preview_cap
             .unwrap_or(REMOTE_PREVIEW_CAP);
         events.push(self.capped_event(pane, &entry, entry.size.unwrap_or(0), cap));
     }
@@ -3022,11 +3417,7 @@ impl App {
         let mut settings = self.model.settings.clone();
         settings.connections = connections;
         self.model.apply_settings(settings.clone());
-        self.recent_saves.push_back(settings.clone());
-        while self.recent_saves.len() > RECENT_SAVES {
-            self.recent_saves.pop_front();
-        }
-        let _ = self.settings_saver.send(settings);
+        self.save_settings(settings);
     }
 
     /// Hands `provider`'s connector the connections as the settings have
@@ -3102,12 +3493,11 @@ impl App {
     }
 
     /// Opens an entry as *Opening files* says (SPEC.md): a folder
-    /// navigates; a local AppImage is run by the installer's *Run*, where
-    /// that plugin is loaded; a local archive enters as a read-only
-    /// location through the archive provider, which says in an internal
-    /// job whether it browses the file, unless `archives.on_open` is
-    /// `system`; every other file goes to the system default application.
-    /// Nothing opens a viewer: the preview pane is the only one.
+    /// navigates, and so does a link that leads to one, to the link's own
+    /// path; everything else is a file ([`Self::open_file`]). A link
+    /// holds its target's path and not its kind, so what a link that is
+    /// not broken leads to is asked of its provider in an internal job,
+    /// answered by [`Msg::OpenedLink`].
     fn open(&mut self, pane: PaneId, id: EntryId, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
@@ -3123,11 +3513,58 @@ impl App {
             self.dispatch(Command::Navigate { pane, to }, events);
             return;
         }
+        let linked = matches!(entry.kind, EntryKind::Symlink { broken: false, .. })
+            .then(|| self.mounts.resolve(&tab.location_of(&entry)).ok())
+            .flatten();
+        let Some(provider) = linked else {
+            self.open_file(pane, entry, events);
+            return;
+        };
+        let tx = self.mailbox.clone();
+        let local = local_path(&entry);
+        let handle = self
+            .jobs
+            .spawn_named(format!("Open {}", entry.name), move |job| async move {
+                let folder = link_end(&provider, &entry, local)
+                    .await
+                    .is_some_and(|end| end.kind == EntryKind::Dir);
+                if job.cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                tx.send(Msg::OpenedLink {
+                    pane,
+                    tab: tab_id,
+                    entry,
+                    folder,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Opens an entry that is no folder and leads to none: a local file
+    /// that an action is for running ([`ActionRole::Run`]) is run by it, as
+    /// an AppImage is by the installer's; a local archive enters as a
+    /// read-only location through the archive provider, which says in an
+    /// internal job whether it browses the file, unless `archives.on_open` is `system`; every other file
+    /// goes to the system default application. Nothing opens a viewer:
+    /// the preview pane is the only one. Inside the mount of a running
+    /// AppImage nothing is started: a program there opens as a file
+    /// without the execute bit does. So does a file with the bit whose
+    /// first bytes are no program's.
+    fn open_file(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
+        let Some((tab_id, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
+        // The mount of an AppImage is there only while that application
+        // runs: nothing is started from inside it, and no question is
+        // asked (SPEC.md *Executables and scripts*).
+        let runs = tab.location.provider == ProviderId::LOCAL && !self.in_app_image_mount(&entry);
         // An AppImage is run as its *Run* does, with the execute bit or
-        // without it: the installer says whether the file is one, sets
-        // the bit and makes its checks. Without the plugin an AppImage is
-        // the binary it is, below.
-        if tab.location.provider == ProviderId::LOCAL {
+        // without it: the action with that role says whether the file is
+        // one, sets the bit and makes its checks. Without such an action
+        // an AppImage is the binary it is, below.
+        if runs {
             let ctx = ActionCtx {
                 pane,
                 location: tab.location.clone(),
@@ -3135,24 +3572,36 @@ impl App {
                 invoked_from: Invocation::Shortcut,
                 other: None,
             };
-            let runs = self.registry.actions().iter().any(|action| {
-                action.id() == APPIMAGE_RUN && action.availability(&ctx) == Availability::Enabled
-            });
-            if runs {
-                self.run(APPIMAGE_RUN, ctx, events);
+            let by = self
+                .registry
+                .actions_for(ActionRole::Run)
+                .find(|action| action.availability(&ctx) == Availability::Enabled)
+                .map(|action| action.id());
+            if let Some(by) = by {
+                if program::looks_harmless(&entry.name) {
+                    self.ask_to_run(pane, tab_id, entry, by);
+                } else {
+                    self.run(by, ctx, events);
+                }
                 return;
             }
         }
-        // A local file with the execute bit is a program, where that bit
-        // means one: it is started, not handed to the system (SPEC.md
-        // *Executables and scripts*).
-        if tab.location.provider == ProviderId::LOCAL
-            && entry.attrs.contains(Attrs::EXECUTABLE)
-            && self.platform.has_execute_bit()
-        {
-            self.launch(pane, entry);
+        // A local file with the execute bit may be a program, where that
+        // bit means one: its first bytes say so, and then it is started,
+        // not handed to the system (SPEC.md *Executables and scripts*).
+        if runs && entry.attrs.contains(Attrs::EXECUTABLE) && self.platform.has_execute_bit() {
+            self.launch(pane, tab_id, entry);
             return;
         }
+        self.open_by_type(pane, entry, events);
+    }
+
+    /// Opens a file that is not started: a local archive as a location,
+    /// every other file with the system's default application.
+    fn open_by_type(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
+        let Some((tab_id, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
         let archive = (tab.location.provider == ProviderId::LOCAL
             && self.model.settings.archives.on_open == model::OnOpen::Enter)
             .then(|| self.mounts.provider(ProviderId::ARCHIVE))
@@ -3188,13 +3637,30 @@ impl App {
         self.internal.insert(handle.id);
     }
 
+    /// Whether the local `entry` is inside the mount of a running
+    /// AppImage, by the volumes the model knows: on one that says so
+    /// ([`Volume::is_app_image`](platform::Volume::is_app_image)).
+    fn in_app_image_mount(&self, entry: &Entry) -> bool {
+        let Ok(path) = platform::paths::to_path(&entry.path) else {
+            return false;
+        };
+        self.model
+            .volumes
+            .iter()
+            .any(|volume| volume.is_app_image() && path.starts_with(&volume.mount_point))
+    }
+
     /// Starts a program the user opened (SPEC.md *Executables and
-    /// scripts*). A binary — its first 4 KiB hold a NUL byte — runs
-    /// detached from Rick, with its folder as the working directory and
-    /// without a question. An executable script is a readable file as
-    /// well, so Rick asks first: *Run script?* with **Cancel**, **Edit**
-    /// and **Run**; the answer comes back as [`Msg::Script`].
-    fn launch(&mut self, pane: PaneId, entry: Entry) {
+    /// scripts*). The execute bit alone makes no program: a drive without
+    /// such a bit shows it on every file, so the first bytes decide
+    /// ([`program::sniff`]). A binary runs detached from Rick, with its
+    /// folder as the working directory and without a question, unless its
+    /// name is a document's or the like: then Rick says what it is and
+    /// asks. An executable script is a readable file as well, so Rick
+    /// asks first: *Run script?* with **Cancel**, **Edit** and **Run**;
+    /// the answer comes back as [`Msg::Script`]. Everything else opens by
+    /// its type, and what could not be started is said.
+    fn launch(&mut self, pane: PaneId, tab: TabId, entry: Entry) {
         let Ok(path) = platform::paths::to_path(&entry.path) else {
             return;
         };
@@ -3205,14 +3671,39 @@ impl App {
         let handle = self
             .jobs
             .spawn_named(format!("Open {name}"), move |_job| async move {
+                let launched = |entry, what| {
+                    tx.send(Msg::Launched {
+                        pane,
+                        tab,
+                        entry,
+                        what,
+                    });
+                };
                 let probe = path.clone();
-                let binary = runtime::handle()
-                    .spawn_blocking(move || is_binary(&probe))
+                let sniffed = runtime::handle()
+                    .spawn_blocking(move || program::sniff(&probe))
                     .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?;
-                if binary {
-                    let dir = path.parent().unwrap_or(&path).to_path_buf();
-                    return platform.run_detached(&path, &[], &dir);
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                match sniffed {
+                    Ok(Some(Program::Script)) => {}
+                    Ok(Some(Program::Binary)) => {
+                        if program::looks_harmless(&name) && !ask_disguised(&prompts, &name).await {
+                            return Ok(());
+                        }
+                        let dir = path.parent().unwrap_or(&path).to_path_buf();
+                        if let Err(error) = platform.run_detached(&path, &[], &dir) {
+                            launched(entry, Launched::Failed(error));
+                        }
+                        return Ok(());
+                    }
+                    Ok(None) => {
+                        launched(entry, Launched::ByType);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        launched(entry, Launched::Failed(error));
+                        return Ok(());
+                    }
                 }
                 let answer = prompts
                     .ask(
@@ -3240,10 +3731,74 @@ impl App {
         self.internal.insert(handle.id);
     }
 
+    /// Asks before the action `by` runs a program that is named like a
+    /// document.
+    fn ask_to_run(&mut self, pane: PaneId, tab: TabId, entry: Entry, by: ActionId) {
+        let prompts = Arc::clone(&self.prompts);
+        let tx = self.mailbox.clone();
+        let handle =
+            self.jobs
+                .spawn_named(format!("Open {}", entry.name), move |_job| async move {
+                    if ask_disguised(&prompts, &entry.name).await {
+                        tx.send(Msg::Launched {
+                            pane,
+                            tab,
+                            entry,
+                            what: Launched::By(by),
+                        });
+                    }
+                    Ok(())
+                });
+        self.internal.insert(handle.id);
+    }
+
+    /// What is left to do for a file with the execute bit once it was
+    /// looked at.
+    fn launched(
+        &mut self,
+        pane: PaneId,
+        tab: TabId,
+        entry: Entry,
+        what: &Launched,
+        events: &mut Vec<Event>,
+    ) {
+        if let Launched::Failed(error) = what {
+            events.push(Event::Notify {
+                level: Level::Error,
+                text: ext::t!(
+                    "run-failed",
+                    name = entry.name.clone(),
+                    error = error.to_string()
+                ),
+            });
+            return;
+        }
+        // The pane may have moved on since; then the answer is moot.
+        let Some((_, shown)) = self
+            .model
+            .active_tab(pane)
+            .filter(|(id, shown)| *id == tab && shown.entry(entry.id).is_some())
+        else {
+            return;
+        };
+        if let Launched::By(action) = what {
+            let ctx = ActionCtx {
+                pane,
+                location: shown.location.clone(),
+                selection: vec![entry],
+                invoked_from: Invocation::Shortcut,
+                other: None,
+            };
+            self.run(*action, ctx, events);
+        } else {
+            self.open_by_type(pane, entry, events);
+        }
+    }
+
     /// What the user chose for an executable script: **Run** starts it in
     /// a console in its folder, so that its output is visible — the
-    /// embedded console where `ext-action-terminal` is loaded, the
-    /// system's terminal otherwise — and **Edit** opens it in the editor.
+    /// console of the action that is for one ([`ActionRole::Console`]), the
+    /// system's terminal without one — and **Edit** opens it in the editor.
     fn script(&mut self, pane: PaneId, entry: Entry, run: bool, events: &mut Vec<Event>) {
         let Ok(path) = platform::paths::to_path(&entry.path) else {
             return;
@@ -3261,27 +3816,28 @@ impl App {
             self.run(ext::ActionId("core.open_in_editor"), ctx, events);
             return;
         }
-        let embedded = self
+        let console = self
             .registry
-            .actions()
-            .iter()
-            .any(|action| action.id() == EMBEDDED_CONSOLE);
-        if embedded {
-            // The console the action opens is handed the line to type.
+            .actions_for(ActionRole::Console)
+            .next()
+            .map(|action| action.id());
+        if let Some(console) = console {
+            // The console the action opens is handed the line to type; one
+            // it opens outside Rick starts the script from the selection.
             self.console_line = Some(run_line(&entry.name));
             let ctx = ActionCtx {
                 pane,
                 location: folder,
-                selection: Vec::new(),
-                invoked_from: Invocation::Shortcut,
+                selection: vec![entry],
+                invoked_from: Invocation::Script,
                 other: None,
             };
-            self.run(EMBEDDED_CONSOLE, ctx, events);
+            self.run(console, ctx, events);
             self.console_line = None;
-        } else if let Err(error) = self
-            .platform
-            .open_terminal(&dir, Some(&[path.to_string_lossy().into_owned()]))
-        {
+        } else if let Err(error) = self.platform.open_terminal(
+            &dir,
+            Some(&platform::process::in_terminal(&path.to_string_lossy())),
+        ) {
             events.push(Event::Notify {
                 level: Level::Error,
                 text: format!("{}: {error}", entry.name),
@@ -3314,7 +3870,7 @@ impl App {
             }
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{}: {error}", command.label()),
+                text: format!("{}: {}", command.label(), ops::said(&error)),
             }),
         }
         self.drain_pins();
@@ -3325,18 +3881,20 @@ impl App {
     /// the refresh when it ends. Drops that would change nothing (an item
     /// into its own folder, a folder into itself or its subtree) are
     /// skipped without a word, as the spec asks; `Ask` is the UI's to
-    /// answer and is reported when it gets this far.
+    /// answer and is reported when it gets this far. Which items those are
+    /// is found out off the application's thread where the file system has
+    /// to be asked, which may take its time; [`Msg::Dropped`] goes on.
     fn transfer(
         &mut self,
         sources: Vec<Location>,
-        to: &Location,
+        to: Location,
         mode: TransferMode,
         pane: PaneId,
         events: &mut Vec<Event>,
     ) {
         let sources: Vec<Location> = sources
             .into_iter()
-            .filter(|source| !transfer_is_noop(source, to))
+            .filter(|source| !transfer_is_noop(source, &to))
             .collect();
         if sources.is_empty() {
             debug!(%to, "transfer with nothing to do");
@@ -3348,17 +3906,65 @@ impl App {
             TransferMode::Ask => {
                 events.push(Event::Notify {
                     level: Level::Warning,
-                    text: "Move or copy? The drop was not answered; nothing was done.".to_owned(),
+                    text: ext::t!("notice-drop-unanswered"),
                 });
                 return;
             }
         };
+        let looking = |drop: &CancelToken| !drop.is_cancelled();
+        if !self.last_drop.as_ref().is_some_and(looking)
+            && !ops::needs_look(&self.mounts, &sources, &to)
+        {
+            self.bring(&sources, &to, kind, pane, events);
+            return;
+        }
+        let mounts = Arc::clone(&self.mounts);
+        let tx = self.mailbox.clone();
+        let done = CancelToken::new();
+        let before = self.last_drop.replace(done.clone());
+        let handle = self
+            .jobs
+            .spawn_named("Look at what was dropped", move |_job| async move {
+                let looked =
+                    tokio::task::spawn_blocking(move || (ops::to_bring(&mounts, sources, &to), to))
+                        .await;
+                if let Some(before) = before {
+                    let _ = tokio::time::timeout(DROP_TURN, before.cancelled()).await;
+                }
+                let looked = looked.map(|(sources, to)| {
+                    tx.send(Msg::Dropped {
+                        sources,
+                        to,
+                        kind,
+                        pane,
+                    });
+                });
+                done.cancel();
+                looked.map_err(|join| Error::Io(std::io::Error::other(join)))
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Starts the job of a [`transfer`](Self::transfer) that brings
+    /// `sources`, unless none is left to bring.
+    fn bring(
+        &mut self,
+        sources: &[Location],
+        to: &Location,
+        kind: ops::TransferKind,
+        pane: PaneId,
+        events: &mut Vec<Event>,
+    ) {
+        if sources.is_empty() {
+            debug!(%to, "transfer with nothing to do");
+            return;
+        }
         match ops::transfer(
             &self.jobs,
             Arc::clone(&self.mounts),
             Arc::clone(&self.conflicts),
             Arc::clone(&self.scheduler),
-            &sources,
+            sources,
             to,
             kind,
         ) {
@@ -3368,16 +3974,19 @@ impl App {
             }
             Ok(ActionOutcome::Started(id)) => {
                 self.pane_jobs.insert(id, pane);
-                let what = match sources.as_slice() {
-                    [one] => one.path.file_name().map_or_else(
-                        || one.path.to_string(),
-                        |n| String::from_utf8_lossy(n).into_owned(),
-                    ),
-                    many => format!("{} items", many.len()),
+                let text = match sources {
+                    [one] => {
+                        let name = one.path.file_name().map_or_else(
+                            || one.path.to_string(),
+                            |n| String::from_utf8_lossy(n).into_owned(),
+                        );
+                        ext::t!("notice-copying", name = name)
+                    }
+                    many => ext::t!("notice-copying-items", count = many.len()),
                 };
                 events.push(Event::Notify {
                     level: Level::Info,
-                    text: format!("Copying {what}; a copy cannot be undone"),
+                    text,
                 });
             }
             // A transfer moves or copies; it selects, opens and navigates
@@ -3388,19 +3997,37 @@ impl App {
                 | ActionOutcome::View(_)
                 | ActionOutcome::Hashes(_)
                 | ActionOutcome::Navigate(_)
-                | ActionOutcome::Later(_),
+                | ActionOutcome::Later(_)
+                | ActionOutcome::Text(_),
             ) => {}
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Transfer: {error}"),
+                text: ext::t!("notice-transfer-failed", error = ops::said(&error)),
             }),
         }
         self.attribute(pane, events);
     }
 
-    /// Applies one change and writes the file off the loop's thread; the
-    /// writes land in order.
+    /// Applies one change the user made and writes the file off the loop's
+    /// thread; the writes land in order.
     fn change_settings(&mut self, change: model::SettingsChange) {
+        self.apply_change(change);
+        self.save_settings(self.model.settings.clone());
+    }
+
+    /// Applies something Rick found out by itself, which no one asked it
+    /// to write down: a settings file that could not be read is left as it
+    /// is for the user to repair.
+    fn record_settings(&mut self, change: model::SettingsChange) {
+        self.apply_change(change);
+        if self.unread.contains_key(&self.settings_path) {
+            debug!("not recorded: the settings file could not be read");
+        } else {
+            self.save_settings(self.model.settings.clone());
+        }
+    }
+
+    fn apply_change(&mut self, change: model::SettingsChange) {
         let mut settings = self.model.settings.clone();
         let pinned_before = settings.pinned.clone();
         settings.apply(change);
@@ -3409,17 +4036,23 @@ impl App {
         }
         self.pins.sync(&settings.pinned);
         self.pins.sync_open(&settings);
-        self.model.apply_settings(settings.clone());
-        if settings.pinned != pinned_before {
+        let pins_changed = settings.pinned != pinned_before;
+        self.model.apply_settings(settings);
+        if pins_changed {
             self.rick.changed(Virtual::Favorites);
         }
+    }
+
+    /// Hands the saver the settings to write.
+    fn save_settings(&mut self, settings: Settings) {
         self.recent_saves.push_back(settings.clone());
         while self.recent_saves.len() > RECENT_SAVES {
             self.recent_saves.pop_front();
         }
-        // The saver lives as long as the runtime; a closed channel means
-        // the process is going down.
-        let _ = self.settings_saver.send(settings);
+        self.settings_saver.send(Save {
+            value: settings,
+            unread: self.unread.contains_key(&self.settings_path),
+        });
     }
 
     /// Reads the selected entry's properties off the UI thread and answers
@@ -3524,6 +4157,79 @@ impl App {
         Contents::Counting
     }
 
+    /// Counts the selected folders of the pane one after the other, as one
+    /// job the operations drawer lists, for the Size column. A folder being
+    /// counted already is left to that count; a new listing of the pane
+    /// ends them all ([`stop_sizes`](Self::stop_sizes)).
+    fn calculate_sizes(&mut self, pane: PaneId) {
+        let Some((_, tab)) = self.model.active_tab(pane) else {
+            return;
+        };
+        let Some(generation) = self.live.get(&pane).map(|l| l.generation) else {
+            return;
+        };
+        let folders: Vec<(EntryId, String, PathBuf)> = tab
+            .selected()
+            .filter(|entry| has_contents(entry) && !tab.counting.contains(&entry.id))
+            .filter_map(|entry| {
+                let path = platform::paths::to_path(&entry.path).ok()?;
+                Some((entry.id, entry.name.clone(), path))
+            })
+            .collect();
+        let label = match folders.as_slice() {
+            [] => return,
+            [(_, name, _)] => ext::t!("job-calculate-size", name = name.as_str()),
+            many => ext::t!("job-calculate-sizes", count = many.len()),
+        };
+        let ids: Vec<EntryId> = folders.iter().map(|(id, ..)| *id).collect();
+        let tx = self.mailbox.clone();
+        let handle = self.jobs.spawn_named(label, move |job| async move {
+            let total = Some(folders.len() as u64);
+            for (done, (id, _, path)) in (0..).zip(folders) {
+                job.progress.report(Progress::Items { done, total });
+                let cancel = job.cancel.clone();
+                let (contents, modified) = runtime::handle()
+                    .spawn_blocking(move || {
+                        // Read before the count, and from the folder: what
+                        // changes from here on makes the size an old one.
+                        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                        Some((count_tree(&path, &cancel)?, modified))
+                    })
+                    .await
+                    .map_err(|join| Error::Io(std::io::Error::other(join)))?
+                    .ok_or(Error::Cancelled)?;
+                tx.send(Msg::FolderSized {
+                    pane,
+                    generation,
+                    id,
+                    bytes: contents.bytes,
+                    modified,
+                });
+            }
+            Ok(())
+        });
+        self.model.counting(pane, &ids);
+        self.size_jobs.insert(
+            handle.id,
+            SizeJob {
+                pane,
+                ids,
+                cancel: handle.cancel,
+            },
+        );
+    }
+
+    /// Ends the counts of folder sizes of a pane whose rows go.
+    fn stop_sizes(&mut self, pane: PaneId) {
+        self.size_jobs.retain(|_, job| {
+            if job.pane == pane {
+                job.cancel.cancel();
+            }
+            job.pane != pane
+        });
+        self.model.stop_counting(pane);
+    }
+
     /// The Properties dialogue for the pane's folder itself: the location
     /// is read as an entry through its provider, then as any entry.
     fn show_folder_properties(
@@ -3535,7 +4241,7 @@ impl App {
         let Some(provider) = self.mounts.provider(location.provider) else {
             events.push(Event::Notify {
                 level: Level::Info,
-                text: "Select an entry to inspect".to_owned(),
+                text: ext::t!("notice-select-to-inspect"),
             });
             return;
         };
@@ -3580,7 +4286,7 @@ impl App {
         if let Err(error) = self.platform.show(&path) {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("Properties: {error}"),
+                text: format!("{}: {error}", ext::t!("properties")),
             });
         }
     }
@@ -3629,17 +4335,19 @@ impl App {
                         || path.display().to_string(),
                         |n| n.to_string_lossy().into_owned(),
                     );
-                    let text = if applied.failed.len() == 1 {
-                        format!("{label}: {name} was not changed: {why}")
+                    let said = if applied.failed.len() == 1 {
+                        ext::t!("notice-not-changed", name = name, error = why.as_str())
                     } else {
-                        format!(
-                            "{label}: {} entries were not changed; {name}: {why}",
-                            applied.failed.len()
+                        ext::t!(
+                            "notice-entries-not-changed",
+                            count = applied.failed.len(),
+                            name = name,
+                            error = why.as_str()
                         )
                     };
                     events.push(Event::Notify {
                         level: Level::Warning,
-                        text,
+                        text: format!("{label}: {said}"),
                     });
                 }
                 let command =
@@ -3724,8 +4432,6 @@ impl App {
             Ok(CliOutcome::Text(text)) => Ok(Some(text)),
             Ok(CliOutcome::Outcome(outcome)) => {
                 self.outcome(pane, location, &label, Ok(outcome), events);
-                // A form filled from an earlier look opens at once.
-                self.check_later(events);
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -3742,7 +4448,7 @@ impl App {
         else {
             events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("No action {}", action.0),
+                text: ext::t!("notice-no-action", action = action.0),
             });
             return;
         };
@@ -3751,19 +4457,76 @@ impl App {
             Availability::Disabled(why) => {
                 events.push(Event::Notify {
                     level: Level::Warning,
-                    text: format!("{}: {why}", action.label()),
+                    text: format!("{}: {why}", action.label().get()),
                 });
                 return;
             }
             Availability::Hidden => return,
         }
+        if ops::ClipboardReader::feeds(action.id()) {
+            self.read_clipboard(action.id(), ctx);
+        } else {
+            self.perform(&*action, ctx, events);
+        }
+    }
+
+    /// Reads the clipboard for a paste, off the application's thread: the
+    /// program that owns it may take its time. Answered by
+    /// [`Msg::Clipboard`].
+    fn read_clipboard(&mut self, action: ext::ActionId, ctx: ActionCtx) {
+        let reader = self.clipboard.clone();
+        let tx = self.mailbox.clone();
+        let handle = self
+            .jobs
+            .spawn_named("Read the clipboard", move |_job| async move {
+                let into = ctx.location.clone();
+                let result = tokio::task::spawn_blocking(move || reader.read(action, &into))
+                    .await
+                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                tx.send(Msg::Clipboard {
+                    action,
+                    ctx: Box::new(ctx),
+                    result,
+                });
+                Ok(())
+            });
+        self.internal.insert(handle.id);
+    }
+
+    /// Pastes what was read from the clipboard, or says why not.
+    fn paste(
+        &mut self,
+        action: ext::ActionId,
+        ctx: ActionCtx,
+        result: Result<Option<ops::Clipboard>, Error>,
+        events: &mut Vec<Event>,
+    ) {
+        let action = self.registry.actions().iter().find(|a| a.id() == action);
+        let Some(action) = action.cloned() else {
+            return;
+        };
+        let (level, why) = match result {
+            Ok(Some(clipboard)) => {
+                self.clipboard.hand_over(clipboard);
+                self.perform(&*action, ctx, events);
+                return;
+            }
+            Ok(None) => (Level::Warning, ext::t!("reason-nothing-to-paste")),
+            Err(error) => (Level::Error, error.to_string()),
+        };
+        events.push(Event::Notify {
+            level,
+            text: format!("{}: {why}", action.label().get()),
+        });
+    }
+
+    /// Runs an action that is available in `ctx`.
+    fn perform(&mut self, action: &dyn ext::Action, ctx: ActionCtx, events: &mut Vec<Event>) {
         let pane = ctx.pane;
         let location = ctx.location.clone();
-        let label = action.label();
+        let label = action.label().get();
         let result = action.run(ctx, &self.jobs, &*self.ui);
         self.outcome(pane, location, &label, result, events);
-        // A detection kept from an earlier look fills the form at once.
-        self.check_later(events);
     }
 
     /// The location of the pane's active tab, the home when it has none.
@@ -3773,28 +4536,37 @@ impl App {
             .map_or_else(|| self.home.clone(), |(_, tab)| tab.location.clone())
     }
 
-    /// Looks at the forms actions asked for later: a form that arrived is
-    /// shown through the host, which runs the rest of the action at once
-    /// when it can block and otherwise sends `Command::Continue` later; a
-    /// form that will never arrive (its job failed or was cancelled, which
-    /// the job reported itself) is forgotten.
-    fn check_later(&mut self, events: &mut Vec<Event>) {
-        let mut ready = Vec::new();
-        self.later
-            .retain_mut(|(pane, later)| match later.try_take() {
-                FormLaterState::Pending => true,
-                FormLaterState::Gone => false,
-                FormLaterState::Ready(form, then) => {
-                    ready.push((*pane, form, then));
-                    false
-                }
-            });
-        for (pane, form, then) in ready {
-            let label = then.label().to_owned();
-            if let Some(result) = self.ui.form_later(pane, form, then) {
-                let location = self.pane_location(pane);
-                self.outcome(pane, location, &label, result, events);
+    /// Waits for the form an action asked for later. One that is there, such
+    /// as one filled from an earlier look, opens at once.
+    fn await_form(&mut self, pane: PaneId, mut later: FormLater, events: &mut Vec<Event>) {
+        match later.try_take() {
+            FormLaterState::Ready(form, then) => self.show_form(pane, form, then, events),
+            FormLaterState::Gone => {}
+            FormLaterState::Pending => {
+                self.forms_awaited += 1;
+                let mailbox = self.mailbox.clone();
+                runtime::handle().spawn(async move {
+                    let form = later.wait().await;
+                    mailbox.send(Msg::FormArrived(pane, form.map(Box::new)));
+                });
             }
+        }
+    }
+
+    /// Shows a form that arrived through the host, which runs the rest of the
+    /// action at once when it can block and otherwise sends
+    /// `Command::Continue` later.
+    fn show_form(
+        &mut self,
+        pane: PaneId,
+        form: ext::Form,
+        then: ext::Continuation,
+        events: &mut Vec<Event>,
+    ) {
+        let label = then.label().to_owned();
+        if let Some(result) = self.ui.form_later(pane, form, then) {
+            let location = self.pane_location(pane);
+            self.outcome(pane, location, &label, result, events);
         }
     }
 
@@ -3813,7 +4585,16 @@ impl App {
                 self.pane_jobs.insert(id, pane);
             }
             Ok(ActionOutcome::Later(later)) => {
-                self.later.push((pane, later));
+                self.await_form(pane, later, events);
+            }
+            Ok(ActionOutcome::Text(later)) => {
+                self.forms_awaited += 1;
+                let mailbox = self.mailbox.clone();
+                let label = label.to_owned();
+                runtime::handle().spawn(async move {
+                    let text = later.wait().await;
+                    mailbox.send(Msg::TextArrived(pane, label, text));
+                });
             }
             Ok(ActionOutcome::Undoable(command)) => {
                 self.undo.push(command);
@@ -3876,7 +4657,7 @@ impl App {
             }
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
-                text: format!("{label}: {error}"),
+                text: format!("{label}: {}", ops::said(&error)),
             }),
         }
         self.drain_pins();
@@ -3899,7 +4680,9 @@ impl App {
     fn list_key(&self, pane: PaneId) -> Option<ListKey> {
         let (tab, state) = self.model.active_tab(pane)?;
         // The preview, a console and a comparison list nothing of their own.
-        if !state.kind.lists() {
+        // A tab whose plugin is still being loaded has nothing to list: it
+        // shows its loading state until the plugin is there.
+        if !state.kind.lists() || self.awaits(&state.location) {
             return None;
         }
         Some(ListKey {
@@ -3914,7 +4697,14 @@ impl App {
                     Depth::One
                 },
             },
-            search: state.is_searching().then(|| state.filter.clone()),
+            search: state.is_searching().then(|| {
+                let kind = if state.contents {
+                    QueryKind::Content
+                } else {
+                    QueryKind::Name
+                };
+                (state.filter.clone(), kind)
+            }),
         })
     }
 
@@ -3928,11 +4718,21 @@ impl App {
             .copied()
             .collect();
         for pane in gone {
-            if let Some(live) = self.live.remove(&pane) {
-                live.cancel.cancel();
-            }
+            self.stop_listing(pane);
         }
         for pane in panes {
+            // Nothing is known yet of what can be searched there.
+            let waits = self
+                .model
+                .active_tab(pane)
+                .is_some_and(|(_, tab)| self.awaits(&tab.location));
+            if waits {
+                self.stop_listing(pane);
+                // What the folder before it could not say goes now, as
+                // there is no listing to clear it.
+                self.model.listing_failed(pane, None);
+                continue;
+            }
             // A pane that moved to where nothing can be searched beneath
             // lists the folder again; the toggle goes off with it.
             let unsearchable = self.model.active_tab(pane).is_some_and(|(_, tab)| {
@@ -3940,6 +4740,13 @@ impl App {
             });
             if unsearchable {
                 self.model.set_subtree(pane, false);
+            }
+            // The same for the contents, which only a walk looks into.
+            let unread = self.model.active_tab(pane).is_some_and(|(_, tab)| {
+                tab.contents && self.contents_search(&tab.location) != Availability::Enabled
+            });
+            if unread {
+                self.model.set_contents(pane, false);
             }
             let key = self.list_key(pane);
             let current = self.live.get(&pane).map(|l| &l.key);
@@ -3956,11 +4763,19 @@ impl App {
                     }
                 }
                 Some(_) => {}
-                None => {
-                    if let Some(live) = self.live.remove(&pane) {
-                        live.cancel.cancel();
-                    }
-                }
+                None => self.stop_listing(pane),
+            }
+        }
+    }
+
+    /// Cancels the pane's listing and watch, those of its expanded folders
+    /// and the counts of its folders' sizes.
+    fn stop_listing(&mut self, pane: PaneId) {
+        self.stop_sizes(pane);
+        if let Some(live) = self.live.remove(&pane) {
+            live.cancel.cancel();
+            for child in live.children.values() {
+                child.cancel.cancel();
             }
         }
     }
@@ -3989,13 +4804,9 @@ impl App {
     /// step when done; otherwise the listing is cleared and streams in.
     #[allow(clippy::too_many_lines)]
     fn relist(&mut self, pane: PaneId, key: ListKey, reconcile: bool) {
-        let generation = self.live.get(&pane).map_or(0, |l| l.generation) + 1;
-        if let Some(old) = self.live.remove(&pane) {
-            old.cancel.cancel();
-            for child in old.children.values() {
-                child.cancel.cancel();
-            }
-        }
+        self.list_generation += 1;
+        let generation = self.list_generation;
+        self.stop_listing(pane);
         // Search results never reconcile: the walk streams in afresh.
         let reconcile = reconcile && key.search.is_none();
         self.suggest_listing(pane, &key, reconcile);
@@ -4012,8 +4823,8 @@ impl App {
                 return;
             }
         };
-        if let Some(text) = key.search.clone() {
-            self.search(pane, key, generation, &text);
+        if let Some((text, kind)) = key.search.clone() {
+            self.search(pane, key, generation, &text, kind);
             return;
         }
         let tx = self.mailbox.clone();
@@ -4108,9 +4919,13 @@ impl App {
             .filter(|d| d.applies_to(&key.location))
             .cloned()
             .collect();
+        let mut watched: Vec<Location> = Vec::new();
         for decorator in &decorators {
-            for watched in decorator.invalidates_on(&key.location) {
-                self.watch_invalidation(pane, generation, handle.cancel.clone(), &watched);
+            for location in decorator.invalidates_on(&key.location) {
+                if !watched.contains(&location) {
+                    self.watch_invalidation(pane, generation, handle.cancel.clone(), &location);
+                    watched.push(location);
+                }
             }
         }
         self.live.insert(
@@ -4122,6 +4937,8 @@ impl App {
                 complete: false,
                 buffer: reconcile.then(Vec::new),
                 decorators,
+                watched,
+                round: 0,
                 redecorate_scheduled: false,
                 children: BTreeMap::new(),
             },
@@ -4156,6 +4973,18 @@ impl App {
         }
     }
 
+    /// Whether the subtree search can look inside the files beneath
+    /// `location`: where a search index walks it. A provider that lists a
+    /// whole subtree gives names only.
+    #[must_use]
+    pub fn contents_search(&self, location: &Location) -> Availability {
+        if self.subtree_index(location).is_some() {
+            Availability::Enabled
+        } else {
+            Availability::Disabled(ext::t!("footer-contents-local-only"))
+        }
+    }
+
     /// The available search index whose scope is under `location`.
     fn subtree_index(&self, location: &Location) -> Option<Arc<dyn SearchIndex>> {
         self.registry
@@ -4178,7 +5007,7 @@ impl App {
     /// listing like a listing's batches, and a change of text or location
     /// cancels it. The pane's hidden toggle and the `[search] ignore` list
     /// narrow both.
-    fn search(&mut self, pane: PaneId, key: ListKey, generation: u64, text: &str) {
+    fn search(&mut self, pane: PaneId, key: ListKey, generation: u64, text: &str, kind: QueryKind) {
         let location = key.location.clone();
         let Some(index) = self.subtree_index(&location) else {
             self.search_listing(pane, key, generation, text);
@@ -4192,11 +5021,11 @@ impl App {
         let query = Query {
             text: text.to_owned(),
             root: Some(location.clone()),
-            kind: QueryKind::Name,
+            kind,
             filters,
         };
         let handle = self.jobs.spawn_named(
-            format!("Search {text} in {location}"),
+            ext::t!("job-search", text = text, location = location.to_string()),
             move |job| async move {
                 let mut stream = index.query(&query, job.cancel.clone());
                 let mut count = 0u64;
@@ -4236,6 +5065,8 @@ impl App {
                 complete: false,
                 buffer: None,
                 decorators: Vec::new(),
+                watched: Vec::new(),
+                round: 0,
                 redecorate_scheduled: false,
                 children: BTreeMap::new(),
             },
@@ -4268,6 +5099,8 @@ impl App {
                     complete: true,
                     buffer: None,
                     decorators: Vec::new(),
+                    watched: Vec::new(),
+                    round: 0,
                     redecorate_scheduled: false,
                     children: BTreeMap::new(),
                 },
@@ -4283,7 +5116,7 @@ impl App {
         };
         let root = location.path.clone();
         let handle = self.jobs.spawn_named(
-            format!("Search {text} in {location}"),
+            ext::t!("job-search", text = text, location = location.to_string()),
             move |job| async move {
                 let mut stream = provider.list(&location, opts, job.cancel.clone());
                 let mut count = 0u64;
@@ -4332,15 +5165,17 @@ impl App {
                 complete: false,
                 buffer: None,
                 decorators: Vec::new(),
+                watched: Vec::new(),
+                round: 0,
                 redecorate_scheduled: false,
                 children: BTreeMap::new(),
             },
         );
     }
 
-    /// Keeps the model's list of available search indexes current: a
+    /// Brings the model's list of available search indexes up to date: a
     /// connector detects its service at start and when it appears or
-    /// disappears, and the title-row search box follows.
+    /// disappears, says so, and the title-row search box follows.
     fn sync_search_indexes(&mut self) {
         let available: Vec<ExtId> = available_indexes(&self.registry)
             .iter()
@@ -4352,10 +5187,10 @@ impl App {
         }
     }
 
-    /// The title-row search box's text changed: cancel the running index
-    /// search, start over for `text` after [`INDEX_SEARCH_AFTER`], or end
+    /// The title-row search box's text changed, or what it is looked for
+    /// in: cancel the running index search, start over for `text` after [`INDEX_SEARCH_AFTER`], or end
     /// the search when the text is empty.
-    fn index_search(&mut self, text: &str, events: &mut Vec<Event>) {
+    fn index_search(&mut self, text: &str, contents: bool, events: &mut Vec<Event>) {
         if let Some(job) = self.index_search.take() {
             for cancel in job.cancels {
                 cancel.cancel();
@@ -4365,7 +5200,7 @@ impl App {
         let generation = self.index_generation;
         let text = text.trim().to_owned();
         let same = self.model.index_search.text == text;
-        self.model.index_search.start(text.clone());
+        self.model.index_search.start(text.clone(), contents);
         if text.is_empty() {
             if !same {
                 events.push(Event::IndexSearched {
@@ -4411,7 +5246,11 @@ impl App {
         let query = Query {
             text: text.clone(),
             root: None,
-            kind: QueryKind::Name,
+            kind: if self.model.index_search.contents {
+                QueryKind::Content
+            } else {
+                QueryKind::Name
+            },
             filters: Vec::new(),
         };
         let mut cancels = Vec::new();
@@ -4530,31 +5369,11 @@ impl App {
     /// plugin reads the folder's snapshots, which *Browse snapshots*
     /// needs, in a job it starts from `decorate`).
     fn decorate_folder(&mut self, pane: PaneId, entries: &[Entry], events: &mut Vec<Event>) {
-        let Some(live) = self.live.get(&pane) else {
-            return;
+        let decorators = match self.live.get(&pane) {
+            Some(live) if !live.decorators.is_empty() => live.decorators.clone(),
+            _ => return,
         };
-        if live.decorators.is_empty() {
-            return;
-        }
-        let generation = live.generation;
-        let mut items = Vec::new();
-        for decorator in &live.decorators {
-            let tx = self.mailbox.clone();
-            let ctx = DecorateCtx::new(
-                live.key.location.clone(),
-                live.cancel.clone(),
-                self.decor_jobs.clone(),
-                move |late| {
-                    tx.send(Msg::Decorated {
-                        pane,
-                        generation,
-                        items: late,
-                    });
-                },
-            );
-            items.extend(decorator.decorate(entries, &ctx));
-        }
-        self.decorated(pane, items, events);
+        self.decorate_with(pane, &decorators, entries, events);
     }
 
     /// Records decorations in the model and tells the UI.
@@ -4596,17 +5415,30 @@ impl App {
         for decorator in &live.decorators {
             decorator.invalidate(&live.key.location);
         }
-        let entries: Vec<Entry> = self
-            .model
-            .active_tab(pane)
-            .map_or_default(|(_, tab)| tab.listing.entries().to_vec());
-        self.decorate_folder(pane, &entries, events);
+        self.decorate_again(pane, events);
     }
 
     // One arm per message: the enum is the table.
     #[allow(clippy::too_many_lines)]
     fn on_msg(&mut self, msg: Msg, events: &mut Vec<Event>) {
         match msg {
+            Msg::FormArrived(pane, form) => {
+                self.forms_awaited -= 1;
+                if let Some((form, then)) = form.map(|form| *form) {
+                    self.show_form(pane, form, then, events);
+                }
+            }
+            Msg::TextArrived(pane, label, text) => {
+                self.forms_awaited -= 1;
+                match text {
+                    Ok(Some((title, text))) => self.ui.show(&title, &text),
+                    Ok(None) => {}
+                    Err(error) => {
+                        let location = self.pane_location(pane);
+                        self.outcome(pane, location, &label, Err(error), events);
+                    }
+                }
+            }
             Msg::Batch {
                 pane,
                 generation,
@@ -4689,7 +5521,11 @@ impl App {
                     });
                 }
             }
+            Msg::Places(result) => self.places_changed(result, events),
+            Msg::ConfigSaved(path, result) => self.config_saved(&path, result, events),
             Msg::Settings(Ok(settings)) => {
+                let path = self.settings_path.clone();
+                self.config_readable(&path, events);
                 if self.recent_saves.contains(&settings) {
                     // Our own write coming back through the watcher; an
                     // earlier one may have been written over by a later
@@ -4723,29 +5559,29 @@ impl App {
                 }
             }
             Msg::Settings(Err(error)) => {
-                warn!(%error, "settings file not read");
-                events.push(Event::Notify {
-                    level: Level::Warning,
-                    text: format!("Settings file not read: {error}"),
-                });
+                let path = self.settings_path.clone();
+                self.config_unread(&path, &error, events);
             }
             Msg::Preview {
                 pane,
                 generation,
                 result,
                 previewer,
-                last_resort,
+                scored,
                 prefix,
             } => {
-                let Some(job) = self
-                    .preview
-                    .get_mut(&pane)
-                    .filter(|job| job.generation == generation)
-                else {
-                    return;
-                };
+                // The hex view takes what no other previewer recognises: a
+                // plugin that is not there may then be suggested for the
+                // file. A previewer that was asked for by name was chosen,
+                // not left over.
                 let opened = result.is_ok();
-                job.unclaimed = last_resort && opened;
+                let unclaimed = opened
+                    && scored
+                        .as_ref()
+                        .is_some_and(|scored| scored.score <= ext::FALLBACK_SCORE);
+                if !self.preview_scored(pane, generation, scored, unclaimed) {
+                    return;
+                }
                 if let Ok(doc) = &result {
                     // What the Extensions dialogue calls needing attention.
                     match doc.content() {
@@ -4774,6 +5610,33 @@ impl App {
                     });
                 }
             }
+            Msg::Clipboard {
+                action,
+                ctx,
+                result,
+            } => self.paste(action, *ctx, result, events),
+            Msg::ClosedLookedAt(mut closed) => {
+                // A plugin that was awaited when the look began may have
+                // failed since.
+                for tab in closed.workspace.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+                    late::not_served(&self.mounts, &self.awaited, &self.home, tab);
+                }
+                let window = self.reopening.pop_front();
+                if !window.is_some_and(|window| self.model.reopen(&closed, window)) {
+                    // Its window is gone meanwhile.
+                    self.model.closed.push(*closed);
+                }
+                if !self.reopening.is_empty() {
+                    self.look_at_closed();
+                }
+                self.sync_panes(events);
+            }
+            Msg::Dropped {
+                sources,
+                to,
+                kind,
+                pane,
+            } => self.bring(&sources, &to, kind, pane, events),
             Msg::PreviewText { result } => {
                 let outcome = result.and_then(|text| self.platform.set_text(&text).map(|()| text));
                 match outcome {
@@ -4790,21 +5653,17 @@ impl App {
                     }),
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Copy failed: {error}"),
+                        text: ext::t!("notice-copy-failed", error = error.to_string()),
                     }),
                 }
             }
             Msg::PreviewNone {
                 pane,
                 generation,
+                scored,
                 permissions,
             } => {
-                if let Some(job) = self
-                    .preview
-                    .get_mut(&pane)
-                    .filter(|job| job.generation == generation)
-                {
-                    job.unclaimed = true;
+                if self.preview_scored(pane, generation, scored, true) {
                     events.push(Event::PreviewNone { pane, permissions });
                 }
             }
@@ -4821,16 +5680,45 @@ impl App {
                     events.push(Event::PreviewEmpty { pane, permissions });
                 }
             }
-            Msg::PreviewCapped {
+            Msg::PreviewSpecial {
                 pane,
                 generation,
-                size,
-                cap,
+                kind,
+                permissions,
             } => {
+                if self
+                    .preview
+                    .get(&pane)
+                    .is_some_and(|job| job.generation == generation)
+                {
+                    events.push(Event::PreviewSpecial {
+                        pane,
+                        kind,
+                        permissions,
+                    });
+                }
+            }
+            // A folder has no preview, and neither has a link to one: the
+            // pane goes back to what it shows with no file selected.
+            Msg::PreviewFolder { pane, generation } => {
                 if let Some(job) = self
                     .preview
                     .get(&pane)
                     .filter(|job| job.generation == generation)
+                {
+                    self.preview_folder.insert(pane, job.entry);
+                    self.preview.remove(&pane);
+                }
+            }
+            Msg::PreviewCapped {
+                pane,
+                generation,
+                scored,
+                size,
+                cap,
+            } => {
+                if self.preview_scored(pane, generation, scored, false)
+                    && let Some(job) = self.preview.get(&pane)
                 {
                     events.push(self.capped_event(pane, &job.full, size, cap));
                 }
@@ -4880,6 +5768,13 @@ impl App {
                 command,
                 announced,
             } => self.registry_done(fetched, command, announced, events),
+            Msg::SearchIndexes => self.sync_search_indexes(),
+            Msg::Decorators => {
+                if self.ask_decorators(events) {
+                    self.read_timelines_again();
+                }
+            }
+            Msg::Decorate(walk) => self.walk_on(walk, events),
             Msg::RegistryDue => self.registry_command(RegistryCommand::Daily),
             Msg::PluginInstalled(Err(text))
             | Msg::PluginRemoved {
@@ -4901,9 +5796,11 @@ impl App {
                     self.decorated(pane, items, events);
                 }
             }
-            Msg::Thumbnail { id, size, frame } => {
-                self.thumbnails.remove(&(id, size));
-                events.push(Event::Thumbnail { id, size, frame });
+            Msg::Thumbnail { ticket, frame } => {
+                if let Some((id, size)) = self.thumbnails.ended(ticket) {
+                    events.push(Event::Thumbnail { id, size, frame });
+                }
+                self.start_thumbnails();
             }
             Msg::TreeBatch {
                 pane,
@@ -4952,7 +5849,7 @@ impl App {
                     (_, Err(error)) => {
                         events.push(Event::Notify {
                             level: Level::Warning,
-                            text: format!("Listing folder: {error}"),
+                            text: ext::t!("notice-folder-not-listed", error = error.to_string()),
                         });
                         self.model.tree_done(pane, folder);
                     }
@@ -4965,6 +5862,15 @@ impl App {
                     batch: Vec::new(),
                     done: true,
                 });
+            }
+            Msg::SystemScheme(scheme) => {
+                self.model.system_scheme = scheme;
+            }
+            Msg::SystemAccent(accent) => {
+                self.model.system_accent = accent.map(model::Rgb);
+            }
+            Msg::SystemColours(colours) => {
+                self.model.system_colours = colours;
             }
             Msg::Conflicts => {
                 for conflict in self.conflicts.take_new() {
@@ -4994,6 +5900,22 @@ impl App {
                         path,
                         contents,
                     });
+                }
+            }
+            Msg::FolderSized {
+                pane,
+                generation,
+                id,
+                bytes,
+                modified,
+            } => {
+                // A count of rows that have been listed again is dropped.
+                if self
+                    .live
+                    .get(&pane)
+                    .is_some_and(|l| l.generation == generation)
+                {
+                    self.model.folder_sized(pane, id, bytes, modified);
                 }
             }
             Msg::Properties(asked, result) => {
@@ -5027,7 +5949,7 @@ impl App {
                     }
                     Err(error) => events.push(Event::Notify {
                         level: Level::Error,
-                        text: format!("Properties: {error}"),
+                        text: format!("{}: {error}", ext::t!("properties")),
                     }),
                 }
             }
@@ -5058,6 +5980,8 @@ impl App {
                         );
                     }
                     self.model.volumes = volumes;
+                    let unmounted = std::mem::take(&mut self.model.unmounted);
+                    self.set_unmounted(unmounted);
                     // The trash's disk may be among them now.
                     let size = self.model.trash.size;
                     let share = self.trash_share(&self.model.trash.items, size);
@@ -5067,8 +5991,21 @@ impl App {
                 }
             }
             Msg::Volumes(Err(error)) => debug!(%error, "volumes not enumerated"),
+            Msg::Unmounted(unmounted) => self.set_unmounted(unmounted),
+            Msg::FolderReached {
+                pane,
+                tab,
+                from,
+                folder,
+            } => self.folder_reached(pane, tab, &from, &folder, events),
             Msg::FormatTool(installed) => self.model.format_tool = installed,
             Msg::Script { pane, entry, run } => self.script(pane, entry, run, events),
+            Msg::Launched {
+                pane,
+                tab,
+                entry,
+                what,
+            } => self.launched(pane, tab, entry, &what, events),
             Msg::Opened {
                 pane,
                 tab,
@@ -5084,6 +6021,30 @@ impl App {
                         self.dispatch(Command::Navigate { pane, to }, events);
                     }
                     None => self.open_default(pane, entry, events),
+                }
+            }
+            Msg::OpenedLink {
+                pane,
+                tab,
+                entry,
+                folder,
+            } => {
+                // The pane may have moved on since, or gone into the link
+                // already; then the answer is moot.
+                let Some((_, shown)) = self
+                    .model
+                    .active_tab(pane)
+                    .filter(|(id, shown)| *id == tab && shown.entry(entry.id).is_some())
+                else {
+                    return;
+                };
+                if folder {
+                    // The link's own path, not what it resolves to: Back
+                    // and the breadcrumbs stay where the user came from.
+                    let to = shown.location_of(&entry);
+                    self.dispatch(Command::Navigate { pane, to }, events);
+                } else {
+                    self.open_file(pane, entry, events);
                 }
             }
             Msg::WentTo {
@@ -5178,27 +6139,25 @@ impl App {
         }
     }
 
-    /// Points the preview at the focused pane's single selected file,
-    /// opening it through the best-scoring previewer as a job, and cancels
-    /// the previous one when the target changes.
-    /// Renders a thumbnail of `id` at `size` pixels through the previewer
-    /// that claims it, as an internal job; the answer is
-    /// [`Event::Thumbnail`], `None` when nothing can draw it.
+    /// Asks for a thumbnail of `id` at `size` pixels for `pane`; the answer
+    /// is [`Event::Thumbnail`], `None` when nothing can draw it.
     fn thumbnail(&mut self, pane: PaneId, id: EntryId, size: u32) {
-        if !self.thumbnails.insert((id, size)) {
-            return;
-        }
         let entry = self
             .model
             .active_tab(pane)
-            .and_then(|(_, tab)| tab.listing.get(id))
+            .and_then(|(_, tab)| tab.entry(id))
             .cloned();
-        let loc = entry
-            .as_ref()
-            .map(|e| Location::new(id.provider, e.path.clone()));
-        let provider = loc.as_ref().and_then(|l| self.mounts.resolve(l).ok());
-        let (Some(entry), Some(loc), Some(provider)) = (entry, loc, provider) else {
-            self.thumbnails.remove(&(id, size));
+        // A remote-latency provider thumbnails nothing by default (SPEC.md
+        // "Network file systems").
+        let drawable = entry.filter(|entry| {
+            let loc = Location::new(id.provider, entry.path.clone());
+            self.mounts.resolve(&loc).is_ok_and(|provider| {
+                !provider
+                    .capabilities(&loc)
+                    .contains(ext::Capabilities::REMOTE)
+            })
+        });
+        let Some(entry) = drawable else {
             self.pending.push(Event::Thumbnail {
                 id,
                 size,
@@ -5206,62 +6165,99 @@ impl App {
             });
             return;
         };
-        // A remote-latency provider thumbnails nothing by default (SPEC.md
-        // "Network file systems").
-        if provider
-            .capabilities(&loc)
-            .contains(ext::Capabilities::REMOTE)
-        {
-            self.thumbnails.remove(&(id, size));
-            self.pending.push(Event::Thumbnail {
-                id,
-                size,
-                frame: None,
-            });
-            return;
+        let by = thumbnails::drawn_by(self.registry.previewers(), &self.mounts, &entry);
+        self.thumbnails.ask(pane, entry, size, by);
+        self.start_thumbnails();
+    }
+
+    /// Starts what waits as far as there are places for it.
+    fn start_thumbnails(&mut self) {
+        while let Some((ticket, ask)) = self.thumbnails.next(thumbnails::workers()) {
+            let (entry, size) = (ask.entry.clone(), ask.size);
+            let cancel = self.draw_thumbnail(ticket, entry, size);
+            self.thumbnails.started(ticket, cancel);
         }
+    }
+
+    /// Draws one thumbnail through the previewer that claims the entry, as
+    /// an internal job, and gives its token. Whatever happens to it,
+    /// [`Msg::Thumbnail`] follows once its work has ended: the work is a
+    /// task of its own that the job waits for, so a cancelled job gives
+    /// its place back when the previewer has let go of the picture, not
+    /// before.
+    fn draw_thumbnail(&mut self, ticket: u64, entry: Entry, size: u32) -> CancelToken {
+        /// Sends the answer when it is dropped, a panic included.
+        struct Place {
+            tx: Mailbox,
+            ticket: u64,
+            frame: Option<ext::Frame>,
+        }
+        impl Drop for Place {
+            fn drop(&mut self) {
+                self.tx.send(Msg::Thumbnail {
+                    ticket: self.ticket,
+                    frame: self.frame.take(),
+                });
+            }
+        }
+        let mut place = Place {
+            tx: self.mailbox.clone(),
+            ticket,
+            frame: None,
+        };
+        let loc = Location::new(entry.id.provider, entry.path.clone());
+        let provider = self.mounts.resolve(&loc);
         let previewers: Vec<Arc<dyn Previewer>> = self.registry.previewers().to_vec();
-        let dark = self.model.settings.theme != model::Theme::Light;
-        let tx = self.mailbox.clone();
+        let dark = self.model.dark();
         let handle =
             self.jobs
                 .spawn_named(format!("Thumbnail {}", entry.name), move |job| async move {
-                    let frame = async {
-                        let sniff =
-                            ext::read_bytes(&*provider, &loc, Some(4096), &job.cancel).await?;
-                        // What only the fallback takes has no picture of
-                        // its own: the file-type icon stays.
-                        let best = previewers
-                            .iter()
-                            .map(|p| (p.score(&entry, &sniff), p))
-                            .filter(|(score, _)| *score > ext::FALLBACK_SCORE)
-                            .max_by_key(|(score, _)| *score)
-                            .map(|(_, p)| Arc::clone(p))
-                            .ok_or(Error::Unsupported("no previewer"))?;
-                        let mut doc = best.open(&loc, provider, job.cancel.clone()).await?;
-                        let req = ext::RenderRequest {
-                            width: size,
-                            height: size,
-                            scale: 1.0,
-                            dark,
-                        };
-                        ext::blocking(move || doc.render(0, req)).await
-                    }
-                    .await;
-                    let frame = match frame {
-                        Ok(frame @ ext::Frame::Rgba { .. }) => Some(frame),
-                        Ok(_) => None,
-                        Err(error) => {
-                            debug!(%error, "no thumbnail");
-                            None
+                    let cancel = job.cancel;
+                    let work = runtime::handle().spawn(async move {
+                        let frame = async {
+                            let provider = provider?;
+                            let sniff =
+                                ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
+                            // What only the fallback takes has no picture of
+                            // its own: the file-type icon stays.
+                            let best = previewers
+                                .iter()
+                                .map(|p| (p.score(&entry, &sniff), p))
+                                .filter(|(score, _)| *score > ext::FALLBACK_SCORE)
+                                .max_by_key(|(score, _)| *score)
+                                .map(|(_, p)| Arc::clone(p))
+                                .ok_or(Error::Unsupported("no previewer"))?;
+                            let mut doc = best.open(&loc, provider, cancel.clone()).await?;
+                            drained(&cancel)?;
+                            let req = ext::RenderRequest {
+                                width: size,
+                                height: size,
+                                scale: 1.0,
+                                dark,
+                            };
+                            ext::blocking(move || doc.thumbnail(req)).await
                         }
-                    };
-                    tx.send(Msg::Thumbnail { id, size, frame });
+                        .await;
+                        place.frame = match frame {
+                            Ok(frame @ ext::Frame::Rgba { .. }) => Some(frame),
+                            Ok(_) => None,
+                            Err(error) => {
+                                debug!(%error, "no thumbnail");
+                                None
+                            }
+                        };
+                        drop(place);
+                    });
+                    let _ = work.await;
                     Ok(())
                 });
         self.internal.insert(handle.id);
+        handle.cancel
     }
 
+    /// Points the preview at the focused pane's single selected file,
+    /// opening it through the best-scoring previewer as a job, and cancels
+    /// the previous one when the target changes.
     fn sync_preview(&mut self) {
         // The Preview tab's file is the single selected one of the explorer
         // tab it follows, shown in that tab's pane.
@@ -5272,6 +6268,11 @@ impl App {
         {
             wanted.insert(pane, entry);
         }
+        // A link that leads to a folder is a folder here: once found to
+        // be one it is not opened again while it stays the selection.
+        self.preview_folder
+            .retain(|pane, id| wanted.get(pane).is_some_and(|entry| entry.id == *id));
+        wanted.retain(|pane, _| !self.preview_folder.contains_key(pane));
         let stale: Vec<PaneId> = self
             .preview
             .iter()
@@ -5290,6 +6291,50 @@ impl App {
                 self.start_preview(pane, entry);
             }
         }
+    }
+
+    /// Puts the rows of the table the pane shows on the clipboard as
+    /// tab-separated text. A table whose text would exceed [`COPY_LIMIT`]
+    /// is refused with a notification.
+    fn copy_preview_table(&mut self, pane: PaneId, table: PreviewTable) {
+        self.copy_shown(pane, move |cancel| {
+            tab_separated(&*table.0, COPY_LIMIT, cancel)
+        });
+    }
+
+    /// Puts the text of the document the pane shows on the clipboard, within
+    /// [`COPY_LIMIT`].
+    fn copy_preview_document(&mut self, pane: PaneId, document: PreviewDocument) {
+        self.copy_shown(pane, move |_| {
+            let text = document.0.text();
+            if text.len() > COPY_LIMIT {
+                return Err(Error::Unsupported(
+                    "the document is larger than the copy limit",
+                ));
+            }
+            Ok(text)
+        });
+    }
+
+    /// Puts what `text` makes of what the pane shows on the clipboard: a
+    /// job, answered by [`Msg::PreviewText`].
+    fn copy_shown(
+        &mut self,
+        pane: PaneId,
+        text: impl FnOnce(&CancelToken) -> Result<String, Error> + Send + 'static,
+    ) {
+        let Some(job) = self.preview.get(&pane) else {
+            return;
+        };
+        let tx = self.mailbox.clone();
+        let handle =
+            self.jobs
+                .spawn_named(format!("Copy {}", job.full.name), move |job| async move {
+                    let result = ext::blocking(move || text(&job.cancel)).await;
+                    tx.send(Msg::PreviewText { result });
+                    Ok(())
+                });
+        self.internal.insert(handle.id);
     }
 
     /// Reads the whole file the pane previews and puts its text on the
@@ -5336,6 +6381,34 @@ impl App {
         }
     }
 
+    /// The preview `generation` of the pane answered, with a previewer
+    /// chosen by `scored`. `false` when the answer is moot: the pane shows
+    /// another entry by now, or a previewer came in the meantime that would
+    /// have been chosen, and the preview is opened again.
+    fn preview_scored(
+        &mut self,
+        pane: PaneId,
+        generation: u64,
+        scored: Option<Box<Scored>>,
+        unclaimed: bool,
+    ) -> bool {
+        let Some(job) = self
+            .preview
+            .get_mut(&pane)
+            .filter(|job| job.generation == generation)
+        else {
+            return false;
+        };
+        let late = &self.registry.previewers()[job.asked..];
+        if scored.as_ref().is_some_and(|s| s.outscored_by(late)) {
+            self.restart_preview(pane);
+            return false;
+        }
+        job.scored = scored;
+        job.unclaimed = unclaimed;
+        true
+    }
+
     /// The entry's provider cannot be reached: the preview failed before
     /// it began, and the pane keeps the entry so *Retry* can try again.
     fn preview_unreachable(&mut self, pane: PaneId, entry: Entry, generation: u64, error: Error) {
@@ -5347,6 +6420,8 @@ impl App {
                 full: entry,
                 generation,
                 cancel: CancelToken::new(),
+                asked: self.registry.previewers().len(),
+                scored: None,
                 unclaimed: false,
             },
         );
@@ -5371,14 +6446,12 @@ impl App {
             }
         };
         let remote = provider.capabilities(&loc).contains(Capabilities::REMOTE);
-        let cap = provider
-            .remote_preview_cap(&loc)
-            .unwrap_or(REMOTE_PREVIEW_CAP);
+        let source = provider.source_properties(&loc);
+        let cap = source.preview_cap.unwrap_or(REMOTE_PREVIEW_CAP);
         // The source's *Always preview* switch takes the cap off there,
         // on every remote provider: the provider's own answer, or the
         // switch in the source's connection.
-        let always =
-            remote && (provider.remote_preview_always(&loc) || self.always_previewed(&entry));
+        let always = remote && (source.preview_always || self.always_previewed(&entry));
         let more = self
             .preview_more
             .get(&pane)
@@ -5419,6 +6492,8 @@ impl App {
                 full: job_entry,
                 generation,
                 cancel: handle.cancel,
+                asked: self.registry.previewers().len(),
+                scored: None,
                 unclaimed: false,
             },
         );
@@ -5498,11 +6573,13 @@ impl App {
                 self.model.connection_lost(pane, None);
                 self.model.listing_failed(
                     pane,
-                    result
-                        .as_ref()
-                        .err()
-                        .filter(|_| !cancelled)
-                        .map(|error| format!("{location} could not be listed: {error}")),
+                    result.as_ref().err().filter(|_| !cancelled).map(|error| {
+                        ext::t!(
+                            "list-failed",
+                            location = location.to_string(),
+                            error = error.to_string()
+                        )
+                    }),
                 );
             }
         }
@@ -5589,12 +6666,19 @@ impl App {
         if live.generation != generation {
             return;
         }
-        let before = self.selected_ids(pane);
+        // Asked only where the change can touch the selection: the selected
+        // rows of a big folder are a pass over all of it, and grouped they
+        // are its groups made anew, for each of many changes in a frame.
+        let before = self
+            .touches_selection(pane, &change)
+            .then(|| self.selected_ids(pane));
         self.suggest_change(pane, &change);
         if self.model.apply_change(pane, change.clone()) {
-            let after = self.selected_ids(pane);
-            if before != after {
-                events.push(Event::SelectionChanged { pane, ids: after });
+            if let Some(before) = before {
+                let after = self.selected_ids(pane);
+                if before != after {
+                    events.push(Event::SelectionChanged { pane, ids: after });
+                }
             }
             events.push(Event::Changed { pane, change });
             self.schedule_redecorate(pane);
@@ -5663,6 +6747,7 @@ impl App {
         if ids.is_empty() {
             return;
         }
+        self.model.uncover(pane, &ids);
         if let Some(ids) = self.model.select(pane, SelectionChange::Set(ids)) {
             events.push(Event::SelectionChanged {
                 pane,
@@ -5710,6 +6795,16 @@ impl App {
                 Ok(())
             });
         self.internal.insert(handle.id);
+    }
+
+    /// The folder the shell of the console in `tab` is in, as it last
+    /// reported it; `None` for any other tab, and for a shell that reports
+    /// none.
+    #[must_use]
+    pub fn console_folder(&self, tab: TabId) -> Option<Location> {
+        let folder = self.console_links.get(&tab)?.console.cwd()?;
+        let path = platform::paths::from_path(&folder);
+        Some(Location::new(ProviderId::LOCAL, path))
     }
 
     /// Keeps each console and the explorer tab it was opened from in step
@@ -5791,6 +6886,23 @@ impl App {
         }
     }
 
+    /// Whether `change` can change which selected rows the pane shows, or
+    /// their order: it is about a selected entry, or, in Tree view, about a
+    /// folder whose children may be selected.
+    fn touches_selection(&self, pane: PaneId, change: &FsChange) -> bool {
+        let Some((_, tab)) = self.model.active_tab(pane) else {
+            return false;
+        };
+        let is_selected = |id: &EntryId| tab.selection.contains(id);
+        let selected = match change {
+            FsChange::Created(entry) | FsChange::Modified(entry) => is_selected(&entry.id),
+            FsChange::Removed(id) => is_selected(id),
+            FsChange::Renamed { from, to } => is_selected(from) || is_selected(&to.id),
+            FsChange::Rescan => return false,
+        };
+        selected || tab.view == model::ViewMode::Tree && !tab.selection.is_empty()
+    }
+
     fn selected_ids(&self, pane: PaneId) -> Vec<EntryId> {
         self.model
             .active_tab(pane)
@@ -5799,9 +6911,14 @@ impl App {
 
     fn on_job_event(&mut self, event: JobEvent, events: &mut Vec<Event>) {
         match event {
-            JobEvent::Started { id, name, pausable } => {
+            JobEvent::Started {
+                id,
+                name,
+                kind,
+                pausable,
+            } => {
                 if !self.internal.contains(&id) {
-                    self.model.job_started(id, name, pausable);
+                    self.model.job_started(id, name, kind, pausable);
                 }
             }
             JobEvent::Progress { id, progress } => {
@@ -5814,14 +6931,14 @@ impl App {
                 if self.internal.remove(&id) {
                     return;
                 }
-                // An install says what went wrong in the user's words;
-                // any other job's error writes itself.
+                // An install says what went wrong in the user's words, and
+                // so do the file operations.
                 let install = self.install_finished(id);
                 let said = |error: &Error| {
                     if install {
                         plugins::said(error)
                     } else {
-                        error.to_string()
+                        ops::said(error)
                     }
                 };
                 let state = match &result {
@@ -5848,6 +6965,9 @@ impl App {
                         text: format!("{name}: {}", said(error)),
                     });
                 }
+                if let Some(job) = self.size_jobs.remove(&id) {
+                    self.model.counted(job.pane, &job.ids);
+                }
                 self.waiting.remove(&id);
                 self.model.job_finished(id, state);
                 self.integration_job_finished(id, &result, events);
@@ -5865,7 +6985,7 @@ impl App {
     }
 
     /// Watches the settings file's directory and reloads the file when it
-    /// changes.
+    /// changes, and the Places file and the extensions' files with it.
     fn watch_settings(&mut self) {
         let Some(dir) = self.settings_path.parent().map(Path::to_path_buf) else {
             return;
@@ -5886,7 +7006,9 @@ impl App {
             }
         };
         let path = self.settings_path.clone();
+        let places_path = self.places_path.clone();
         let tx = self.mailbox.clone();
+        let ext_settings = Arc::clone(&self.ext_settings);
         let cancel = self.settings_watch.clone();
         runtime::handle().spawn(async move {
             loop {
@@ -5897,12 +7019,34 @@ impl App {
                         None => break,
                     },
                 };
-                let concerns_file = match &change {
-                    FsChange::Created(e) | FsChange::Modified(e) => e.name == SETTINGS_FILE,
-                    FsChange::Renamed { to, .. } => to.name == SETTINGS_FILE,
-                    FsChange::Removed(_) | FsChange::Rescan => true,
+                // Without a name it may be any of them.
+                let name = match change {
+                    FsChange::Created(e) | FsChange::Modified(e) => Some(e.name),
+                    FsChange::Renamed { to, .. } => Some(to.name),
+                    FsChange::Removed(_) | FsChange::Rescan => None,
                 };
-                if !concerns_file {
+                let concerns = |name: &Option<String>, file: &str| {
+                    name.as_deref().is_none_or(|name| name == file)
+                };
+                let is_settings = concerns(&name, SETTINGS_FILE);
+                if concerns(&name, PLACES_FILE) {
+                    let path = places_path.clone();
+                    let result = runtime::handle()
+                        .spawn_blocking(move || places::load(&path))
+                        .await
+                        .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))));
+                    if !tx.send(Msg::Places(result)) {
+                        break;
+                    }
+                }
+                // The values are asked for when they are needed: nobody is
+                // told.
+                let store = Arc::clone(&ext_settings);
+                let reread = move || store.reload(|file| concerns(&name, file));
+                if let Err(error) = runtime::handle().spawn_blocking(reread).await {
+                    warn!(%error, "extension settings not read again");
+                }
+                if !is_settings {
                     continue;
                 }
                 let path = path.clone();
@@ -5980,6 +7124,16 @@ fn available_indexes(registry: &Registry) -> Vec<Arc<dyn SearchIndex>> {
         .collect()
 }
 
+/// Has each of `indexes` leave a message when its availability changed.
+fn follow_indexes(indexes: &[Arc<dyn SearchIndex>], mailbox: &Mailbox) {
+    for index in indexes {
+        let mailbox = mailbox.clone();
+        index.on_change(Arc::new(move || {
+            mailbox.send(Msg::SearchIndexes);
+        }));
+    }
+}
+
 /// Polls a location its provider cannot watch: its `stat` every
 /// [`POLL_EVERY`], and at once when `poke` is rung, reporting
 /// [`FsChange::Rescan`] through `report` when the entry's size or times
@@ -6020,34 +7174,6 @@ fn poll_location(
     });
 }
 
-/// A writer that saves every snapshot sent to it, in order, off the
-/// caller's thread; only the latest of a burst is written.
-fn saver<T, F>(write: F) -> mpsc::UnboundedSender<T>
-where
-    T: Send + 'static,
-    F: Fn(&T) -> Result<(), Error> + Send + Sync + 'static,
-{
-    let (tx, mut rx) = mpsc::unbounded_channel::<T>();
-    let write = Arc::new(write);
-    runtime::handle().spawn(async move {
-        while let Some(mut value) = rx.recv().await {
-            while let Ok(newer) = rx.try_recv() {
-                value = newer;
-            }
-            let write = Arc::clone(&write);
-            let written = runtime::handle()
-                .spawn_blocking(move || write(&value))
-                .await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => warn!(%error, "not saved"),
-                Err(error) => warn!(%error, "writer stopped"),
-            }
-        }
-    });
-    tx
-}
-
 /// The text of a file's bytes for the clipboard: by its byte-order mark
 /// when it has one (UTF-8, UTF-16), as UTF-8 otherwise, with anything that
 /// is no UTF-8 replaced.
@@ -6058,6 +7184,47 @@ pub fn decode_text(bytes: &[u8]) -> String {
         return text.into_owned();
     }
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The rows of a table as tab-separated text, a line per row, which a
+/// spreadsheet pastes into cells again. The titles of the columns are not
+/// part of it. A cell with a tab, a line break or a quotation mark at its
+/// start is put in quotation marks, as spreadsheets do. A text of more than
+/// `limit` bytes is refused.
+fn tab_separated(
+    table: &dyn ext::Grid,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<String, Error> {
+    const AT_ONCE: usize = 256;
+    let mut text = String::new();
+    let rows = table.rows();
+    for start in (0..rows).step_by(AT_ONCE) {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        for row in table.cells(start..rows.min(start + AT_ONCE)) {
+            for (column, cell) in row.iter().enumerate() {
+                if column > 0 {
+                    text.push('\t');
+                }
+                if cell.starts_with('"') || cell.contains(['\t', '\n', '\r']) {
+                    text.push('"');
+                    text.push_str(&cell.replace('"', "\"\""));
+                    text.push('"');
+                } else {
+                    text.push_str(cell);
+                }
+            }
+            text.push('\n');
+            if text.len() > limit {
+                return Err(Error::Unsupported(
+                    "the table is larger than the copy limit",
+                ));
+            }
+        }
+    }
+    Ok(text)
 }
 
 /// The text the preview pane's *Copy* puts on the clipboard for a file's
@@ -6111,13 +7278,14 @@ pub fn top_of(path: &VPath) -> VPath {
 }
 
 /// Puts every tab of a restored session somewhere that exists: a location
-/// whose provider is not mounted opens at Home; a local folder that is gone
-/// opens at its nearest existing
-/// ancestor, and so does an archive location whose archive is gone, as a
-/// local folder; each with a note for the status line. Locations on other
-/// providers are taken as they are.
-fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
-    for tab in session
+/// whose provider is not mounted opens at Home, unless one of the `awaited`
+/// plugins brings the provider and the tab waits for it; a local folder
+/// that is gone opens at its nearest existing ancestor, and so does an
+/// archive location whose archive is gone, as a local folder; each with a
+/// note for the status line. Locations on other providers are taken as they
+/// are.
+fn repair(mounts: &Mounts, awaited: &[Awaited], home: &Location, session: &mut Session) {
+    let tabs = session
         .windows
         .iter_mut()
         .flat_map(|w| {
@@ -6125,52 +7293,52 @@ fn repair(mounts: &Mounts, home: &Location, session: &mut Session) {
                 .iter_mut()
                 .chain(w.workspaces.iter_mut().flat_map(|ws| ws.panes.iter_mut()))
         })
-        .flat_map(|p| p.tabs.iter_mut())
-    {
-        if mounts.provider(tab.location.provider).is_none() {
-            tab.note = Some(format!(
-                "{} is not available; opened Home instead of {}",
-                tab.location.provider, tab.location.path
+        .flat_map(|p| p.tabs.iter_mut());
+    for tab in tabs {
+        repair_tab(mounts, awaited, home, tab);
+    }
+}
+
+/// [`repair`] for one tab. Looks at the file system and blocks as long as
+/// that takes.
+fn repair_tab(mounts: &Mounts, awaited: &[Awaited], home: &Location, tab: &mut TabSession) {
+    if late::not_served(mounts, awaited, home, tab) {
+        return;
+    }
+    let archive = tab.location.provider == ProviderId::ARCHIVE;
+    if tab.location.provider != ProviderId::LOCAL && !archive {
+        return;
+    }
+    let Ok(path) = platform::paths::to_path(&tab.location.path) else {
+        return;
+    };
+    if path.is_dir() && !archive {
+        return;
+    }
+    if archive && path.ancestors().any(std::path::Path::is_file) {
+        // The archive is still there; what is inside it is its own
+        // listing's business.
+        return;
+    }
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        if dir.is_dir() {
+            tab.note = Some(ext::t!(
+                "note-gone",
+                path = tab.location.path.to_string(),
+                folder = dir.display().to_string()
             ));
-            tab.location = home.clone();
-            continue;
+            tab.location = Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(dir));
+            break;
         }
-        let archive = tab.location.provider == ProviderId::ARCHIVE;
-        if tab.location.provider != ProviderId::LOCAL && !archive {
-            continue;
-        }
-        let Ok(path) = platform::paths::to_path(&tab.location.path) else {
-            continue;
-        };
-        if path.is_dir() && !archive {
-            continue;
-        }
-        if archive && path.ancestors().any(std::path::Path::is_file) {
-            // The archive is still there; what is inside it is its own
-            // listing's business.
-            continue;
-        }
-        let mut ancestor = path.parent();
-        while let Some(dir) = ancestor {
-            if dir.is_dir() {
-                tab.note = Some(format!(
-                    "{} no longer exists; opened {}",
-                    tab.location.path,
-                    dir.display()
-                ));
-                tab.location =
-                    Location::new(vfs_local::PROVIDER_ID, platform::paths::from_path(dir));
-                break;
-            }
-            ancestor = dir.parent();
-        }
-        if ancestor.is_none() {
-            tab.note = Some(format!(
-                "{} no longer exists; opened Home",
-                tab.location.path
-            ));
-            tab.location = home.clone();
-        }
+        ancestor = dir.parent();
+    }
+    if ancestor.is_none() {
+        tab.note = Some(ext::t!(
+            "note-gone-home",
+            path = tab.location.path.to_string()
+        ));
+        tab.location = home.clone();
     }
 }
 
@@ -6318,6 +7486,18 @@ impl PreviewRun {
     /// Sniffs the file, chooses its previewer and opens it, answering
     /// through the mailbox: a document or its error, nobody's file, or a
     /// file held behind the size limit.
+    ///
+    /// A link that is not broken is previewed as what it leads to (SPEC.md
+    /// *A symbolic link*): the previewer is chosen for the target's entry
+    /// — a file, with the target's name and size, where the link's own
+    /// kind is one no previewer scores — and opens the target. The pane's
+    /// entry stays the link, and with it the row and the card's facts.
+    ///
+    /// A link to a folder has no preview, as a folder has none: nothing
+    /// is read and the folder's tree is not walked.
+    ///
+    /// A socket, a pipe or a device, and a link to one, is not read at
+    /// all: the answer is what it is and its permissions.
     async fn open(self, cancel: CancelToken) -> Result<(), Error> {
         let Self {
             pane,
@@ -6335,11 +7515,31 @@ impl PreviewRun {
             local,
             tx,
         } = self;
+        let (shown, loc) = match link_end(&provider, &entry, local.clone()).await {
+            Some(target) => {
+                let at = Location::new(loc.provider, target.path.clone());
+                (target, at)
+            }
+            None => (entry.clone(), loc),
+        };
+        // What is never read answers here. Not one byte: the sniff is a
+        // read too.
+        let unread = not_read(
+            (pane, generation),
+            &shown.kind,
+            &entry.kind,
+            &platform,
+            local.as_deref(),
+        );
+        if let Some(answer) = unread.await {
+            tx.send(answer);
+            return Ok(());
+        }
         let sniff = ext::read_bytes(&*provider, &loc, Some(4096), &cancel).await?;
         // An empty file is given to no previewer (SPEC.md *An empty
         // file*). The size alone does not decide: a file of 0 bytes that
         // reads content, as the files of /proc do, has its previewer.
-        if entry.kind == EntryKind::File && entry.size == Some(0) && sniff.is_empty() {
+        if shown.kind == EntryKind::File && shown.size == Some(0) && sniff.is_empty() {
             let permissions = permissions_of(platform, local, entry.kind.clone()).await;
             tx.send(Msg::PreviewEmpty {
                 pane,
@@ -6348,24 +7548,22 @@ impl PreviewRun {
             });
             return Ok(());
         }
-        let Some(previewer) = choose_previewer(&previewers, with, &entry, &sniff) else {
+        let (chosen, scored) = choose_previewer(&previewers, with, &shown, sniff);
+        let Some(previewer) = chosen else {
             let permissions = permissions_of(platform, local, entry.kind.clone()).await;
             tx.send(Msg::PreviewNone {
                 pane,
                 generation,
+                scored,
                 permissions,
             });
             return Ok(());
         };
-        // The hex view takes what no other previewer recognises: a plugin
-        // that is not there may then be suggested for the file. A
-        // previewer that was asked for by name was chosen, not left over.
-        let last_resort = with.is_none() && previewer.score(&entry, &sniff) <= ext::FALLBACK_SCORE;
         let mut prefix = None;
         let result = if remote && previewer.reads() == Reads::Prefix {
             let limit = REMOTE_PREFIX_CHUNK * (u64::from(more) + 1);
-            if entry.size.is_none_or(|size| size > limit) {
-                prefix = Some((entry.size.map_or(limit, |s| s.min(limit)), entry.size));
+            if shown.size.is_none_or(|size| size > limit) {
+                prefix = Some((shown.size.map_or(limit, |s| s.min(limit)), shown.size));
             }
             let limited: Arc<dyn ext::Provider> = Arc::new(Prefixed {
                 inner: provider,
@@ -6373,11 +7571,12 @@ impl PreviewRun {
                 meter: None,
             });
             previewer.open(&loc, limited, cancel.clone()).await
-        } else if capped && entry.size.is_some_and(|size| size > cap) {
+        } else if capped && shown.size.is_some_and(|size| size > cap) {
             tx.send(Msg::PreviewCapped {
                 pane,
                 generation,
-                size: entry.size.unwrap_or(0),
+                scored,
+                size: shown.size.unwrap_or(0),
                 cap,
             });
             return Ok(());
@@ -6387,7 +7586,7 @@ impl PreviewRun {
             let metered: Arc<dyn ext::Provider> = Arc::new(Prefixed {
                 inner: provider,
                 limit: u64::MAX,
-                meter: Some(Meter::new(tx.clone(), pane, generation, entry.size)),
+                meter: Some(Meter::new(tx.clone(), pane, generation, shown.size)),
             });
             previewer.open(&loc, metered, cancel.clone()).await
         } else {
@@ -6401,11 +7600,99 @@ impl PreviewRun {
             generation,
             result,
             previewer: previewer.id(),
-            last_resort,
+            scored,
             prefix,
         });
         Ok(())
     }
+}
+
+/// The answer for what is never read for a preview, `shown` being the
+/// kind of the entry or of what its link leads to, and `None` for
+/// anything else. The facts are those of `entry`, the pane's own entry
+/// with its path `local` on this machine.
+///
+/// A link to a folder (SPEC.md *A symbolic link*): it is previewed as a
+/// folder, which has no preview, and its tree is not followed.
+///
+/// A socket, a pipe or a device (SPEC.md *A socket, a pipe or a device*),
+/// and a link to one: the read would wait for whoever writes to it, or
+/// take what another program was to receive.
+async fn not_read(
+    (pane, generation): (PaneId, u64),
+    shown: &EntryKind,
+    entry: &EntryKind,
+    platform: &Arc<dyn Platform>,
+    local: Option<&Path>,
+) -> Option<Msg> {
+    let platform = Arc::clone(platform);
+    let local = local.map(Path::to_path_buf);
+    match shown {
+        EntryKind::Dir => Some(Msg::PreviewFolder { pane, generation }),
+        EntryKind::Other => {
+            let (kind, permissions) = special_facts(platform, local, entry.clone()).await;
+            Some(Msg::PreviewSpecial {
+                pane,
+                generation,
+                kind,
+                permissions,
+            })
+        }
+        EntryKind::File | EntryKind::Symlink { .. } => None,
+    }
+}
+
+/// How many links [`link_end`] follows on a provider that is not the
+/// local one before it gives up: a chain longer than this is a loop.
+const LINK_HOPS: usize = 8;
+
+/// What the link `entry` leads to, at the end of its chain of links:
+/// `None` for an entry that is no link, for a broken link, and where the
+/// target cannot be examined. A local link is resolved by the system
+/// ([`link_target`]); on another provider each link's target is asked of
+/// the provider, a relative one from the link's folder.
+async fn link_end(
+    provider: &Arc<dyn ext::Provider>,
+    entry: &Entry,
+    local: Option<PathBuf>,
+) -> Option<Entry> {
+    let EntryKind::Symlink {
+        target,
+        broken: false,
+    } = &entry.kind
+    else {
+        return None;
+    };
+    if let Some(path) = local {
+        let held = target.clone();
+        return runtime::handle()
+            .spawn_blocking(move || link_target(&path, &held))
+            .await
+            .ok()
+            .flatten();
+    }
+    let mut at = entry.clone();
+    for _ in 0..LINK_HOPS {
+        let target = match &at.kind {
+            EntryKind::Symlink {
+                target,
+                broken: false,
+            } => target,
+            EntryKind::Symlink { .. } => return None,
+            _ => return Some(at),
+        };
+        let absolute = matches!(target.as_bytes().first(), Some(b'/' | b'\\'));
+        let path = if absolute {
+            target.clone()
+        } else {
+            at.path.parent()?.join(target.as_bytes())
+        };
+        at = provider
+            .stat(&Location::new(entry.id.provider, path))
+            .await
+            .ok()?;
+    }
+    None
 }
 
 /// Where a typed path leads ([`reach`]).
@@ -6493,23 +7780,30 @@ fn local_path(entry: &Entry) -> Option<PathBuf> {
         .flatten()
 }
 
-/// The previewer that shows `entry`: the one `asked` for, whatever the
-/// scores say, else the highest-scoring one that claims the entry at all.
+/// The previewer that shows `shown`: the one `asked` for, whatever the
+/// scores say, else the highest-scoring one that claims the entry at all,
+/// with what it was chosen by.
 fn choose_previewer(
     previewers: &[Arc<dyn Previewer>],
     asked: Option<ExtId>,
-    entry: &Entry,
-    sniff: &[u8],
-) -> Option<Arc<dyn Previewer>> {
-    match asked {
-        Some(asked) => previewers.iter().find(|p| p.id() == asked).cloned(),
-        None => previewers
-            .iter()
-            .map(|p| (p.score(entry, sniff), p))
-            .filter(|(score, _)| *score > 0)
-            .max_by_key(|(score, _)| *score)
-            .map(|(_, p)| Arc::clone(p)),
+    shown: &Entry,
+    sniff: Vec<u8>,
+) -> (Option<Arc<dyn Previewer>>, Option<Box<Scored>>) {
+    if let Some(asked) = asked {
+        let named = previewers.iter().find(|p| p.id() == asked).cloned();
+        return (named, None);
     }
+    let best = previewers
+        .iter()
+        .map(|p| (p.score(shown, &sniff), p))
+        .filter(|(score, _)| *score > 0)
+        .max_by_key(|(score, _)| *score);
+    let scored = Scored {
+        shown: shown.clone(),
+        sniff,
+        score: best.map_or(0, |(score, _)| score),
+    };
+    (best.map(|(_, p)| Arc::clone(p)), Some(Box::new(scored)))
 }
 
 /// The [`permission_line`] of the local file at `path`, read off the UI
@@ -6528,6 +7822,44 @@ async fn permissions_of(
         .await
         .ok()
         .flatten()
+}
+
+/// What the special file at `path` is and its [`permission_line`], read
+/// off the UI thread and without opening it; nothing for an entry that is
+/// not on this machine. The line of a special file begins with the letter
+/// `ls -l` gives its kind, `srw-rw---- root:docker`; a link to one keeps
+/// the link's own line.
+async fn special_facts(
+    platform: Arc<dyn Platform>,
+    path: Option<PathBuf>,
+    kind: EntryKind,
+) -> (Option<platform::fs::SpecialKind>, Option<String>) {
+    use platform::fs::SpecialKind;
+    let Some(path) = path else {
+        return (None, None);
+    };
+    runtime::handle()
+        .spawn_blocking(move || {
+            let special = platform::fs::special_kind(&path).ok().flatten();
+            let read = platform.permissions(&path).ok();
+            let mut line = read.and_then(|read| permission_line(&read, &kind));
+            let letter = match special {
+                Some(SpecialKind::Socket) => "s",
+                Some(SpecialKind::Pipe) => "p",
+                Some(SpecialKind::CharDevice) => "c",
+                Some(SpecialKind::BlockDevice) => "b",
+                None => "-",
+            };
+            if kind == EntryKind::Other
+                && let Some(line) = &mut line
+                && line.starts_with('-')
+            {
+                line.replace_range(..1, letter);
+            }
+            (special, line)
+        })
+        .await
+        .unwrap_or((None, None))
 }
 
 /// An entry's mode as `ls -l` writes it and its `owner:group`,
@@ -6573,6 +7905,24 @@ struct PropertiesCount {
     cancel: CancelToken,
     /// What it found, once it ended.
     result: Option<FolderContents>,
+}
+
+/// A running count of folder sizes for a list.
+struct SizeJob {
+    /// The pane whose folders are counted.
+    pane: PaneId,
+    /// The folders.
+    ids: Vec<EntryId>,
+    /// Stops the count.
+    cancel: CancelToken,
+}
+
+/// Whether the size of `entry` can be counted for the Size column: a
+/// folder of the local file system. What is in a folder elsewhere would
+/// have to be listed over the network, folder by folder.
+#[must_use]
+pub fn has_contents(entry: &Entry) -> bool {
+    entry.kind == EntryKind::Dir && entry.id.provider == vfs_local::PROVIDER_ID
 }
 
 /// A provider whose reads stop after `limit` bytes: what a prefix
@@ -6747,11 +8097,8 @@ impl ext::Provider for Prefixed {
     ) -> Result<(), Error> {
         self.inner.copy(from, to, opts, progress, cancel).await
     }
-    fn remote_preview_cap(&self, loc: &Location) -> Option<u64> {
-        self.inner.remote_preview_cap(loc)
-    }
-    fn remote_preview_always(&self, loc: &Location) -> bool {
-        self.inner.remote_preview_always(loc)
+    fn source_properties(&self, loc: &Location) -> ext::SourceProperties {
+        self.inner.source_properties(loc)
     }
     fn watch(&self, loc: &Location) -> Result<ext::ChangeStream, Error> {
         self.inner.watch(loc)

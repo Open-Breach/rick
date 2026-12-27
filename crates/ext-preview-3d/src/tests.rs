@@ -1,5 +1,5 @@
 //! The plugin's own tests: scoring, the three parsers, the budget, the
-//! camera and its controls, the settings file, and, where a graphics
+//! camera and its controls, the setting, and, where a graphics
 //! adapter exists, the frames.
 
 // The fixtures are whole millimetres and the constants are exact, so the
@@ -9,12 +9,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ext::{ControlValue, Frame, PreviewControl, PreviewDoc, Previewer, Provider, RenderRequest};
+use ext::{
+    ControlValue, Frame, PreviewControl, PreviewDoc, Previewer, Provider, RenderRequest,
+    SettingsStore, Value,
+};
 use platform::{ConfigDir as _, Fake};
 use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Location, ProviderId};
 
 use super::*;
 use crate::fixtures;
+
+/// The English messages, for the tests that read a text.
+fn english() {
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+}
 
 fn entry(name: &str, size: u64) -> Entry {
     Entry {
@@ -49,6 +57,7 @@ fn model(format: Format, bytes: Vec<u8>) -> Model {
 /// and fails when one is required (`RICK_REQUIRE_WGPU`, CI on Linux and
 /// Windows).
 fn gpu_or_skip() -> bool {
+    english();
     match render::gpu() {
         Ok(_) => true,
         Err(error) => {
@@ -99,6 +108,7 @@ fn scores_models_by_name_and_content() {
 
 #[test]
 fn an_ascii_cube_parses_to_twelve_triangles_of_ten_millimetres() {
+    english();
     let model = model(Format::StlAscii, fixtures::cube_stl_ascii(10.0));
     assert_eq!(model.format, Format::StlAscii);
     assert_eq!(model.mesh.triangles(), 12);
@@ -152,6 +162,7 @@ fn a_binary_stl_with_a_solid_header_parses_as_binary() {
 
 #[test]
 fn an_obj_with_three_objects_counts_them_and_takes_the_material_colours() {
+    english();
     let (obj, mtl) = fixtures::three_cubes_obj();
     assert_eq!(obj::material_libraries(&obj), [fixtures::OBJ_MATERIALS]);
     assert_eq!(obj::count_objects(&obj), 3);
@@ -198,6 +209,7 @@ fn an_obj_with_three_objects_counts_them_and_takes_the_material_colours() {
 
 #[test]
 fn a_3mf_reads_its_unit_its_metadata_and_its_components() {
+    english();
     let model = model(Format::ThreeMf, fixtures::cube_3mf(10.0, "millimeter"));
     assert_eq!(model.unit, Some(Unit::Millimeter));
     assert_eq!(model.mesh.triangles(), 12);
@@ -252,6 +264,7 @@ fn a_3mf_reads_its_unit_its_metadata_and_its_components() {
 
 #[test]
 fn a_model_over_the_budget_is_decimated_and_says_so() {
+    english();
     let model = model(Format::StlBinary, fixtures::torus_stl(20_000));
     assert_eq!(model.mesh.triangles(), 20_000);
     let bounds = model.mesh.bounds;
@@ -509,6 +522,7 @@ fn the_obj_and_3mf_render_too_and_an_empty_model_shows_its_grid() {
         objects: Some(0),
         unit: None,
         metadata: Vec::new(),
+        faces: None,
     };
     let mut doc = Doc3d::new(empty, settings::DEFAULT_BUDGET, None);
     assert_eq!(doc.dimensions(), "0 × 0 × 0 mm");
@@ -534,50 +548,48 @@ fn a_request_is_capped_at_4096_a_side_keeping_the_aspect() {
     assert_eq!(capped(1000, 10_000), (410, 4096));
 }
 
+/// A store that holds this under every key.
+struct Holds(Option<Value>);
+
+impl SettingsStore for Holds {
+    fn get(&self, ext: ExtId, key: &str) -> Option<Value> {
+        assert_eq!((ext, key), (ID, settings::KEY));
+        self.0.clone()
+    }
+
+    fn set(&self, _: ExtId, _: &str, _: Value) -> Result<(), Error> {
+        panic!("the previewer sets nothing")
+    }
+}
+
 #[test]
-fn the_triangle_budget_comes_from_the_settings_file() {
+fn the_triangle_budget_comes_from_the_settings() {
+    let budget = |value| settings::triangle_budget(Some(&Holds(value)));
+    assert_eq!(budget(Some(Value::Integer(500_000))), 500_000);
     assert_eq!(
-        settings::parse_budget("triangle_budget = 500000\n"),
-        Some(500_000)
-    );
-    assert_eq!(
-        settings::parse_budget("triangle_budget = 1\n"),
-        Some(1_000),
+        budget(Some(Value::Integer(1))),
+        1_000,
         "clamped to the minimum"
     );
     assert_eq!(
-        settings::parse_budget("triangle_budget = 99_999_999_999\n"),
-        Some(20_000_000),
+        budget(Some(Value::Integer(99_999_999_999))),
+        20_000_000,
         "clamped to the maximum"
     );
-    assert_eq!(settings::parse_budget("triangle_budget = \"many\"\n"), None);
-    assert_eq!(settings::parse_budget("other = 3\n"), None);
-    assert_eq!(settings::parse_budget("not toml ="), None);
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        settings::triangle_budget(Some(dir.path())),
-        settings::DEFAULT_BUDGET,
-        "no file"
-    );
-    std::fs::write(
-        dir.path().join(settings::FILE),
-        "triangle_budget = 250000\n",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(settings::triangle_budget(Some(dir.path())), 250_000);
-    assert_eq!(settings::triangle_budget(None), settings::DEFAULT_BUDGET);
-    assert_eq!(
-        Previewer3d::new(Some(dir.path().to_owned())).triangle_budget(),
-        250_000
-    );
+    let default = settings::DEFAULT_BUDGET;
+    assert_eq!(budget(Some(Value::Text("many".to_owned()))), default);
+    assert_eq!(budget(None), default, "not set");
+    assert_eq!(settings::triangle_budget(None), default, "no settings");
+    let settings = Arc::new(Holds(Some(Value::Integer(250_000))));
+    assert_eq!(Previewer3d::new(Some(settings)).triangle_budget(), 250_000);
     assert_eq!(Previewer3d::with_budget(9_000).triangle_budget(), 9_000);
     let schema = settings::schema();
     assert_eq!(schema.ext, ID);
     assert_eq!(schema.fields[0].key, settings::KEY);
     assert!(matches!(
         schema.fields[0].kind,
-        ext::SettingKind::Integer {
-            default: 2_000_000,
+        ext::FieldKind::Integer {
+            value: 2_000_000,
             ..
         }
     ));
@@ -633,7 +645,7 @@ fn open_local(previewer: &Previewer3d, dir: &std::path::Path, name: &str) -> Box
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
     let loc = Location::new(
         vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&dir.join(name)),
+        sys::paths::from_path(&dir.join(name)),
     );
     runtime::block_on(previewer.open(&loc, provider, CancelToken::new()))
         .unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -641,6 +653,7 @@ fn open_local(previewer: &Previewer3d, dir: &std::path::Path, name: &str) -> Box
 
 #[test]
 fn files_open_through_the_provider_with_their_material_libraries() {
+    english();
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let (obj, mtl) = fixtures::three_cubes_obj();
     std::fs::write(dir.path().join("cubes.obj"), obj).unwrap_or_else(|e| panic!("{e}"));
@@ -679,7 +692,7 @@ fn files_open_through_the_provider_with_their_material_libraries() {
     let provider: Arc<dyn Provider> = Arc::new(vfs_local::LocalProvider::new(fake));
     let loc = Location::new(
         vfs_local::PROVIDER_ID,
-        platform::paths::from_path(&dir.path().join("notes.stl")),
+        sys::paths::from_path(&dir.path().join("notes.stl")),
     );
     let error = runtime::block_on(previewer.open(&loc, provider, CancelToken::new()))
         .err()
@@ -694,7 +707,7 @@ fn files_open_through_the_provider_with_their_material_libraries() {
 fn the_extension_registers_a_previewer_and_the_setting() {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let _ = fake.config_dir();
-    let mut registry = ext::Registry::with_platform(fake);
+    let mut registry = ext::Registry::with_host(platform::lend(fake));
     registry
         .load(&Preview3d::new())
         .unwrap_or_else(|e| panic!("{e}"));
@@ -702,4 +715,66 @@ fn the_extension_registers_a_previewer_and_the_setting() {
     assert_eq!(registry.settings_schemas().len(), 1);
     assert_eq!(registry.extensions(), &[ID]);
     assert_eq!(Preview3d::default().manifest().points, Points::PREVIEWER);
+}
+
+#[test]
+fn step_is_claimed_by_its_name_and_its_opening_words() {
+    let p = Previewer3d::default();
+    let step = fixtures::step::cuboid([1.0; 3], fixtures::step::Length::Millimetre);
+    let size = step.len() as u64;
+    assert_eq!(p.score(&entry("part.stp", size), &step), 200);
+    assert_eq!(p.score(&entry("PART.STEP", size), &step), 200);
+    assert_eq!(p.score(&entry("part.stp", size), b""), 150);
+    let marked = [b"\xEF\xBB\xBF\r\n".as_slice(), &step].concat();
+    assert_eq!(p.score(&entry("part.stp", size), &marked), 200);
+    // Another file of that name, and other files of that syntax.
+    assert_eq!(p.score(&entry("notes.step", 9), b"step one:"), 0);
+    assert_eq!(p.score(&entry("house.ifc", size), &step), 0);
+    assert_eq!(p.score(&entry("part.txt", size), &step), 0);
+}
+
+#[test]
+fn a_step_file_opens_through_its_provider() {
+    english();
+    let bytes = fixtures::step::assembly();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for (name, bytes) in [
+        ("assembly.stp", &bytes[..]),
+        ("cut.stp", &bytes[..bytes.len() / 2]),
+    ] {
+        std::fs::write(dir.path().join(name), bytes).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let previewer = Previewer3d::default();
+    let doc = open_local(&previewer, dir.path(), "assembly.stp");
+    assert_eq!(doc.status()[..2], ["STEP", "18 faces"]);
+    assert!(doc.text_layer().is_some());
+    let doc = open_local(&previewer, dir.path(), "cut.stp");
+    assert_eq!(
+        doc.status(),
+        ["STEP", "not rendered: the file is damaged or cut short"]
+    );
+}
+
+#[test]
+fn a_step_file_over_the_limit_shows_how_it_begins() {
+    english();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.path().join("large.stp");
+    std::fs::write(&path, "ISO-10303-21;\n".repeat(100_000)).unwrap_or_else(|e| panic!("{e}"));
+    // The rest takes no room on the disk.
+    let size = step::MAX_BYTES as u64 + 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_len(size))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let doc = open_local(&Previewer3d::default(), dir.path(), "large.stp");
+    assert_eq!(
+        doc.status(),
+        [
+            "STEP",
+            "not rendered: the model is too large for a preview",
+            "first 1.0 MiB shown"
+        ]
+    );
 }

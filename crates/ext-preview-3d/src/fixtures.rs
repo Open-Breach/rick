@@ -1,6 +1,9 @@
 //! Fixtures for the tests: a cube as ASCII and binary STL and as 3MF in
-//! any unit, a torus of any triangle count as binary STL, and an OBJ of
-//! three coloured cubes with its material library.
+//! any unit, a torus of any triangle count as binary STL, an OBJ of
+//! three coloured cubes with its material library, and STEP parts and
+//! assemblies ([`step`]).
+
+pub mod step;
 
 use std::fmt::Write as _;
 use std::io::Write as _;

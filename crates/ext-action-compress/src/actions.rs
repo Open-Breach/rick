@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, JobCtx,
-    JobRunner, PreviewRow, Shortcut, UiHost, Values,
+    JobKind, JobRunner, JobTitle, PreviewRow, Shortcut, Text, UiHost, Values,
 };
 use ext_vfs_archive::create::{self, CREATABLE, Source};
-use ext_vfs_archive::extract::{self, Extracting, Target};
+use ext_vfs_archive::extract::{self, Extracting, Skipped, Target, Why};
 use ext_vfs_archive::{Codec, Format};
 use types::{Entry, EntryKind, Error, Location, Progress, ProviderId, Resolution};
 
@@ -23,6 +23,12 @@ pub const EXTRACT_HERE: ActionId = ActionId("compress.extract_here");
 pub const EXTRACT_FOLDER: ActionId = ActionId("compress.extract_folder");
 /// Extract the selected archives into a chosen folder.
 pub const EXTRACT_TO: ActionId = ActionId("compress.extract_to");
+
+/// The submenu every action is in.
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("compress-menu"),
+    icon: "FILE_ARCHIVE",
+};
 
 /// The five actions.
 pub fn all() -> Vec<Arc<dyn Action>> {
@@ -42,7 +48,7 @@ fn local_path(loc: &Location) -> Result<PathBuf, Error> {
             "archives are made and unpacked on the local disk",
         ));
     }
-    ext::platform::paths::to_path(&loc.path)
+    sys::paths::to_path(&loc.path)
 }
 
 fn location_of(entry: &Entry) -> Location {
@@ -90,7 +96,7 @@ pub fn archive_stem(name: &str) -> String {
 fn describe(entries: &[Entry]) -> String {
     match entries {
         [one] => one.name.clone(),
-        many => format!("{} items", many.len()),
+        many => t!("compress-items", count = many.len()),
     }
 }
 
@@ -130,27 +136,29 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> String {
     base
 }
 
-/// Spawns the job that writes `sources` into `out` as `format`.
+/// Spawns the job that looks up everything `items` hold and writes it into
+/// `out` as `format`.
 fn spawn_compress(
     jobs: &JobRunner,
     what: &str,
     format: Format,
     out: PathBuf,
-    sources: Vec<Source>,
+    items: Vec<PathBuf>,
 ) -> ActionOutcome {
-    let name = format!("Compress {what}");
+    let name = JobTitle::new(t!("compress-what", what = what), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
-        let total: u64 = sources.iter().map(Source::size).sum();
         let progress = job.progress.clone();
-        progress.report(Progress::Bytes {
-            done: 0,
-            total: Some(total),
-        });
         let cancel = job.cancel.clone();
         let pause = job.pause.clone();
         ext::blocking(move || {
             let span = tracing::info_span!("compress", path = %out.display());
             let _enter = span.enter();
+            let sources = create::collect(&items)?;
+            let total: u64 = sources.iter().map(Source::size).sum();
+            progress.report(Progress::Bytes {
+                done: 0,
+                total: Some(total),
+            });
             create::create(format, &out, &sources, &mut |_source, done| {
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
@@ -182,11 +190,11 @@ impl Action for Compress {
     fn id(&self) -> ActionId {
         COMPRESS
     }
-    fn label(&self) -> String {
-        t!("compress-compress")
+    fn label(&self) -> Text {
+        Text("compress-compress")
     }
     fn group(&self) -> ActionGroup {
-        ActionGroup::Core
+        GROUP
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -217,13 +225,12 @@ impl Action for Compress {
             .map(|e| local_path(&location_of(e)))
             .collect::<Result<_, _>>()?;
         let out = dir.join(free_name(&dir, &default_stem(&ctx), "zip"));
-        let sources = create::collect(&items)?;
         Ok(spawn_compress(
             jobs,
             &describe(&ctx.selection),
             Format::Zip,
             out,
-            sources,
+            items,
         ))
     }
 }
@@ -246,11 +253,11 @@ impl Action for CompressAs {
     fn id(&self) -> ActionId {
         COMPRESS_AS
     }
-    fn label(&self) -> String {
-        t!("compress-compress-to")
+    fn label(&self) -> Text {
+        Text("compress-compress-to")
     }
     fn group(&self) -> ActionGroup {
-        ActionGroup::Core
+        GROUP
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -272,37 +279,41 @@ impl Action for CompressAs {
         let what = describe(&ctx.selection);
         let preview_formats: Vec<&'static str> = formats.iter().map(|(ext, _)| *ext).collect();
         let preview_what = what.clone();
-        let form = Form::new(format!("Compress {what}"), t!("compress-compress"))
-            .field(Field::text(
-                "name",
-                t!("compress-archive-name"),
-                default_stem(&ctx),
-                "without the extension",
-            ))
-            .field(Field::choice(
-                "format",
-                t!("compress-format"),
-                formats.iter().map(|(ext, _)| (*ext).to_owned()).collect(),
-                0,
-            ))
-            .field(Field::folder(
-                "into",
-                t!("compress-into"),
-                dir.display().to_string(),
-            ))
-            .preview(Arc::new(move |values: &Values| {
-                let stem = values.text("name").trim();
-                let ext = preview_formats
-                    .get(values.choice("format"))
-                    .copied()
-                    .unwrap_or("zip");
-                vec![PreviewRow {
-                    from: preview_what.clone(),
-                    to: format!("{stem}.{ext}"),
-                    problem: (stem.is_empty() || stem.contains(['/', '\\']))
-                        .then(|| "name the archive".to_owned()),
-                }]
-            }));
+        let form = Form::new(
+            t!("compress-what", what = what.as_str()),
+            t!("compress-compress"),
+        )
+        .field(Field::text(
+            "name",
+            t!("compress-archive-name"),
+            default_stem(&ctx),
+            t!("compress-archive-name-hint"),
+        ))
+        .field(Field::choice(
+            "format",
+            t!("compress-format"),
+            formats.iter().map(|(ext, _)| (*ext).to_owned()).collect(),
+            0,
+        ))
+        .field(Field::folder(
+            "into",
+            t!("compress-into"),
+            dir.display().to_string(),
+        ))
+        .preview(Arc::new(move |values: &Values| {
+            let stem = values.text("name").trim();
+            let ext = preview_formats
+                .get(values.choice("format"))
+                .copied()
+                .unwrap_or("zip");
+            vec![PreviewRow {
+                from: preview_what.clone(),
+                to: format!("{stem}.{ext}"),
+                problem: (stem.is_empty() || stem.contains(['/', '\\']))
+                    .then(|| t!("compress-archive-name-missing")),
+                overridable: false,
+            }]
+        }));
         let Some(values) = ui.form(form) else {
             return Ok(ActionOutcome::Done);
         };
@@ -327,8 +338,7 @@ impl Action for CompressAs {
             .map(|e| local_path(&location_of(e)))
             .collect::<Result<_, _>>()?;
         let out = into.join(free_name(&into, &stem, ext));
-        let sources = create::collect(&items)?;
-        Ok(spawn_compress(jobs, &what, format, out, sources))
+        Ok(spawn_compress(jobs, &what, format, out, items))
     }
 }
 
@@ -373,10 +383,7 @@ impl Policy {
             archive_root.provider,
             archive_root.path.join(entry.path.clone()),
         );
-        let target_loc = Location::new(
-            ProviderId("local"),
-            ext::platform::paths::from_path(&target),
-        );
+        let target_loc = Location::new(ProviderId("local"), sys::paths::from_path(&target));
         let resolution = if let Some(standing) = &self.all {
             standing.clone()
         } else {
@@ -432,15 +439,56 @@ impl Policy {
     }
 }
 
+/// The entries the extractor left out, for the sentence the job ends with.
+#[derive(Default)]
+struct LeftOut {
+    /// What the user is told about the first few.
+    first: Vec<String>,
+    count: usize,
+}
+
+impl LeftOut {
+    /// How many are told by name.
+    const NAMED: usize = 3;
+
+    fn add(&mut self, entry: &Skipped) {
+        self.count += 1;
+        if self.first.len() < Self::NAMED {
+            let path = String::from_utf8_lossy(&entry.path).into_owned();
+            self.first.push(match entry.why {
+                Why::Outside => t!("compress-left-out-outside", path = path),
+                Why::HardLink => t!("compress-left-out-hard-link", path = path),
+            });
+        }
+    }
+
+    /// The end of a job that extracted everything else.
+    fn finish(self) -> Result<(), Error> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        let more = self.count - self.first.len();
+        let mut items = self.first.join("; ");
+        if more > 0 {
+            items = t!("compress-left-out-more", items = items, count = more);
+        }
+        Err(Error::Extension {
+            ext: crate::ID,
+            source: t!("compress-left-out", items = items, count = self.count).into(),
+        })
+    }
+}
+
 /// Spawns the job that unpacks every (archive, folder) pair.
 fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -> ActionOutcome {
-    let name = format!("Extract {what}");
+    let name = JobTitle::new(t!("compress-extract-what", what = what), JobKind::Archive);
     let handle = jobs.spawn_pausable(name, move |job| async move {
         let job = Arc::new(job);
         let worker = Arc::clone(&job);
         ext::blocking(move || {
             let job = worker;
             let mut policy = Policy::default();
+            let mut left_out = LeftOut::default();
             let archives = pairs.len() as u64;
             for (index, (archive, into)) in pairs.iter().enumerate() {
                 let span = tracing::info_span!("extract", path = %archive.display());
@@ -462,14 +510,11 @@ fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -
                         .map(|i| i.items().len() as u64)
                 };
                 std::fs::create_dir_all(into).map_err(Error::from_io)?;
-                let root = Location::new(
-                    ProviderId::ARCHIVE,
-                    ext::platform::paths::from_path(archive),
-                );
+                let root = Location::new(ProviderId::ARCHIVE, sys::paths::from_path(archive));
                 let mut done_bytes = 0u64;
                 let mut done_items = 0u64;
                 job.progress.report(Progress::Bytes { done: 0, total });
-                extract::extract(archive, format, &mut |entry| {
+                let skipped = extract::extract(archive, format, into, &mut |entry| {
                     if job.cancel.is_cancelled() {
                         return Err(Error::Cancelled);
                     }
@@ -487,12 +532,15 @@ fn spawn_extract(jobs: &JobRunner, what: &str, pairs: Vec<(PathBuf, PathBuf)>) -
                     });
                     Ok(target)
                 })?;
+                for entry in skipped {
+                    left_out.add(&entry);
+                }
                 job.progress.report(Progress::Items {
                     done: index as u64 + 1,
                     total: Some(archives),
                 });
             }
-            Ok(())
+            left_out.finish()
         })
         .await
     });
@@ -507,15 +555,15 @@ impl Action for Extract {
             Self::To => EXTRACT_TO,
         }
     }
-    fn label(&self) -> String {
+    fn label(&self) -> Text {
         match self {
-            Self::Here => t!("compress-extract-here"),
-            Self::Folder => t!("compress-extract-to-folder"),
-            Self::To => t!("compress-extract-to"),
+            Self::Here => Text("compress-extract-here"),
+            Self::Folder => Text("compress-extract-to-folder"),
+            Self::To => Text("compress-extract-to"),
         }
     }
     fn group(&self) -> ActionGroup {
-        ActionGroup::Core
+        GROUP
     }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
@@ -564,9 +612,15 @@ impl Action for Extract {
                 })
                 .collect(),
             Self::To => {
-                let form = Form::new(format!("Extract {what}"), t!("compress-extract")).field(
-                    Field::folder("into", t!("compress-into"), dir.display().to_string()),
-                );
+                let form = Form::new(
+                    t!("compress-extract-what", what = what.as_str()),
+                    t!("compress-extract"),
+                )
+                .field(Field::folder(
+                    "into",
+                    t!("compress-into"),
+                    dir.display().to_string(),
+                ));
                 let Some(values) = ui.form(form) else {
                     return Ok(ActionOutcome::Done);
                 };
@@ -585,6 +639,35 @@ impl Action for Extract {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    /// A job says it works on an archive, so the operations area needs no
+    /// word of its title to know.
+    #[test]
+    fn packing_and_unpacking_are_declared_as_archive_jobs() {
+        ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
+        let (jobs, mut events) = JobRunner::with_events();
+        for title in ["Compress", "Extract"] {
+            let outcome = match title {
+                "Compress" => spawn_compress(
+                    &jobs,
+                    "notes",
+                    Format::Zip,
+                    PathBuf::from("/nowhere/notes.zip"),
+                    Vec::new(),
+                ),
+                _ => spawn_extract(&jobs, "notes.zip", Vec::new()),
+            };
+            assert!(matches!(outcome, ActionOutcome::Started(_)));
+            let started =
+                std::iter::from_fn(|| events.blocking_recv()).find_map(|event| match event {
+                    ext::runtime::JobEvent::Started { name, kind, .. } => Some((name, kind)),
+                    _ => None,
+                });
+            let (name, kind) = started.unwrap_or_else(|| panic!("no job"));
+            assert!(name.starts_with(title), "{name}");
+            assert_eq!(kind, ext::JobKind::Archive);
+        }
+    }
 
     #[test]
     fn archive_stems_drop_the_archive_extension_only() {

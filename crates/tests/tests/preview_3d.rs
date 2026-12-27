@@ -3,8 +3,8 @@
 //! pointer gestures a document declares reach it through `set_control`
 //! from the preview pane, with no 3D code in it;
 //! the preview keeps its frame while it orbits; a 12-triangle STL, a
-//! 500 000-triangle binary STL, an OBJ with three objects and a 3MF in
-//! millimetres each show a frame within 300 ms (release; recorded as
+//! 500 000-triangle binary STL, an OBJ with three objects, a 3MF in
+//! millimetres and a STEP assembly (issue 411) each show a frame within 300 ms (release; recorded as
 //! `3d-first`); the bounding box of a 10 mm cube reads 10 × 10 × 10 mm;
 //! and a 3 000 000-triangle STL decimates for the preview and says so.
 //! Frames render on the runner's software adapter (lavapipe on Linux, WARP
@@ -12,16 +12,17 @@
 //! checks with a note.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use ext::Text;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Gesture, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, TextLayer, Transport, Version, async_trait,
+    Registry, RenderRequest, TextLayer, Version, async_trait,
 };
 use ext_preview_3d::fixtures;
 use model::SelectionChange;
@@ -32,6 +33,8 @@ use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 use ui_egui::keys::Intent;
 use ui_egui::{EguiHost, RickUi};
 
+use crate::plugins::library_of;
+
 /// The plugins installed for the sniff test: the 3D previewer and the two
 /// that would claim its files otherwise (hex claims everything, the
 /// archive previewer every zip).
@@ -40,23 +43,6 @@ const PLUGINS: [(&str, &str); 3] = [
     ("ext_preview_hex", "preview-hex"),
     ("ext_preview_archive", "preview-archive"),
 ];
-
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
 
 /// Installs the library of the crate `stem` into `plugins_dir` with the
 /// manifest the bundler would write.
@@ -100,6 +86,21 @@ fn load_plugins() -> &'static Host {
     }
     let _ = dir.keep();
     Box::leak(Box::new(host))
+}
+
+/// The 3D preview as it ships: the plugin the host loaded.
+fn shipped() -> Arc<dyn Extension> {
+    let mut extensions = load_plugins().extensions().into_iter();
+    extensions
+        .find(|extension| extension.manifest().id == ext_preview_3d::ID)
+        .unwrap_or_else(|| panic!("not loaded"))
+}
+
+/// Its previewer.
+fn shipped_previewer() -> Arc<dyn Previewer> {
+    let mut registry = Registry::new();
+    registry.load(&*shipped()).unwrap_or_else(|e| panic!("{e}"));
+    Arc::clone(&registry.previewers()[0])
 }
 
 fn built_ins() -> Vec<Arc<dyn Extension>> {
@@ -155,7 +156,7 @@ fn gpu_or_skip(what: &str) -> bool {
     }
 }
 
-/// The four fixtures of the issue in `dir`: name and what the status bar
+/// The four fixtures of the issue, and a STEP assembly, in `dir`: name and what the status bar
 /// must say.
 fn fixtures(dir: &Path) -> Vec<(&'static str, Vec<&'static str>)> {
     fs::write(dir.join("cube.stl"), fixtures::cube_stl_ascii(10.0))
@@ -166,6 +167,8 @@ fn fixtures(dir: &Path) -> Vec<(&'static str, Vec<&'static str>)> {
     fs::write(dir.join("cubes.obj"), obj).unwrap_or_else(|e| panic!("{e}"));
     fs::write(dir.join(fixtures::OBJ_MATERIALS), mtl).unwrap_or_else(|e| panic!("{e}"));
     fs::write(dir.join("cube.3mf"), fixtures::cube_3mf(10.0, "millimeter"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.join("assembly.stp"), fixtures::step::assembly())
         .unwrap_or_else(|e| panic!("{e}"));
     vec![
         (
@@ -178,6 +181,7 @@ fn fixtures(dir: &Path) -> Vec<(&'static str, Vec<&'static str>)> {
             vec!["OBJ", "36 triangles", "40 × 10 × 10 mm", "3 objects"],
         ),
         ("cube.3mf", vec!["3MF", "12 triangles", "10 × 10 × 10 mm"]),
+        ("assembly.stp", vec!["STEP", "18 faces", "100 × 60 × 25 mm"]),
     ]
 }
 
@@ -246,6 +250,38 @@ fn the_3d_plugin_loads_through_the_host_and_claims_the_fixtures_by_sniff() {
     );
 }
 
+/// The budget the user set, from the file Rick keeps it in to the plugin.
+#[test]
+fn the_triangle_budget_in_the_settings_file_reaches_the_plugin() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let plugins = dir.path().join("plugins");
+    install(&plugins, "ext_preview_3d");
+    fs::write(
+        dir.path().join("preview-3d.toml"),
+        "triangle_budget = 1000\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let settings = Arc::new(app::ExtSettings::new(dir.path()));
+    let host = Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, plugins)],
+        settings: Some(Arc::clone(&settings) as _),
+        ..Options::default()
+    });
+    let mut registry = Registry::new();
+    for extension in host.extensions() {
+        registry.load(&*extension).unwrap_or_else(|e| panic!("{e}"));
+    }
+    settings.load(registry.settings_schemas());
+    let path = dir.path().join("torus.stl");
+    fs::write(&path, fixtures::torus_stl(3_000)).unwrap_or_else(|e| panic!("{e}"));
+    let doc = open(&registry.previewers()[0], &provider(), &path);
+    assert!(
+        doc.status().iter().any(|f| f.starts_with("decimated to")),
+        "{:?}",
+        doc.status()
+    );
+}
+
 /// A previewer whose document records every control it is set, for the
 /// gesture routing of the panes: it claims `.gst` files and renders a
 /// plain frame of the requested size.
@@ -265,6 +301,7 @@ impl GestureExtension {
                 id: ExtId("gestures"),
                 name: "Gestures",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -380,9 +417,6 @@ impl PreviewDoc for GestureDoc {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((id, value));
         Ok(())
-    }
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 
@@ -671,7 +705,7 @@ fn the_3d_preview_keeps_its_frame_while_it_orbits() {
         .unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let mut extensions = built_ins();
-    extensions.push(Arc::new(ext_preview_3d::Preview3d::new()));
+    extensions.push(shipped());
     let mut harness = window(&fake, dir.path(), extensions);
     let pane = harness.state().app().model().focused;
     select(&mut harness, "cube.stl");
@@ -732,6 +766,66 @@ fn the_3d_preview_keeps_its_frame_while_it_orbits() {
     assert!(slot.has_frame() && slot.error().is_none(), "{slot:?}");
 }
 
+/// Clicks the *Rendered* toggle of the pane's toolbar.
+fn toggle_rendered(harness: &mut Harness<'_, RickUi>) {
+    let pane_rect = harness
+        .state()
+        .inspector_rect()
+        .unwrap_or_else(|| panic!("no inspector"));
+    harness
+        .get_all_by_label(ui_egui::icons::RENDERED)
+        .find(|node| pane_rect.contains(node.rect().center()))
+        .unwrap_or_else(|| panic!("no Rendered toggle in the pane"))
+        .click();
+    harness.step();
+    wait_idle(harness);
+    wait_frame(harness, "after the toggle");
+}
+
+#[test]
+fn a_step_file_turns_into_its_source_and_back_in_the_pane() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let bytes = fixtures::step::assembly();
+    fs::write(dir.path().join("assembly.stp"), &bytes).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("cut.stp"), &bytes[..bytes.len() / 2])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = built_ins();
+    extensions.push(shipped());
+    let mut harness = window(&fake, dir.path(), extensions);
+    let is_text = |harness: &Harness<'_, RickUi>| {
+        let pane = harness.state().app().model().focused;
+        harness
+            .state()
+            .previews()
+            .get(pane)
+            .is_some_and(|slot| slot.text_view().is_some())
+    };
+    let drawn = gpu_or_skip("the model in the pane");
+    select(&mut harness, "assembly.stp");
+    if drawn {
+        assert!(!is_text(&harness), "the model first");
+    }
+    toggle_rendered(&mut harness);
+    assert!(is_text(&harness), "the source");
+    toggle_rendered(&mut harness);
+    if drawn {
+        assert!(!is_text(&harness), "the model again");
+    }
+    select(&mut harness, "cut.stp");
+    assert!(is_text(&harness), "the source of a file that is not drawn");
+    let pane = harness.state().app().model().focused;
+    let status = harness
+        .state()
+        .previews()
+        .get(pane)
+        .map_or_default(|s| s.status().to_vec());
+    assert_eq!(
+        status,
+        ["STEP", "not rendered: the file is damaged or cut short"]
+    );
+}
+
 #[test]
 #[ignore = "timing; run with --ignored in release"]
 fn each_fixture_shows_a_frame_within_300_ms() {
@@ -740,7 +834,7 @@ fn each_fixture_shows_a_frame_within_300_ms() {
     }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fixtures = fixtures(dir.path());
-    let previewer: Arc<dyn Previewer> = Arc::new(ext_preview_3d::Previewer3d::new(None));
+    let previewer = shipped_previewer();
     let provider = provider();
     let request = RenderRequest {
         width: 800,
@@ -791,7 +885,7 @@ fn a_3_million_triangle_stl_decimates_for_the_preview_and_says_so() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let path = dir.path().join("big.stl");
     fs::write(&path, fixtures::torus_stl(3_000_000)).unwrap_or_else(|e| panic!("{e}"));
-    let previewer: Arc<dyn Previewer> = Arc::new(ext_preview_3d::Previewer3d::new(None));
+    let previewer = shipped_previewer();
     let provider = provider();
     let started = Instant::now();
     let mut doc = open(&previewer, &provider, &path);

@@ -14,7 +14,7 @@ use crate::provider::{Target, snapshot_location, target, versions_location};
 fn shared(fx: &Fixture) -> Arc<Shared> {
     Arc::new(Shared {
         datasets: Arc::clone(&fx.datasets),
-        platform: None,
+        host: None,
         elevate: None,
         helper: None,
     })

@@ -6,8 +6,9 @@
 //! (*2 running · 2 waiting*, the overall percentage, a caret) over a 4 px
 //! overall bar, which a click collapses to and expands from; one block per
 //! running job — its icon, title, pause and cancel, a thin bar and a detail
-//! line with what is done of the total, the throughput and the time left;
-//! the waiting jobs under a *WAITING* header with why each waits; finished
+//! line with the time left first, then what is done of the total and the
+//! throughput; the waiting jobs under a *Waiting* header with why each
+//! waits; finished
 //! jobs as compact rows that leave after a few seconds, a failed one with
 //! its error until dismissed. The rows scroll beyond a cap. Progress
 //! repaints are throttled upstream: the runtime coalesces a job's reports
@@ -22,11 +23,11 @@ use std::time::{Duration, Instant};
 use app::Command;
 use egui::{Align, Align2, CornerRadius, FontId, Rect, Sense, pos2, vec2};
 use model::{JobInfo, JobState, Model};
-use types::{JobId, Progress};
+use types::{JobId, JobKind, Progress};
 
 use crate::shell::Request;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{format, icons, portal};
+use crate::{fonts, format, icons, portal};
 
 /// How long a finished or cancelled job stays listed.
 pub const DONE_FOR: Duration = Duration::from_secs(5);
@@ -42,7 +43,7 @@ const SUMMARY: f32 = 36.0;
 const RUNNING: f32 = 64.0;
 /// A waiting job's row: its title line and the reason under it.
 const WAITING: f32 = 44.0;
-/// The *WAITING* header.
+/// The *Waiting* header.
 const WAITING_HEADER: f32 = 22.0;
 /// A finished or failed job's compact row.
 const COMPACT: f32 = 28.0;
@@ -52,8 +53,63 @@ pub const ROWS_CAP: usize = 5;
 const ROUND: f32 = 22.0;
 /// The detail line's text size.
 const TEXT_DETAIL: f32 = 11.0;
-/// The *WAITING* header's text size.
-const TEXT_HEADER: f32 = 10.0;
+
+/// The parts of a running job's detail line, in the order they are shown
+/// (SPEC.md *Operations drawer*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Detail {
+    /// What is looked for, and so first: *53 s left*, once it is known.
+    left: Option<String>,
+    /// *473 MiB of 2.2 GiB*, or the job's message.
+    amount: String,
+    /// *33.7 MiB/s*, once it is known.
+    speed: Option<String>,
+}
+
+impl Detail {
+    /// The line as it is written while `room` is wide enough, the time
+    /// left in medium weight and `strong`, the rest in `weak`. A line too
+    /// long loses the speed, then, where the time left says enough, the
+    /// amount; nothing is cut in its middle.
+    fn line(
+        &self,
+        ui: &egui::Ui,
+        room: f32,
+        strong: egui::Color32,
+        weak: egui::Color32,
+    ) -> egui::text::LayoutJob {
+        let line = |amount: bool, speed: bool| {
+            let rest = [
+                amount.then_some(&self.amount),
+                self.speed.as_ref().filter(|_| speed),
+            ];
+            let weak = egui::TextFormat::simple(FontId::proportional(TEXT_DETAIL), weak);
+            let strong = egui::TextFormat::simple(fonts::medium(TEXT_DETAIL), strong);
+            let parts = self.left.iter().map(|text| (text, strong.clone()));
+            let rest = rest.into_iter().flatten().map(|text| (text, weak.clone()));
+            let parts = parts.chain(rest);
+            let mut job = egui::text::LayoutJob::default();
+            for (index, (text, format)) in parts.enumerate() {
+                if index > 0 {
+                    job.append(" · ", 0.0, weak.clone());
+                }
+                job.append(text, 0.0, format);
+            }
+            job
+        };
+        let fits = |job: &egui::text::LayoutJob| {
+            ui.fonts_mut(|f| f.layout_job(job.clone())).size().x <= room
+        };
+        let mut shown = line(true, true);
+        if !fits(&shown) {
+            shown = line(true, false);
+        }
+        if self.left.is_some() && !fits(&shown) {
+            shown = line(false, false);
+        }
+        shown
+    }
+}
 
 /// Progress samples of one job, for its throughput.
 #[derive(Debug, Default)]
@@ -105,7 +161,7 @@ pub struct Operations {
 pub(crate) fn throughput(progress: &Progress, rate: f64) -> String {
     match progress {
         Progress::Bytes { .. } => format!("{}/s", format::size(Some(rate as u64))),
-        Progress::Items { .. } => format!("{} items/s", rate.round() as u64),
+        Progress::Items { .. } => t!("jobs-items-per-second", count = rate.round() as u64),
         Progress::Message(_) => String::new(),
     }
 }
@@ -113,13 +169,13 @@ pub(crate) fn throughput(progress: &Progress, rate: f64) -> String {
 /// `53 s left`, `10 min left`, `2 h left`.
 pub(crate) fn remaining(left: f64) -> String {
     if left < 1.0 {
-        "less than a second left".to_owned()
+        t!("jobs-left-under-a-second")
     } else if left < 90.0 {
-        format!("{} s left", left.round() as u64)
+        t!("jobs-left-seconds", count = left.round() as u64)
     } else if left < 5400.0 {
-        format!("{} min left", (left / 60.0).round() as u64)
+        t!("jobs-left-minutes", count = (left / 60.0).round() as u64)
     } else {
-        format!("{} h left", (left / 3600.0).round() as u64)
+        t!("jobs-left-hours", count = (left / 3600.0).round() as u64)
     }
 }
 
@@ -135,16 +191,16 @@ fn counts(progress: &Progress) -> Option<(u64, Option<u64>)> {
 pub(crate) fn progress_text(progress: &Progress) -> String {
     match progress {
         Progress::Bytes { done, total } => match total {
-            Some(total) => format!(
-                "{} of {}",
-                format::size(Some(*done)),
-                format::size(Some(*total))
+            Some(total) => t!(
+                "jobs-size-of",
+                done = format::size(Some(*done)),
+                total = format::size(Some(*total))
             ),
             None => format::size(Some(*done)),
         },
         Progress::Items { done, total } => match total {
-            Some(total) => format!("{done} of {total} items"),
-            None => format!("{done} items"),
+            Some(total) => t!("jobs-items-of", done = *done, total = *total),
+            None => t!("jobs-items", count = *done),
         },
         Progress::Message(message) => message.clone(),
     }
@@ -178,15 +234,10 @@ fn summary_text(running: usize, waiting: usize) -> String {
     text
 }
 
-/// The glyph of a job that is not a copy or a move, by its title: the
-/// archive glyph for an archive job. A copy or a move gets the portal
-/// spinner instead.
-fn job_glyph(name: &str) -> Option<&'static str> {
-    let lower = name.to_lowercase();
-    ["extract", "compress", "archive", "zip", "unzip"]
-        .iter()
-        .any(|word| lower.starts_with(word))
-        .then_some(icons::ARCHIVE)
+/// The glyph of a job, by the kind it declares: the archive glyph for an
+/// archive job. Every other job gets the portal spinner instead.
+fn kind_glyph(kind: JobKind) -> Option<&'static str> {
+    (kind == JobKind::Archive).then_some(icons::ARCHIVE)
 }
 
 /// A 4 px bar in `rect`: `accent/focus` over `bg/subtle`.
@@ -238,7 +289,7 @@ fn round_button(
 
 /// A label laid out from the left of `rect`, truncated, a widget so it is
 /// read aloud.
-fn placed_label(ui: &mut egui::Ui, rect: Rect, text: egui::RichText) {
+fn placed_label(ui: &mut egui::Ui, rect: Rect, text: impl Into<egui::WidgetText>) {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -383,7 +434,7 @@ impl Operations {
         }
         let title = egui::WidgetText::from(
             egui::RichText::new(&text)
-                .size(TEXT_BODY)
+                .font(fonts::medium(TEXT_BODY))
                 .strong()
                 .color(scheme.text_primary),
         )
@@ -451,10 +502,9 @@ impl Operations {
                                 pos2(header.left() + PAD, header.top() + 6.0),
                                 header.max,
                             ),
-                            egui::RichText::new(t!("jobs-waiting").to_uppercase())
-                                .size(TEXT_HEADER)
-                                .color(scheme.text_secondary)
-                                .extra_letter_spacing(0.8),
+                            egui::RichText::new(t!("jobs-waiting"))
+                                .font(fonts::medium(TEXT_SECONDARY))
+                                .color(scheme.text_secondary),
                         );
                         for (id, info) in &jobs {
                             if let JobState::Waiting(for_job) = &info.state {
@@ -478,8 +528,8 @@ impl Operations {
     }
 
     /// A running job under a hairline: its icon, its title with pause and
-    /// cancel at the right, the thin bar, and the detail line — what is
-    /// done of the total, the throughput and the time left, or the job's
+    /// cancel at the right, the thin bar, and the detail line — the time
+    /// left, what is done of the total and the throughput, or the job's
     /// message; *Paused* while paused.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn running_block(
@@ -500,7 +550,7 @@ impl Operations {
             .hline(outer.x_range(), outer.top() + 0.5, scheme.hairline());
         let line_y = rect.top() + 18.0;
         let icon_at = pos2(rect.left() + ICON / 2.0, line_y);
-        if let Some(glyph) = job_glyph(&info.name) {
+        if let Some(glyph) = kind_glyph(info.kind) {
             ui.painter().text(
                 icon_at,
                 Align2::CENTER_CENTER,
@@ -557,7 +607,7 @@ impl Operations {
                 pos2((buttons_left - 8.0).max(title_x), line_y + 9.0),
             ),
             egui::RichText::new(&info.name)
-                .size(TEXT_SECONDARY)
+                .font(fonts::medium(TEXT_SECONDARY))
                 .strong()
                 .color(scheme.text_primary),
         );
@@ -572,35 +622,33 @@ impl Operations {
             fraction,
             scheme,
         );
-        let detail = if info.paused {
-            t!("jobs-paused-line")
-        } else {
-            let mut line = progress_text(progress);
-            if !matches!(progress, Progress::Message(_)) {
-                let rate = self.rates.entry(id).or_default();
-                rate.push(now, done);
-                if let Some(per_second) = rate.per_second() {
-                    line.push_str(" · ");
-                    line.push_str(&throughput(progress, per_second));
-                    if let Some(total) = total
-                        && total > done
-                    {
-                        line.push_str(" · ");
-                        line.push_str(&remaining((total - done) as f64 / per_second));
-                    }
-                }
-            }
-            line
+        let mut detail = Detail {
+            left: None,
+            amount: if info.paused {
+                t!("jobs-paused-line")
+            } else {
+                progress_text(progress)
+            },
+            speed: None,
         };
+        if !info.paused && !matches!(progress, Progress::Message(_)) {
+            let rate = self.rates.entry(id).or_default();
+            rate.push(now, done);
+            if let Some(per_second) = rate.per_second() {
+                detail.speed = Some(throughput(progress, per_second));
+                detail.left = total
+                    .filter(|total| *total > done)
+                    .map(|total| remaining((total - done) as f64 / per_second));
+            }
+        }
+        let line = detail.line(ui, rect.width(), scheme.text_primary, scheme.text_secondary);
         placed_label(
             ui,
             Rect::from_min_max(
                 pos2(rect.left(), rect.top() + 42.0),
                 pos2(rect.right(), rect.bottom()),
             ),
-            egui::RichText::new(detail)
-                .size(TEXT_DETAIL)
-                .color(scheme.text_secondary),
+            line,
         );
     }
 
@@ -783,7 +831,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_time_left_is_in_medium_weight() {
+        let detail = Detail {
+            left: Some("12 s left".to_owned()),
+            amount: "10 B of 20 B".to_owned(),
+            speed: None,
+        };
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, &platform::Fonts::default(), None);
+        let mut job = egui::text::LayoutJob::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let scheme = theme::scheme(ui);
+            job = detail.line(ui, 1000.0, scheme.text_primary, scheme.text_secondary);
+        });
+        output.textures_delta.clear();
+        assert_eq!(job.text, "12 s left · 10 B of 20 B");
+        let fonts: Vec<FontId> = job
+            .sections
+            .iter()
+            .map(|section| section.format.font_id.clone())
+            .collect();
+        // Parts that follow each other in one format are one section.
+        let regular = FontId::proportional(TEXT_DETAIL);
+        assert_eq!(fonts, [fonts::medium(TEXT_DETAIL), regular]);
+    }
+
+    #[test]
     fn throughput_and_remaining_read_well() {
+        crate::english();
         let bytes = Progress::Bytes {
             done: 10,
             total: Some(20),
@@ -823,7 +898,7 @@ mod tests {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
         assert!(close(summary, PAD + SUMMARY + PAD), "the summary alone");
         for i in 0..3 {
-            model.job_started(JobId(i), format!("job {i}"), false);
+            model.job_started(JobId(i), format!("job {i}"), JobKind::Other, false);
         }
         assert!(
             close(
@@ -837,7 +912,7 @@ mod tests {
             "collapsed to the summary"
         );
         for i in 3..20 {
-            model.job_started(JobId(i), format!("job {i}"), false);
+            model.job_started(JobId(i), format!("job {i}"), JobKind::Other, false);
         }
         assert!(
             close(
@@ -861,10 +936,10 @@ mod tests {
             },
         );
         assert!(overall(&model).is_some_and(|f| (f - 0.375).abs() < 1e-6));
-        // The summary's words come from the locale files, which the unit
-        // tests do not load; the acceptance tests read them.
+        // The summary's words come from the locale files, which this test
+        // does not load; the acceptance tests read them.
         assert!(summary_text(2, 0).len() < summary_text(2, 2).len());
-        assert_eq!(job_glyph("Extract archive.tar.gz"), Some(icons::ARCHIVE));
-        assert_eq!(job_glyph("Copy IMG_1200.png to raw"), None);
+        assert_eq!(kind_glyph(JobKind::Archive), Some(icons::ARCHIVE));
+        assert_eq!(kind_glyph(JobKind::Copy), None);
     }
 }

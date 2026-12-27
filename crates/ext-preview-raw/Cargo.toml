@@ -1,0 +1,44 @@
+[package]
+name = "ext-preview-raw"
+version.workspace = true
+description = "Rick preview plugin for camera RAW photos: CR2, CR3, NEF, ARW and DNG through the JPEG picture the camera put in the file, with its EXIF data."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A separate plugin: a release publishes it as a package of its own and its
+# archives do not carry it (specs/plugin-distribution.md §4).
+[package.metadata.rick]
+separate = true
+
+# A plugin: the `cdylib` the host loads from `plugins/preview-raw/`, and an
+# `rlib` for the binary's opt-in `preview-raw` feature and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
+[dependencies]
+plugin-sdk = { workspace = true, optional = true }
+types = { workspace = true }
+ext = { workspace = true }
+image = { workspace = true }
+# Decodes a JPEG at a fraction of its size, as the image previewer does.
+jpeg-decoder = { workspace = true }
+kamadak-exif = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros"] }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+runtime = { workspace = true }
+vfs-local = { workspace = true }
+platform = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -6,7 +6,7 @@ Rick is a small kernel with five extension points; every feature, built in or th
 
 &#91;embedded content: Rick architecture · 6 layers, 4 extension points\]
 
-`types` holds the data that crosses boundaries; `vfs`, `runtime` and `platform` are the only crates that touch the OS; `ext` is the one API an extension sees; `app` wires everything together; `ui-egui` is the only crate that knows egui.
+`types` holds the data that crosses boundaries; `vfs`, `runtime`, `sys` and `platform` are the only crates that touch the OS; `ext` is the one API an extension sees; `app` wires everything together; `ui-egui` is the only crate that knows egui.
 
 ## Extension points
 
@@ -28,19 +28,20 @@ A packaged feature implements `Extension`: a manifest (id, version, settings sch
 2. Extensions depend on `ext` and `types` only; the core never depends on an extension.
 3. No thread spawn outside `runtime`; every background task is a cancellable, prioritised job.
 4. Extensions return data and jobs and never draw; a panel contributed by an extension is a `Panel` trait that lives in `ui-egui` only.
-5. `OsStr` for names everywhere; `cfg(target_os)` only inside `vfs-local` and `platform`.
+5. `OsStr` for names everywhere; `cfg(target_os)` only inside `vfs-local`, `sys` and `platform`.
 6. Built-ins register in `app` exactly like plugins; `plugins-wasm` adapts guest modules to the same five traits.
 
 ## Package layout
 
 One Cargo workspace, one crate per concern, grouped by layer. Kernel crates carry no feature code; everything a user would call a feature is an `ext-*` crate that registers through `ext`. Official extensions compile into the binary behind Cargo features, so a lean build is a matter of turning features off.
 
-**Kernel**, in dependency order: each crate may depend only on the crates above it, and cargo-deny enforces the order. `ext` sits below `vfs` because `vfs` and `vfs-local` implement the `Provider` trait it defines.
+**Kernel**, in dependency order: each crate may depend only on the crates above it, and cargo-deny enforces the order. `ext` sits below `vfs` because `vfs` and `vfs-local` implement the `Provider` trait it defines, and below `platform` because `platform` answers the services an extension may ask Rick for (`Host`), so no extension links the desktop's libraries.
 
 - `types` — paths, entries, mime, errors, capability flags; no I/O, no async runtime and no dependency on any other Rick crate. It may use the small ecosystem crates it needs (`bitflags`, `thiserror`), nothing heavier.
 - `runtime` — job system, cancellation, progress, thread pools, event bus.
-- `platform` — per-OS code behind one trait set: trash, links and junctions, elevation, system properties dialogue, file associations, mounts. In 0.1 the set is `Trash` (trash, list, restore, remove one item, empty), `OpenWith` (`open` with the default application, `reveal` in the system file manager), `Properties` (the native dialogue on Windows and macOS, label/value rows on Linux), `NativeDialogs` (async, through `rfd`, the XDG portal on Linux), `Clipboard` and `ConfigDir`; elevation, file associations and mounts come later. 0.2 adds `Secrets` (store, get and remove a secret by a stable key in the platform keychain: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows, a fake for tests) and `Terminal` (launch the user's terminal emulator with a command), both introduced by `ext-ssh` and reused by the cloud providers and `ext-action-terminal`, and `Mount` (which disk-image formats this OS mounts natively, and mount one through the OS: `Mount-DiskImage`, `hdiutil attach`, `udisksctl loop-setup`), used by the *Mount* action. The three RustSec "unmaintained" notices on `rfd`'s D-Bus dependencies are accepted in deny.toml with the reason recorded, to be dropped when `rfd` moves on.
+- `sys` — the plain system calls and pure helpers that plugins link too, without the desktop's libraries: paths, the bulk directory reader and the native copy, helper processes, the 7-Zip library, the SSH agent's socket.
 - `ext` — the five extension traits, the registry, manifests and the extension context.
+- `platform` — per-OS code behind one trait set: trash, links and junctions, elevation, system properties dialogue, file associations, mounts. In 0.1 the set is `Trash` (trash, list, restore, remove one item, empty), `OpenWith` (`open` with the default application, `reveal` in the system file manager), `Properties` (the native dialogue on Windows and macOS, label/value rows on Linux), `NativeDialogs` (async, through `rfd`, the XDG portal on Linux), `Clipboard` and `ConfigDir`; elevation, file associations and mounts come later. 0.2 adds `Secrets` (store, get and remove a secret by a stable key in the platform keychain: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows, a fake for tests) and `Terminal` (launch the user's terminal emulator with a command), both introduced by `ext-ssh` and reused by the cloud providers and `ext-action-terminal`, and `Mount` (which disk-image formats this OS mounts natively, and mount one through the OS: `Mount-DiskImage`, `hdiutil attach`, `udisksctl loop-setup`), used by the *Mount* action. The three RustSec "unmaintained" notices on `rfd`'s D-Bus dependencies are accepted in deny.toml with the reason recorded, to be dropped when `rfd` moves on.
 - `vfs` — the mount table that routes a path to its `Provider`, and cross-provider copy and move.
 - `vfs-local` — the local filesystem provider: listing, statx, watching, copy and reflink.
 - `model` — the directory model: cached listings, sort, filter, group, selection, history.
@@ -75,13 +76,21 @@ One Cargo workspace, one crate per concern, grouped by layer. Kernel crates carr
 - `ext-preview-text` — plain text, encodings, huge-file windowing, pretty print.
 - `ext-preview-code` — syntax highlighting via syntect, on top of text.
 - `ext-preview-image` — raster and SVG decode (`image`, `resvg`), EXIF, IPTC, XMP.
+- `ext-preview-sheet` — XLSX, XLSM, XLS and ODS as a table, sheet by sheet, without LibreOffice (readers of its own, a sheet at a time).
 - `ext-preview-icons` — ICO, CUR, ICNS and XPM: every variant of an icon container as a page, magnified pixel-sharp (`ico`, `icns`, an XPM parser of its own).
+- `ext-preview-font` — TTF, OTF, TTC, OTC, WOFF and WOFF2 as a sample of their characters, the fonts of a collection as pages, without installing them (`skrifa`, `tiny-skia`, `wuff`).
+- `ext-preview-ebook` — EPUB, version 2 and 3: the cover and the chapters of a book, on top of the HTML reader of `ext-preview-markup` (`zip`, `quick-xml`).
 - `ext-preview-pdf` — pdfium-render; pdfium is a dynamic library that every build and release places beside the binary, found as *Third-party libraries* describes (a setting, no environment variable).
 - `ext-preview-office` — LibreOffice headless to PDF, then the PDF path.
 - `ext-preview-media` — audio and video via GStreamer, ID3 and stream info.
 - `ext-preview-archive` — listing of an archive's or disk image's contents without mounting it.
 - `ext-preview-markup` — one plugin for the three structured text formats: Markdown and HTML rendered, CSV and TSV as a virtualised grid, each with the *Rendered* toggle to the source. Supersedes `ext-preview-csv` and takes the Markdown and HTML rendering out of `ext-preview-code`.
-- `ext-preview-3d` — STL, OBJ and 3MF meshes rendered through wgpu.
+- `ext-preview-3d` — STL, OBJ, 3MF and STEP models rendered through wgpu.
+- `ext-preview-notebook` — Jupyter notebooks with their results as a document, on top of the Markdown and HTML readers of `ext-preview-markup`; no code runs.
+- `ext-preview-mail` — EML messages: the headers, the text through the HTML reader of `ext-preview-markup`, and the list of attachments (`mail-parser`).
+- `ext-preview-raw` — CR2, CR3, NEF, ARW and DNG through the largest JPEG the camera embedded, without developing them (`kamadak-exif`, a reader of its own for the boxes of CR3).
+- `ext-preview-data` — SQLite databases and Parquet files as tables, one table or view at a time, read-only (`rusqlite` with SQLite compiled in, `parquet` without Arrow).
+- `ext-preview-psd` — PSD and PSB as the merged picture Photoshop keeps in the file, with the names of the layers (a reader of its own).
 - `ext-preview-hex` — the hex view: the fallback for a file no other previewer recognises (the lowest score, for every file), and chosen per type in settings.
 
 **Actions** (`ext-action-*`)
@@ -110,7 +119,7 @@ These govern how the crates fit together. They are the decisions an implementer 
 
 - **Unidirectional state flow.** The UI never mutates the model directly. It emits `Command` values; `app` handles them, updates the model and publishes `Event`s; the UI re-renders from the model. The model is the single source of truth for everything the window shows. Undo/redo is a log of reversible commands kept in `app`.
 - **Every long operation is a Job.** A directory listing, a copy, a search, a preview decode: each runs as a `Job` with a cancellation token, a progress channel and a result. Listings stream entries in batches so the UI shows the first screen before the walk finishes; switching away from a location cancels its jobs. Cancelling drops the job's future, so a job that never polls its token still stops at its next await point and its handle resolves with `Error::Cancelled`. A job that leaves partial state behind, such as a half-written copy target, must check the token before each irreversible step or hold a guard whose `Drop` undoes or finishes that step, because being dropped is its only notice. Long synchronous work on the compute pool cannot be dropped mid-call and checks `is_cancelled()` between chunks. Listings, their change watches and decorator lookups are jobs for cancellation and progress but are not listed in the operations area, which shows the jobs an action, an undo or a redo started; their output is the event stream.
-- **Platform code lives in `platform` only.** No `cfg(target_os)` anywhere else. Other crates program against the `platform` traits (trash, open-with, file properties, config dir, native dialogs) and the tests run with a fake implementation.
+- **Platform code lives in `platform` and `sys` only.** No `cfg(target_os)` anywhere else. `sys` has the plain system calls, `platform` what belongs to the desktop. Other crates program against the `platform` traits (trash, open-with, file properties, config dir, native dialogs) and the tests run with a fake implementation.
 - **The extension traits are a versioned contract.** The traits in `ext` and the manifest format carry a version. Any breaking change bumps it; the plugin host refuses manifests it does not understand and says so in the Extensions screen.
 - **Optional extensions are Cargo features.** `rick` builds with the kernel alone; each `ext-*` crate is a feature on the binary, default-on for built-ins, so a minimal build and a full build come from the same workspace.
 - **Milestones have acceptance tests.** Each step in the build order ends with an executable acceptance test (listing 200k entries under the target, a round-trip copy with cancellation, a plugin loaded from a manifest). The next step does not start until it passes.

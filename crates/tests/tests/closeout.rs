@@ -25,6 +25,7 @@ fn harness_with(
     start: &Path,
     config: &Path,
     fake: Arc<Fake>,
+    walk: Arc<dyn ext::Extension>,
 ) -> (Harness<'static, RickUi>, Arc<Fake>) {
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
@@ -32,7 +33,7 @@ fn harness_with(
         ui: host.clone(),
         // The subtree search of 0.1 is the search-walk plugin since
         // milestone 5 (issue 22); the filter bar's toggle needs it.
-        extensions: vec![Arc::new(ext_search_walk::WalkExtension::new())],
+        extensions: vec![walk],
         config_dir: Some(config.to_path_buf()),
         start: Some(local(start)),
     });
@@ -47,7 +48,8 @@ fn harness_with(
 fn harness(start: &Path) -> (Harness<'static, RickUi>, Arc<Fake>) {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let config = fake.config_dir();
-    harness_with(start, &config, fake)
+    let walk = Arc::new(ext_search_walk::WalkExtension::new());
+    harness_with(start, &config, fake, walk)
 }
 
 /// Runs frames until the app has nothing in flight and a quiet moment
@@ -263,15 +265,6 @@ fn a_1gib_sparse_copy_shows_progress_pauses_and_cancels() {
     }
     let (mut harness, _) = harness(dir.path());
     let pane = pane(&harness);
-    let running = |h: &Harness<'_, RickUi>| {
-        h.state()
-            .app()
-            .model()
-            .jobs
-            .iter()
-            .find(|(_, j)| matches!(j.state, JobState::Running(_)))
-            .map(|(id, _)| *id)
-    };
     let row_shown = |h: &Harness<'_, RickUi>| {
         assert!(
             h.query_all_by_label_contains("Copy sparse.bin").count() >= 1,
@@ -300,14 +293,29 @@ fn a_1gib_sparse_copy_shows_progress_pauses_and_cancels() {
                 to: local(&dst),
             },
         );
+        let before: Vec<_> = harness.state().app().model().jobs.keys().copied().collect();
         run(&mut harness, "core.paste");
-        let Some(id) = running(&harness) else {
-            // The fast path finished within a frame; the row is still there
-            // and there is nothing left to cancel.
-            row_shown(&harness);
-            continue;
+        // Paste reads the clipboard on a job of its own and starts the copy
+        // when that has answered, some frames later. No sleep between the
+        // frames: the copy may take a few milliseconds only.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let id = loop {
+            let jobs = &harness.state().app().model().jobs;
+            if let Some(id) = jobs.keys().find(|id| !before.contains(id)) {
+                break *id;
+            }
+            assert!(Instant::now() < deadline, "the paste starts a copy");
+            harness.step();
         };
         row_shown(&harness);
+        if !matches!(
+            harness.state().app().model().jobs[&id].state,
+            JobState::Running(_)
+        ) {
+            // The fast path finished within a frame: there is nothing left
+            // to cancel.
+            continue;
+        }
         assert!(harness.state().app().model().jobs[&id].pausable);
         // Pause holds the job at its next gate; a single file through the
         // fast path may finish before one comes, so the flag is checked only
@@ -770,16 +778,19 @@ fn a_new_text_cancels_the_running_walk_on_the_200k_fixture() {
 
 /// Typing `foo` with the subtree toggle on streams matches from 20 nested
 /// levels within the budget for the first batch (100 ms on Linux;
-/// BENCHMARKS.md for the others). Timed in release on CI, as the other
-/// budgets are.
+/// BENCHMARKS.md for the others), with the plugin that ships. Timed in
+/// release on CI, as the other budgets are.
 #[test]
 #[ignore = "timing; run with --ignored in release"]
 fn the_first_search_batch_arrives_within_100_ms() {
     let dir = search_tree(12_000);
+    let walk = crate::boundary::shipped("ext_search_walk").unwrap_or_else(|| panic!("no walk"));
     let mut samples = Vec::new();
     // A fresh window per run, so every run's walk starts from nothing.
     for _ in 0..tests::bench::runs() {
-        let (mut harness, _) = harness(dir.path());
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let config = fake.config_dir();
+        let (mut harness, _) = harness_with(dir.path(), &config, fake, Arc::clone(&walk));
         samples.push(search_foo(&mut harness));
         settle(&mut harness);
         assert_eq!(row_names(&harness).len(), 12_020);

@@ -5,9 +5,9 @@
 //! rest in a banner without *Retry*, and creates nothing; a right-click
 //! anywhere on the bar opens a menu whose *Paste from clipboard* goes
 //! where the clipboard's text leads without the text field ever showing;
-//! and the bar at rest is one rounded surface with the Up button, a
-//! divider, the segments and the copy button on it, bordered under the
-//! pointer.
+//! and the bar at rest is one rounded surface with the Up button, the
+//! segments and the copy button on it, bordered under the pointer, and
+//! without a fill in a pane that has not the focus.
 
 use std::fs;
 use std::path::Path;
@@ -397,9 +397,9 @@ fn outlined(
 
 /// Item 6d: the bar at rest is one `bg/subtle` surface, `button/size`
 /// tall with 6 px at its left, and has no border; the Up button on it is
-/// 28 × 26 with no fill, then a divider of 1 × 18 px in `border/strong`
-/// 6 px after it. Under the pointer the surface has a 1 px
-/// `border/strong` border, and the hovered Up button is `bg/control`.
+/// 28 × 26 with no fill, and nothing divides it from the path. Under the
+/// pointer the surface has a 1 px `border/strong` border, and the hovered
+/// Up button is `bg/control`.
 #[test]
 fn the_bar_at_rest_is_one_surface_with_a_border_under_the_pointer() {
     let dir = tree();
@@ -449,16 +449,10 @@ fn the_bar_at_rest_is_one_surface_with_a_border_under_the_pointer() {
         Vec::<egui::Rect>::new(),
         "the Up button has no fill of its own"
     );
-    let divider = filled(&harness, surface, scheme.border_strong);
-    assert_eq!(divider.len(), 1, "one divider: {divider:?}");
-    assert!(
-        (divider[0].width() - 1.0).abs() < 0.01 && (divider[0].height() - 18.0).abs() < 0.01,
-        "1 × 18 px: {:?}",
-        divider[0]
-    );
-    assert!(
-        (divider[0].left() - up.right() - 6.0).abs() < 0.5,
-        "6 px after the Up button"
+    assert_eq!(
+        filled(&harness, surface, scheme.border_strong),
+        Vec::<egui::Rect>::new(),
+        "no divider"
     );
 
     // The pointer on the Up button: the border, and the button one step
@@ -481,6 +475,172 @@ fn the_bar_at_rest_is_one_surface_with_a_border_under_the_pointer() {
     harness.step();
     assert_eq!(filled(&harness, row, scheme.bg_control), [segment]);
     assert_eq!(outlined(&harness, row, scheme.border_strong), [surface]);
+}
+
+/// The colour and the place of the text `text` in `area`.
+fn text_in(
+    harness: &Harness<'_, RickUi>,
+    area: egui::Rect,
+    text: &str,
+) -> Option<(egui::Color32, egui::Pos2)> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && area.contains(t.pos) => {
+                Some((t.galley.job.sections[0].format.color, t.pos))
+            }
+            _ => None,
+        })
+}
+
+/// The last segment, the folder shown, is in medium weight and the folders
+/// above it are not.
+#[test]
+fn the_last_segment_is_in_medium_weight() {
+    let dir = tree();
+    let (harness, _fake) = harness(&dir.path().join("docs"));
+    let pane = harness.state().app().model().focused;
+    let (tab, _) = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .unwrap_or_else(|| panic!("tab"));
+    let row = harness
+        .state()
+        .toolbar_row(tab)
+        .unwrap_or_else(|| panic!("toolbar"));
+    let above = dir.path().file_name().unwrap_or_default();
+    let above = above.to_string_lossy().into_owned();
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        if let egui::Shape::Text(t) = &clipped.shape
+            && row.contains(t.pos)
+            && (t.galley.text() == "docs" || t.galley.text() == above)
+        {
+            let font = &t.galley.job.sections[0].format.font_id;
+            found.push((t.galley.text().to_owned(), font.family.clone()));
+        }
+    }
+    let medium = ui_egui::fonts::medium(13.0).family;
+    assert_eq!(
+        found,
+        [
+            (above, egui::FontFamily::Proportional),
+            ("docs".to_owned(), medium)
+        ]
+    );
+}
+
+/// With nothing selected the bar tells the focused pane: only its bar has
+/// the surface. The other's has no fill and its whole path is
+/// `text/secondary`, and nothing on it moves when the focus comes.
+#[test]
+fn only_the_focused_panes_bar_has_a_surface_and_nothing_moves_with_the_focus() {
+    let dir = tree();
+    let (mut harness, _fake) = harness(&dir.path().join("docs"));
+    let scheme = ui_egui::theme::scheme_of(&harness.ctx);
+    let first = harness.state().app().model().focused;
+    harness.state_mut().app_mut().handle(
+        app::Command::Split {
+            pane: first,
+            dir: model::SplitDir::Right,
+        },
+        &mut Vec::new(),
+    );
+    settle(&mut harness);
+    let second = harness.state().app().model().focused;
+    assert_ne!(first, second);
+    let rows = [first, second].map(|pane| {
+        let (tab, _) = harness
+            .state()
+            .app()
+            .model()
+            .active_tab(pane)
+            .unwrap_or_else(|| panic!("tab"));
+        harness
+            .state()
+            .toolbar_row(tab)
+            .unwrap_or_else(|| panic!("toolbar"))
+    });
+    harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 600.0)));
+    let mut places = Vec::new();
+    for (focused, other) in [(1, 0), (0, 1)] {
+        harness.state_mut().app_mut().handle(
+            app::Command::FocusPane([first, second][focused]),
+            &mut Vec::new(),
+        );
+        settle(&mut harness);
+        assert_eq!(filled(&harness, rows[focused], scheme.bg_subtle).len(), 1);
+        assert_eq!(filled(&harness, rows[other], scheme.bg_subtle).len(), 0);
+        let (colour, at) =
+            text_in(&harness, rows[focused], "docs").unwrap_or_else(|| panic!("no path"));
+        assert_eq!(colour, scheme.text_primary);
+        places.push((focused, at));
+        let (colour, at) =
+            text_in(&harness, rows[other], "docs").unwrap_or_else(|| panic!("no path"));
+        assert_eq!(colour, scheme.text_secondary);
+        places.push((other, at));
+    }
+    for (pane, at) in &places {
+        for (same, before) in &places {
+            assert!(pane != same || at.distance(*before) < 0.1, "{places:?}");
+        }
+    }
+}
+
+/// Back and Forward are ghost buttons: no fill at rest, whether they can
+/// be used or not, `bg/subtle` under the pointer and `bg/active` pressed.
+#[test]
+fn back_and_forward_have_no_fill_at_rest() {
+    let dir = tree();
+    let (mut harness, _fake) = harness(dir.path());
+    let scheme = ui_egui::theme::scheme_of(&harness.ctx);
+    type_path(&mut harness, &dir.path().join("docs").display().to_string());
+    let row = harness
+        .state()
+        .toolbar_row(tab(&harness).0)
+        .unwrap_or_else(|| panic!("toolbar"));
+    harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 600.0)));
+    harness.step();
+    harness.step();
+    let [back, forward] = ["Back", "Forward"].map(|name| harness.get_by_label(name).rect());
+    let fills = |harness: &Harness<'_, RickUi>, at: egui::Rect| -> Vec<egui::Color32> {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.rect == at && r.fill != egui::Color32::TRANSPARENT => {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(row.contains_rect(back) && row.contains_rect(forward));
+    assert_eq!(fills(&harness, back), []);
+    assert_eq!(fills(&harness, forward), []);
+    harness.event(egui::Event::PointerMoved(back.center()));
+    harness.step();
+    harness.step();
+    assert_eq!(fills(&harness, back), [scheme.bg_subtle]);
+    harness.event(egui::Event::PointerButton {
+        pos: back.center(),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+    assert_eq!(fills(&harness, back), [scheme.bg_active]);
+    // Forward has nowhere to go: the pointer does not light it.
+    harness.event(egui::Event::PointerGone);
+    harness.event(egui::Event::PointerMoved(forward.center()));
+    harness.step();
+    harness.step();
+    assert_eq!(fills(&harness, forward), []);
 }
 
 /// Items 6a and 6b on a provider that is not the local one: the rule
@@ -544,4 +704,57 @@ fn a_typed_path_is_followed_on_any_provider_that_says_what_is_there() {
     assert_eq!(t.location, at("/projects"));
     assert!(t.missing.is_none());
     assert_eq!(selected(&harness), Vec::<String>::new());
+}
+
+/// The address of a network share, typed or pasted, goes to the system and
+/// not to the disk; one that is none says why and never repeats what was
+/// typed.
+#[test]
+fn the_address_of_a_share_connects_to_it() {
+    let dir = tree();
+    let docs = dir.path().join("docs");
+    let (mut harness, fake) = harness(&docs);
+    type_path(&mut harness, "smb://nas/projects/plans");
+    let shown = |h: &Harness<'_, RickUi>| {
+        platform::paths::to_path(&tab(h).1.location.path).unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert!(
+        shown(&harness).ends_with("nas-projects/plans"),
+        "{:?}",
+        shown(&harness)
+    );
+    assert_eq!(fake.shares_connected(), ["smb://nas/projects/plans"]);
+
+    // The Windows spelling: a path of the system's own there.
+    if !cfg!(windows) {
+        fake.set_text(r"\\nas\media")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let at = bar(&harness);
+        let at = egui::pos2(at.right() - 20.0, at.center().y);
+        click_at(&mut harness, at, egui::PointerButton::Secondary);
+        let paste = harness.get_by_label("Paste from clipboard").rect().center();
+        click_at(&mut harness, paste, egui::PointerButton::Primary);
+        settle(&mut harness);
+        assert!(shown(&harness).ends_with("nas-media"));
+        assert_eq!(
+            fake.shares_connected().last().map(String::as_str),
+            Some("smb://nas/media")
+        );
+    }
+
+    let before = (shown(&harness), fake.shares_connected());
+    for (typed, reason) in [
+        ("smb://me:se cret@nas/projects", "Leave the password out"),
+        ("smb://nas", "no share on it"),
+        ("davs://-oProxyCommand/x", "no valid server"),
+    ] {
+        type_path(&mut harness, typed);
+        let toasts = harness.state().toasts();
+        assert!(
+            toasts.iter().any(|(_, text)| text.contains(reason)),
+            "{typed}: {toasts:?}"
+        );
+        assert!(!format!("{toasts:?}").contains("se cret"));
+    }
+    assert_eq!((shown(&harness), fake.shares_connected()), before);
 }

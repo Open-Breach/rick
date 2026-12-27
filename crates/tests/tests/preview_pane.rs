@@ -7,15 +7,21 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
-use ext::Extension;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use ext::{
+    Capabilities, ControlId, ControlValue, Extension, Frame, InfoSection, Manifest, Platforms,
+    Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry, RenderRequest, TextLayer,
+    Transport, async_trait,
+};
 use model::SelectionChange;
 use platform::{Clipboard as _, ConfigDir, Fake};
 use tests::{local, media};
+use types::{CancelToken, Entry, Error, ExtId, Location};
 use ui_egui::keys::Intent;
 use ui_egui::{EguiHost, RickUi, icons};
 
@@ -954,6 +960,200 @@ fn an_upright_video_is_letterboxed_and_the_pane_and_its_transport_stay() {
     );
 }
 
+/// A film whose frames are drawn only while the test lets them.
+#[derive(Default)]
+struct Reel {
+    /// Frames asked for, and whether they have to wait.
+    drawn: Mutex<(usize, bool)>,
+    go: Condvar,
+    playing: AtomicBool,
+    torn: AtomicBool,
+}
+
+impl Reel {
+    fn hold(&self, on: bool) {
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).1 = on;
+        self.go.notify_all();
+    }
+
+    fn asked_for(&self) -> usize {
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+}
+
+impl Transport for Reel {
+    fn play(&self) {
+        self.playing.store(true, Ordering::SeqCst);
+    }
+    fn pause(&self) {
+        self.playing.store(false, Ordering::SeqCst);
+    }
+    fn seek(&self, _to: Duration) {}
+    fn position(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn duration(&self) -> Option<Duration> {
+        Some(Duration::from_mins(1))
+    }
+    fn playing(&self) -> bool {
+        self.playing.load(Ordering::SeqCst)
+    }
+}
+
+/// Shows it for every file.
+struct Reels {
+    manifest: Manifest,
+    reel: Arc<Reel>,
+}
+
+impl Extension for Reels {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+        reg.previewer(Arc::new(Projector(Arc::clone(&self.reel))));
+        Ok(())
+    }
+}
+
+struct Projector(Arc<Reel>);
+
+#[async_trait]
+impl Previewer for Projector {
+    fn id(&self) -> ExtId {
+        ExtId("reels")
+    }
+    fn score(&self, _entry: &Entry, _sniff: &[u8]) -> u8 {
+        250
+    }
+    async fn open(
+        &self,
+        _loc: &Location,
+        _provider: Arc<dyn Provider>,
+        _cancel: CancelToken,
+    ) -> Result<Box<dyn PreviewDoc>, Error> {
+        Ok(Box::new(Shown(Arc::clone(&self.0))))
+    }
+}
+
+struct Shown(Arc<Reel>);
+
+impl PreviewDoc for Shown {
+    fn pages(&self) -> Option<usize> {
+        None
+    }
+    fn render(&mut self, _page: usize, _req: RenderRequest) -> Result<Frame, Error> {
+        let mut drawn = self.0.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        drawn.0 += 1;
+        let wait = Duration::from_secs(20);
+        let held = self.0.go.wait_timeout_while(drawn, wait, |drawn| drawn.1);
+        drop(held);
+        assert!(!self.0.torn.load(Ordering::SeqCst), "the reel is torn");
+        Ok(Frame::Rgba {
+            width: 4,
+            height: 4,
+            data: vec![255; 64].into(),
+        })
+    }
+    fn text_layer(&self) -> Option<&TextLayer> {
+        None
+    }
+    fn sections(&self) -> Vec<InfoSection> {
+        Vec::new()
+    }
+    fn status(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn controls(&self) -> Vec<PreviewControl> {
+        Vec::new()
+    }
+    fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
+        Err(Error::Unsupported("no controls"))
+    }
+    fn transport(&self) -> Option<Arc<dyn Transport>> {
+        let reel = Arc::clone(&self.0);
+        Some(reel)
+    }
+}
+
+/// While a frame is drawn on another thread the pane has no document, but
+/// the transport stays in the toolbar and takes a click. It goes with a
+/// document that does not come back.
+#[test]
+fn a_click_on_pause_while_a_frame_is_drawn_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("film.reel"), b"reel").unwrap_or_else(|e| panic!("{e}"));
+    let reel = Arc::new(Reel::default());
+    let reels = Reels {
+        manifest: Manifest {
+            id: ExtId("reels"),
+            name: "Reels",
+            description: "",
+            icon: "",
+            version: ext::Version::new(0, 1, 0),
+            api_version: ext::API_VERSION,
+            requires: Capabilities::empty(),
+            points: Points::PREVIEWER,
+            platforms: Platforms::ALL,
+            previews: &[],
+            markers: &[],
+            connections: &[],
+            commands: &[],
+        },
+        reel: Arc::clone(&reel),
+    };
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let size = egui::vec2(1100.0, 700.0);
+    let mut harness = window(&fake, dir.path(), size, 500.0, vec![Arc::new(reels)]);
+    select(&mut harness, "film.reel");
+    let click = |harness: &mut Harness<'_, RickUi>, glyph: &str| {
+        harness.get_by_label(glyph).click();
+        harness.step();
+        harness.step();
+    };
+
+    // The next frame does not end.
+    reel.hold(true);
+    let before = reel.asked_for();
+    click(&mut harness, icons::PLAY);
+    assert!(reel.playing());
+    let until = |harness: &mut Harness<'_, RickUi>, what: &str, done: &dyn Fn(&RickUi) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(harness.state()) {
+            assert!(Instant::now() < deadline, "{what}");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until(&mut harness, "no frame is asked for", &|_| {
+        reel.asked_for() > before
+    });
+    harness.step();
+    let pane = harness.state().app().model().focused;
+    let slot = harness.state().previews().get(pane);
+    assert!(slot.is_some_and(ui_egui::preview::Slot::rendering));
+    let before = reel.asked_for();
+    click(&mut harness, icons::PAUSE);
+    assert!(!reel.playing(), "the click was lost");
+    // The frame under way is from before the pause, so there is another.
+    reel.hold(false);
+    until(
+        &mut harness,
+        "the picture of the pause is not drawn",
+        &|_| reel.asked_for() > before,
+    );
+
+    reel.torn.store(true, Ordering::SeqCst);
+    click(&mut harness, icons::PLAY);
+    until(&mut harness, "the document came back", &|ui| {
+        let slot = ui.previews().get(pane);
+        slot.is_some_and(|slot| slot.error().is_some())
+    });
+    harness.step();
+    assert!(harness.query_by_label(icons::PLAY).is_none());
+    assert!(harness.query_by_label(icons::PAUSE).is_none());
+}
+
 /// Presses the primary button at `from`, moves to `to` in small steps and
 /// releases.
 fn drag(harness: &mut Harness<'_, RickUi>, from: egui::Pos2, to: egui::Pos2) {
@@ -1434,11 +1634,13 @@ fn a_file_no_previewer_claims_shows_the_centred_card_with_open_with_alone() {
     harness.state_mut().app_mut().set_plugins(vec![app::Plugin {
         id: "preview-abc".to_owned(),
         name: "ABC preview".to_owned(),
+        icon: String::new(),
         version: "0.2.0".to_owned(),
         points: ext::Points::PREVIEWER,
         previews: vec!["abc".to_owned()],
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: app::PluginStatus::Disabled,
         path: dir.path().join("plugins").join("preview-abc"),
         description: String::new(),
@@ -2113,7 +2315,7 @@ fn a_missing_pdfium_shows_the_message_and_browsing_to_it_stores_the_setting() {
         app::Command::ExtSetting {
             ext: ext_preview_pdf::ID.0.to_owned(),
             key: ext_preview_pdf::LIBRARY_SETTING.to_owned(),
-            value: ext::SettingValue::Text(library.display().to_string()),
+            value: ext::Value::Text(library.display().to_string()),
         },
         &mut Vec::new(),
     );
@@ -2154,6 +2356,58 @@ fn a_missing_pdfium_shows_the_message_and_browsing_to_it_stores_the_setting() {
         .and_then(toml::Value::as_str)
         .map_or_else(|| panic!("{text}"), Path::new);
     assert!(written.is_file(), "{}", written.display());
+}
+
+/// The checkerboard: behind a picture that is transparent somewhere, fitted
+/// and at actual pixels, and behind no other.
+#[test]
+fn a_transparent_picture_shows_over_the_checkerboard() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ext-preview-image/tests/fixtures");
+    for (from, to) in [("alpha.avif", "clear.avif"), ("plain.avif", "solid.avif")] {
+        fs::copy(fixtures.join(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for (name, alpha) in [("clear.png", 0), ("solid.png", 255)] {
+        let picture = image::RgbaImage::from_pixel(48, 32, image::Rgba([200, 30, 30, alpha]));
+        picture
+            .save(dir.path().join(name))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1100.0, 700.0),
+        340.0,
+        previewers(),
+    );
+    // The squares of the darker colour: every second one of 6×4.
+    let squares = |harness: &Harness<'_, RickUi>| -> usize {
+        let dark = ui_egui::theme::scheme_of(&harness.ctx).bg_track;
+        let shapes = &harness.output().shapes;
+        let meshes = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        });
+        meshes
+            .filter(|m| m.vertices.iter().all(|v| v.color == dark))
+            .map(|m| m.vertices.len() / 4)
+            .sum()
+    };
+    for (name, expected) in [
+        ("clear.avif", 12),
+        ("solid.avif", 0),
+        ("clear.png", 12),
+        ("solid.png", 0),
+    ] {
+        select(&mut harness, name);
+        assert_eq!(squares(&harness), expected, "{name}");
+    }
+    select(&mut harness, "clear.avif");
+    click_in_pane(&mut harness, icons::for_icon(ext::Icon::ActualSize));
+    settle(&mut harness);
+    assert_eq!(squares(&harness), 12, "at actual pixels");
 }
 
 /// Issue 83, *Vector images*: an SVG fills the pane in Fit, rasterised at
@@ -2293,5 +2547,260 @@ fn an_svg_is_rasterised_at_the_pane_size_and_again_after_a_resize_and_copy_gives
             "the decompressed XML: {:?}",
             fake.clipboard_text()
         );
+    }
+}
+
+/// Issue 338: the File info card's copy buttons put their text on the
+/// system clipboard through the platform, the one way every text copy of
+/// Rick takes, and not on egui's own clipboard, which the platform never
+/// sees.
+#[test]
+fn a_copy_button_of_the_file_info_card_goes_through_the_platform() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("empty.bin"), b"").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        previewers(),
+    );
+    select_unclaimed(&mut harness, "empty.bin");
+    for _ in 0..3 {
+        harness.step();
+    }
+    let name = harness
+        .query_all_by_label_contains("Copy ")
+        .map(|node| node.accesskit_node().label().unwrap_or_default())
+        .find(|label| label != "Copy path")
+        .unwrap_or_else(|| panic!("no copy button on the card"));
+    harness.get_by_label(&name).click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let copied = fake
+        .clipboard_text()
+        .unwrap_or_else(|| panic!("{name} put nothing on the platform's clipboard"));
+    assert!(!copied.is_empty(), "{name}");
+}
+
+/// Acceptance (issue 380, as decided on pull request 384; SPEC.md *A
+/// symbolic link*): a link that leads to a folder is previewed exactly as
+/// a folder is, which has no preview. Coming from a file's preview, the
+/// folder shows *No file selected* with the inert info button and an
+/// empty toolbar, and a link to it and a link to that link show the very
+/// same, footer included, and no card. Nothing is read, with the hex view
+/// loaded, which takes every file.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_previews_as_a_folder() {
+    use ui_egui::inspector::Info;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let documents = dir.path().join("Documents");
+    fs::create_dir(&documents).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(documents.join("inside.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("notes.txt"), b"hello\n").unwrap_or_else(|e| panic!("{e}"));
+    for (held, link) in [("Documents", "docs-link"), ("docs-link", "twice")] {
+        std::os::unix::fs::symlink(held, dir.path().join(link)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = previewers();
+    extensions.push(Arc::new(ext_preview_hex::HexPreview::new()));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        extensions,
+    );
+    let pane = harness.state().app().model().focused;
+
+    // What the pane shows for the folder itself, for the links to match.
+    let mut folder = None;
+    for name in ["Documents", "docs-link", "twice"] {
+        select(&mut harness, "notes.txt");
+        assert_eq!(in_pane(&harness, "No file selected"), 0, "{name}: a file");
+
+        let id = harness
+            .state()
+            .app()
+            .model()
+            .active_tab(pane)
+            .and_then(|(_, t)| t.listing.rows().find(|e| e.name == name).map(|e| e.id))
+            .unwrap_or_else(|| panic!("no entry {name}"));
+        harness.state_mut().app_mut().handle(
+            app::Command::Select {
+                pane,
+                change: SelectionChange::Set(vec![id]),
+            },
+            &mut Vec::new(),
+        );
+        let started = Instant::now();
+        loop {
+            harness.step();
+            if harness.state().app().preview_entry(pane).is_none() {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{name} is still previewed"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for _ in 0..3 {
+            harness.step();
+        }
+
+        assert_eq!(in_pane(&harness, "No file selected"), 1, "{name}");
+        assert_eq!(
+            in_pane(&harness, "Select a file to preview it here"),
+            1,
+            "{name}"
+        );
+        assert_eq!(harness.state().preview_info(), Info::Inert, "{name}");
+        assert!(
+            harness.state().preview_toolbar().is_empty(),
+            "{name}: {:?}",
+            harness.state().preview_toolbar()
+        );
+        let footer = harness.state().preview_status().to_owned();
+        assert_eq!(
+            &footer,
+            folder.get_or_insert_with(|| footer.clone()),
+            "{name}: the footer of the folder"
+        );
+        let slot = harness
+            .state()
+            .previews()
+            .get(pane)
+            .unwrap_or_else(|| panic!("slot"));
+        assert!(slot.placeholder().is_none(), "{name}: no card");
+        assert!(slot.error().is_none(), "{name}: {:?}", slot.error());
+        assert!(!slot.has_frame(), "{name}: no hex dump, no frame");
+        assert!(slot.text_view().is_none(), "{name}: no text view");
+        assert_eq!(in_pane(&harness, "Folder"), 0, "{name}: no card's head");
+        assert_eq!(in_pane(&harness, name), 0, "{name}: no card's name");
+    }
+}
+
+/// Acceptance (issue 371; SPEC.md *A socket, a pipe or a device*): a
+/// socket, a pipe and a link to one are never read for a preview. Nobody
+/// writes to the pipe here, so one read of it would wait for ever — with
+/// the hex view loaded, which takes every file. The pane shows the File
+/// info card at once: the name, what the entry is and its permissions,
+/// and no button.
+#[cfg(unix)]
+#[test]
+// Three entries through the same card, and a file after them.
+#[allow(clippy::too_many_lines)]
+fn a_socket_and_a_pipe_show_the_card_and_are_never_read() {
+    use platform::fs::SpecialKind;
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let made = std::process::Command::new("mkfifo")
+        .arg(dir.path().join("pipe"))
+        .status()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(made.success(), "mkfifo");
+    let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("docker.sock"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("pipe", dir.path().join("to-pipe.txt"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("notes.txt"), b"some text\n").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut extensions = previewers();
+    extensions.push(Arc::new(ext_preview_hex::HexPreview::new()));
+    let mut harness = window(
+        &fake,
+        dir.path(),
+        egui::vec2(1300.0, 700.0),
+        520.0,
+        extensions,
+    );
+    let pane = harness.state().app().model().focused;
+
+    for (name, kind, head, mode) in [
+        ("pipe", SpecialKind::Pipe, "Pipe", Some("prw-")),
+        ("docker.sock", SpecialKind::Socket, "Socket", Some("srw")),
+        // A link to a pipe is not read either. Its rows stay the link's
+        // own, and a link has no mode of its own on every system.
+        ("to-pipe.txt", SpecialKind::Pipe, "Pipe", None),
+    ] {
+        let started = Instant::now();
+        select_unclaimed(&mut harness, name);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{name}: the card is there at once"
+        );
+        let slot = harness
+            .state()
+            .previews()
+            .get(pane)
+            .unwrap_or_else(|| panic!("slot"));
+        assert_eq!(
+            slot.placeholder().map(|p| p.special),
+            Some(Some(Some(kind))),
+            "{name}: {:?}",
+            slot.error()
+        );
+        assert!(!slot.has_frame(), "{name}: no hex dump, no frame");
+        assert!(slot.text_view().is_none(), "{name}: no text view");
+        for _ in 0..3 {
+            harness.step();
+        }
+        assert!(in_pane(&harness, name) >= 1, "the name of {name}");
+        assert_eq!(
+            harness
+                .query_all_by_label_contains(&format!("{head}  ·  not read for a preview"))
+                .count(),
+            1,
+            "the head of {name}"
+        );
+        if let Some(mode) = mode {
+            assert_eq!(in_pane(&harness, "Permissions"), 1, "{name}");
+            assert!(
+                harness.query_all_by_label_contains(mode).next().is_some(),
+                "the mode of {name} begins with {mode}"
+            );
+        }
+        for button in ["Open with…", "Move to trash"] {
+            assert!(
+                harness.query_all_by_label(button).next().is_none(),
+                "{name}: the card has no {button}"
+            );
+        }
+    }
+
+    // A file beside them is previewed as ever.
+    let id = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .and_then(|(_, t)| {
+            t.listing
+                .rows()
+                .find(|e| e.name == "notes.txt")
+                .map(|e| e.id)
+        })
+        .unwrap_or_else(|| panic!("no entry notes.txt"));
+    harness.state_mut().app_mut().handle(
+        app::Command::Select {
+            pane,
+            change: SelectionChange::Set(vec![id]),
+        },
+        &mut Vec::new(),
+    );
+    let started = Instant::now();
+    while harness
+        .state()
+        .previews()
+        .get(pane)
+        .is_none_or(|slot| slot.placeholder().is_some() || slot.text_view().is_none())
+    {
+        assert!(started.elapsed() < Duration::from_secs(20), "notes.txt");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(2));
     }
 }

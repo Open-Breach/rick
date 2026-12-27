@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use ext::platform::{ConfigDir as _, Fake};
 use ext::{Capabilities, Registry};
+use platform::{ConfigDir as _, Fake};
 use types::Location;
 
 use super::*;
@@ -55,7 +55,7 @@ fn the_extension_registers_a_provider_a_connector_two_actions_and_settings() {
         Err(types::Error::Unsupported(_))
     ));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake);
+    let mut registry = Registry::with_host(platform::lend(fake));
     registry.load(&ext).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(registry.providers().len(), 1);
     assert_eq!(registry.actions().len(), 2);
@@ -92,7 +92,10 @@ fn the_extension_registers_a_provider_a_connector_two_actions_and_settings() {
 fn a_host_offers_folders_files_and_downloads_and_no_search_beneath() {
     ext::i18n::add_bundled("en", include_str!("../../locales/en.ftl"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let pool = Pool::new(Arc::new(Hosts::new(fake)), None);
+    let pool = Pool::new(
+        Arc::new(Hosts::new(platform::lend(fake), None).unwrap_or_else(|e| panic!("{e}"))),
+        None,
+    );
     let provider = SshProvider::new(pool);
     let below = Location::new(PROVIDER_ID, "/nas/srv/photos");
     let caps = provider.capabilities(&below);
@@ -127,15 +130,11 @@ fn a_host_offers_folders_files_and_downloads_and_no_search_beneath() {
 fn a_host_that_refuses_the_connection_is_a_lost_connection() {
     use futures::StreamExt as _;
 
-    // A port that was free a moment ago and has no listener.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let port = listener
-        .local_addr()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .port();
-    drop(listener);
+    // The system never hands out port 1, so no server of another test can
+    // come to listen on it, as it can on a port that was bound and let go.
+    let port = 1;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let hosts = Arc::new(Hosts::new(fake));
+    let hosts = Arc::new(Hosts::new(platform::lend(fake), None).unwrap_or_else(|e| panic!("{e}")));
     let pool = Pool::new(Arc::clone(&hosts), None);
     let provider = SshProvider::new(Arc::clone(&pool));
     let connector = SshConnector::new(Arc::clone(&pool));
@@ -171,7 +170,7 @@ fn the_root_lists_the_hosts_without_connecting() {
     std::fs::create_dir_all(&ssh).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(ssh.join("config"), "Host nas\n  HostName 192.0.2.1\n")
         .unwrap_or_else(|e| panic!("{e}"));
-    let hosts = Arc::new(Hosts::new(fake));
+    let hosts = Arc::new(Hosts::new(platform::lend(fake), None).unwrap_or_else(|e| panic!("{e}")));
     let pool = Pool::new(Arc::clone(&hosts), None);
     let provider = SshProvider::new(Arc::clone(&pool));
     let connector = SshConnector::new(Arc::clone(&pool));
@@ -215,16 +214,22 @@ fn the_root_lists_the_hosts_without_connecting() {
     });
     assert!(!connector.is_connected("nas"));
     assert_eq!(
-        provider.remote_preview_cap(&Location::new(PROVIDER_ID, "/box/x")),
+        provider
+            .source_properties(&Location::new(PROVIDER_ID, "/box/x"))
+            .preview_cap,
         Some(2 * 1024 * 1024)
     );
     assert_eq!(
-        provider.remote_preview_cap(&Location::new(PROVIDER_ID, "/nas/x")),
+        provider
+            .source_properties(&Location::new(PROVIDER_ID, "/nas/x"))
+            .preview_cap,
         Some(4 * 1024 * 1024),
         "the setting's default"
     );
     assert_eq!(
-        provider.remote_preview_cap(&Location::new(PROVIDER_ID, "/")),
+        provider
+            .source_properties(&Location::new(PROVIDER_ID, "/"))
+            .preview_cap,
         None
     );
     // The actions know an SSH folder from the rest.
@@ -251,3 +256,38 @@ fn the_root_lists_the_hosts_without_connecting() {
 }
 
 mod live;
+
+/// The two host-key questions word for word, line breaks included: what
+/// the user reads before trusting a host.
+#[test]
+fn the_host_key_questions_keep_their_words_and_lines() {
+    ext::i18n::add_bundled("en", include_str!("../../locales/en.ftl"));
+    assert_eq!(
+        ext::t!(
+            "ssh-host-key-unknown-text",
+            host = "nas (10.0.0.2:2222)",
+            file = "/home/me/.ssh/known_hosts",
+            kind = "ssh-ed25519",
+            fingerprint = "SHA256:abc"
+        ),
+        "nas (10.0.0.2:2222) is not in /home/me/.ssh/known_hosts.\n\n\
+         Key type: ssh-ed25519\nSHA256 fingerprint: SHA256:abc\n\n\
+         Trust and save adds the key to known_hosts; Trust once connects without saving it."
+    );
+    assert_eq!(
+        ext::t!(
+            "ssh-host-key-changed-text",
+            host = "nas (10.0.0.2:22)",
+            line = 1234,
+            file = "/home/me/.ssh/known_hosts",
+            kind = "ssh-ed25519",
+            saved = "SHA256:old",
+            offered = "SHA256:new"
+        ),
+        "WARNING: the host key of nas (10.0.0.2:22) has changed.\n\n\
+         Saved key (line 1234 of /home/me/.ssh/known_hosts): ssh-ed25519 SHA256:old\n\
+         Offered key: ssh-ed25519 SHA256:new\n\n\
+         Someone could be eavesdropping, or the host's key was replaced. \
+         Cancel unless you know the key changed."
+    );
+}

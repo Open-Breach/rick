@@ -19,13 +19,14 @@ use super::{Card, Edit, INSET_CONTROL, ROW_ICON_BUTTON, icon_button};
 use crate::theme::{self, CARD_RADIUS, ICON, TEXT_BODY, TEXT_CAPS};
 use crate::{dialog, icons, widgets};
 
-/// The rights an NTFS entry can be given, as the dialogue's checkboxes.
+/// The rights an NTFS entry can be given, as the dialogue's checkboxes:
+/// the key of the name and the mask.
 const NT_RIGHTS: &[(&str, u32)] = &[
-    ("Full control", 0x001F_01FF),
-    ("Modify", 0x0013_01BF),
-    ("Read and execute", 0x0012_00A9),
-    ("Read", 0x0012_0089),
-    ("Write", 0x0000_0116),
+    ("properties-acl-full-control", 0x001F_01FF),
+    ("properties-acl-modify", 0x0013_01BF),
+    ("properties-acl-read-and-execute", 0x0012_00A9),
+    ("read", 0x0012_0089),
+    ("write", 0x0000_0116),
 ];
 
 /// The permission words of a macOS entry the dialogue offers.
@@ -489,10 +490,10 @@ fn nfs4_section(ui: &mut egui::Ui, entries: &mut Vec<platform::Nfs4Ace>) {
         .show(ui, |ui| {
             for (index, entry) in entries.iter().enumerate() {
                 ui.label(match entry.kind {
-                    platform::Nfs4Kind::Allow => "Allow",
-                    platform::Nfs4Kind::Deny => "Deny",
-                    platform::Nfs4Kind::Audit => "Audit",
-                    platform::Nfs4Kind::Alarm => "Alarm",
+                    platform::Nfs4Kind::Allow => t!("allow"),
+                    platform::Nfs4Kind::Deny => t!("deny"),
+                    platform::Nfs4Kind::Audit => t!("properties-acl-audit"),
+                    platform::Nfs4Kind::Alarm => t!("properties-acl-alarm"),
                 });
                 ui.label(&entry.who);
                 ui.monospace(format!("{:#x}", entry.mask));
@@ -585,9 +586,9 @@ fn nt_section(
                 if inherited {
                     ui.weak(t!("properties-inherited"));
                 }
-                for (label, mask) in NT_RIGHTS {
+                for (key, mask) in NT_RIGHTS {
                     let mut set = entry.mask & mask == *mask;
-                    if ui.checkbox(&mut set, *label).changed() {
+                    if ui.checkbox(&mut set, t!(key)).changed() {
                         if set {
                             entry.mask |= mask;
                         } else {

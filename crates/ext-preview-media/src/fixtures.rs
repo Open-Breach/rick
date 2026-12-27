@@ -1,5 +1,5 @@
-//! Media files for tests and fixtures: a WAV written here, and MP3, MP4
-//! and AVI encoded through GStreamer when its encoders are around.
+//! Media files for tests and fixtures: a WAV written here, and the other
+//! formats encoded through GStreamer when its encoders are around.
 
 use std::f32::consts::TAU;
 
@@ -69,6 +69,7 @@ pub mod encode {
     use std::path::Path;
     use std::time::Duration;
 
+    use crate::Kind;
     use crate::gst::{GstError, has_element, run_to_eos};
 
     /// A GStreamer-quoted file path for a `location=` property.
@@ -209,6 +210,100 @@ pub mod encode {
                 "videotestsrc num-buffers={frames} pattern=ball ! \
                  video/x-raw,width={width},height={height},framerate=30/1 ! videoconvert ! \
                  jpegenc ! avimux ! filesink location={}",
+                location(path)
+            ),
+            Duration::from_mins(1),
+        )
+    }
+
+    /// The first of `elements` there is.
+    fn first_of(elements: &[&'static str]) -> Result<&'static str, GstError> {
+        elements
+            .iter()
+            .find(|element| has_element(element))
+            .copied()
+            .ok_or_else(|| GstError::MissingPlugin(elements.join(" or ")))
+    }
+
+    /// Writes `seconds` of a 440 Hz tone as FLAC, Ogg Vorbis, Opus or AAC
+    /// — the last without tags, the others with a title and an artist.
+    ///
+    /// # Errors
+    ///
+    /// [`GstError`] when the encoder or muxer is missing or fails, and for
+    /// another kind.
+    pub fn tone(kind: Kind, path: &Path, seconds: u32) -> Result<(), GstError> {
+        let encoder = match kind {
+            Kind::Flac => first_of(&["flacenc"])?.to_owned(),
+            Kind::Ogg => format!("{} ! oggmux", first_of(&["vorbisenc"])?),
+            Kind::Opus => format!("{} ! oggmux", first_of(&["opusenc"])?),
+            Kind::Aac => format!(
+                "{} ! aacparse ! audio/mpeg,stream-format=adts",
+                first_of(&["fdkaacenc", "voaacenc", "avenc_aac"])?
+            ),
+            other => {
+                return Err(GstError::Pipeline(format!(
+                    "{} is not written here",
+                    other.name()
+                )));
+            }
+        };
+        let tags = if kind == Kind::Aac {
+            ""
+        } else {
+            "taginject tags=\"title=\\\"Test tone\\\",artist=\\\"Rick fixtures\\\"\" ! "
+        };
+        // audiotestsrc buffers hold 1024 samples; Opus knows 48 000 Hz and
+        // not 44 100.
+        let buffers = u64::from(seconds) * 48_000 / 1024 + 1;
+        run_to_eos(
+            &format!(
+                "audiotestsrc num-buffers={buffers} wave=sine freq=440 ! \
+                 audio/x-raw,rate=48000,channels=2 ! audioconvert ! {tags}{encoder} ! \
+                 filesink location={}",
+                location(path)
+            ),
+            Duration::from_mins(1),
+        )
+    }
+
+    /// Writes `frames` frames of the test pattern at `width` × `height`
+    /// and 30 fps with a tone of the same length: VP8 and Opus as MKV or
+    /// `WebM`, Theora and Vorbis as Ogg.
+    ///
+    /// # Errors
+    ///
+    /// [`GstError`] when an encoder or the muxer is missing or fails, and
+    /// for another kind.
+    pub fn clip(
+        kind: Kind,
+        path: &Path,
+        frames: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), GstError> {
+        let (video, audio, muxer) = match kind {
+            Kind::Mkv => ("vp8enc", "opusenc", "matroskamux"),
+            Kind::WebM => ("vp8enc", "opusenc", "webmmux"),
+            Kind::OggVideo => ("theoraenc", "vorbisenc", "oggmux"),
+            other => {
+                return Err(GstError::Pipeline(format!(
+                    "{} is not written here",
+                    other.name()
+                )));
+            }
+        };
+        for element in [video, audio, muxer] {
+            first_of(&[element])?;
+        }
+        // 1600 samples at 48 000 Hz last one frame.
+        run_to_eos(
+            &format!(
+                "videotestsrc num-buffers={frames} pattern=smpte ! \
+                 video/x-raw,width={width},height={height},framerate=30/1 ! videoconvert ! \
+                 {video} ! queue ! {muxer} name=mux ! filesink location={} \
+                 audiotestsrc num-buffers={frames} samplesperbuffer=1600 ! \
+                 audio/x-raw,rate=48000,channels=2 ! audioconvert ! {audio} ! queue ! mux.",
                 location(path)
             ),
             Duration::from_mins(1),

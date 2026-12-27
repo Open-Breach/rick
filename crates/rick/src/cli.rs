@@ -262,12 +262,41 @@ pub fn parse(argv: &[String], cwd: &Path, plugins: &[CommandSpec]) -> Result<Par
     })
 }
 
+/// What `argv` asks for, when no plugin's command can change the answer:
+/// what a launcher, a file manager's *Open with* and a plain `rick` send.
+/// The window is then made while the plugins load.
+///
+/// `None` when the plugins have to be known first: for the help, for
+/// anything the parser refuses, since both list their commands, and for a
+/// bare word, which may be one of them even where a folder has its name.
+/// And for a `rick://` URL, which may name nothing: that launch ends
+/// without a window.
+#[must_use]
+pub fn parse_without_plugins(argv: &[String], cwd: &Path) -> Option<Parsed> {
+    if argv.iter().any(|arg| !arg.starts_with('-') && is_bare(arg)) {
+        return None;
+    }
+    match parse(argv, cwd, &[]) {
+        Ok(Parsed::Help(_) | Parsed::Version(_)) | Err(_) => None,
+        Ok(Parsed::Open { targets, .. }) if targets.iter().any(|t| matches!(t, Target::Url(_))) => {
+            None
+        }
+        Ok(parsed) => Some(parsed),
+    }
+}
+
 /// Whether `text` is a URL of `scheme` (`rick://…`), the scheme matched
 /// regardless of case.
 fn is_url(text: &str, scheme: &str) -> bool {
     text.get(..scheme.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
         && text[scheme.len()..].starts_with("://")
+}
+
+/// Whether `text` could name a command: one component, no separator, not
+/// `.` or `..`.
+fn is_bare(text: &str) -> bool {
+    !(text.is_empty() || text == "." || text == ".." || text.contains(['/', '\\']))
 }
 
 /// Whether a positional argument reads as a command rather than a path:
@@ -277,10 +306,7 @@ fn is_unknown_command(cwd: &Path, arg: &Path) -> bool {
     let Some(text) = arg.to_str() else {
         return false;
     };
-    if text.is_empty() || text == "." || text == ".." || text.contains(['/', '\\']) {
-        return false;
-    }
-    std::fs::symlink_metadata(cwd.join(arg)).is_err()
+    is_bare(text) && std::fs::symlink_metadata(cwd.join(arg)).is_err()
 }
 
 #[cfg(test)]
@@ -310,6 +336,50 @@ mod tests {
         // It is the instance's own start, not a place to open.
         assert!(parse(&args(&["--dbus-service", "sub"]), dir.path(), &[]).is_err());
         assert!(help(&[]).contains("--dbus-service"));
+    }
+
+    /// A start goes on without the plugins only where none of them has a
+    /// say, and then parses to the same as with them.
+    #[test]
+    fn only_a_command_line_without_a_bare_word_starts_without_the_plugins() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        // A folder of a command's name does not make the word a path.
+        std::fs::create_dir(dir.path().join("install")).unwrap_or_else(|e| panic!("{e}"));
+        let inside = dir.path().join("install").display().to_string();
+        for line in [
+            &[][..],
+            &["--activate"],
+            &["--activate", &inside],
+            &["--dbus-service"],
+            &["--new-window", "./install"],
+            &[".", ".."],
+        ] {
+            let alone = parse_without_plugins(&args(line), dir.path());
+            assert!(alone.is_some(), "{line:?}");
+            assert_eq!(
+                alone,
+                parse(&args(line), dir.path(), &[INSTALL]).ok(),
+                "{line:?}"
+            );
+        }
+        for line in [
+            &["install"][..],
+            &["install", "/tmp/a.tar.gz"],
+            &["--new-window", "install"],
+            &[&inside, "install"],
+            &["reveal", "/tmp/a"],
+            &["rick:///tmp"],
+            &["--help"],
+            &["--version"],
+            &["--frob"],
+            &["--activate", "--new-window"],
+        ] {
+            assert_eq!(
+                parse_without_plugins(&args(line), dir.path()),
+                None,
+                "{line:?}"
+            );
+        }
     }
 
     /// The launcher's own argument form (specs/system-integration.md §4):

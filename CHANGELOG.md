@@ -7,6 +7,606 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Added
+
+- An item that cannot be copied, moved or deleted for good no longer ends
+  the whole operation. Rick names the item with its path and the reason
+  and offers *Retry*, *Skip*, *Skip all* and *Cancel*; at the end it says
+  how many items were left out and which were the first. On a move, what
+  was left out stays where it was (#396).
+- Shift+F10 and the Menu key open the context menu for the selection, or
+  for the folder when nothing is selected. The arrow keys, Enter and
+  Escape work in it, submenus included (#396).
+- Dragging from empty space draws a selection rectangle in the Details,
+  List, Icons and Tree views. Ctrl/Cmd or Shift adds to the selection, and
+  the list scrolls when the pointer reaches its edge (#396).
+- A right-click on a tab opens a menu for that tab: *Duplicate tab*,
+  *Duplicate tab to new window*, *Close tab*, *Close other tabs*, *Close
+  tabs to the left*, *Close tabs to the right*, *Close all tabs* and
+  *Reopen closed tab*. The new ones are in the command palette too; they
+  have no shortcut until you give them one (#396).
+- **Calculate size** for folders: in the menu of the selected folders and
+  in the command box. The size shows in the Size column, counts in the
+  footer's selection and in sorting by size, and goes again when the
+  folder changes or is refreshed. The count is a job that can be
+  cancelled. For folders on this computer (#396).
+- **Choose the columns of the file list**: a right-click on the header
+  shows and hides them, *Created* and *Accessed* among them, and a column
+  is moved by dragging its title. Each tab keeps its choice, also over a
+  restart (#396).
+- **Group by** name, size, date created, date modified or type, in the
+  view options and the command box: the Details view shows the entries
+  under headers that collapse with a click, sorted within each group.
+  *Clear grouping* ends it (#396).
+- Files copied or cut in Rick can be pasted in other programs, and files
+  copied or cut there can be pasted in Rick, on Linux (X11 and Wayland),
+  macOS and Windows. Items without a path on this machine, such as those
+  inside an archive or on a server, reach other programs as text, one path
+  per line (#396).
+- Search inside files: the search box has a choice between Names and
+  Contents above the results. Contents asks the search index of the system
+  (Windows Search, Spotlight, Tracker or Baloo) for files that have the
+  text in them. Without an index the choice is greyed and says why (#396).
+- The search in subfolders can look inside the files too, without an
+  index: turn on Include subfolders beside the filter, then Search inside
+  files. It reads plain text files up to 32 MiB, whatever the case, and
+  leaves out binary files and files a cloud drive has not downloaded
+  (#396).
+- Network shares: *Connect…* in the side panel, then *Network share*,
+  takes an address such as `smb://server/share`, `\\server\share`,
+  `nfs://server/export` or `davs://server/folder` and lets the system
+  connect to it. The path bar takes the same addresses. Rick never stores the password (#396).
+- Linux: shares opened in another program, such as GNOME Files, appear
+  under Network with a readable name, *projects on nas* (#396).
+- Network shares the system can let go of have *Disconnect* in the side
+  panel, in the Network overview and in their properties (#396).
+- Linux: a USB drive or memory card that is plugged in but not mounted
+  appears under This Machine; a click mounts and opens it (#396).
+- MKV, WebM, FLAC, Ogg, Opus and AAC files play in the preview, with the
+  picture or the waveform, the tags and the cover. They are known by their
+  content, whatever their name, and without GStreamer the preview still
+  shows length, codec and tags (#417).
+- TypeScript, TOML and F# files are coloured as what they are, and so are
+  Kotlin, Swift, SCSS, Less, INI, Terraform, CMake, Vue, Svelte, Dart, Zig,
+  Nix, GraphQL, Protocol Buffers, Julia, Elixir, Lua, R, Scala, Groovy,
+  Haskell, LaTeX, batch files and diffs. `Dockerfile`, `Containerfile`,
+  `Makefile` and `CMakeLists.txt` are known by their name (#420).
+- AVIF pictures show in the preview, with transparency, upright and with
+  their camera data. Of an animated one the first picture shows
+  (#422).
+- STEP files (`.stp`, `.step`) show in the 3D preview: parts and whole
+  assemblies in their own colours and at their right size, turned and
+  zoomed as the other models. The footer counts the faces, and says how
+  many could not be read. *Rendered* in the toolbar switches to the
+  source, and *File info* names the schema, the parts, the author and the
+  program (#427).
+- Spreadsheets (`.xlsx`, `.xlsm`, `.xls`, `.ods`) show in the preview as a
+  table, without LibreOffice: every sheet through the menu in the toolbar,
+  formulas with their last result, dates as dates. *Copy* puts the sheet
+  on the clipboard, ready to paste into another one. In the Icons view
+  they have the icon of their type, no longer a picture of the first page
+  (#432).
+- Fonts (`.ttf`, `.otf`, `.ttc`, `.otc`, `.woff`, `.woff2`) show in the
+  preview as what they look like: the name, the alphabet, digits and
+  punctuation, and one sentence from small to large. Icon fonts and fonts
+  without Latin letters show the characters they have, and the pager steps
+  through the fonts of a collection. *File info* has the version, the
+  designer, the licence and whether the font may be embedded. In the Icons
+  view a font shows *Aa*. Nothing is installed (#435).
+- **E-books in the preview**: an EPUB shows its cover with title and
+  author, and every chapter can be picked in the toolbar by its name in
+  the table of contents, with the pictures of the book. *Copy* takes the
+  text of the chapter, *File info* has the publisher, the date and the
+  ISBN, and in the Icons view a book shows its cover. A book with DRM says
+  that its text is protected. The file list still opens an EPUB as an
+  archive (#437).
+- **Photoshop files in the preview**: PSD and PSB show the picture as
+  Photoshop saved it, with its transparency, and *File info* the size,
+  colour mode, depth, resolution and the names of the layers. A file
+  saved without *Maximize Compatibility* says so and shows its small
+  thumbnail. A plugin of its own, under *Extensions* (#439).
+- **Databases in the preview**: a SQLite database shows its tables and
+  views, picked in the toolbar, and a Parquet file its rows, each the first
+  10,000. The file is only read: it is not locked, and nothing is written
+  beside it. *File info* has the schema, the compression and the writer of
+  a Parquet file, and *Copy* takes the shown rows as a table. A plugin of
+  its own, under *Extensions* (#440).
+- **Camera RAW photos in the preview**: CR2, CR3, NEF, ARW and DNG show the
+  picture the camera put inside, upright, with camera, lens, exposure and
+  date in *File info*. The footer says that it is the embedded picture and
+  gives both sizes. The Icons view shows them too, and only the parts
+  needed are read. A plugin of its own, under *Extensions* (#441).
+- **Saved e-mails in the preview**: an EML file shows subject, sender,
+  recipients and date, then the message with the pictures it holds, then
+  its attachments with type and size. Nothing is loaded from the web,
+  tracking pictures included. The source is one toggle away. A plugin of
+  its own, under *Extensions* (#442).
+- **Jupyter notebooks in the preview**: an IPYNB file shows its cells in
+  order, with text, code and results: printed text, pictures, tables and
+  errors. No code runs and nothing is loaded from the web. The source is
+  one toggle away. A plugin of its own, under *Extensions* (#443).
+- Pictures and icons that are transparent somewhere show over a
+  checkerboard (#422).
+
+### Changed
+
+- The columns of the file list are as wide as their usual content, with
+  room between a size and a type, and the names get everything else. No
+  column hides itself in a narrow pane any more: the names become shorter
+  instead, and you choose which columns show (#418).
+- A long name loses its middle, not its end, so its extension and the
+  characters before it stay in view (#418).
+- Folders are filled and blue in the file list, in search results and on
+  the active tab (#418).
+- The column header has no tint, and its dividers show while the pointer
+  is over it (#418).
+- The focused pane is easier to tell: only its path bar has a background,
+  and the count of what is selected is blue there and grey in the other
+  panes (#419).
+- The footer says what is in the folder in words, *4 folders, 2 files ·
+  84 B*, and the filter is an icon until you click it, press Ctrl+F or
+  type in the list (#419).
+- Back, Forward and the view options have no background until the pointer
+  is over them, and a toggle that is on has a blue tint, in the title row
+  and the preview too (#419).
+- The side panel marks the row the focused pane is in: a place, a drive, a
+  connection, or the header of an overview (#421).
+- A place you drag in the side panel lifts out and follows the pointer
+  while the others slide apart to make room. A folder dragged in from the
+  file list opens the same gap, and the panel scrolls at its edges when it
+  is too short for the list. Escape puts the place back (#421).
+- *Connect…*, a row at the end of the side panel, is the one place to add a
+  network share, an SSH server or a cloud account. It takes the place of
+  *Add…* and *Add connection…* under Network and Cloud, and these two
+  sections show only while there is something in them (#421).
+- The drives in the side panel have no card behind them, the section
+  headers are in sentence case, and their caret stands at the right and
+  shows while the pointer is over the header (#421).
+- The view options menu has the same nine entries in every folder. The
+  file types moved into a submenu, sorted into images, documents, audio
+  and so on, with the single types a click further; *Group by* says what
+  the list is grouped by, and *Columns* is there too, beside the
+  right-click on the header (#423).
+- A menu is as wide as its longest entry, so no label of Rick's is cut, and
+  *Copy as*, *Select by pattern…* and the other entries that had no icon
+  have one (#423).
+- The description of a setting wraps over as many lines as it needs
+  (#423).
+- The folder shown in the path bar, the marked row and the section headers
+  of the side panel, and the title and the time left of a running job are in
+  medium weight, where the system's font has one (#444).
+- The bar of a drive and the size of a small trash can be told from the row
+  they are on when that row is the marked one (#444).
+- A running job says first how long it still takes. In a narrow panel the
+  speed and then the size give way, and nothing is cut (#421).
+- Merging two folders goes on when a file in one meets a folder of the
+  same name in the other: both stay, and the item is named at the end
+  (#396).
+- The bulk rename preview marks names the disk would refuse: too long, and
+  on Windows and on FAT, exFAT and NTFS drives also forbidden characters,
+  a dot or space at the end, and reserved names such as `CON` (#396).
+- *Duplicate tab* copies the whole tab: its panes and their layout, each
+  with its folder, view, sorting, filter, selection and history. It opened
+  a plain tab at the same folder before (#396).
+- Rick has one clipboard for files, the system's: copying anything else
+  after a *Copy* or *Cut* replaces the files, and a paste in a second Rick
+  window or process finds them. After files cut in Rick are pasted in Rick
+  the clipboard is emptied, unless something else was copied meanwhile
+  (#396).
+- The Icons view uses far less memory in a folder of large pictures: only
+  a few pictures are drawn at a time, those on screen first, and drawing
+  stops for what you scrolled past or a folder you left. A folder of 60
+  large PNG files needed about 2.4 GB at its peak and now needs about 0.5
+  GB (#396).
+- The extension API is 27 (#397): a plugin says itself how it is shown. A
+  plugin declares its icon (`ext::Manifest::icon`) and the provider behind
+  each kind of connection (`ConnectionSpec::provider`), which says whether
+  it is listed under Network or Cloud; a job declares its `JobKind`; an
+  action declares its icon and its place in the context menu
+  (`Action::icon`, `Action::menu_place`), its label is a translation key
+  (`ext::Text`), and `ActionGroup::Extension` carries the submenu's label
+  and icon; and `Provider::source_properties` takes the place of
+  `remote_preview_cap` and `remote_preview_always`. One `ext::Field`
+  describes a setting, a field of a connection's dialogue and a field of an
+  action's form, in place of `SettingField` and `ConnectionField`, and
+  `ext::Value` is the value of each. `plugin.toml` lists
+  what the plugin contributes, with its translation files in `locales/`
+  beside it, and one with a key or a kind of contribution this Rick does
+  not know can be read.
+- The extension API 27 also covers items that fail (#410). Plugins built for
+  0.6.2 are refused with the reason and have to be rebuilt.
+- The extension API is 28: a preview can have several parts, such as the
+  sheets of a workbook, and a menu button in the preview's toolbar to pick
+  one (`PreviewControl::Choice`). No previewer of Rick uses it yet (#415).
+- The extension API is 30: a plugin asks the desktop through the short list
+  `ext::Host` (`Registry::host`), which takes the place of the whole of
+  `platform`; paths, file system calls, helper processes, the 7-Zip binding
+  and the SSH agent's socket are the crate `sys`, which a plugin links. An
+  action says with `Action::role` that Rick hands it a rename of several
+  entries, the console of a script, the start of a program or a restore from
+  the Trash (#416).
+
+### Fixed
+
+- The preview of an HTML file whose head has no end tag shows the page; it
+  was empty (#447).
+- Table cells that span several columns or rows no longer move the cells
+  after them into the wrong column in the preview of HTML files, e-books
+  and mails (#447).
+- A link that holds only a picture from the web, or nothing at all, no
+  longer shows its address in the preview of HTML files, Markdown files and
+  e-books. A link around a heading or a box is a link on its text (#447).
+- Thumbnails of large RAW photos are made side by side, like those of other
+  pictures, not one after the other (#447).
+- A setting or a place in the side panel changed right before Rick exits is
+  saved. It could be lost when Rick ended before it was written (#438).
+- The preview of an HTML or Markdown file no longer hangs or closes Rick
+  on a file with thousands of nested elements, line breaks or stray text in
+  a table, and shows text that follows an unclosed list or a video (#437).
+- Pictures inside a line of text or a table show in the preview of HTML and
+  Markdown files, not only those on a line of their own. They are decoded
+  when they come into view, so a large one no longer stops the window
+  (#437).
+- A wide table in the preview of an HTML or Markdown file stays inside the
+  pane, and so does the text after it (#437).
+- *Fit* and *1:1* no longer stand above a previewed table or text, where
+  they did nothing (#437).
+- Rick in German is in German: the names of all commands and shortcuts, the
+  side panel's places and sections, jobs and undo steps, notices, the search
+  box, the compare view and the connection dialogue no longer have English
+  texts between the German ones (#433).
+- The plugins are in German too: their dialogues, questions, job names and
+  notices, the file info and the status line of every preview, the
+  connections, and the plugins' own names and descriptions under
+  *Extensions*. What a server, a program or a file format says in its own
+  words stays as it is (#436).
+- An Azure Blob connection works with the address Azure shows for the
+  account, such as `https://account.blob.core.windows.net`, as its
+  endpoint. Rick took it for an emulator's and every request failed with
+  `InvalidUri`. The addresses of Azure's other clouds work too (#434).
+- The connection test for Azure Blob no longer says that the credentials
+  are accepted when the service refused the request without a word on the
+  key, as it does for a wrong address (#434).
+- *Move* and *Copy* in the question after a drop with Alt are in the
+  language you chose, no longer always in English (#431).
+- The number of running jobs in the title row is in the language you chose,
+  no longer always in English (#429).
+- The number of running jobs in the title row no longer touches the spinner
+  beside it (#428).
+- An old 7-Zip library (p7zip, or 7-Zip before 23) that Rick found on Linux
+  or a Mac no longer crashes it when you select a disk image. Rick leaves
+  it alone and says which library it needs.
+- The settings file of a plugin that you edit by hand takes effect while
+  Rick runs, as `rick.toml` does.
+- Pasting into the folder the items are already in no longer destroys
+  them. A copy lands beside the original as `name (copy)` without a
+  question; a cut does nothing and stays on the clipboard. The same holds
+  when the folder was reached through a link (#396).
+- A file is never copied or moved onto itself, not even under another name
+  of the same file, and a folder is never copied or moved into itself.
+  Rick refuses before it changes anything (#396).
+- Undo of *New folder* and *New file* no longer deletes what you put into
+  them since: it removes only what is still empty and otherwise says so. A
+  *New folder* that failed because the name was taken has nothing to undo
+  (#396).
+- Undo of a move moves back exactly what the move brought. After *Keep
+  both* it no longer takes the file that was already there; after *Merge*
+  the files that were in the folder before stay; after *Skip* or *Cancel*
+  it leaves alone what was never moved. It asks nothing and replaces
+  nothing: an item whose old place is taken stays, and Rick names it
+  (#396).
+- Rename, bulk rename and their undo never replace another file that has
+  the name by then. A bulk rename that meets one puts every name back
+  (#396).
+- Replacing a file no longer destroys the old one before the new one is
+  complete: a cancelled copy, an error or a full disk leaves the old file
+  as it was. The same holds for a move, for a folder that replaces a file
+  or the reverse, and for copies on an SSH host. On an object store, an
+  item of the other kind is still removed first (#396).
+- Replacing a symbolic link replaces the link, not the file it points to
+  (#396).
+- On Linux a copy keeps the file's permissions, extended attributes and
+  access control lists, and its owner and group where the system permits
+  it. Scripts stay runnable and private files stay private, also while
+  they are being copied. Copied folders keep their permissions and dates
+  (#396).
+- A folder with a socket, a pipe or a device in it can be copied: that
+  item is left out and named at the end (#396).
+- A tar with hard links extracts completely instead of stopping at the
+  first one with *not found*; where the disk has no hard links, the file
+  is copied (#396).
+- Archives with a linked folder and files behind it, such as `lib64`
+  pointing to `lib`, extract and install completely instead of stopping
+  with *File exists* (#396).
+- A bulk rename that fails or is cancelled gives every file its old name
+  back, so none is left hidden under a temporary name, and no other file
+  is replaced (#396).
+- The list's keys keep working after Tab. Only a text field, or a control
+  for the keys it uses itself, keeps them from the list (#396).
+- The focus ring shows on every control that has the focus, buttons in
+  dialogues included, and Tab goes in a sensible order: side panel,
+  toolbar, list, footer, preview (#396).
+- Screen readers announce the Back and Forward buttons by name (#396).
+- A space typed into a filter that has begun is part of the filter; it no
+  longer toggles the selection (#396).
+- Clicks between two rows no longer miss, and a click on empty space
+  clears the selection (#396).
+- In a narrow pane the filter field shrinks before the selection and the
+  counts in the footer are cut (#396).
+- Shift+click in Tree view selects the rows between the two clicks, the
+  contents of expanded folders included (#396).
+- *Reopen closed tab* brings the tab back as it was, with its panes, their
+  folders, views and back and forward history, at its old place in the
+  row. It opened only the folder of one pane before (#396).
+- Names and text in Chinese, Japanese, Korean and other scripts the
+  interface font lacks are readable instead of a row of boxes, where the
+  system has a font for them. Such a font is loaded only once it is
+  needed. Text that runs from right to left is still drawn from left to
+  right (#396).
+- A selected folder no longer counts as 4 KiB in the footer on Linux, and
+  sorting by size no longer orders folders by that number (#396).
+- Large folders scroll smoothly with everything selected: the footer, the
+  preview pane and an open menu no longer go through every entry in every
+  frame (#396).
+- Dragging a large selection starts at once; with 100,000 entries it could
+  hang for many seconds (#396).
+- A `rick.toml` or `places.toml` with a mistake in it is no longer
+  overwritten with the defaults. Rick leaves the file as it is and says
+  which line it could not read, with *Open file* to repair it; a change
+  made in Rick before that keeps the old file beside the new one as
+  `rick.toml.broken-<date>`. Once repaired, the file is read again without
+  a restart (#396).
+- One value Rick does not know in `rick.toml`, such as a sort column or
+  theme from a newer version, reads as its default instead of failing the
+  whole file (#396).
+- Photos, documents and other files on exFAT and NTFS drives open in their
+  application on Enter and double-click again. Such drives mark every file
+  as executable, and Rick took them for programs (#396).
+- A program that cannot be started says so, with the reason, instead of
+  nothing happening (#396).
+- Windows: Rick no longer opens a console window beside its own, and git,
+  Subversion, LibreOffice and the other tools it runs no longer flash one.
+  `rick --help`, `--version` and the other commands still print in the
+  terminal they were typed in (#396).
+- A picture in the Icons view follows its file: one that was edited in
+  place shows the new image, and a download shows its picture once it is
+  finished. Refresh tries again where a picture could not be drawn (#396).
+- Previews of several Office documents at once no longer fail: LibreOffice
+  converts them one after the other (#396).
+- The picture of an animated GIF no longer reads the whole animation into
+  memory (#396).
+- On Windows, a folder copied or moved to a server or a cloud store keeps
+  its subfolders. Before, their files arrived under names with backslashes
+  in them (#396).
+- Undo of *Paste as link* and *Create link* removes only the links that
+  were made. Before, it deleted whatever had the name of one by then, a
+  folder with its contents included (#396).
+- On a move to another disk, what was added to the source or changed in it
+  meanwhile stays there and is named at the end. It was deleted with the
+  rest before (#396).
+- Two items of the same name from different folders, copied or moved
+  within an SSH host or an object store in one go, ask what to do. One
+  silently replaced the other before (#396).
+- Loading a saved layout keeps the places, the drives and the search in
+  the side panel and title row working (#396).
+- In German, *Heute*, *Gestern*, the entry types and more of the context
+  menu are no longer in English (#396).
+- Replacing a link to a folder on Windows works and leaves no hidden entry
+  behind (#396).
+- A quick Ctrl+V is no longer lost while the window is busy (#396).
+- A folder and something in it, both selected, are pasted and dropped
+  once: what is in the folder goes with it (#396).
+- A move to a disk or a mounted server that runs full, or that reports an
+  error late, keeps the sources whose copies did not arrive. They were
+  deleted before (#396).
+- Two items of one name from different folders, pasted as links, give two
+  links (#396).
+- A copy or move that is cancelled while it waits no longer blocks the
+  later ones on the same disk (#396).
+- The arrow keys reach the entries of the *Group by* menu and of the
+  column header's menu (#410).
+- A folder and something in it, both selected, are downloaded once (#410).
+- HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
+  Until Rick can show them they appear in the hex view (#412).
+- *Run* on an executable script starts it when the console is set to the
+  system terminal: the terminal opened without the script. On Linux the
+  window also stays open after the script, with your shell in it, so its
+  output can be read; a terminal Rick knows gets the command the way it takes
+  one also when `$TERMINAL` names it, and Rick knows Terminator and MATE
+  Terminal as well (#416).
+- On Windows a folder no longer stays on *listing…* for ever when it is
+  opened just as Rick stops watching another one (`notify` 8.2.2, #416).
+- Media preview: a click on play or pause, in the seek bar or on the volume
+  is no longer lost while the next frame is drawn, and the controls no
+  longer flicker meanwhile (#416).
+- Media preview: a song that has come to its end shows the play button
+  again, and a film that breaks off says why (#416).
+- Files and folders whose path is longer than 260 characters work on
+  Windows: such a folder opens, and such a file can be looked up, previewed
+  and copied. Rick said "not found" before (#445).
+
+### Security
+
+- Extracting an archive writes nothing outside the folder it is extracted
+  to. A link inside the archive could lead later files elsewhere; such
+  files are now left out and named, and the rest is extracted. A symlinked
+  folder of your own in the target folder still works (#396).
+- *Install as application* checks where the links in an archive really
+  lead, by way of each other too. What would land outside the app's folder
+  is left out and listed in the summary (#396).
+- A folder copied out of an opened archive cannot write beside the folder
+  it is copied to: entries whose path climbs with `..` are no longer
+  listed (#396).
+- A program that carries the name of a document, a picture, a recording or
+  an archive asks *Run this program?* before it starts, with *Cancel* as
+  the default (#396).
+- serde_json, p521 and ecdsa are updated for four published advisories
+  (#396).
+- Linux: another program can no longer cut Rick off from the desktop with a
+  message of a later D-Bus: following the theme, *Show in folder*, mounting
+  and the keychain are on zbus 6, which has the fix for RUSTSEC-2026-0724.
+  The support for screen readers has no fixed release yet (#451).
+
+## [0.6.2] - 2026-12-03
+
+What turned up on a themed Wayland desktop, Omarchy on Linux arm64, is
+fixed: *Theme* on *System* follows the desktop's light or dark, copied
+text stays on the clipboard, *Install to the standard location* works
+from any folder, the installer names a tool's command after its binary,
+and *This Machine* lists drives, not mount points. Two experimental
+features ride along, both on by default: Rick follows the system's accent
+colour, and on Omarchy the whole theme.
+
+### Added
+
+- **Experimental: Rick follows the system's accent colour** where the
+  desktop reports one (the settings portal or GNOME on Linux, the system
+  settings on macOS and Windows), on by default. Buttons, focus and the
+  usage bars take it, with text on a button chosen to stay readable.
+  *Settings → Appearance → System accent colour (experimental)* turns it
+  off; off, Rick is blue (#351).
+- The system accent colour (experimental) follows Omarchy's theme where
+  the settings portal reports no accent: Rick reads the `accent` of
+  `omarchy/current/theme/colors.toml` in `$XDG_STATE_HOME`
+  (`~/.local/state`), or in `~/.config` for an older Omarchy, only reads
+  it, and follows a theme switch live. GNOME's accent comes after it and
+  is read only on a GNOME desktop; with no accent anywhere, Rick is blue
+  (#357, #361).
+- **Experimental: on Omarchy, Rick follows the whole theme**, not only
+  its accent. Every colour of the window comes from the current theme's
+  `colors.toml`, which Rick only reads; light or dark is the theme's own,
+  whatever the *Theme* setting says; and a theme switch is followed live.
+  The switch is now *Settings → Appearance → Follow system colours
+  (experimental)*, with the same key `system_accent`: off, Rick uses its
+  own colours everywhere, and no system accent either. *Title bar colour*
+  has a new first choice, *Follow system*, the default of a new
+  configuration; a preset or *Custom* still replaces the band alone, and
+  a configuration saved before keeps the band it names (#363).
+- *Settings → Appearance → Window buttons* (`controls` in `[window]`:
+  `auto`, `shown`, `hidden`): where the desktop draws a title bar with
+  its own buttons around Rick's window, as Omarchy does in floating mode,
+  *Hidden* takes Rick's minimise, maximise and close out of its title row
+  (#353).
+- The install dialogue says why *Install* is disabled, in its footer and
+  under the pointer, and a program built for another architecture can be
+  installed with *Install anyway*, or `rick install --force-arch`; the
+  reason stands above the button. In every form's dialogue a summary row
+  that is cut shows its whole text on hover, every row ends in a copy
+  button, and the dialogue is resized by its edges. The extension API is
+  26 (#378).
+
+### Fixed
+
+- *This Machine* lists drives, not mount points: one entry per disk or
+  partition. The subvolumes of one btrfs file system, the datasets of one
+  ZFS pool and bind mounts are one entry, so a system disk with `@`,
+  `@home`, `@log` and `@pkg` is *System* and nothing else. The side panel
+  shows only drives, always: the system disk, other internal partitions,
+  USB sticks, external disks and whatever is mounted under `/media`,
+  `/run/media`, `/mnt` or a home folder. The system's own volumes are
+  rows of the *This Machine* tab only, and only while it shows hidden
+  files (the eye in the footer, Ctrl+H): the system's mount points
+  (`/boot`, `/efi`, `/var/log`, `/var/cache/…`, `/var/lib/…` and the
+  like), the mount of a running AppImage (`.mount_*`), snaps, loop
+  devices and overlays. tmpfs and ramfs are never listed: `/run`, `/tmp`,
+  `/dev/shm` and the credential mounts. Two entries of one name show
+  their mount points, *boot (/boot)* and *boot (/var/lib/omarchy/boot)*.
+  On macOS the volumes Finder hides are the system volumes; Windows lists
+  drive letters as before (#360, #367).
+- *This Machine* no longer lists the image an application mounts for
+  itself: a read-only packaged image (erofs, or one mounted through
+  `erofsfuse` or `squashfuse`) is a system volume wherever it is mounted,
+  a home folder included, like the mount of a running AppImage. It is a
+  row of the *This Machine* tab only while hidden files are shown. A
+  cloud or network drive mounted through FUSE (Tresorit, sshfs, rclone)
+  is a drive and stays listed (#381).
+- *Settings → Appearance → Title bar colour* shows *Follow system* only
+  while *Follow system colours (experimental)* is on, and the switch sets
+  the choice: turned on, the choice becomes *Follow system* and the title
+  bar follows the desktop at once; turned off, the tile goes and a
+  *Follow system* choice becomes *Dusty rose*, while a preset or *Custom*
+  stays. Before, the tile stayed with the switch off and looked the same
+  as *Dusty rose* (#386).
+- Installer: when a command path is already taken by something Rick did
+  not create, the install dialog says what is there (a link and where it
+  points, a program, a file or a folder) and how to go on: replace it, or
+  untick that command. The replace box is shown above *Advanced options*
+  when it is needed (#358).
+- Installer: uninstall removes a command link, launcher entry or icon
+  only while it is still the one Rick created (a link into the app's
+  folder, or a file whose bytes match what the record stamped); whatever
+  else is at that path now is left in place and named in the result
+  (#358).
+- Installer: a command-line tool without a `bin/` folder gets one command
+  named after its binary, not after the app id: `gossip-0.1.0-linux-arm64.tar.gz`
+  installs the command `gossip` (#341).
+- Installer: the app id no longer carries the platform. A name taken from
+  the archive's folder or file name loses its platform and architecture
+  words with its version, so `gossip-0.1.0-linux-arm64` is the app
+  `gossip` (#341).
+- `curve25519-dalek` 5.1.0, for RUSTSEC-2026-0620 (#340).
+- Preview: a symbolic link to a file is previewed as the file it points
+  to, so a link to a picture shows the picture, whatever the link is
+  named: the `.DirIcon` of a mounted AppImage is one. The link's own row
+  and its File info are unchanged, and a broken link has no preview, as
+  before (#368).
+- A symbolic link to a folder opens and previews as a folder. Enter and
+  a double-click go into it in Rick, at the link's own path, so Back
+  returns to where you came from; it used to be handed to the system,
+  which opened the desktop's own file manager. In the preview pane it
+  is a folder too: a single click shows *No file selected*, as on any
+  folder. A link to a file and a broken link are as before (#380).
+- Preview: a socket, a named pipe or a device is never read, and neither
+  is a link to one. Selecting `/run/docker.sock` or a FIFO used to start a
+  read that waited for ever, or took what another program was to
+  receive. The pane now shows the File info card at once: the name, what
+  the entry is (*Socket*, *Pipe*, *Character device*, *Block device*)
+  and its permissions (#371).
+- *Install to the standard location* copies only Rick's own files: the
+  binary, its libraries, `plugins/`, `share/`, `licenses/` and the texts
+  of the archive. Started from the home folder or unpacked into a shared
+  folder, it used to fail with "the archive unpacks to far more than it
+  declares"; a folder that grows while it is copied is now refused in
+  words about a folder, and a failed install says why in the integration
+  dialog and is offered again (#344).
+- Nothing is started from inside the mount of a running AppImage
+  (`/tmp/.mount_*`): Enter and a double-click on a program or a script
+  there run nothing and ask nothing, and the file opens as one without
+  the execute bit does. *Run* is not in its context menu. Browsing,
+  copying and the preview are as anywhere, and a disk image, a disc and
+  every other volume start programs as before (#369).
+- Text copied in Rick stays on the clipboard: on Wayland it takes the
+  compositor's direct route where there is one, and Rick stays the owner
+  of what it copied for as long as it runs, so the copy buttons and *Copy
+  path* work on Hyprland and on any desktop without a clipboard manager.
+  The File info card's copy buttons go the same way (#345).
+- *Run script?*, and every question Rick or a plugin asks while it works
+  (a host key to trust, a passphrase), is drawn in the dialogue frame
+  like every other dialogue: the question in the header, its text in the
+  body, the answers as buttons at the right of the footer, the one Enter
+  picks filled. It was still a plain window with small buttons (#370).
+- *Open in editor* (F4, and *Edit* in *Run script?*) with no editor
+  named in Settings opens each file with the default application for its
+  own type on Linux, as *Open* does: the default `mimeapps.list` names
+  for the file's MIME type, then for its parent types, and the
+  application registered for plain text only where there is none. A
+  shell script, with a `.sh` or without an extension, no longer opens in
+  LibreOffice where plain text has no default of its own. An editor
+  command set in Settings still wins; macOS and Windows open the files in
+  the system's text editor as before (#382).
+- *Theme* on *System* follows the desktop's light or dark on Linux, on
+  Wayland and X11 alike, at start and while Rick runs: through the
+  settings portal, or GNOME's own setting where there is no portal.
+  Thumbnails follow the scheme the window shows instead of taking
+  *System* for dark (#349).
+- A dropdown keeps the width of its field, in the dialogues, the
+  settings window and About: a long option is cut inside it and no
+  longer pushes the dropdown past the dialogue's edge. Its open list is
+  as wide as its longest option, inside the window. The settings
+  window's dropdowns are wider, 250 px and more where an option needs
+  it, so each shows every option whole while it is closed, *Continue
+  where I left off* among them (#378).
+
 ## [0.6.1] - 2026-11-27
 
 An S3 connection works with a key that may not list buckets, such as a
@@ -1961,7 +2561,8 @@ text, code, images and PDF, and Git, on Linux, macOS and Windows.
   in the middle of a write can no longer read a truncated file and lose
   the pinned folders (#14).
 
-[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/Open-Breach/rick/releases/tag/v0.6.2
 [0.6.1]: https://github.com/Open-Breach/rick/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Open-Breach/rick/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Open-Breach/rick/releases/tag/v0.5.0

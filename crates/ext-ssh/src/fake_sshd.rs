@@ -44,8 +44,12 @@ pub struct Options {
     pub forwarding: bool,
     /// Answer keyboard-interactive with a password prompt.
     pub keyboard_interactive: bool,
-    /// The loopback port to listen on; 0 picks a free one.
-    pub port: u16,
+    /// After how many bytes of output a command is killed, as a system that
+    /// is short of memory does it.
+    pub killed_after: Option<usize>,
+    /// How many seconds a command waits before it begins, as on a host with
+    /// much to do, if it starts with these bytes.
+    pub late: Option<(&'static str, u32)>,
 }
 
 impl Default for Options {
@@ -57,7 +61,8 @@ impl Default for Options {
             home: std::env::temp_dir(),
             forwarding: true,
             keyboard_interactive: false,
-            port: 0,
+            killed_after: None,
+            late: None,
         }
     }
 }
@@ -108,7 +113,20 @@ impl FakeSshd {
     ///
     /// The I/O error of binding the port.
     pub async fn start(options: Options, key_seed: u8) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", options.port)).await?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        Self::start_on(listener, options, key_seed)
+    }
+
+    /// [`start`](Self::start) on a socket that listens already.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of asking the socket for its port.
+    pub fn start_on(
+        listener: TcpListener,
+        options: Options,
+        key_seed: u8,
+    ) -> std::io::Result<Self> {
         let port = listener.local_addr()?.port();
         let key = test_key(key_seed);
         let host_key = key.public_key().clone();
@@ -186,6 +204,18 @@ fn forget(open: &Open, channel: ChannelId) {
         .remove(&channel);
 }
 
+/// The bytes of a command as an argument: a path in it need not be text.
+#[cfg(unix)]
+fn argument(command: &[u8]) -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(command.to_vec())
+}
+
+/// As above; there is no shell to run it here.
+#[cfg(not(unix))]
+fn argument(command: &[u8]) -> std::ffi::OsString {
+    String::from_utf8_lossy(command).into_owned().into()
+}
+
 impl Conn {
     fn authorized(&self, key: &PublicKey) -> bool {
         self.options
@@ -198,11 +228,14 @@ impl Conn {
     /// channel; the exit status, EOF and close follow when it ends.
     fn spawn(&mut self, channel: ChannelId, command: Option<Vec<u8>>, session: &Session) {
         let mut process = tokio::process::Command::new("sh");
-        if let Some(command) = command {
+        if let Some(mut command) = command {
+            if let Some((start, seconds)) = self.options.late
+                && command.starts_with(start.as_bytes())
+            {
+                command.splice(..0, format!("sleep {seconds}; ").into_bytes());
+            }
             process.arg("-c");
-            process.arg(std::ffi::OsStr::new(
-                std::str::from_utf8(&command).unwrap_or("exit 127"),
-            ));
+            process.arg(argument(&command));
         }
         process
             .current_dir(&self.options.home)
@@ -229,20 +262,27 @@ impl Conn {
         if let Some(stdin) = child.stdin.take() {
             self.stdin.insert(channel, stdin);
         }
-        let mut stdout = child.stdout.take();
+        let stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
         let open = Arc::clone(&self.open);
+        let mut left = self.options.killed_after.unwrap_or(usize::MAX);
         tokio::spawn(async move {
             let out = handle.clone();
             let err = handle.clone();
             let pump_out = async {
-                if let Some(stdout) = stdout.as_mut() {
+                // Closed at the end, so that what the shell ran ends as well.
+                if let Some(mut stdout) = stdout {
                     let mut buffer = vec![0u8; 64 * 1024];
                     loop {
-                        match tokio::io::AsyncReadExt::read(stdout, &mut buffer).await {
+                        match tokio::io::AsyncReadExt::read(&mut stdout, &mut buffer).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
                                 if out.data(channel, buffer[..n].to_vec()).await.is_err() {
+                                    break;
+                                }
+                                left = left.saturating_sub(n);
+                                if left == 0 {
+                                    let _ = child.start_kill();
                                     break;
                                 }
                             }
@@ -270,14 +310,19 @@ impl Conn {
                 }
             };
             tokio::join!(pump_out, pump_err);
-            let status = child
-                .wait()
-                .await
-                .ok()
-                .and_then(|s| s.code())
-                .and_then(|c| u32::try_from(c).ok())
-                .unwrap_or(255);
-            let _ = handle.exit_status_request(channel, status).await;
+            let ended = child.wait().await.ok();
+            if left == 0 {
+                let why = "out of memory".to_owned();
+                let _ = handle
+                    .exit_signal_request(channel, russh::Sig::KILL, false, why, String::new())
+                    .await;
+            } else {
+                let status = ended
+                    .and_then(|s| s.code())
+                    .and_then(|c| u32::try_from(c).ok())
+                    .unwrap_or(255);
+                let _ = handle.exit_status_request(channel, status).await;
+            }
             let _ = handle.eof(channel).await;
             let _ = handle.close(channel).await;
             // The session is free again, as sshd frees one when its
@@ -526,3 +571,52 @@ sJWR7W+cGvJ/vLsw==
 
 /// The passphrase of [`ENCRYPTED_KEY`].
 pub const ENCRYPTED_KEY_PASSPHRASE: &str = "test";
+
+/// The key of [`ENCRYPTED_KEY`], unlocked.
+///
+/// # Panics
+///
+/// Never: the two belong together.
+#[must_use]
+pub fn encrypted_key() -> PrivateKey {
+    russh::keys::decode_secret_key(ENCRYPTED_KEY, Some(ENCRYPTED_KEY_PASSPHRASE))
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Starts an SSH agent at `socket` that holds `key`; `false` where agents
+/// are not reached through a socket.
+///
+/// # Errors
+///
+/// The I/O error of the socket, or that the agent does not take the key.
+#[cfg(unix)]
+pub async fn agent(socket: &Path, key: &PrivateKey) -> std::io::Result<bool> {
+    use futures::StreamExt as _;
+
+    /// One that holds whatever keys are added.
+    #[derive(Clone)]
+    struct Agent;
+    impl russh::keys::agent::server::Agent for Agent {}
+
+    let listener = tokio::net::UnixListener::bind(socket)?;
+    let accepting = futures::stream::unfold(listener, |listener| async move {
+        let next = listener.accept().await.map(|(stream, _)| stream);
+        Some((next, listener))
+    });
+    tokio::spawn(russh::keys::agent::server::serve(accepting.boxed(), Agent));
+    let client = russh::keys::agent::client::AgentClient::connect_uds(socket);
+    let mut client = client.await.map_err(std::io::Error::other)?;
+    let added = client.add_identity(key, &[]).await;
+    added.map_err(std::io::Error::other)?;
+    Ok(true)
+}
+
+/// As above.
+///
+/// # Errors
+///
+/// None.
+#[cfg(not(unix))]
+pub fn agent(_: &Path, _: &PrivateKey) -> std::future::Ready<std::io::Result<bool>> {
+    std::future::ready(Ok(false))
+}

@@ -6,7 +6,9 @@ the directory tree they and the benchmarks run against: N entries (200 000 by
 default) with configurable depth and file-size distribution, written into a
 temporary directory, identical for the same seed on every platform, and never
 committed, the `bench` module with the acceptance benchmarks' targets per
-operating system, which `BENCHMARKS.md` documents, the `media` module that
+operating system, which `BENCHMARKS.md` documents, the program
+`start-with-plugins`, one timed start of Rick in a process that holds no
+plugin yet, which the benchmark `startup-plugins` runs, the `media` module that
 writes a photo with EXIF and a PDF, and the `mem` module, an in-memory
 `Provider` under any id with a settable delay per copied file, the tests'
 stand-in for a cloud provider, with a native-transfer mode that counts the
@@ -26,7 +28,9 @@ against the containers CI starts (`RICK_S3_ENDPOINT` and friends), and
 that the SSH acceptance tests run against on every OS. The previewer plugins are dependencies so
 that their fixture generators are at hand and their library files are
 built beside the test binaries, from where the tests install them into a
-temporary plugins directory and load them through the host; the
+temporary plugins directory and load them through the host. The plugins
+that ship behind the C interface (specs/plugin-boundary.md) are built by the
+tests themselves, with `xtask::boundary` into `target/boundary/`. The
 `gstreamer` feature turns the media previewer's playback on for the media
 tests. `plugins-registry` is one with its `fixtures` feature: the registry
 tests run against a server on this machine and a key made in the test, and

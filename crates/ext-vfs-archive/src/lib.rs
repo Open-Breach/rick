@@ -75,6 +75,12 @@ use rewrite::{Edit, Plan};
 /// The extension id.
 pub const ID: ExtId = ExtId("vfs-archive");
 
+/// The plugin's texts, by language.
+pub(crate) const TRANSLATIONS: &[(&str, &str)] = &[
+    ("en", include_str!("../locales/en.ftl")),
+    ("de", include_str!("../locales/de.ftl")),
+];
+
 /// The provider id every archive location carries.
 pub const PROVIDER_ID: ProviderId = ProviderId::ARCHIVE;
 
@@ -147,7 +153,7 @@ pub fn split(loc: &Location) -> Result<Split, Error> {
             continue;
         }
         let prefix = VPath::from_bytes(bytes[..end].to_vec());
-        let Ok(path) = ext::platform::paths::to_path(&prefix) else {
+        let Ok(path) = sys::paths::to_path(&prefix) else {
             continue;
         };
         match std::fs::metadata(&path) {
@@ -371,7 +377,7 @@ impl ArchiveProvider {
     }
 
     /// A provider whose disk images are read with the library `resolver`
-    /// finds: the one the extension builds over the host's platform, so
+    /// finds: the one the extension builds over what the host lends, so
     /// the setting is read and written.
     #[must_use]
     pub fn with_resolver(resolver: Arc<Resolver>) -> Self {
@@ -469,7 +475,7 @@ impl ArchiveProvider {
 fn already_exists() -> Error {
     Error::Io(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "an entry with that name is in the archive",
+        ext::t!("vfs-archive-name-taken"),
     ))
 }
 
@@ -804,6 +810,7 @@ impl ArchiveExtension {
                 id: ID,
                 name: "Archives",
                 description: "Opens archives and disk images as folders: zip, the tar family, 7z, RAR, ISO and more, with zip, tar and 7z writable.",
+                icon: "FILE_ARCHIVE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -828,10 +835,10 @@ impl Extension for ArchiveExtension {
     /// in the store the host lends and the bundle under the host's config
     /// directory, and the setting that names the library.
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(TRANSLATIONS);
         let resolver = Arc::new(Resolver::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|p| p.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         ));
         reg.provider(Arc::new(ArchiveProvider::with_resolver(resolver)));
         reg.settings(settings_schema());
@@ -839,7 +846,13 @@ impl Extension for ArchiveExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(ArchiveExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(ArchiveExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

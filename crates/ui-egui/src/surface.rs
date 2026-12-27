@@ -57,7 +57,7 @@ impl Probe {
             let selector: NativeAdapterSelectorMethod = Arc::new(move |adapters, surface| {
                 let adapter = pick(adapters, surface, power).ok_or_else(|| {
                     format!(
-                        "none of the {} graphics adapters can draw to the window",
+                        "none of the {} graphics adapters can draw to the window", // i18n: ok
                         adapters.len()
                     )
                 })?;

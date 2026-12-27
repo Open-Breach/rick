@@ -12,7 +12,7 @@ use types::EntryKind;
 
 use super::{Ask, Card, Edit, INSET, INSET_CONTROL, ROW, ROW_DESCRIBED, acl, group};
 use crate::theme::{self, ICON, TEXT_BODY, TEXT_CAPS, TEXT_SECONDARY};
-use crate::{dialog, icons, widgets};
+use crate::{dialog, icons, row, widgets};
 
 /// A row that holds a dropdown.
 const ROW_DROPDOWN: f32 = 46.0;
@@ -402,31 +402,13 @@ fn octal_row(card: &mut Card<'_>, edit: &mut Edit) {
 /// end for the row's control; returns the rect of the row. The title is
 /// painted only: the control is what carries it as its name.
 pub(super) fn described(card: &mut Card<'_>, title: &str, detail: &str, room: f32) -> Rect {
-    let scheme = theme::scheme(card.ui);
     let rect = card.take(ROW_DESCRIBED);
-    let width = rect.width() - INSET - room;
-    let galley = widgets::elided(
+    row::Text::new(title, Some(detail)).unspoken_title().show(
         card.ui,
-        title,
-        FontId::proportional(TEXT_BODY),
-        scheme.text_primary,
-        width,
-    );
-    card.ui.painter().galley(
-        pos2(
-            rect.left() + INSET,
-            rect.center().y - 9.0 - galley.size().y / 2.0,
+        Rect::from_min_max(
+            pos2(rect.left() + INSET, rect.top()),
+            pos2(rect.right() - room, rect.bottom()),
         ),
-        galley,
-        scheme.text_primary,
-    );
-    widgets::line(
-        card.ui,
-        pos2(rect.left() + INSET, rect.center().y + 9.0),
-        detail,
-        FontId::proportional(TEXT_SECONDARY),
-        scheme.text_secondary,
-        width,
     );
     rect
 }

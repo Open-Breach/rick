@@ -7,17 +7,21 @@ into the binary. At start it scans `<binary dir>/plugins/` and
 `platforms` do not fit this host, skips the ids `rick.toml` disables, loads
 the rest with `libloading`, calls the one exported entry point, named
 after the crate (`rick_plugin_register_ext_git`), with a registry of its
-own that lends the platform services, and hands each plugin to the
+own that lends the services of the host, and hands each plugin to the
 application as an extension it registers like a built-in. A plugin that
 fails or panics while registering is reported in the plugins table and left
 alone, its library kept mapped since code that ran may have registered
 itself with the runtime (QUESTIONS.md 85); it never takes the host down. A plugin shares the kernel crates
 `types`, `runtime` and `ext` with the binary as Rust dylibs (QUESTIONS.md
 81), so its jobs, tracing and contributions land in the host's one runtime,
-subscriber and registry. This is the one crate besides `platform` that uses
-`unsafe`, for the loader calls, each with a `// SAFETY:` comment
-(QUESTIONS.md 82). It depends on `types` and `ext`; `rick`, `tests` and the
-bundler's helper `rick-plugin-manifest` (a binary of this crate) use it.
+subscriber and registry. A plugin behind the C interface
+(specs/plugin-boundary.md) shares nothing with the binary: the module
+`boundary` puts an adapter in front of each of its contributions, so the
+rest of Rick sees the same extension either way. This is one of the few crates besides `platform` and `sys` that
+uses `unsafe`, for the loader calls, each with a `// SAFETY:` comment
+(QUESTIONS.md 82). It depends on `types`, `ext`, `plugin-abi` and `platform`; `rick`, `tests`
+and the bundler's helper `rick-plugin-manifest` (a binary of this crate) use
+it.
 
 ## How to make a plugin
 
@@ -54,9 +58,10 @@ built-in does: a `Manifest` with the id, the name, the crate's version, the
 `API_VERSION`, the points it fills and the platforms it runs on, and
 `register`, which contributes to the registry it is given. A provider that
 serves a virtual location registers it with `reg.view("name", provider)`
-(`rick://name`); an extension that needs the platform services (the trash,
-the config directory, the dialogues) takes `reg.platform()`, which the host
-lends and the tests fill with a `Fake`. Then one line declares the entry
+(`rick://name`); an extension that needs the desktop (the trash, the config
+directory, the keychain) takes `reg.host()`, the services of `ext::Host`, which
+the tests fill with `platform::lend` over a `Fake`; plain system calls and
+paths it links itself, from the crate `sys`. Then one line declares the entry
 point; the macro carries the `#[export_name]` allowance, so the crate keeps
 `#![deny(unsafe_code)]` (QUESTIONS.md 82, 99):
 
@@ -79,6 +84,7 @@ impl Hello {
                 id: ExtId("hello"),
                 name: "Hello",
                 description: "Says hello.",
+                icon: "STAR",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -122,8 +128,9 @@ writes `plugins/<id>/plugin.toml` beside a copy of the library:
 id = "hello"
 name = "Hello"
 description = "Says hello."
+icon = "STAR"
 version = "0.5.0"
-api_version = 25
+api_version = 27
 points = ["action"]
 platforms = ["linux", "macos", "windows"]
 previews = []
@@ -135,9 +142,20 @@ toolchain = "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
 linux = "libext_hello.so"
 macos = "libext_hello.dylib"
 windows = "ext_hello.dll"
+
+[[contributions]]
+kind = "action"
+id = "hello.say"
+label = "hello-say"
+icon = "STAR"
+place = "open"
+shortcut = "Mod+Shift+H"
 ```
 
-`rick` is the version of Rick the plugin was built with, and the host
+`icon` names the plugin's icon in the Phosphor set; one this Rick does not
+know, and none, is drawn as the puzzle piece. A key the host does not know is
+passed over. `rick` is the version of Rick the plugin was built with, and the
+host
 looks at it first. A plugin shares the kernel libraries with its Rick, so
 a build loads in that release and in no other: a plugin of another one is
 refused before its library is opened, with *Built for Rick 0.5.0*, and a
@@ -151,12 +169,42 @@ only, so a bundle carries the plugins of its own platform (QUESTIONS.md
 121). Add the crate to `deny.toml` (`wrappers = ["rick", "tests"]`) like
 `ext-git`.
 
+A plugin behind the C interface (`crates/plugin-sdk/README.md`) has two more
+keys, `protocol`, the newest protocol it speaks, and `protocol_min`, the
+oldest, where that is another. They decide for it, and `rick`, `api_version`
+and `toolchain` do not: it is refused with *Needs a newer Rick* or *Built for
+an older Rick*, and a point or a platform the host does not know is passed
+over.
+
+**What the plugin contributes.** The `[[contributions]]` say what Rick shows
+for the plugin before its library is loaded (specs/plugin-boundary.md §7).
+The bundler takes them from what `register` hands the registry, so a plugin
+lists nothing twice:
+
+| `kind` | What it says |
+| --- | --- |
+| `provider` | The id, and the side panel's `section`, `network` or `cloud`, from the manifest's `connections` |
+| `location` | The name of a virtual location, `rick://<name>` |
+| `decorator` | The `columns`, each with id and label |
+| `action` | The id, label, icon and default `shortcut`; the submenu's label (`group`) and `group_icon`, or the `place` among Rick's own entries, `folder`, `open` or `change` (`ext::MenuPlace`); its `role`, what Rick hands over to it, `rename-several`, `console`, `run` or `restore` (`ext::ActionRole`); `app_menu` where the application menu lists it too |
+| `previewer` | The file name `extensions`, from the manifest's `previews` |
+| `search-index` | That there is one |
+| `command` | The name of the subcommand |
+| `settings` | The `fields`, each with key, label, type, default and bounds or options |
+
+What does not apply is left out. A label is a translation key, and its texts
+lie beside the file: the bundler writes what `register` hands to
+`Registry::translations` into `plugins/<id>/locales/<language>.ftl`. A kind
+the host does not know is passed over, and the Extensions dialogue names it.
+Nothing is shown from the list yet but that: every plugin is still loaded at
+start.
+
 **What the plugin is for.** Three lists of the manifest are the plugin's
 triggers: what Rick can know about a plugin without having it
 (specs/plugin-distribution.md §5). `previews` holds the file name
 extensions its previewers claim. `markers` holds the names of an entry
 directly inside a folder that make the folder the plugin's business, and
-`connections` what the plugin adds to *Add…* in the side panel, the
+`connections` what the plugin adds to *Connect…* in the side panel, the
 section (`ConnectionSection::Network` or `Cloud`) and the title:
 
 ```rust
@@ -165,6 +213,7 @@ markers: &[".git"],
 
 // ext-vfs-s3
 connections: &[ConnectionSpec {
+    provider: ProviderId("s3"),
     section: ConnectionSection::Cloud,
     title: "S3",
 }],
@@ -176,6 +225,7 @@ markers = [".git"]
 
 ```toml
 [[connections]]
+provider = "s3"
 section = "cloud"
 title = "S3"
 ```

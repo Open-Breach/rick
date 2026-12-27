@@ -7,7 +7,7 @@
 //! Extensions dialogue shows the plugin with the attention dot and its
 //! reason, *Neither localsearch nor tracker3 was found*.
 //!
-//! A file of its own, since what a plugin reports to the host is one
+//! In a process of its own, since what a plugin reports to the host is one
 //! record for the process.
 
 use std::path::Path;
@@ -76,6 +76,7 @@ fn tracker() -> Arc<dyn Extension> {
         id: ext_search_tracker::ID,
         name: "Tracker",
         description: "Searches the GNOME file index from the search box.",
+        icon: "",
         version: Version::new(0, 4, 0),
         api_version: API_VERSION,
         requires: Capabilities::empty(),
@@ -122,11 +123,13 @@ fn window(dir: &Path) -> Harness<'static, RickUi> {
         id: ext_search_tracker::ID.0.to_owned(),
         name: "Tracker".to_owned(),
         description: String::new(),
+        icon: String::new(),
         version: "0.4.0-dev".to_owned(),
         points: Points::SEARCH_INDEX,
         previews: Vec::new(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join("search-tracker"),
         built_in: true,
@@ -141,10 +144,14 @@ fn window(dir: &Path) -> Harness<'static, RickUi> {
 }
 
 // The connector's attention report is one for the process, and the probe
-// of the real service in `search` takes it back: not at the same time.
+// of the real service in every test that loads the plugin takes it back.
 #[test]
-#[serial_test::serial(tracker_attention)]
 fn with_neither_tool_the_search_shows_no_error_and_the_plugin_needs_attention() {
+    if !tests::alone(
+        "tracker_missing::with_neither_tool_the_search_shows_no_error_and_the_plugin_needs_attention",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(dir.path().join("notes.txt"), "notes").unwrap_or_else(|e| panic!("{e}"));
     let mut harness = window(dir.path());
@@ -170,6 +177,7 @@ fn with_neither_tool_the_search_shows_no_error_and_the_plugin_needs_attention() 
     harness.state_mut().app_mut().handle(
         app::Command::IndexSearch {
             text: "notes".to_owned(),
+            contents: false,
         },
         &mut Vec::new(),
     );

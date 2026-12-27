@@ -1,7 +1,7 @@
 //! The trash as a browsable location: the view `trash` of the `rick`
 //! provider, `rick://trash`.
 //!
-//! [`TrashProvider`] lists what the platform's [`Trash`] holds, one entry per
+//! [`TrashProvider`] lists what the trash the host lends ([`ext::Host`]) holds, one entry per
 //! trashed item named as it was before it was trashed, with its size, its
 //! deletion date as the modification time and a folder browsable below the
 //! view like any other; `open_read` serves the preview and `remove` with
@@ -11,8 +11,8 @@
 //! location* column, and the "Trash" action group (`trash.restore`,
 //! `trash.restore_items`, `trash.empty`) is available in the view only.
 //!
-//! The extension takes the platform from the registry it registers with
-//! ([`Registry::platform`]); without one it refuses to register. It builds
+//! The extension takes the host's services from the registry it registers with
+//! ([`Registry::host`]); without one it refuses to register. It builds
 //! as a `cdylib` the plugin host loads from `plugins/vfs-trash/` and as an
 //! `rlib` for the binary's opt-in `vfs-trash` feature and the tests.
 
@@ -25,7 +25,6 @@ mod provider;
 
 use std::sync::Arc;
 
-use ext::platform::Trash;
 use ext::{
     API_VERSION, Capabilities, Decorator, Extension, Manifest, Platforms, Points, Registry, Version,
 };
@@ -90,6 +89,7 @@ impl TrashExtension {
                 id: ID,
                 name: "Trash",
                 description: "Shows the system trash as a folder, with Restore and Empty trash.",
+                icon: "TRASH",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -115,14 +115,13 @@ impl Extension for TrashExtension {
             ("en", include_str!("../locales/en.ftl")),
             ("de", include_str!("../locales/de.ftl")),
         ]);
-        let platform = reg
-            .platform()
+        let host = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the trash provider needs the platform services the host lends",
+                "the trash provider needs the services the host lends",
             ))?
             .clone();
-        let trash: Arc<dyn Trash> = platform;
-        let provider = Arc::new(TrashProvider::new(trash));
+        let provider = Arc::new(TrashProvider::new(host));
         reg.view(VIEW, Arc::clone(&provider) as Arc<dyn ext::Provider>);
         reg.decorator(Arc::new(TrashDecorator::new(Arc::clone(&provider))) as Arc<dyn Decorator>);
         for action in actions::all(&provider) {
@@ -132,7 +131,13 @@ impl Extension for TrashExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(TrashExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(TrashExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

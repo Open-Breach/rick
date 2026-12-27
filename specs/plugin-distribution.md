@@ -14,7 +14,7 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 
 ## 2. Decisions
 
-1. **A default set ships inside.** Sixteen plugins are part of every install, in the archives and in the `rick` package; ten are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
+1. **A default set ships inside.** Nineteen plugins are part of every install, in the archives and in the `rick` package; fifteen are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
 2. **One package per separate plugin.** The package is the `.rkp` that *Install from file…* already reads. A release attaches one per separate plugin and platform.
 3. **A signed registry.** Rick reads one index, `https://get.openbreach.dev/registry/index.json`, signed with a key whose public half is compiled into Rick. Open-Breach's own plugins only.
 4. **A build fits one Rick.** The plugin boundary stays as it is, so a plugin loads only in the Rick release it was built with (§3). The registry names that release per build, and Rick offers a build only when it is its own.
@@ -33,18 +33,18 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 
 ## 4. The default set, the separate plugins and their packages
 
-**The default set** is in every install. Besides what is compiled into the binary — the local file system and the text, code, image and PDF previewers — it is these sixteen plugins, each where it is built at all:
+**The default set** is in every install. Besides what is compiled into the binary — the local file system and the text, code, image and PDF previewers — it is these nineteen plugins, each where it is built at all:
 
 | | Plugins |
 | --- | --- |
 | Providers | `vfs-trash`, `vfs-archive` |
-| Previewers | `preview-archive`, `preview-hex`, `preview-icons`, `preview-markup` |
+| Previewers | `preview-archive`, `preview-ebook`, `preview-font`, `preview-hex`, `preview-icons`, `preview-markup`, `preview-sheet` |
 | Search | `search-walk`, and the indexers of the platform: `search-baloo` and `search-tracker` on Linux, `search-spotlight` on macOS, `search-windows` on Windows |
 | Actions | `action-rename`, `action-compress`, `action-compare`, `action-terminal`, `installer` |
 
-**The separate plugins** are these ten: `git`, `svn`, `zfs` (Linux), `ssh`, `vfs-s3`, `vfs-azure`, `vfs-gcs`, `preview-office`, `preview-3d` and `preview-media`.
+**The separate plugins** are these fifteen: `git`, `svn`, `zfs` (Linux), `ssh`, `vfs-s3`, `vfs-azure`, `vfs-gcs`, `preview-psd`, `preview-data`, `preview-raw`, `preview-mail`, `preview-notebook`, `preview-office`, `preview-3d` and `preview-media`.
 
-- **Media is split by platform.** `preview-media` belongs to the default set on Linux, where GStreamer is the system's and the plugin is small, and is separate on macOS and Windows, where the runtime travels with it. That is nine separate plugins on each platform.
+- **Media is split by platform.** `preview-media` belongs to the default set on Linux, where GStreamer is the system's and the plugin is small, and is separate on macOS and Windows, where the runtime travels with it. That is fourteen separate plugins on each platform.
 - **Where the list lives.** Each plugin crate says it in its own `Cargo.toml`, under `[package.metadata.rick]`: `separate = true`, or `separate = ["macos", "windows"]` for a split by platform. A crate that says nothing is in the default set.
 - **The archives and the `rick` package carry the default set**, in `plugins/` beside the binary as today, and no separate plugin. `cargo xtask bundle` still lays out every plugin, so a development build has them all with nothing installed by hand; the release takes the separate ones out of the tree it archives.
 - **The GStreamer runtime moves with the media plugin** on macOS and Windows: out of its place beside the binary and into the plugin's folder, so the package holds it and the plugin finds it there, as the archive plugin finds the 7-Zip library. The archives of those two platforms lose it.
@@ -59,7 +59,7 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 A manifest already lists `previews`, the file name extensions its previewers claim. It gains two lists, and the three together are the plugin's **triggers**: what Rick can know about a plugin without having it.
 
 - `markers` — names of an entry directly inside a folder that make the folder the plugin's business: `.git` for Git, `.svn` for Subversion. Compared as whole names, case as written.
-- `connections` — what the plugin adds to *Add…* in the side panel: the section, `network` or `cloud`, and the title of the kind of connection, *Amazon S3*.
+- `connections` — what the plugin adds to the menu of *Connect…* in the side panel: the section, `network` or `cloud`, and the title of the kind of connection, *Amazon S3*.
 
 The lists are part of `ext::Manifest`, land in `plugin.toml` and in the package manifest's `meta.triggers`, and are empty for a plugin that has none. The versioned contract changes with them, so the API version goes up by one.
 
@@ -104,19 +104,19 @@ A suggestion says that a plugin exists for what the user is looking at. It is ma
 - **Three places.**
   1. *The preview pane.* The selected file's extension is in a plugin's `previews`, and no loaded previewer claims the file but the one of last resort. On the *No previewer* card the head keeps *plugin available* and the action row gains **Install 3D model preview** after *Open with…*: the button names the plugin as its manifest does. Where the hex view shows the file, the suggestion is the bar below, at the top of the pane: under the pane's toolbar, over the pinned File info card and the content.
   2. *The file list.* A pane enters a folder of the local file system whose listing — the one the pane has loaded, hidden entries included — holds an entry named in a plugin's `markers`. The suggestion is the bar, between the toolbar and the list of that pane. Under the toolbar the order is: the time slider when it is on, the bar, the banner of a listing that could not be read or of a path that *does not exist here*, the list. The bar follows the loaded listing for as long as the pane stays in the folder: `git init` beside the pane brings it and removing `.git` takes it away, without leaving and entering.
-  3. *Adding a connection.* Where the side panel lists the kinds of connection that can be added — the *Add…* row of an empty section and the menu of a section's header — the kinds in the `connections` of suggested plugins follow the ones that are there, each with `DOWNLOAD_SIMPLE` and the plugin's size; choosing one installs the plugin.
-     - *What an entry reads.* A suggested kind reads its title alone, *S3*, where a loaded kind reads *Add S3 connection…*: choosing it adds no connection and opens no dialogue. It stands under a hairline when loaded kinds stand above it, and its tooltip is the bar's text.
+  3. *Adding a connection.* In the menu of the side panel's *Connect…* row (*Connect…* in `specs/gui-side-panel.md`) the kinds in the `connections` of suggested plugins follow the ones that are there, each with `DOWNLOAD_SIMPLE` and the plugin's size; choosing one installs the plugin.
+     - *What an entry reads.* A suggested kind reads its title, *Amazon S3*, as a loaded one does; what tells them apart is the icon and the size at the right end, and that it stands under a hairline after all the loaded kinds. Choosing it adds no connection and opens no dialogue. Its tooltip is the bar's text.
      - *A disabled plugin.* The kinds of a plugin that is on the disk and disabled are listed too, with `PUZZLE_PIECE` and *Enable* in the size's place; choosing one switches the plugin on.
-     - *No click that names no plugin installs one.* With one loaded kind and nothing suggested the row reads *Add connection…* and opens that kind's dialogue at once. With a suggested kind beside it, or with suggested kinds alone, the row reads *Add…* and opens the list, even when the list has one entry.
-     - *The Cloud section*, hidden while no cloud plugin is loaded, shows with *Add…* while a cloud plugin is suggested: one the registry offers, or one that is on the disk and disabled.
+     - *No click that names no plugin installs one.* With the network share alone and nothing suggested the row opens its dialogue at once. With a suggested kind beside it the row opens the menu.
+     - *The Cloud section*, absent while no account is configured, does not show for a suggestion: a suggested cloud plugin, one the registry offers or one that is on the disk and disabled, stands in the menu of *Connect…* alone.
 - **The bar.** One line on `bg/subtle`: `PUZZLE_PIECE`, the text, then **Install**, **Not now** and **Don't suggest again**. One bar per pane at a time; it takes no focus and no key, and leaving the file or the folder takes it away.
   - *The text* is the plugin's name and its description as the manifest writes it, *Git plugin — Shows Git status badges, the branch and how far it is ahead or behind, and adds the Git actions: …*, cut with an ellipsis where the line ends and whole in the tooltip. A plugin whose manifest has no description has its name alone, *3D model preview plugin*. `preview-3d` keeps its name, *3D model preview*, and gets no description.
   - *A narrow pane.* Where the text has no room beside the buttons — less than it needs, and less than 160 px — the buttons go under the text, on as many lines as they need. Wherever there is that room the bar is one line.
 - **After Install and after Enable.** The plugin is on the disk, or switched on, and waits for the next start; it is suggested no longer. The place that offered it says so.
   - *The bar.* Every bar that showed that plugin's offer at the time reads *Git is installed. Restart Rick to use it.* with **Restart now** and no other button, and after **Enable** *Git is enabled. Restart Rick to use it.* It reads so until its pane leaves the file or the folder. The next folder with the marker has no bar: the Extensions dialogue has the *restart* chip and **Restart now** (§7).
   - *The card.* The *No previewer* card that had **Install …** or **Enable …** has **Restart now** in that button's place, and its head reads *plugin installed, restart Rick to use it*, or *plugin enabled, restart Rick to use it*, where it read *plugin available*, until the selection moves on.
-  - *Add…* closes with the choice, so a toast says it once the plugin is on the disk or switched on: *S3 is installed. Restart Rick to use it.*, or *S3 is enabled. Restart Rick to use it.*, with **Restart now**. It stays until the button is pressed or the toast is dismissed. A bar and a card say it themselves and raise no toast. The toast tells of an install the user asked for; it is not a suggestion, and a suggestion is never a toast.
-- **Not now** silences that plugin until Rick is started again. **Don't suggest again** writes its id to `[plugins] no_suggest` in `rick.toml`. *Suggest plugins*, on the Behaviour page and on by default (`[plugins] suggest`), switches all of it off: the bars, the kinds in *Add…* and, on the *No previewer* card, the button and the line *plugin available* with it (`specs/gui-preview.md`, *No previewer*, where a note on this stands).
+  - *The menu of Connect…* closes with the choice, so a toast says it once the plugin is on the disk or switched on: *S3 is installed. Restart Rick to use it.*, or *S3 is enabled. Restart Rick to use it.*, with **Restart now**. It stays until the button is pressed or the toast is dismissed. A bar and a card say it themselves and raise no toast. The toast tells of an install the user asked for; it is not a suggestion, and a suggestion is never a toast.
+- **Not now** silences that plugin until Rick is started again. **Don't suggest again** writes its id to `[plugins] no_suggest` in `rick.toml`. *Suggest plugins*, on the Behaviour page and on by default (`[plugins] suggest`), switches all of it off: the bars, the kinds in the menu of *Connect…* and, on the *No previewer* card, the button and the line *plugin available* with it (`specs/gui-preview.md`, *No previewer*, where a note on this stands).
 - **Not suggested.** In the Extensions dialogue the details of a silenced plugin read *Not suggested* with **Suggest again**, which takes back **Not now** and **Don't suggest again** alike. It is one line under the description, the words and then the button, in the details of an available plugin and of an installed plugin that is switched off. An installed plugin that is switched on is never suggested and has no such line.
 - **A packaged Rick.** **Install** opens the Extensions dialogue on the plugin, where the command stands.
 - A path typed into the path bar is not a trigger: the path bar takes paths, and a remote location is reached through its connection.

@@ -106,7 +106,7 @@ pub fn machine_name(machine: u16) -> String {
         EM_X86_64 => "x86_64".to_owned(),
         EM_AARCH64 => "aarch64".to_owned(),
         EM_RISCV => "riscv".to_owned(),
-        other => format!("machine type {other}"),
+        other => ext::t!("installer-machine-type", number = other),
     }
 }
 

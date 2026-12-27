@@ -22,8 +22,8 @@
 //! host's default directory and the provider's root lists the hosts.
 //!
 //! The crate builds as a `cdylib` the plugin host loads from
-//! `plugins/ssh/` and as an `rlib` for the binary's opt-in `ssh` feature
-//! and the tests.
+//! `plugins/ssh/`, shipped behind the C interface (the feature `boundary`),
+//! and as an `rlib` for the binary's opt-in `ssh` feature and the tests.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
 // allowance (QUESTIONS.md 82).
@@ -44,9 +44,8 @@ pub mod shell;
 use std::sync::Arc;
 
 use ext::{
-    API_VERSION, Capabilities, ConnectionSection, ConnectionSpec, Connector, Extension, Manifest,
-    Platforms, Points, Provider, Registry, SettingField, SettingKind, SettingsSchema, Text,
-    Version,
+    API_VERSION, Capabilities, ConnectionSection, ConnectionSpec, Connector, Extension, Field,
+    Manifest, Platforms, Points, Provider, Registry, SettingsSchema, Text, Version,
 };
 use types::{Error, ExtId, Location, ProviderId, VPath};
 
@@ -59,6 +58,12 @@ pub const ID: ExtId = ExtId("ssh");
 
 /// The provider id; `vfs-rick` lists it under Network.
 pub const PROVIDER_ID: ProviderId = ProviderId("ssh");
+
+/// The plugin's texts, by language.
+pub(crate) const TRANSLATIONS: &[(&str, &str)] = &[
+    ("en", include_str!("../locales/en.ftl")),
+    ("de", include_str!("../locales/de.ftl")),
+];
 
 /// An error with a message of this plugin's own.
 pub(crate) fn message(text: impl Into<String>) -> Error {
@@ -154,6 +159,7 @@ impl SshExtension {
                 id: ID,
                 name: "SSH",
                 description: "Browses remote hosts over SSH as folders: the hosts of ~/.ssh/config and your own in the Network section, with a console on the host.",
+                icon: "NETWORK",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -163,8 +169,9 @@ impl SshExtension {
                 previews: &[],
                 markers: &[],
                 connections: &[ConnectionSpec {
+                    provider: PROVIDER_ID,
                     section: ConnectionSection::Network,
-                    title: "SSH",
+                    title: "SSH server",
                 }],
                 commands: &[],
             },
@@ -177,29 +184,25 @@ impl SshExtension {
         SettingsSchema {
             ext: ID,
             fields: vec![
-                SettingField {
-                    key: hosts::setting::READ_OPENSSH_CONFIG,
-                    label: Text("ssh-hosts-from-ssh-config"),
-                    kind: SettingKind::Bool { default: true },
-                },
-                SettingField {
-                    key: hosts::setting::IDLE_TIMEOUT_MINUTES,
-                    label: Text("ssh-close-idle-connections-after-minutes"),
-                    kind: SettingKind::Integer {
-                        default: 10,
-                        min: 1,
-                        max: 24 * 60,
-                    },
-                },
-                SettingField {
-                    key: hosts::setting::PREVIEW_CAP_MIB,
-                    label: Text("ssh-preview-size-cap-for-whole-file"),
-                    kind: SettingKind::Integer {
-                        default: 4,
-                        min: 1,
-                        max: 1_000_000,
-                    },
-                },
+                Field::check(
+                    hosts::setting::READ_OPENSSH_CONFIG,
+                    Text("ssh-hosts-from-ssh-config"),
+                    true,
+                ),
+                Field::integer(
+                    hosts::setting::IDLE_TIMEOUT_MINUTES,
+                    Text("ssh-close-idle-connections-after-minutes"),
+                    10,
+                    1,
+                    24 * 60,
+                ),
+                Field::integer(
+                    hosts::setting::PREVIEW_CAP_MIB,
+                    Text("ssh-preview-size-cap-for-whole-file"),
+                    4,
+                    1,
+                    1_000_000,
+                ),
             ],
         }
     }
@@ -211,17 +214,15 @@ impl Extension for SshExtension {
     }
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[
-            ("en", include_str!("../locales/en.ftl")),
-            ("de", include_str!("../locales/de.ftl")),
-        ]);
-        let platform = reg
-            .platform()
+        reg.translations(TRANSLATIONS);
+        let services = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the SSH plugin needs the platform services the host lends",
+                "the SSH plugin needs the services the host lends",
             ))?
             .clone();
-        let hosts = Arc::new(Hosts::new(platform));
+        let hosts = Arc::new(Hosts::new(services, reg.settings_store().cloned())?);
+        hosts.read_config_soon();
         let pool = Arc::new(Pool::new(Arc::clone(&hosts), reg.prompts().cloned()));
         reg.provider(Arc::new(SshProvider::new(Arc::clone(&pool))) as Arc<dyn Provider>);
         reg.connector(Arc::new(SshConnector::new(Arc::clone(&pool))) as Arc<dyn Connector>);
@@ -233,7 +234,13 @@ impl Extension for SshExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(SshExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(SshExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

@@ -25,7 +25,7 @@
 
 use std::time::Duration;
 
-use app::{App, Command};
+use app::{App, Command, PreviewDocument, PreviewTable};
 use egui::{Align, Align2, FontId, Rect, pos2, vec2};
 use ext::t;
 use ext::{Content, ControlValue, Invocation, PreviewControl};
@@ -156,6 +156,35 @@ pub(crate) fn sections_for(app: &App, slot: Option<&Slot>, entry: Option<&Entry>
     sections
 }
 
+/// The row of `rows` that says how large the file is. A previewer that
+/// labels its rows in the language in use is recognised by the value: the
+/// last row that writes the file's `bytes`, after an archive's rows for
+/// what it holds.
+fn size_row(rows: &[(String, String)], bytes: Option<u64>) -> Option<usize> {
+    rows.iter()
+        .position(|(label, _)| label == "Size")
+        .or_else(|| {
+            let bytes = bytes?;
+            rows.iter()
+                .rposition(|(_, value)| writes_size(value, bytes))
+        })
+}
+
+/// Whether `value` is `bytes` as a previewer writes a size, `640 B` or
+/// `2.0 KiB`, with as many decimals as it has.
+fn writes_size(value: &str, bytes: u64) -> bool {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let Some((number, unit)) = value.split_once(' ') else {
+        return false;
+    };
+    let Some(power) = UNITS.iter().position(|u| *u == unit) else {
+        return false;
+    };
+    let decimals = number.split_once('.').map_or(0, |(_, d)| d.len());
+    let scaled = bytes as f64 / 1024_f64.powi(power as i32);
+    number == format!("{scaled:.decimals$}")
+}
+
 /// The File info card's rows (SPEC.md *File info card*, the fields): the
 /// sections' rows in order, each section after the first beginning under
 /// its title, with the entry's *Modified* time — which the pane supplies,
@@ -174,8 +203,8 @@ pub(crate) fn card_rows(
         rows.extend(modified);
         return rows;
     }
-    let size = t!("preview-size");
     let mut modified = modified;
+    let size = size_row(&sections[0].rows, entry.and_then(|entry| entry.size));
     for (index, section) in sections.iter().enumerate() {
         for (at, (label, value)) in section.rows.iter().enumerate() {
             let mut row = Row::new(label, value);
@@ -183,8 +212,7 @@ pub(crate) fn card_rows(
                 row.section = Some(section.title.clone());
             }
             rows.push(row);
-            // Previewers write the label in English.
-            if index == 0 && (label == "Size" || *label == size) {
+            if index == 0 && Some(at) == size {
                 rows.extend(modified.take());
             }
         }
@@ -204,6 +232,8 @@ enum Act {
     Page(isize),
     ActualSize(bool),
     Control(ext::ControlId, ControlValue),
+    /// Show the part of the document at this position.
+    Choose(ext::ControlId, usize),
     /// The transport: play or pause.
     PlayPause,
     /// The transport: jump to a position.
@@ -677,23 +707,14 @@ fn apply_acts(
                 requests.push(Request::Command(Command::Settings(change)));
             }
             (Act::Page(delta), Some(pane)) => {
-                let slot = previews.get_mut(pane);
-                let last = slot.pages().unwrap_or(1).saturating_sub(1);
-                slot.page = slot.page.saturating_add_signed(delta).min(last);
+                previews.get_mut(pane).turn(delta);
             }
             (Act::ActualSize(on), Some(pane)) => previews.get_mut(pane).actual_size = on,
             (Act::Control(id, value), Some(pane)) => {
                 previews.get_mut(pane).set_control(id, value);
             }
-            (Act::PlayPause, Some(pane)) => {
-                if let Some(transport) = previews.get_mut(pane).transport() {
-                    if transport.playing() {
-                        transport.pause();
-                    } else {
-                        transport.play();
-                    }
-                }
-            }
+            (Act::Choose(id, index), Some(pane)) => previews.get_mut(pane).choose(id, index),
+            (Act::PlayPause, Some(pane)) => previews.get_mut(pane).play_pause(),
             (Act::Seek(to), Some(pane)) => {
                 if let Some(transport) = previews.get_mut(pane).transport() {
                     transport.seek(to);
@@ -705,7 +726,17 @@ fn apply_acts(
                 }
             }
             (Act::Copy, Some(pane)) => {
-                requests.push(Request::Command(Command::PreviewCopy(pane)));
+                requests.push(Request::Command(
+                    match previews.get(pane).and_then(copied_content) {
+                        Some(Content::Grid(grid)) => {
+                            Command::PreviewCopyTable(pane, PreviewTable(grid))
+                        }
+                        Some(Content::Document(document)) => {
+                            Command::PreviewCopyDocument(pane, PreviewDocument(document))
+                        }
+                        _ => Command::PreviewCopy(pane),
+                    },
+                ));
             }
             (Act::DesktopBackground(ctx), _) => requests.push(Request::RunAction {
                 action: DESKTOP_BACKGROUND,
@@ -716,6 +747,7 @@ fn apply_acts(
                 Act::Page(_)
                 | Act::ActualSize(_)
                 | Act::Control(..)
+                | Act::Choose(..)
                 | Act::PlayPause
                 | Act::Seek(_)
                 | Act::Volume(_)
@@ -730,12 +762,8 @@ fn apply_acts(
 /// Plays or pauses the media the pane shows, if any: Space while the
 /// preview pane has the focus.
 pub fn play_pause(previews: &mut Previews, pane: Option<PaneId>) {
-    if let Some(transport) = pane.and_then(|pane| previews.get_mut(pane).transport()) {
-        if transport.playing() {
-            transport.pause();
-        } else {
-            transport.play();
-        }
+    if let Some(pane) = pane {
+        previews.get_mut(pane).play_pause();
     }
 }
 
@@ -751,11 +779,11 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
         .model()
         .preview_follows()
         .and_then(|id| app.model().tab(id));
-    let selected: Vec<&Entry> = tab.map_or_default(|t| t.selected().collect());
-    let entry = match (target, selected.as_slice()) {
-        (Some(id), [one]) if one.id == id => Some(*one),
-        _ => None,
-    };
+    let selected = tab.map_or(0, |t| t.selected_rows().rows.len());
+    let entry = tab
+        .filter(|_| selected == 1)
+        .and_then(|t| t.selected().next())
+        .filter(|one| target == Some(one.id));
     let settings = &app.model().settings;
     let slot: Option<&Slot> = pane.map(|pane| previews.sync(ui.ctx(), pane, target));
     // The card belongs to a document that is shown: a file no previewer
@@ -777,21 +805,22 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
     // centred in the content there is nothing for them to act on.
     let shown = slot.filter(|_| previewer.is_some());
     let copy = shown.is_some_and(|s| {
-        s.text_layer().is_some()
-            && s.pages().is_none()
-            && !matches!(s.content(), Some(Content::Listing(_)))
+        copied_content(s).is_some()
+            || s.text_layer().is_some()
+                && s.pages().is_none()
+                && !matches!(s.content(), Some(Content::Listing(_)))
     });
     let mut view = View {
         pane,
         target,
         entry,
-        selected: selected.len(),
+        selected,
         previewer,
         is_text: shown.is_some_and(Slot::is_text),
         is_raster: shown.is_some_and(Slot::is_raster),
         actual_size: shown.is_some_and(|s| s.actual_size),
         pages: shown.and_then(Slot::pages),
-        shown_page: shown.map_or(0, |s| s.page),
+        shown_page: shown.map_or(0, super::preview::Slot::page),
         text_settings: settings.preview.text,
         controls: shown.map_or_default(|s| s.controls().to_vec()),
         line: entry.map_or_else(String::new, |e| crate::preview::type_and_size(e, false)),
@@ -823,6 +852,17 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
             volume: t.volume(),
         });
     view
+}
+
+/// What *Copy* copies: the table or the document shown, where the file has
+/// no text of its own to copy instead.
+fn copied_content(slot: &Slot) -> Option<Content> {
+    slot.content()
+        .filter(|content| {
+            slot.text_layer().is_none()
+                && matches!(content, Content::Grid(_) | Content::Document(_))
+        })
+        .cloned()
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour on.
@@ -862,6 +902,7 @@ fn transport_controls(
             .show_value(false)
             .trailing_fill(true),
     );
+    crate::focus::keeps(ui.ctx(), slider.id, crate::focus::Keys::SLIDER);
     if slider.changed() {
         acts.push(Act::Seek(Duration::from_secs_f64(at.max(0.0))));
     }
@@ -877,11 +918,11 @@ fn transport_controls(
         .on_hover_text(t!("preview-volume"));
     let mut volume = transport.volume.clamp(0.0, 1.0);
     ui.spacing_mut().slider_width = 56.0;
-    if ui
+    let slider = ui
         .add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false))
-        .on_hover_text(t!("preview-volume"))
-        .changed()
-    {
+        .on_hover_text(t!("preview-volume"));
+    crate::focus::keeps(ui.ctx(), slider.id, crate::focus::Keys::SLIDER);
+    if slider.changed() {
         acts.push(Act::Volume(volume));
     }
     if transport.playing {
@@ -904,10 +945,10 @@ fn status_bar(ui: &mut egui::Ui, width: f32, height: f32, view: &View<'_>, state
         .hline(status.x_range(), status.top() + 0.5, scheme.hairline());
     let text = if view.status.is_empty() {
         match (view.entry, view.selected) {
-            (Some(entry), _) => model::type_of(entry).clone(),
+            (Some(entry), _) => crate::format::type_text(entry),
             // Nothing selected: the footer is empty.
             (None, 0) => String::new(),
-            (None, n) => format!("{n} items selected"),
+            (None, n) => t!("preview-items-selected", count = n),
         }
     } else {
         view.status.join(" · ")
@@ -1095,16 +1136,18 @@ fn standard_controls(
 ) {
     if view.is_text {
         let numbers = view.text_settings.line_numbers;
-        if toggle(ui, state, icons::LINE_NUMBERS, "Line numbers", numbers) {
+        let name = t!("preview-line-numbers");
+        if toggle(ui, state, icons::LINE_NUMBERS, &name, numbers) {
             acts.push(Act::Setting(SettingsChange::PreviewLineNumbers(!numbers)));
         }
         let wrap = view.text_settings.wrap;
-        if toggle(ui, state, icons::WRAP, "Word wrap", wrap) {
+        if toggle(ui, state, icons::WRAP, &t!("preview-word-wrap"), wrap) {
             acts.push(Act::Setting(SettingsChange::PreviewWrap(!wrap)));
         }
     }
     if let Some(pages) = view.pages {
-        if button(ui, state, icons::BACK, "Previous page", view.shown_page > 0) {
+        let previous = t!("preview-previous-page");
+        if button(ui, state, icons::BACK, &previous, view.shown_page > 0) {
             acts.push(Act::Page(-1));
         }
         ui.add(egui::Label::new(format!("{} / {pages}", view.shown_page + 1)).selectable(false));
@@ -1112,14 +1155,14 @@ fn standard_controls(
             ui,
             state,
             icons::FORWARD,
-            "Next page",
+            &t!("preview-next-page"),
             view.shown_page + 1 < pages,
         ) {
             acts.push(Act::Page(1));
         }
     }
     if view.is_raster {
-        if toggle(ui, state, icons::FIT, "Fit", !view.actual_size) {
+        if toggle(ui, state, icons::FIT, &t!("preview-fit"), !view.actual_size) {
             acts.push(Act::ActualSize(false));
         }
         if toggle(ui, state, icons::ACTUAL_SIZE, "1:1", view.actual_size) {
@@ -1170,10 +1213,112 @@ fn previewer_controls(
                     acts.push(Act::Control(*id, ControlValue::Pressed));
                 }
             }
-            // Pointer gestures are the frame's, not the toolbar's.
-            PreviewControl::Pointer { .. } => {}
+            PreviewControl::Choice {
+                id,
+                label,
+                names,
+                current,
+            } => {
+                if let Some(index) = choice(ui, state, *id, &label.get(), names, *current) {
+                    acts.push(Act::Choose(*id, index));
+                }
+            }
+            // Pointer gestures are the frame's, not the toolbar's, and a
+            // control this pane does not know is left out.
+            _ => {}
         }
     }
+}
+
+/// The widest the button of a [`choice`] gets, and the narrowest.
+const CHOICE_WIDTH: std::ops::RangeInclusive<f32> = 48.0..=180.0;
+
+/// What a [`choice`] leaves of the toolbar's room: the copy button beside
+/// it.
+const CHOICE_BESIDE: f32 = 40.0;
+
+/// A choice of one of `names` in the toolbar: a button with the name of the
+/// `current` one, cut with an ellipsis where it does not fit, and a caret,
+/// which opens the menu card with all of them. Returns the one picked.
+fn choice(
+    ui: &mut egui::Ui,
+    state: &mut PaneState,
+    id: ext::ControlId,
+    label: &str,
+    names: &[String],
+    current: usize,
+) -> Option<usize> {
+    const PAD: f32 = 8.0;
+    let name = names.get(current).map_or("", String::as_str);
+    state.toolbar.push(ToolbarItem {
+        label: label.to_owned(),
+        on: None,
+    });
+    let scheme = theme::scheme(ui);
+    let around = PAD + 4.0 + theme::ICON + PAD / 2.0;
+    let most =
+        (ui.available_width() - CHOICE_BESIDE).clamp(*CHOICE_WIDTH.start(), *CHOICE_WIDTH.end());
+    let galley = crate::widgets::elided(
+        ui,
+        name,
+        FontId::proportional(TEXT_SECONDARY),
+        scheme.text_primary,
+        most - around,
+    );
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(galley.size().x + around, 24.0), egui::Sense::hover());
+    let response = ui.interact(rect, ui.id().with(("choice", id)), egui::Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let fill = if response.hovered() || open {
+        scheme.bg_active
+    } else {
+        scheme.bg_subtle
+    };
+    let radius = theme::metrics(ui.ctx()).corner_radius();
+    ui.painter().rect_filled(rect, radius, fill);
+    ui.painter().galley(
+        pos2(rect.left() + PAD, rect.center().y - galley.size().y / 2.0),
+        galley,
+        scheme.text_primary,
+    );
+    ui.painter().text(
+        pos2(
+            rect.right() - PAD / 2.0 - theme::ICON / 2.0,
+            rect.center().y,
+        ),
+        Align2::CENTER_CENTER,
+        icons::DROPDOWN,
+        FontId::proportional(theme::ICON),
+        scheme.icon_default,
+    );
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label);
+        info.current_text_value = Some(name.to_owned());
+        info
+    });
+    let mut picked = None;
+    crate::menus::card_under(&response, |ui| {
+        for (index, name) in names.iter().enumerate() {
+            let entry = crate::menus::check_item(ui, crate::menus::outside(name), index == current);
+            if entry.clicked() {
+                picked = Some((index, entry.has_focus()));
+                ui.close();
+            }
+        }
+    });
+    if let Some((_, keyboard)) = picked {
+        // The part is read from the pane's next frame on. A keyboard that
+        // picked it goes back to the control; the pointer takes nothing
+        // from the file list.
+        if keyboard {
+            crate::focus::take(ui.ctx(), response.id);
+        }
+        ui.ctx().request_repaint();
+    }
+    if !open {
+        response.on_hover_text(format!("{label}: {name}"));
+    }
+    picked.map(|(index, _)| index)
 }
 
 /// A toggle in the toolbar: records itself for tests, returns whether it
@@ -1198,30 +1343,76 @@ fn button(
         label: label.to_owned(),
         on: None,
     });
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(egui::RichText::new(glyph).size(15.0))
-            .frame(false)
-            .min_size(vec2(24.0, 24.0)),
-    )
-    .on_hover_text(label)
-    .clicked()
+    ui.add_enabled_ui(enabled, |ui| icon_button(ui, glyph, label, None))
+        .inner
+        .clicked()
 }
 
-/// A frameless icon button; a toggle is drawn in the fill weight and
-/// highlighted when on.
+/// A ghost button with an icon; a toggle that is on has the tint of an
+/// active one, `accent/focus` on `bg/selected-soft`.
 fn icon_button(ui: &mut egui::Ui, glyph: &str, label: &str, on: Option<bool>) -> egui::Response {
-    let text = match on {
-        Some(true) => egui::RichText::new(glyph)
-            .family(egui::FontFamily::Name(icons::FILL_FAMILY.into()))
-            .size(15.0),
-        _ => egui::RichText::new(glyph).size(15.0),
-    };
-    ui.add(
+    let scheme = theme::scheme(ui);
+    let active = on == Some(true);
+    let mut text = egui::RichText::new(glyph).size(15.0);
+    if active {
+        text = text.color(scheme.accent_focus);
+    }
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let response = ui.add(
         egui::Button::new(text)
             .frame(false)
-            .selected(on == Some(true))
+            .selected(active)
             .min_size(vec2(24.0, 24.0)),
-    )
-    .on_hover_text(label)
+    );
+    let fill = if active {
+        Some(scheme.bg_selected_soft)
+    } else {
+        (response.enabled() && response.hovered()).then_some(scheme.bg_subtle)
+    };
+    if let Some(fill) = fill {
+        let radius = theme::metrics(ui.ctx()).corner_radius();
+        ui.painter().set(
+            behind,
+            egui::epaint::RectShape::filled(response.rect, radius, fill),
+        );
+    }
+    response.on_hover_text(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_size_row_is_found_in_any_language() {
+        // A packed text: its own size is the packed one, and comes last.
+        let german = rows(&[
+            ("Format", "GZIP"),
+            ("Entpackt", "9.8 KiB"),
+            ("Gepackt", "2.0 KiB"),
+            ("Größe", "2.0 KiB"),
+            ("Verschlüsselt", "Nein"),
+        ]);
+        assert_eq!(size_row(&german, Some(2048)), Some(3));
+        assert_eq!(size_row(&german, Some(4096)), None);
+        assert_eq!(size_row(&german, None), None);
+        let english = rows(&[("Size", "2.0 KiB"), ("Shown", "1.0 KiB")]);
+        assert_eq!(size_row(&english, Some(1024)), Some(0));
+    }
+
+    #[test]
+    fn a_size_is_read_with_the_decimals_it_has() {
+        assert!(writes_size("640 B", 640));
+        assert!(writes_size("1.00 GiB", 1024 * 1024 * 1024));
+        assert!(writes_size("115 KiB", 117_964));
+        assert!(!writes_size("641 B", 640));
+        assert!(!writes_size("512 × 512 px", 512));
+        assert!(!writes_size("UTF-8", 8));
+    }
 }

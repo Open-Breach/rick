@@ -1,7 +1,7 @@
 //! The native plugin host: finds plugin libraries, checks their manifests,
 //! loads them and hands their extensions to the application.
 //!
-//! A plugin is one `cdylib` built from this workspace (QUESTIONS.md 81): it
+//! A plugin of the first kind is one `cdylib` built from this workspace (QUESTIONS.md 81): it
 //! shares the kernel crates `types`, `runtime` and `ext` with the binary as
 //! Rust dylibs, so the extension traits cross the library boundary as
 //! themselves and a job the plugin spawns runs on the one tokio runtime, its
@@ -21,25 +21,36 @@
 //! mapped (QUESTIONS.md 85); it never takes the host down. One tracing span
 //! per plugin carries the outcome.
 //!
-//! [`describe`] is the other direction: `cargo xtask bundle` loads a freshly
+//! A plugin of the other kind is built apart, with its own copy of the
+//! kernel crates, and talks to Rick through the C interface of `plugin-abi`
+//! (specs/plugin-boundary.md). Its manifest names the `protocol` it speaks,
+//! which decides in place of the release, the API version and the
+//! toolchain, and [`boundary`] turns it into a [`Loaded`] like the others.
+//!
+//! [`inspect`] is the other direction: `cargo xtask bundle` loads a freshly
 //! built library through it to write the plugin's manifest file
-//! (QUESTIONS.md 83).
+//! (QUESTIONS.md 83), with the list of what it contributes, and its
+//! translation files.
 
 // Loading a native library and calling into it is unsafe by nature, and
 // this crate is where Rick does it; every block carries a `// SAFETY:`
 // comment (QUESTIONS.md 82).
 #![allow(unsafe_code)]
 
+pub mod boundary;
+pub mod contributions;
 mod host;
 mod load;
 mod manifest;
 
 use std::path::Path;
+use std::sync::Arc;
 
 pub use host::{Host, Options, PLUGINS_DIR, Plugin, PluginStatus, Source};
 pub use load::{LoadError, Loaded, crate_stem, load_library};
 pub use manifest::{
-    CommandToml, ConnectionToml, Library, MANIFEST_FILE, ManifestError, PluginToml,
+    CommandToml, ConnectionToml, LOCALES_DIR, Library, MANIFEST_FILE, ManifestError, PluginToml,
+    write_translations,
 };
 
 /// The toolchain this host was built with, as `rustc -V` prints it. A
@@ -61,17 +72,45 @@ pub const HOST_RICK: &str = env!("CARGO_PKG_VERSION");
 ///
 /// [`LoadError`] when the library is not a plugin of this build.
 pub fn describe(path: &Path) -> Result<PluginToml, LoadError> {
-    let loaded = load_library(
-        path,
-        std::sync::Arc::new(ext::platform::Native::new()),
-        None,
-        None,
-    )?;
+    inspect(path).map(|inspected| inspected.manifest)
+}
+
+/// What the bundler places beside a plugin's library, as [`inspect`] reads
+/// it from the library.
+#[derive(Debug, Clone)]
+pub struct Inspected {
+    /// The `plugin.toml`.
+    pub manifest: PluginToml,
+    /// The translation files, `(language tag, Fluent source)`, for
+    /// [`write_translations`].
+    pub translations: Vec<(&'static str, &'static str)>,
+}
+
+/// [`describe`], with the plugin's translation files.
+///
+/// # Errors
+///
+/// [`LoadError`] when the library is not a plugin of this build.
+pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
+    let native: Arc<dyn platform::Platform> = Arc::new(platform::Native::new());
+    let services = boundary::Services {
+        host: Some(platform::lend(Arc::clone(&native))),
+        ..boundary::Services::default()
+    };
+    let loaded = match boundary::load(path, services) {
+        Err(LoadError::NoEntryPoint(..)) => load_library(path, native, None, None),
+        behind => behind,
+    }?;
     let stem = crate_stem(path);
-    Ok(PluginToml::describe(
-        loaded.manifest(),
-        &stem,
-        HOST_RICK,
-        HOST_TOOLCHAIN,
-    ))
+    Ok(Inspected {
+        manifest: PluginToml::describe(
+            loaded.manifest(),
+            loaded.contributions(),
+            &stem,
+            HOST_RICK,
+            HOST_TOOLCHAIN,
+        )
+        .speaking(loaded.protocols()),
+        translations: loaded.contributions().translation_files().to_vec(),
+    })
 }

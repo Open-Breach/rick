@@ -11,8 +11,9 @@ setting (`preview-pdf.toml` in the config directory) names it,
 `licenses/` with the licence texts those two bring with them (the texts
 a pdfium build carries beside its library into `licenses/pdfium/`, the
 standard library's notices from the toolchain into `licenses/rust/`), and
-`plugins/<id>/plugin.toml` with the library for every plugin crate (an
-`ext-*` member built as a `cdylib`), the GStreamer runtime into the media
+`plugins/<id>/plugin.toml` with the plugin's translation files in
+`locales/` and the library for every plugin crate (an `ext-*` member built
+as a `cdylib`), the GStreamer runtime into the media
 plugin's folder `plugins/preview-media/` on macOS and Windows when
 `RICK_GSTREAMER_DIR` names it, and the 7-Zip library with its licence
 into `plugins/vfs-archive/` beside the archive plugin when
@@ -37,12 +38,16 @@ the release the workspace's version names (specs/readme.md): it runs the
 `tests` crate's `readme` test with `RICK_README_WRITE`, which writes the
 version, the Features list and the Install section, renders the README's
 two screenshots through the screenshot harness into `docs/screenshots/`,
-and runs the test again as a check. It depends on `serde_json`, `toml`,
+and runs the test again as a check. `cargo xtask boundary [--release]
+[--features <spec>]` builds the plugins behind the C interface
+(specs/plugin-boundary.md) into `target/boundary/`, each with a copy of the
+kernel crates of its own, and fails when a library links a shared one; the
+bundle takes the plugins that have moved there from the same build. It depends on `serde_json`, `toml`,
 `zip`, `flate2` and `sha2` and on no kernel crate: it
 drives `cargo build --workspace --exclude xtask --lib --bins --examples`
 and the workspace's own
 `rick-plugin-manifest` helper, since a build of a smaller package set would
 rewrite the shared libraries for another feature set (QUESTIONS.md 81).
-`tests` may depend on its library, `xtask::package`, to run the packaging
-on real plugins; nothing else does. It
+`tests` may depend on its library, `xtask::package` and `xtask::boundary`,
+to run the packaging and those builds on real plugins; nothing else does. It
 is a developer tool, not part of Rick, and prints to the terminal.

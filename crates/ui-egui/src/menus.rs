@@ -3,12 +3,14 @@
 //! as tall as fits and its entries scroll ([`context_popup`], SPEC.md *A
 //! menu that does not fit*).
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use app::{App, Command};
 use ext::t;
-use ext::{Action, ActionCtx, ActionGroup, Availability, Invocation};
-use types::Entry;
+use ext::{Action, ActionCtx, ActionGroup, ActionId, Availability, Invocation, MenuPlace, Text};
+use types::{Entry, EntryId};
 
 use egui::Align;
 use egui::containers::menu::{MenuConfig, MenuState, SubMenu};
@@ -77,6 +79,263 @@ fn lift(ctx: &egui::Context, placed: egui::Rect) -> f32 {
     held(on_screen, placed.height(), room(ctx).y_range()) - placed.top()
 }
 
+/// An entry the keyboard can be on, as it was drawn.
+#[derive(Clone, Copy)]
+struct Line {
+    id: egui::Id,
+    /// The card it is on.
+    card: egui::Id,
+    /// The submenu it opens.
+    opens: Option<egui::Id>,
+    /// Whether what it folds away in place is unfolded, for an entry that
+    /// has such a thing.
+    unfolded: Option<bool>,
+    /// The pointer is over it.
+    hovered: bool,
+}
+
+/// The entry the keyboard asked to fold or to unfold.
+#[derive(Clone, Copy)]
+struct Folding(egui::Id);
+
+/// The entries of the menu that is open, in the order they were drawn: a
+/// submenu's stand after the row that opens it. They are those of one
+/// pass, the one in which the first was drawn.
+#[derive(Clone, Default)]
+struct Lines {
+    pass: u64,
+    lines: Vec<Line>,
+}
+
+/// The context menu the keyboard asked for in a tab, until it is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuAt {
+    /// The folder's.
+    Folder,
+    /// The selection's, on the row of this entry of it.
+    Row {
+        /// The entry.
+        id: EntryId,
+        /// How many more frames it is scrolled to before the menu is given
+        /// up.
+        tries: u8,
+    },
+}
+
+/// The card whose first entry takes the keyboard once it is drawn.
+#[derive(Clone, Copy)]
+struct Entering(egui::Id);
+
+/// A context menu the keyboard opened, and where: there is no pointer to
+/// open it at.
+#[derive(Clone, Copy)]
+struct Keyed {
+    popup: egui::Id,
+    at: egui::Pos2,
+}
+
+fn lines_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("menu-lines", ctx.viewport_id()))
+}
+
+/// Notes an entry of a menu for the keyboard, which moves between those
+/// that can be used.
+pub(crate) fn line(ui: &egui::Ui, entry: &egui::Response) {
+    note(ui, entry, entry.hovered(), None, None);
+}
+
+/// [`line`] for an entry with rows folded away under it, `unfolded` or
+/// not: Right unfolds them and Left folds them. The keyboard goes on from
+/// it while `on` it, which the pointer is on the caret in the entry too.
+/// Returns whether the keyboard asked for either.
+pub(crate) fn folding_line(
+    ui: &egui::Ui,
+    entry: &egui::Response,
+    on: bool,
+    unfolded: bool,
+) -> bool {
+    note(ui, entry, on, None, Some(unfolded));
+    let id = lines_id(ui.ctx());
+    ui.data_mut(|d| {
+        let asked = d
+            .get_temp::<Folding>(id)
+            .is_some_and(|asked| asked.0 == entry.id);
+        if asked {
+            d.remove::<Folding>(id);
+        }
+        asked
+    })
+}
+
+fn note(
+    ui: &egui::Ui,
+    entry: &egui::Response,
+    hovered: bool,
+    opens: Option<egui::Id>,
+    unfolded: Option<bool>,
+) {
+    if !entry.enabled() {
+        return;
+    }
+    let ctx = ui.ctx();
+    let line = Line {
+        id: entry.id,
+        card: egui::containers::menu::find_menu_root(ui).id,
+        opens,
+        unfolded,
+        hovered,
+    };
+    let pass = ctx.cumulative_pass_nr();
+    let id = lines_id(ctx);
+    ctx.data_mut(|d| {
+        let lines = d.get_temp_mut_or_default::<Lines>(id);
+        if lines.pass != pass {
+            lines.pass = pass;
+            lines.lines.clear();
+        }
+        lines.lines.push(line);
+    });
+}
+
+/// How far into a row, or into the empty space, the keyboard's context
+/// menu opens.
+const KEYED_IN: f32 = 24.0;
+
+/// Opens the context menu of `response` for the keyboard, its first entry
+/// with the focus: under a row, `inside` the empty space of a folder.
+/// [`context_popup`] shows it from then on.
+pub(crate) fn open_for_keyboard(response: &egui::Response, inside: bool) {
+    let ctx = &response.ctx;
+    let shown = response.interact_rect;
+    let at = if inside {
+        shown.left_top() + egui::vec2(KEYED_IN, KEYED_IN)
+    } else {
+        shown.left_bottom() + egui::vec2(KEYED_IN, 0.0)
+    };
+    let popup = egui::Popup::default_response_id(response);
+    egui::Popup::open_id(ctx, popup);
+    let id = lines_id(ctx);
+    ctx.data_mut(|d| {
+        d.insert_temp(id, Keyed { popup, at });
+        d.insert_temp(id, Entering(popup));
+    });
+}
+
+/// The keys of an open menu: Up and Down go through the entries of a card
+/// and around its ends, Home and End to them, Right and Enter open a
+/// submenu, Left goes back to its row; an entry that folds rows away
+/// under it unfolds them with Right and folds them with Left
+/// ([`folding_line`]). Enter on another entry is egui's
+/// click on the widget with the focus, and Escape closes the menu.
+pub(crate) fn keys(ctx: &egui::Context) {
+    use egui::Key;
+    let id = lines_id(ctx);
+    // Of the frame before: a menu that is none of these cards has no keys
+    // here.
+    let pass = ctx.cumulative_pass_nr();
+    let lines = ctx
+        .data(|d| d.get_temp::<Lines>(id))
+        .filter(|lines| lines.pass + 1 >= pass)
+        .unwrap_or_default()
+        .lines;
+    if let Some(Entering(card)) = ctx.data(|d| d.get_temp(id)) {
+        if let Some(first) = lines.iter().find(|line| line.card == card) {
+            ctx.data_mut(|d| d.remove::<Entering>(id));
+            crate::focus::take(ctx, first.id);
+            hold_open(ctx, &lines, card);
+        } else if lines.iter().any(|line| line.opens == Some(card)) {
+            hold_open(ctx, &lines, card);
+        }
+        return;
+    }
+    let focus = ctx.memory(egui::Memory::focused);
+    let focused = lines.iter().find(|line| Some(line.id) == focus);
+    // The pointer takes over once it moves.
+    if focused.is_some() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+        crate::focus::release(ctx);
+        return;
+    }
+    let marked = focused.or_else(|| lines.iter().rfind(|line| line.hovered));
+    let Some(on) = marked.or(lines.first()).copied() else {
+        return;
+    };
+    if focused.is_some() {
+        hold_open(ctx, &lines, on.card);
+        crate::focus::hold(ctx);
+    }
+    let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+    if marked.is_some()
+        && let Some(unfolded) = on.unfolded
+        && pressed(if unfolded {
+            Key::ArrowLeft
+        } else {
+            Key::ArrowRight
+        })
+    {
+        ctx.data_mut(|d| d.insert_temp(id, Folding(on.id)));
+        ctx.request_repaint();
+        return;
+    }
+    // Enter on a submenu's row would only open it, or close it again.
+    let enter =
+        focused.is_some() && on.opens.is_some() && (pressed(Key::Enter) || pressed(Key::Space));
+    if pressed(Key::ArrowRight) || enter {
+        if let Some(submenu) = on.opens.filter(|_| marked.is_some()) {
+            ctx.data_mut(|d| d.insert_temp(id, Entering(submenu)));
+            hold_open(ctx, &lines, submenu);
+            ctx.request_repaint();
+        }
+        return;
+    }
+    if pressed(Key::ArrowLeft) {
+        if let Some(row) = lines.iter().find(|line| line.opens == Some(on.card)) {
+            MenuState::from_id(ctx, row.card, |menu| menu.open_item = None);
+            crate::focus::take(ctx, row.id);
+        }
+        return;
+    }
+    let card: Vec<egui::Id> = lines
+        .iter()
+        .filter(|line| line.card == on.card)
+        .map(|line| line.id)
+        .collect();
+    let at = marked.and_then(|on| card.iter().position(|id| *id == on.id));
+    let last = card.len().saturating_sub(1);
+    let to = if pressed(Key::ArrowDown) {
+        at.map_or(0, |at| if at == last { 0 } else { at + 1 })
+    } else if pressed(Key::ArrowUp) {
+        at.map_or(last, |at| at.checked_sub(1).unwrap_or(last))
+    } else if pressed(Key::Home) {
+        0
+    } else if pressed(Key::End) {
+        last
+    } else {
+        return;
+    };
+    MenuState::from_id(ctx, on.card, |menu| menu.open_item = None);
+    if let Some(entry) = card.get(to) {
+        crate::focus::take(ctx, *entry);
+    }
+}
+
+/// Keeps the submenu `card` open, and those it hangs on: egui closes one
+/// while the pointer rests on another entry of the menu, which it does
+/// where the pointer opened the menu and the keyboard went on.
+fn hold_open(ctx: &egui::Context, lines: &[Line], card: egui::Id) {
+    let mut card = card;
+    // One step for each menu on the way up; never more than there are
+    // entries.
+    for _ in lines {
+        let Some(row) = lines.iter().find(|line| line.opens == Some(card)) else {
+            return;
+        };
+        // Marked as shown, or egui takes it for one that has gone.
+        MenuState::mark_shown(ctx, card);
+        MenuState::from_id(ctx, row.card, |menu| menu.open_item = Some(card));
+        card = row.card;
+    }
+}
+
 /// A menu's popup, kept in the window (SPEC.md *A menu that does not
 /// fit*): its card stays [`CLEAR`] from the window's top and bottom
 /// edges. `gap` is the popup's own. The entries go in [`scrolling`], which
@@ -104,34 +363,40 @@ fn fitted<'a>(ctx: &egui::Context, popup: egui::Popup<'a>, gap: f32) -> egui::Po
 /// The popup of a context menu on `response`: the card of [`menu_style`],
 /// kept in the window. Its content is [`context_menu`].
 pub fn context_popup(response: &egui::Response) -> egui::Popup<'_> {
-    fitted(
-        &response.ctx,
-        egui::Popup::context_menu(response).style(menu_style),
-        0.0,
-    )
+    let ctx = &response.ctx;
+    let mut popup = egui::Popup::context_menu(response).style(menu_style);
+    let id = lines_id(ctx);
+    if response.secondary_clicked() {
+        ctx.data_mut(|d| {
+            d.remove::<Keyed>(id);
+            d.remove::<Entering>(id);
+        });
+    } else if let Some(keyed) = ctx.data(|d| d.get_temp::<Keyed>(id))
+        && keyed.popup == popup.get_id()
+    {
+        popup = popup.at_position(keyed.at);
+    }
+    fitted(ctx, popup, 0.0)
 }
 
 /// The menu card on a right-click of `response`, for a menu that is not
 /// built from a pane's selection: a row, a section header or a drive card
 /// of the side panel, a row of an overview. It is the card of the file
-/// list's context menu (SPEC.md *Context menu*) — 260 px wide, its entries
-/// 30 px high with an icon slot before the label, its groups set apart by
-/// hairlines — kept in the window and scrolling where it does not fit.
+/// list's context menu (SPEC.md *Context menu*) — at least 260 px wide,
+/// its entries 30 px high with an icon slot before the label, its groups
+/// set apart by hairlines — kept in the window and scrolling where it does not fit.
 /// `entries` adds them with [`item`], [`greyed_item`], [`check_item`],
 /// [`item_of`] and [`divider`].
 pub fn card(response: &egui::Response, entries: impl FnOnce(&mut egui::Ui)) {
     context_popup(response).show(|ui| card_contents(ui, entries));
 }
 
-/// What stands in a [`card`]: `entries` at the card's width, scrolling
+/// What stands in a [`card`]: `entries` at the width they need, scrolling
 /// where they are more than the window has room for. For a menu that is
 /// opened by something else than [`card`] and [`card_under`] — a menu
 /// button — and styled with [`menu_style`].
 pub fn card_contents(ui: &mut egui::Ui, entries: impl FnOnce(&mut egui::Ui)) {
-    scrolling(ui, |ui| {
-        card_width(ui);
-        entries(ui);
-    });
+    scrolling(ui, |ui| as_wide_as_needed(ui, CONTEXT.least, entries));
 }
 
 /// [`card`] hanging under `button`, which opens it with a click.
@@ -144,27 +409,103 @@ pub fn card_under(button: &egui::Response, entries: impl FnOnce(&mut egui::Ui)) 
     .show(|ui| card_contents(ui, entries));
 }
 
+/// [`card_under`] for a menu with switches and ticks, which stays open
+/// until an entry closes it or the click is elsewhere.
+pub(crate) fn staying_card_under(button: &egui::Response, entries: impl FnOnce(&mut egui::Ui)) {
+    let popup = egui::Popup::menu(button)
+        .style(menu_style)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    fitted(&button.ctx, popup, 0.0).show(|ui| card_contents(ui, entries));
+}
+
+/// [`card`] over the row `anchor` that is `button`, which opens it with a
+/// click, or under it where there is no room above.
+pub(crate) fn card_over(
+    button: &egui::Response,
+    anchor: egui::Rect,
+    entries: impl FnOnce(&mut egui::Ui),
+) {
+    let popup = egui::Popup::menu(button)
+        .style(menu_style)
+        .anchor(anchor)
+        .align(egui::RectAlign::TOP_START)
+        .align_alternatives(&[egui::RectAlign::BOTTOM_START]);
+    fitted(&button.ctx, popup, 0.0).show(|ui| card_contents(ui, entries));
+}
+
+/// Opens the menu `popup` of a button for the keyboard, its first entry
+/// with the focus.
+pub(crate) fn enter(ctx: &egui::Context, popup: egui::Id) {
+    egui::Popup::open_id(ctx, popup);
+    let id = lines_id(ctx);
+    ctx.data_mut(|d| d.insert_temp(id, Entering(popup)));
+}
+
+/// The label of an entry, a `&str` for one of Rick's own. A name from
+/// outside, a file's or a plugin's, is [`outside`].
+#[derive(Debug, Clone, Copy)]
+pub struct Label<'a> {
+    text: &'a str,
+    outside: bool,
+}
+
+impl<'a> From<&'a str> for Label<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            text,
+            outside: false,
+        }
+    }
+}
+
+impl<'a> From<&'a String> for Label<'a> {
+    fn from(text: &'a String) -> Self {
+        text.as_str().into()
+    }
+}
+
+/// The label of an entry that is a name from outside: it widens the menu
+/// up to 400 px and is cut with an ellipsis there, where a label of Rick's
+/// own is never cut (SPEC.md *Controls*).
+#[must_use]
+pub fn outside(name: &str) -> Label<'_> {
+    Label {
+        text: name,
+        outside: true,
+    }
+}
+
 /// An entry of a [`card`]: `icon` in its slot — the slot stays where the
 /// entry has none — and `label`.
-pub fn item(ui: &mut egui::Ui, icon: Option<&str>, label: &str) -> egui::Response {
+pub fn item<'a>(
+    ui: &mut egui::Ui,
+    icon: Option<&str>,
+    label: impl Into<Label<'a>>,
+) -> egui::Response {
     entry(ui, icon, label, None, false)
 }
 
 /// An entry of a [`card`] that is there and cannot be used now, in
 /// `text/placeholder`, with `reason` as its tooltip.
-pub fn greyed_item(ui: &mut egui::Ui, icon: Option<&str>, label: &str, reason: &str) {
+pub fn greyed_item<'a>(
+    ui: &mut egui::Ui,
+    icon: Option<&str>,
+    label: impl Into<Label<'a>>,
+    reason: &str,
+) {
     greyed_entry(ui, icon, label, None, reason);
 }
 
 /// [`item`] with a short text at its right, where a shortcut stands: the
 /// size of what choosing it fetches. Its accessible name is the label and
 /// that text, *S3, 3.6 MiB*.
-pub fn item_with(
+pub fn item_with<'a>(
     ui: &mut egui::Ui,
     icon: Option<&str>,
-    label: &str,
+    label: impl Into<Label<'a>>,
     right: &str,
 ) -> egui::Response {
+    let label = label.into();
     let row = entry_button(
         ui,
         icon,
@@ -174,15 +515,15 @@ pub fn item_with(
         None,
         CONTEXT,
     );
-    labelled(ui.add(row), &format!("{label}, {right}"))
+    labelled(ui, true, row, &format!("{}, {right}", label.text))
 }
 
 /// [`greyed_item`] with a short text at its right, as [`item_with`] has
 /// it: what the entry is waiting for.
-pub fn greyed_item_with(
+pub fn greyed_item_with<'a>(
     ui: &mut egui::Ui,
     icon: Option<&str>,
-    label: &str,
+    label: impl Into<Label<'a>>,
     right: &str,
     reason: &str,
 ) {
@@ -191,7 +532,8 @@ pub fn greyed_item_with(
 
 /// An entry of a [`card`] that is on or off: the tick in its icon slot
 /// while it is `on`, and a checkbox to a screen reader.
-pub fn check_item(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+pub fn check_item<'a>(ui: &mut egui::Ui, label: impl Into<Label<'a>>, on: bool) -> egui::Response {
+    let label = label.into();
     let row = entry_button(
         ui,
         on.then_some(icons::DONE),
@@ -202,7 +544,8 @@ pub fn check_item(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
         CONTEXT,
     );
     let response = ui.add(row);
-    let spoken = label.to_owned();
+    line(ui, &response);
+    let spoken = label.text.to_owned();
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, spoken.clone())
     });
@@ -212,13 +555,13 @@ pub fn check_item(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
 /// An entry of a [`card`] for `action`, with the icon, the label and the
 /// tone the file list's menu gives it.
 pub fn item_of(ui: &mut egui::Ui, action: &dyn ext::Action) -> egui::Response {
-    let id = action.id().0;
+    let text = menu_label(action);
     entry(
         ui,
-        action_icon(id),
-        &menu_label(action),
+        action_icon(action),
+        label_of(action, &text),
         None,
-        is_destructive(id),
+        is_destructive(action.id().0),
     )
 }
 
@@ -229,8 +572,9 @@ pub fn divider(ui: &mut egui::Ui) {
 
 /// The entries a drive has in its card's menu and in its row of an
 /// overview (SPEC.md *This Machine*), after the ones that open it: under
-/// a hairline *Eject*, for a drive that can be taken out, and *Format…*,
-/// for a removable or a local one — greyed, with the reason as its
+/// a hairline *Eject*, for a drive that can be taken out, *Disconnect*,
+/// for a share the system can let go of, and *Format…*, for a removable or
+/// a local one — greyed, with the reason as its
 /// tooltip, where no disk utility is installed; then, under another,
 /// *Properties*.
 pub fn drive_items(
@@ -244,18 +588,28 @@ pub fn drive_items(
         volume.kind,
         model::VolumeKind::Removable | model::VolumeKind::Fixed
     );
-    if volume.is_removable() || formattable {
+    if volume.is_removable() || volume.can_disconnect() || formattable {
         divider(ui);
     }
     if volume.is_removable() && item(ui, Some(icons::EJECT), &t!("panel-eject-drive")).clicked() {
         requests.push(Request::Command(Command::Eject(mount_point.clone())));
         ui.close();
     }
+    if volume.can_disconnect() && item(ui, Some(icons::UNLINKED), &t!("panel-disconnect")).clicked()
+    {
+        requests.push(Request::Command(Command::Eject(mount_point.clone())));
+        ui.close();
+    }
     if formattable {
         let label = t!("panel-format");
         if !format_tool {
-            greyed_item(ui, None, &label, &t!("panel-no-disk-utility"));
-        } else if item(ui, None, &label).clicked() {
+            greyed_item(
+                ui,
+                Some(icons::FORMAT),
+                &label,
+                &t!("panel-no-disk-utility"),
+            );
+        } else if item(ui, Some(icons::FORMAT), &label).clicked() {
             requests.push(Request::Command(Command::Format(mount_point.clone())));
             ui.close();
         }
@@ -294,8 +648,7 @@ pub fn path_bar_menu(
         .open_memory(opened.then_some(egui::SetOpenCommand::Bool(true)));
     let mut pick = None;
     fitted(&bar.ctx, popup, 0.0).show(|ui| {
-        scrolling(ui, |ui| {
-            card_width(ui);
+        card_contents(ui, |ui| {
             let paste = t!("pane-paste-from-clipboard");
             match clipboard.map(str::trim).filter(|text| !text.is_empty()) {
                 Some(text) => {
@@ -332,6 +685,78 @@ pub fn path_bar_menu(
     pick
 }
 
+/// What stands around a workspace tab, for its menu ([`tab_menu`]).
+#[derive(Debug, Clone, Copy)]
+// Four things that are there or not.
+#[allow(clippy::struct_excessive_bools)]
+pub struct TabsAround {
+    /// There are tabs to its left.
+    pub left: bool,
+    /// There are tabs to its right.
+    pub right: bool,
+    /// It can be closed.
+    pub closable: bool,
+    /// A tab was closed that can be opened again.
+    pub closed: bool,
+}
+
+/// The menu on a right-click of a workspace tab: the commands on tabs of
+/// SPEC.md *Functions*, about `tab`. One that has nothing to do — no tab on
+/// that side, none that was closed — is left out, as in the file list's
+/// menu. Returns the one that was clicked.
+#[must_use]
+pub fn tab_menu(tab: &egui::Response, keys: &KeyMap, around: TabsAround) -> Option<Intent> {
+    let copies = [
+        Some((
+            Some(icons::DUPLICATE),
+            t!("menu-duplicate-tab"),
+            Intent::DuplicateTab,
+        )),
+        Some((
+            Some(icons::NEW_WINDOW),
+            t!("menu-duplicate-tab-to-window"),
+            Intent::DuplicateTabToWindow,
+        )),
+    ];
+    let closes = [
+        around
+            .closable
+            .then(|| (Some(icons::CLOSE), t!("shell-close-tab"), Intent::CloseTab)),
+        (around.left || around.right)
+            .then(|| (None, t!("menu-close-other-tabs"), Intent::CloseOtherTabs)),
+        around
+            .left
+            .then(|| (None, t!("menu-close-tabs-left"), Intent::CloseTabsLeft)),
+        around
+            .right
+            .then(|| (None, t!("menu-close-tabs-right"), Intent::CloseTabsRight)),
+        Some((None, t!("menu-close-all-tabs"), Intent::CloseAllTabs)),
+    ];
+    let reopens = [around.closed.then(|| {
+        (
+            Some(icons::UNDO),
+            t!("menu-reopen-closed-tab"),
+            Intent::ReopenTab,
+        )
+    })];
+    let mut pick = None;
+    card(tab, |ui| {
+        for (at, group) in [&copies[..], &closes, &reopens].into_iter().enumerate() {
+            let mut entries = group.iter().flatten().peekable();
+            if at > 0 && entries.peek().is_some() {
+                separator(ui);
+            }
+            for (icon, label, intent) in entries {
+                if entry(ui, *icon, label, keys.text_for(*intent), false).clicked() {
+                    pick = Some(*intent);
+                    ui.close();
+                }
+            }
+        }
+    });
+    pick
+}
+
 /// One workspace tab in the list of all of them ([`all_tabs`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TabEntry<'a> {
@@ -357,7 +782,9 @@ pub fn all_tabs(button: &egui::Response, tabs: &[TabEntry<'_>]) -> Option<usize>
         0.0,
     )
     .show(|ui| {
-        card_width(ui);
+        let width = CONTEXT.least;
+        ui.set_min_width(width);
+        ui.set_max_width(width);
         scrolling(ui, |ui| {
             for (at, tab) in tabs.iter().enumerate() {
                 if tab_entry(ui, tab).clicked() {
@@ -383,7 +810,8 @@ fn tab_entry(ui: &mut egui::Ui, tab: &TabEntry<'_>) -> egui::Response {
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, title.clone())
     });
-    if tab.active || response.hovered() {
+    line(ui, &response);
+    if tab.active || response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             rect,
             theme::metrics(ui.ctx()).corner_radius(),
@@ -437,7 +865,10 @@ fn scrolling(ui: &mut egui::Ui, entries: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .max_height(most)
         .min_scrolled_height(most)
-        .show(ui, entries);
+        .show(ui, |ui| {
+            entries(ui);
+            crate::focus::reveal(ui);
+        });
 }
 
 /// The burger menu at the top of the window, the application menu
@@ -450,14 +881,15 @@ fn scrolling(ui: &mut egui::Ui, entries: impl FnOnce(&mut egui::Ui)) {
 /// available with that release's version. Every entry has an icon, and
 /// its hint is the chord the keymap binds to it, nothing when it is
 /// unbound. The button carries the attention dot while the update is
-/// there.
-pub fn burger(
+/// there. `about` is what the open menu is about, kept between frames.
+pub(crate) fn burger(
     ui: &mut egui::Ui,
     requests: &mut Vec<Request>,
     pane: model::PaneId,
     app: &App,
     keys: &KeyMap,
     version: &str,
+    about: &mut Option<MenuContext>,
 ) {
     let scheme = theme::scheme(ui);
     // The button sits on the title row's band and is drawn in its colours.
@@ -470,6 +902,9 @@ pub fn burger(
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    if !open {
+        *about = None;
+    }
     // A tool button: no frame at rest, `bg/subtle` under the pointer,
     // `bg/active` while pressed and while its menu is open. On a band
     // that does not agree with the scheme both are the band's own hover,
@@ -523,18 +958,25 @@ pub fn burger(
         ui.ctx(),
         egui::Popup::menu(&response)
             .gap(APP_MENU_GAP)
-            .style(app_menu_style),
+            .style(app_menu_style(theme::scheme(ui))),
         APP_MENU_GAP,
     )
-    .show(|ui| scrolling(ui, |ui| app_menu(ui, requests, pane, app, keys, version)));
+    .show(|ui| {
+        scrolling(ui, |ui| {
+            let least = APP_MENU_WIDTH - 2.0 * (APP_MENU_PAD + 1.0);
+            as_wide_as_needed(ui, least, |ui| {
+                app_menu(ui, requests, pane, app, keys, version, about);
+            });
+        });
+    });
 }
 
 /// One group of the application menu's extension actions: the core ones
-/// (`None`) or an extension's, by its name.
-type AppMenuGroup = (Option<&'static str>, Vec<Arc<dyn Action>>);
+/// (`None`) or an extension's, by its label and the name of its icon.
+type AppMenuGroup = (Option<(Text, &'static str)>, Vec<Arc<dyn Action>>);
 /// The extension actions of the application menu with the context they
 /// run on, as [`app_menu_actions`] gives them.
-type AppMenuActions = (ActionCtx, Vec<AppMenuGroup>);
+type AppMenuActions = (Arc<ActionCtx>, Vec<AppMenuGroup>);
 
 /// The card of the application menu: its three groups.
 fn app_menu(
@@ -544,16 +986,10 @@ fn app_menu(
     app: &App,
     keys: &KeyMap,
     version: &str,
+    about: &mut Option<MenuContext>,
 ) {
-    let extensions = app_menu_actions(app, pane);
+    let extensions = app_menu_actions(app, pane, about);
     let update = app.rick_update();
-    fit_app_menu(
-        ui,
-        keys,
-        version,
-        update.as_ref().map(|update| update.version.as_str()),
-        extensions.as_ref(),
-    );
 
     // Window and tools.
     intent_item(
@@ -600,7 +1036,7 @@ fn app_menu(
             None,
             APP,
         );
-        if labelled(ui.add(entry), &label).clicked() {
+        if labelled(ui, true, entry, &label).clicked() {
             requests.push(Request::RickUpdate);
             ui.close();
         }
@@ -615,55 +1051,10 @@ fn app_menu(
         None,
         APP,
     );
-    if labelled(ui.add(about), &label).clicked() {
+    if labelled(ui, true, about, &label).clicked() {
         requests.push(Request::About);
         ui.close();
     }
-}
-
-/// Sets the application menu's width from what it will list: its own six
-/// entries with their hints, the version, the entry of a newer release
-/// with its version (`update`) when there is one, and the extensions'
-/// entries.
-fn fit_app_menu(
-    ui: &mut egui::Ui,
-    keys: &KeyMap,
-    version: &str,
-    update: Option<&str>,
-    extensions: Option<&AppMenuActions>,
-) {
-    let own = [
-        (t!("menu-new-window"), keys.text_for(Intent::NewWindow)),
-        (t!("settings"), keys.text_for(Intent::Settings)),
-        (t!("keyboard-shortcuts"), keys.text_for(Intent::Shortcuts)),
-        (t!("extensions"), keys.text_for(Intent::Extensions)),
-    ];
-    let layouts = t!("menu-layouts");
-    let about = t!("about-rick");
-    let newer = t!("update-entry");
-    let groups = extensions.map(|(_, groups)| groups.as_slice());
-    let actions: Vec<String> = groups
-        .into_iter()
-        .flatten()
-        .filter(|(group, _)| group.is_none())
-        .flat_map(|(_, members)| members.iter().map(|action| action.label()))
-        .collect();
-    let entries = own
-        .iter()
-        .map(|(label, hint)| (label.as_str(), Trailing::of(hint.as_deref())))
-        .chain([
-            (layouts.as_str(), Trailing::Caret),
-            (about.as_str(), Trailing::Hint(version)),
-        ])
-        .chain(update.map(|update| (newer.as_str(), Trailing::Hint(update))))
-        .chain(actions.iter().map(|l| (l.as_str(), Trailing::None)))
-        .chain(
-            groups
-                .into_iter()
-                .flatten()
-                .filter_map(|(group, _)| group.map(|name| (name, Trailing::Caret))),
-        );
-    fit_width(ui, APP_MENU_WIDTH - 2.0 * (APP_MENU_PAD + 1.0), entries);
 }
 
 /// The extensions' part of the application menu: the core-grouped actions
@@ -671,24 +1062,24 @@ fn fit_app_menu(
 fn extension_items(ui: &mut egui::Ui, requests: &mut Vec<Request>, extensions: AppMenuActions) {
     let (ctx, groups) = extensions;
     for (group, members) in groups {
-        let Some(name) = group else {
+        let Some((label, icon)) = group else {
             for action in members {
                 action_item(ui, requests, action.as_ref(), &ctx);
             }
             continue;
         };
-        let icon = group_icon(name).unwrap_or(icons::PLUGIN);
-        submenu_in(ui, Some(icon), name, APP, |ui| {
-            let labels: Vec<String> = members.iter().map(|a| a.label()).collect();
-            fit_width(
-                ui,
-                SUBMENU_WIDTH,
-                labels.iter().map(|l| (l.as_str(), Trailing::None)),
-            );
-            for action in &members {
-                action_item(ui, requests, action.as_ref(), &ctx);
-            }
-        });
+        let label = label.get();
+        submenu_in(
+            ui,
+            Some(icons::declared(icon)),
+            outside(&label),
+            APP,
+            |ui| {
+                for action in &members {
+                    action_item(ui, requests, action.as_ref(), &ctx);
+                }
+            },
+        );
     }
 }
 
@@ -712,7 +1103,7 @@ fn intent_item(
         None,
         APP,
     );
-    if labelled(ui.add(row), label).clicked() {
+    if labelled(ui, true, row, label).clicked() {
         requests.push(Request::Intent { intent, pane });
         ui.close();
     }
@@ -722,24 +1113,40 @@ fn intent_item(
 /// focused pane, with the context they run on: the core ones first, then
 /// one group per extension, by name. `None` when the pane shows no
 /// entries (a console, a comparison) or nothing applies.
-fn app_menu_actions(app: &App, pane: model::PaneId) -> Option<AppMenuActions> {
-    let ctx = app.action_ctx(pane, Invocation::Menu)?;
+fn app_menu_actions(
+    app: &App,
+    pane: model::PaneId,
+    open: &mut Option<MenuContext>,
+) -> Option<AppMenuActions> {
+    let open = MenuContext::of_pane(open, app, pane, Invocation::Menu)?;
     let mut groups: Vec<AppMenuGroup> = Vec::new();
-    for action in app.registry().actions() {
-        if !action.app_menu() || action.availability(&ctx) != Availability::Enabled {
+    let asked: Vec<_> = app
+        .registry()
+        .actions()
+        .iter()
+        .filter(|action| action.app_menu())
+        .cloned()
+        .collect();
+    let answers = open.answers(&asked);
+    for action in &asked {
+        if !answers.enabled(&**action) {
             continue;
         }
         let group = match action.group() {
             ActionGroup::Core => None,
-            ActionGroup::Extension(name) => Some(name),
+            ActionGroup::Extension { label, icon } => Some((label, icon)),
         };
-        match groups.iter_mut().find(|(g, _)| *g == group) {
+        let key = group.map(|(label, _)| label);
+        match groups
+            .iter_mut()
+            .find(|(g, _)| g.map(|(label, _)| label) == key)
+        {
             Some((_, members)) => members.push(Arc::clone(action)),
             None => groups.push((group, vec![Arc::clone(action)])),
         }
     }
-    groups.sort_by_key(|(group, _)| *group);
-    (!groups.is_empty()).then_some((ctx, groups))
+    groups.sort_by_key(|(group, _)| group.map(|(label, _)| label.key()));
+    (!groups.is_empty()).then(|| (Arc::clone(&open.ctx), groups))
 }
 
 /// One action as a menu item, run on `ctx` from the application menu.
@@ -749,17 +1156,17 @@ fn action_item(
     action: &dyn Action,
     ctx: &ActionCtx,
 ) {
-    let label = action.label();
+    let label = action.label().get();
     let row = entry_button(
         ui,
-        action_icon(action.id().0),
-        &label,
+        action_icon(action),
+        label_of(action, &label),
         None,
         Tone::Plain,
         None,
         APP,
     );
-    if labelled(ui.add(row), &label).clicked() {
+    if labelled(ui, true, row, &label).clicked() {
         requests.push(Request::RunAction {
             action: action.id(),
             ctx: ctx.clone(),
@@ -784,7 +1191,7 @@ fn layouts_menu(
         .iter()
         .map(|name| {
             if start == Some(name.as_str()) {
-                format!("{name} (start layout)")
+                t!("menu-start-layout", name = name.as_str())
             } else {
                 name.clone()
             }
@@ -792,20 +1199,6 @@ fn layouts_menu(
         .collect();
     let last_session = t!("continue-where-i-left-off");
     let save_as = t!("menu-save-layout-as");
-    let hints = [
-        keys.text_for(Intent::LastSession),
-        keys.text_for(Intent::SaveLayout),
-    ];
-    fit_width(
-        ui,
-        SUBMENU_WIDTH,
-        [
-            (last_session.as_str(), Trailing::of(hints[0].as_deref())),
-            (save_as.as_str(), Trailing::of(hints[1].as_deref())),
-        ]
-        .into_iter()
-        .chain(titles.iter().map(|t| (t.as_str(), Trailing::Caret))),
-    );
     intent_item(
         ui,
         requests,
@@ -819,18 +1212,7 @@ fn layouts_menu(
         let Ok(index) = u16::try_from(index) else {
             break;
         };
-        submenu_in(ui, None, title, APP, |ui| {
-            let labels = [
-                t!("menu-switch"),
-                t!("menu-set-as-start-layout"),
-                t!("rename-ellipsis"),
-                t!("delete"),
-            ];
-            fit_width(
-                ui,
-                SUBMENU_WIDTH,
-                labels.iter().map(|l| (l.as_str(), Trailing::None)),
-            );
+        submenu_in(ui, None, outside(title), APP, |ui| {
             intent_item(
                 ui,
                 requests,
@@ -843,7 +1225,7 @@ fn layouts_menu(
             let is_start = start == Some(name.as_str());
             let label = t!("menu-set-as-start-layout");
             let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
-            if labelled(ui.add_enabled(!is_start, row), &label).clicked() {
+            if labelled(ui, !is_start, row, &label).clicked() {
                 requests.push(Request::Command(Command::Settings(
                     model::SettingsChange::StartLayout(Some(name.clone())),
                 )));
@@ -851,13 +1233,13 @@ fn layouts_menu(
             }
             let label = t!("rename-ellipsis");
             let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
-            if labelled(ui.add(row), &label).clicked() {
+            if labelled(ui, true, row, &label).clicked() {
                 requests.push(Request::RenameLayout(name.clone()));
                 ui.close();
             }
             let label = t!("delete");
             let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
-            if labelled(ui.add(row), &label).clicked() {
+            if labelled(ui, true, row, &label).clicked() {
                 requests.push(Request::Command(Command::DeleteLayout(name.clone())));
                 ui.close();
             }
@@ -867,27 +1249,126 @@ fn layouts_menu(
     intent_item(ui, requests, pane, keys, None, &save_as, Intent::SaveLayout);
 }
 
-/// The action context for the pane: the selection, or `only` when the menu
-/// was opened on an entry outside the selection.
+/// The action context a menu in the pane acts on, `selection` being what it
+/// was opened on.
 #[must_use]
-pub fn context_for(cx: &PaneCx<'_>, only: Option<Entry>) -> ActionCtx {
-    let selection = match only {
-        Some(entry) => vec![entry],
-        None => cx.tab.selected().cloned().collect(),
-    };
+pub fn context_for(cx: &PaneCx<'_>, selection: Vec<Entry>) -> ActionCtx {
     ActionCtx {
         pane: cx.pane,
         location: cx.tab.location.clone(),
         selection,
         invoked_from: Invocation::ContextMenu,
-        other: cx
-            .app
-            .action_ctx(cx.pane, Invocation::ContextMenu)
-            .and_then(|c| c.other),
+        other: cx.app.other_location(cx.pane),
     }
 }
 
-/// The context menu's width (SPEC.md *Context menu*).
+/// What an open menu is about, kept while it is open: the context holds
+/// every selected entry, and a menu is drawn in every frame. With it goes
+/// what the plugins behind the C interface answered, since each question
+/// takes them the whole selection.
+#[derive(Debug, Clone)]
+pub(crate) struct MenuContext {
+    /// The row the menu is on; `None` for one that is not on a row.
+    row: Option<EntryId>,
+    /// The selected rows it was built from; `None` where the menu is not
+    /// about the selection.
+    from: Option<Arc<model::SelectedRows>>,
+    ctx: Arc<ActionCtx>,
+    /// The answers of the actions that are answered
+    /// [together](Action::together).
+    kept: HashMap<ActionId, Availability>,
+}
+
+impl MenuContext {
+    /// Whether a menu on `row` of `tab` with the selected rows `from` is
+    /// about the same as this one.
+    fn holds(
+        &self,
+        row: Option<EntryId>,
+        from: Option<&Arc<model::SelectedRows>>,
+        app: &App,
+        pane: model::PaneId,
+        tab: &model::Tab,
+    ) -> bool {
+        self.row == row
+            && match (&self.from, from) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.ctx.pane == pane
+            && self.ctx.location == tab.location
+            && self.ctx.other == app.other_location(pane)
+    }
+
+    /// What a menu that is about the selection of `pane` is about, as
+    /// [`App::action_ctx`] gives it: what `open` holds, built when the menu
+    /// opens and again when the selection, the rows or the folder change
+    /// under it.
+    pub(crate) fn of_pane<'a>(
+        open: &'a mut Option<Self>,
+        app: &App,
+        pane: model::PaneId,
+        invoked_from: Invocation,
+    ) -> Option<&'a mut Self> {
+        let (_, tab) = app.model().active_tab(pane)?;
+        let from = tab.selected_rows();
+        if !open
+            .as_ref()
+            .is_some_and(|open| open.holds(None, Some(&from), app, pane, tab))
+        {
+            *open = None;
+        }
+        if open.is_none() {
+            *open = Some(Self {
+                row: None,
+                from: Some(from),
+                ctx: Arc::new(app.action_ctx(pane, invoked_from)?),
+                kept: HashMap::new(),
+            });
+        }
+        open.as_mut()
+    }
+
+    /// Whether each of `actions` applies to what the menu is about.
+    pub(crate) fn answers(&mut self, actions: &[Arc<dyn Action>]) -> Answers {
+        Answers::keeping(actions, &self.ctx, &mut self.kept)
+    }
+}
+
+/// What the context menu on `entry` is about and whether the actions apply:
+/// the selection when the entry is in it, the entry alone otherwise, and
+/// nothing selected on the empty area, which is `None`. Built when the menu
+/// opens, and again when the folder changes under it or, for a menu about
+/// the selection, the selection or the rows.
+fn menu_context(cx: &mut PaneCx<'_>, entry: Option<&Entry>) -> (Arc<ActionCtx>, Answers) {
+    let row = entry.map(|entry| entry.id);
+    let from = row
+        .is_some_and(|id| cx.tab.selection.contains(&id))
+        .then(|| cx.tab.selected_rows());
+    let kept = cx.tab_ui.menu_ctx.take();
+    let kept = kept.filter(|open| open.holds(row, from.as_ref(), cx.app, cx.pane, cx.tab));
+    let mut open = kept.unwrap_or_else(|| {
+        let selection = if from.is_some() {
+            cx.tab.selected().cloned().collect()
+        } else {
+            entry.cloned().into_iter().collect()
+        };
+        MenuContext {
+            row,
+            from,
+            ctx: Arc::new(context_for(cx, selection)),
+            kept: HashMap::new(),
+        }
+    });
+    let answers = open.answers(cx.app.registry().actions());
+    let ctx = Arc::clone(&open.ctx);
+    cx.tab_ui.menu_ctx = Some(open);
+    (ctx, answers)
+}
+
+/// The context menu's least width (SPEC.md *Context menu*); the card grows
+/// when an entry needs more.
 pub const CONTEXT_MENU_WIDTH: f32 = 260.0;
 /// An entry's height.
 const ENTRY_HEIGHT: f32 = 30.0;
@@ -897,7 +1378,9 @@ const ENTRY_PAD_X: f32 = 10.0;
 /// The gap between an entry's icon slot and its label.
 const ICON_GAP: f32 = 10.0;
 /// The least room between a label and the hint or caret at its right.
-const HINT_GAP: f32 = 24.0;
+pub(crate) const HINT_GAP: f32 = 24.0;
+/// How wide a card gets for a name from outside (SPEC.md *Controls*).
+const MOST_WIDTH: f32 = 400.0;
 
 /// The form of a menu's rows: the context menus' or the application
 /// menu's.
@@ -905,72 +1388,89 @@ const HINT_GAP: f32 = 24.0;
 struct Rows {
     /// An entry's height.
     height: f32,
-    /// Whether the card is the context menus' 260 px one; the application
-    /// menu's cards are fitted to their entries ([`fit_width`]).
-    fixed: bool,
+    /// The least content width of a submenu, and of a context menu.
+    least: f32,
+    /// Whether they are the application menu's, in the style of its card.
+    app: bool,
 }
 
-/// The context menus: 30 px entries in a 260 px card.
+/// The context menus: 30 px entries in a card at least 260 px wide.
 const CONTEXT: Rows = Rows {
     height: ENTRY_HEIGHT,
-    fixed: true,
+    least: CONTEXT_MENU_WIDTH - 2.0 * MENU_PAD,
+    app: false,
 };
 /// The application menu: 32 px entries, as the View options menu has, in
 /// a card that is at least [`APP_MENU_WIDTH`] wide.
 const APP: Rows = Rows {
     height: 32.0,
-    fixed: false,
+    least: SUBMENU_WIDTH,
+    app: true,
 };
 
-/// What an entry shows at its right edge, for [`fit_width`].
-#[derive(Clone, Copy)]
-enum Trailing<'a> {
-    /// Nothing.
-    None,
-    /// A shortcut hint, or the version beside About Rick.
-    Hint(&'a str),
-    /// A submenu's caret.
-    Caret,
+/// The content width the entries of a card have asked for, as they are
+/// drawn: the card's own, then the one of the frame before.
+#[derive(Clone, Copy, Default)]
+struct Needed(f32);
+
+fn needed_id() -> egui::Id {
+    egui::Id::new("menu-needed")
 }
 
-impl<'a> Trailing<'a> {
-    /// A hint when there is one, nothing otherwise.
-    fn of(hint: Option<&'a str>) -> Self {
-        hint.map_or(Trailing::None, Trailing::Hint)
-    }
-}
-
-/// Sets a card's content width to its widest entry, and to `least` at
-/// least: the padding, the icon slot, the label and what stands at the
-/// right with its gap. The rows fill that width, so a card is as wide as
-/// its entries need and no wider.
-fn fit_width<'a>(
-    ui: &mut egui::Ui,
-    least: f32,
-    entries: impl IntoIterator<Item = (&'a str, Trailing<'a>)>,
-) {
-    let measure = |ui: &egui::Ui, text: &str, size: f32| {
-        ui.painter()
-            .layout_no_wrap(
-                text.to_owned(),
-                egui::FontId::proportional(size),
-                egui::Color32::PLACEHOLDER,
-            )
-            .size()
-            .x
-    };
-    let mut width = least;
-    for (label, trailing) in entries {
-        let right = match trailing {
-            Trailing::None => 0.0,
-            Trailing::Hint(hint) => HINT_GAP + measure(ui, hint, TEXT_SECONDARY),
-            Trailing::Caret => HINT_GAP + ICON,
-        };
-        let row = 2.0 * ENTRY_PAD_X + ICON + ICON_GAP + measure(ui, label, TEXT_BODY) + right;
-        width = width.max(row.ceil());
-    }
+/// Draws `entries` in a card as wide as the widest of them needs, `least`
+/// at least (SPEC.md *Controls*): each says what it needs with [`need`],
+/// and the card has the width the ones of the frame before asked for. The
+/// frame a menu opens in only measures it and is not shown.
+fn as_wide_as_needed(ui: &mut egui::Ui, least: f32, entries: impl FnOnce(&mut egui::Ui)) {
+    let id = egui::containers::menu::find_menu_root(ui).id;
+    let measuring = ui.is_sizing_pass();
+    let before = ui.data(|d| d.get_temp::<Needed>(id)).unwrap_or_default().0;
+    let width = if measuring { least } else { before.max(least) };
     ui.set_min_width(width);
     ui.set_max_width(width);
+    // A submenu is drawn among the entries of the card it hangs on.
+    let around = ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Needed>(needed_id())));
+    entries(ui);
+    let needed = ui.data_mut(|d| {
+        let needed = d.get_temp::<Needed>(needed_id()).unwrap_or_default();
+        d.insert_temp(needed_id(), around);
+        d.insert_temp(id, needed);
+        needed.0
+    });
+    if measuring {
+        ui.set_min_width(needed.max(least));
+    } else if (needed.max(least) - width).abs() > 0.5 {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Asks the card for room for an entry: the padding, the icon slot, the
+/// `label` and what stands at its right, `right` with the gap before it.
+pub(crate) fn need<'a>(ui: &egui::Ui, label: impl Into<Label<'a>>, right: f32) {
+    let label = label.into();
+    let text = measured(ui, label.text, TEXT_BODY);
+    let mut width = (2.0 * ENTRY_PAD_X + ICON + ICON_GAP + text + right).ceil();
+    if label.outside {
+        // And no wider than the window has room for.
+        let most = MOST_WIDTH.min(room(ui.ctx()).width());
+        width = width.min(most - 2.0 * MENU_PAD);
+    }
+    ui.data_mut(|d| {
+        let needed = d.get_temp_mut_or_default::<Needed>(needed_id());
+        needed.0 = needed.0.max(width);
+    });
+}
+
+/// How wide `text` is on one line at `size`.
+pub(crate) fn measured(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(size),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
 }
 
 /// The style of a menu card: `bg/card` with the rows padding themselves,
@@ -982,72 +1482,74 @@ pub fn menu_style(style: &mut egui::Style) {
     style.spacing.button_padding = egui::vec2(ENTRY_PAD_X, 0.0);
 }
 
-/// The style of the application menu's card and of its submenus: a
-/// `bg/card` card whose rows pad themselves, the entry under the pointer
-/// and the row of an open submenu `bg/selected-soft` with no outline.
-pub fn app_menu_style(style: &mut egui::Style) {
-    let scheme = if style.visuals.dark_mode {
-        &Scheme::DARK
-    } else {
-        &Scheme::LIGHT
-    };
-    style.spacing.menu_margin = egui::Margin::same(APP_MENU_PAD as i8);
-    style.spacing.item_spacing = egui::Vec2::ZERO;
-    style.spacing.button_padding = egui::vec2(ENTRY_PAD_X, 0.0);
-    style.visuals.window_fill = scheme.bg_card;
-    let widgets = &mut style.visuals.widgets;
-    for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-        state.weak_bg_fill = scheme.bg_selected_soft;
-        state.bg_fill = scheme.bg_selected_soft;
-        state.bg_stroke = egui::Stroke::NONE;
-        state.expansion = 0.0;
-    }
+/// The style of the application menu's card and of its submenus under
+/// `scheme`, the one the window draws with: a `bg/card` card whose rows
+/// pad themselves, the entry under the pointer and the row of an open
+/// submenu `bg/selected-soft` with no outline.
+#[must_use]
+pub fn app_menu_style(scheme: &'static Scheme) -> egui::style::StyleModifier {
+    (move |style: &mut egui::Style| {
+        style.spacing.menu_margin = egui::Margin::same(APP_MENU_PAD as i8);
+        style.spacing.item_spacing = egui::Vec2::ZERO;
+        style.spacing.button_padding = egui::vec2(ENTRY_PAD_X, 0.0);
+        style.visuals.window_fill = scheme.bg_card;
+        let widgets = &mut style.visuals.widgets;
+        for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+            state.weak_bg_fill = scheme.bg_selected_soft;
+            state.bg_fill = scheme.bg_selected_soft;
+            state.bg_stroke = egui::Stroke::NONE;
+            state.expansion = 0.0;
+        }
+    })
+    .into()
 }
 
-/// Gives a row its accessible name: the label alone, without the hint at
-/// its right.
-fn labelled(response: egui::Response, label: &str) -> egui::Response {
+/// Adds an entry's row with its accessible name: the label alone, without
+/// the hint at its right. The keyboard can go to it.
+fn labelled(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    row: egui::Button<'_>,
+    label: &str,
+) -> egui::Response {
+    let response = ui.add_enabled(enabled, row);
+    line(ui, &response);
     let spoken = label.to_owned();
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
     response
 }
 
-/// Fixes a menu's content width to the card's.
-fn card_width(ui: &mut egui::Ui) {
-    ui.set_min_width(CONTEXT_MENU_WIDTH - 2.0 * MENU_PAD);
-    ui.set_max_width(CONTEXT_MENU_WIDTH - 2.0 * MENU_PAD);
-}
-
-/// The icon of an action's entry, by its id; `None` leaves the slot empty.
-fn action_icon(id: &str) -> Option<&'static str> {
-    Some(match id {
+/// The icon of an action's entry: the one Rick gives its own, by id, else the
+/// one the action declares; `None` leaves the slot empty.
+fn action_icon(action: &dyn ext::Action) -> Option<&'static str> {
+    Some(match action.id().0 {
         "core.open_default" => icons::FOLDER_OPEN,
         "core.open_with" => icons::OPEN_WITH,
         "core.open_in_editor" => icons::EDIT,
         "core.set_desktop_background" => icons::MONITOR,
         "core.mount" => icons::MOUNT,
-        "core.open_containing" | "core.open_containing_tab" => icons::FOLDER,
+        "core.open_containing" | "core.open_containing_tab" | "core.copy_path" => icons::FOLDER,
         "core.reveal" => icons::REVEAL,
         "core.pin" => icons::STAR,
         "core.unpin" => icons::UNPIN,
-        "terminal.console" => icons::TERMINAL,
-        "compare.compare" => icons::COMPARE,
         "core.cut" => icons::CUT,
         "core.copy" => icons::COPY,
         "core.paste" => icons::PASTE,
         "core.paste_link" | "core.create_link" => icons::LINK,
         "core.duplicate" => icons::DUPLICATE,
-        "core.rename" | "rename.bulk" => icons::RENAME,
+        "core.rename" => icons::RENAME,
         "core.trash" => icons::TRASH,
         "core.delete" => icons::CLOSE,
         "core.new_folder" => icons::NEW_FOLDER,
         "core.new_file" => icons::NEW_FILE,
         "core.hash" => icons::HASH,
+        "core.select_pattern" => icons::SELECT_PATTERN,
+        "core.copy_name" => icons::COPY_NAME,
+        "core.copy_path_and_name" => icons::FILE,
         // `DOWNLOAD_SIMPLE`: what comes down to the machine.
-        "core.download" | "installer.install" => icons::INSTALL,
-        "installer.run" => icons::PLAY,
-        _ => return None,
+        "core.download" => icons::INSTALL,
+        _ => return icons::in_menu(action.icon()),
     })
 }
 
@@ -1056,20 +1558,38 @@ fn is_destructive(id: &str) -> bool {
     matches!(id, "core.trash" | "core.delete")
 }
 
-/// The icon of an extension group's submenu.
-fn group_icon(name: &str) -> Option<&'static str> {
-    match name {
-        "Git" | "SVN" => Some(icons::BRANCH),
-        "Compress" => Some(icons::ARCHIVE),
-        "Installer" => Some(icons::INSTALL),
-        "Trash" => Some(icons::TRASH),
-        _ => None,
+/// The places in the menu that an extension's action can declare, as
+/// [`FILE_GROUPS`] and [`EMPTY_GROUPS`] list them among the ids of Rick's own
+/// actions.
+const PLACES: &[(&str, MenuPlace)] = &[
+    ("menu.place_folder", MenuPlace::Folder),
+    ("menu.place_open", MenuPlace::Open),
+    ("menu.place_change", MenuPlace::Change),
+];
+
+/// The actions an entry of the groups' lists stands for: the one of that id,
+/// or every one that declares the place.
+fn listed<'a>(actions: &'a [Arc<dyn ext::Action>], id: &str) -> Vec<&'a Arc<dyn ext::Action>> {
+    let place = PLACES
+        .iter()
+        .find(|(name, _)| *name == id)
+        .map(|(_, place)| *place);
+    match place {
+        Some(place) => actions
+            .iter()
+            .filter(|a| a.group() == ActionGroup::Core && a.menu_place() == Some(place))
+            .collect(),
+        None => actions
+            .iter()
+            .find(|a| a.id().0 == id)
+            .into_iter()
+            .collect(),
     }
 }
 
 /// The spec's groups of a file's menu, as action ids in order: Open, Edit
-/// and Change. The *Copy as* submenu sits in Edit after *Paste as link*;
-/// the extension groups and Info follow.
+/// and Change, with the [`PLACES`] extensions fill. The *Copy as* submenu
+/// sits in Edit after *Paste as link*; the extension groups and Info follow.
 const FILE_GROUPS: &[&[&str]] = &[
     &[
         "core.open_default",
@@ -1078,9 +1598,9 @@ const FILE_GROUPS: &[&[&str]] = &[
         "core.download",
         "core.open_containing",
         "core.open_containing_tab",
-        "terminal.console",
+        "menu.place_folder",
         "core.mount",
-        "compare.compare",
+        "menu.place_open",
         "core.reveal",
         "core.pin",
         "core.unpin",
@@ -1096,7 +1616,12 @@ const FILE_GROUPS: &[&[&str]] = &[
         "core.duplicate",
         "core.select_pattern",
     ],
-    &["core.rename", "rename.bulk", "core.trash", "core.delete"],
+    &[
+        "core.rename",
+        "menu.place_change",
+        "core.trash",
+        "core.delete",
+    ],
 ];
 
 /// The *Copy as* submenu: the three copy actions.
@@ -1106,25 +1631,15 @@ const COPY_AS: &[&str] = &[
     "core.copy_path_and_name",
 ];
 
-/// The compress plugin's actions, a *Compress* submenu in the extension
-/// group although the plugin registers them as core actions.
-const COMPRESS: &[&str] = &[
-    "compress.compress",
-    "compress.compress_as",
-    "compress.extract_here",
-    "compress.extract_folder",
-    "compress.extract_to",
-];
-
 /// The empty area's groups (SPEC.md *Context menu*, *Entries on empty
 /// space*): New folder and New file; Paste, Paste as link and Select all;
-/// Open terminal here, Open in system file manager and Refresh; Folder
-/// properties. Select all, Refresh and Folder properties are intents, not
-/// actions.
+/// what opens the folder elsewhere (the console), Open in system file manager
+/// and Refresh; Folder properties. Select all, Refresh and Folder properties
+/// are intents, not actions.
 const EMPTY_GROUPS: &[&[&str]] = &[
     &["core.new_folder", "core.new_file"],
     &["core.paste", "core.paste_link", "menu.select_all"],
-    &["terminal.console", "core.reveal", "menu.refresh"],
+    &["menu.place_folder", "core.reveal", "menu.refresh"],
 ];
 
 /// The entries a location's capabilities can rule out (SPEC.md *Context
@@ -1146,33 +1661,35 @@ enum Tone {
 /// One entry of the menu: a 16 px icon slot, the label and the shortcut at
 /// the right; `destructive` draws it in `status/danger`. Its accessible
 /// name is the label alone.
-fn entry(
+fn entry<'a>(
     ui: &mut egui::Ui,
     icon: Option<&str>,
-    label: &str,
+    label: impl Into<Label<'a>>,
     shortcut: Option<String>,
     destructive: bool,
 ) -> egui::Response {
+    let label = label.into();
     let tone = if destructive {
         Tone::Destructive
     } else {
         Tone::Plain
     };
     let row = entry_button(ui, icon, label, shortcut, tone, None, CONTEXT);
-    labelled(ui.add(row), label)
+    labelled(ui, true, row, label.text)
 }
 
 /// An entry that is there and cannot be used now — one the location's
 /// capabilities rule out, or *Paste* with nothing to paste: drawn in
 /// `text/placeholder`, doing nothing, with `reason` as its tooltip, so that
 /// the user learns why it is not there to use.
-fn greyed_entry(
+fn greyed_entry<'a>(
     ui: &mut egui::Ui,
     icon: Option<&str>,
-    label: &str,
+    label: impl Into<Label<'a>>,
     shortcut: Option<String>,
     reason: &str,
 ) {
+    let label = label.into();
     let row = entry_button(ui, icon, label, shortcut, Tone::Greyed, None, CONTEXT);
     let response = ui
         .scope(|ui| {
@@ -1182,22 +1699,30 @@ fn greyed_entry(
             ui.add_enabled(false, row)
         })
         .inner;
-    let spoken = label.to_owned();
+    let spoken = label.text.to_owned();
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, spoken.clone()));
     response.on_disabled_hover_text(reason);
 }
 
-/// The button of an entry, for [`entry`] and for a submenu's row.
-fn entry_button<'a>(
+/// The button of an entry, for [`entry`] and for a submenu's row. It asks
+/// the card for the width it needs.
+fn entry_button<'a, 'l>(
     ui: &egui::Ui,
     icon: Option<&str>,
-    label: &str,
+    label: impl Into<Label<'l>>,
     shortcut: Option<String>,
     tone: Tone,
     right: Option<&str>,
     rows: Rows,
 ) -> egui::Button<'a> {
+    let label = label.into();
+    let beside = match (&shortcut, right) {
+        (Some(text), _) => HINT_GAP + measured(ui, text, TEXT_SECONDARY),
+        (None, Some(_)) => HINT_GAP + ICON,
+        (None, None) => 0.0,
+    };
+    need(ui, label, beside);
     let scheme = theme::scheme(ui);
     let (colour, icon_colour) = match tone {
         Tone::Plain => (scheme.text_primary, scheme.icon_default),
@@ -1217,7 +1742,7 @@ fn entry_button<'a>(
     // The slot keeps its width without an icon: a transparent glyph.
     job.append(icon.unwrap_or(icons::FOLDER), 0.0, icon_format);
     job.append(
-        label,
+        label.text,
         ICON_GAP,
         egui::TextFormat {
             font_id: egui::FontId::proportional(TEXT_BODY),
@@ -1226,7 +1751,8 @@ fn entry_button<'a>(
             ..Default::default()
         },
     );
-    // One line: a long label is cut with an ellipsis before the shortcut.
+    // One line: a name too long for the widest card is cut with an
+    // ellipsis before the shortcut.
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
@@ -1254,59 +1780,101 @@ fn entry_button<'a>(
 /// A submenu row: the entry with a caret at its right, opening `content`
 /// to the right on hover. Its accessible name is the label with egui's
 /// arrow, as every submenu's.
-fn submenu(
+pub(crate) fn submenu<'a>(
     ui: &mut egui::Ui,
     icon: Option<&str>,
-    label: &str,
+    label: impl Into<Label<'a>>,
     content: impl FnOnce(&mut egui::Ui),
 ) {
     submenu_in(ui, icon, label, CONTEXT, content);
 }
 
-/// [`submenu`] in the given row form: the context menus' card of fixed
-/// width, or the application menu's, whose content sets its own width
-/// with [`fit_width`].
-fn submenu_in(
+/// [`submenu`] in the given row form: the context menus' or the
+/// application menu's.
+fn submenu_in<'a>(
     ui: &mut egui::Ui,
     icon: Option<&str>,
-    label: &str,
+    label: impl Into<Label<'a>>,
     rows: Rows,
     content: impl FnOnce(&mut egui::Ui),
 ) {
+    let label = label.into();
     let caret = Some(icons::TREE_CLOSED);
     let button = entry_button(ui, icon, label, None, Tone::Plain, caret, rows);
-    let style: fn(&mut egui::Style) = if rows.fixed {
-        menu_style
-    } else {
-        app_menu_style
-    };
     // egui's `SubMenuButton`, taken apart so that the card can be kept in
     // the window: the row, lit like an open entry while its submenu is
     // open, and the submenu hung on it.
-    let id = SubMenu::id_from_widget_id(ui.next_auto_id());
-    let open = MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    let open = submenu_open(ui, ui.next_auto_id());
     let inactive = ui.style().visuals.widgets.inactive;
     if open {
         ui.style_mut().visuals.widgets.inactive = ui.style().visuals.widgets.open;
     }
     let response = ui.add(button);
     ui.style_mut().visuals.widgets.inactive = inactive;
-    SubMenu::default()
-        .config(MenuConfig::new().style(style))
-        .show(ui, &submenu_anchor(ui, &response), |ui| {
-            scrolling(ui, |ui| {
-                if rows.fixed {
-                    card_width(ui);
-                }
-                content(ui);
-            });
-        });
-    let spoken = format!(
-        "{label} {}",
-        egui::containers::menu::SubMenuButton::RIGHT_ARROW
+    let style: egui::style::StyleModifier = if rows.app {
+        app_menu_style(theme::scheme(ui))
+    } else {
+        menu_style.into()
+    };
+    hang(
+        ui,
+        &response,
+        MenuConfig::new().style(style),
+        rows.least,
+        content,
     );
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.clone()));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, submenu_name(label.text))
+    });
+}
+
+/// The accessible name of a submenu's row: `label` with egui's arrow.
+pub(crate) fn submenu_name(label: &str) -> String {
+    let arrow = egui::containers::menu::SubMenuButton::RIGHT_ARROW;
+    format!("{label} {arrow}")
+}
+
+/// Whether the submenu of the entry `row` is open.
+pub(crate) fn submenu_open(ui: &egui::Ui, row: egui::Id) -> bool {
+    let id = SubMenu::id_from_widget_id(row);
+    MenuState::from_ui(ui, |state, _| state.open_item == Some(id))
+}
+
+/// Hangs a submenu on `row`, an entry a menu has drawn itself, in the
+/// form of a [`card`]. A click in it leaves it open: what closes the menu
+/// says so.
+pub(crate) fn staying_submenu(
+    ui: &mut egui::Ui,
+    row: &egui::Response,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    let config = MenuConfig::new()
+        .style(menu_style)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    hang(ui, row, config, CONTEXT.least, content);
+}
+
+/// The submenu of `row`, kept in the window, scrolling and as wide as its
+/// entries need.
+fn hang(
+    ui: &mut egui::Ui,
+    row: &egui::Response,
+    config: MenuConfig,
+    least: f32,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    note(
+        ui,
+        row,
+        row.hovered(),
+        Some(SubMenu::id_from_widget_id(row.id)),
+        None,
+    );
+    SubMenu::default()
+        .config(config)
+        .show(ui, &submenu_anchor(ui, row), |ui| {
+            scrolling(ui, |ui| as_wide_as_needed(ui, least, content));
+        });
 }
 
 /// The response a submenu hangs on: the row's, with the rectangle egui
@@ -1363,7 +1931,15 @@ fn menu_label(action: &dyn ext::Action) -> String {
         "core.copy_name" => t!("menu-copy-as-name"),
         "core.copy_path" => t!("menu-copy-as-path"),
         "core.copy_path_and_name" => t!("menu-copy-as-path-and-name"),
-        _ => action.label(),
+        _ => action.label().get(),
+    }
+}
+
+/// The label `text` of `action`: a plugin's is a name from outside.
+fn label_of<'a>(action: &dyn ext::Action, text: &'a str) -> Label<'a> {
+    Label {
+        text,
+        outside: !action.id().0.starts_with("core."),
     }
 }
 
@@ -1375,10 +1951,11 @@ fn listed_entry(
     ui: &mut egui::Ui,
     cx: &mut PaneCx<'_>,
     action_ctx: &ActionCtx,
+    answers: &Answers,
     action: &dyn ext::Action,
     before: impl FnOnce(&mut egui::Ui),
 ) -> bool {
-    match action.availability(action_ctx) {
+    match answers.of(action.id()) {
         Availability::Enabled => {
             before(ui);
             action_entry(ui, cx, action_ctx, action);
@@ -1386,8 +1963,8 @@ fn listed_entry(
         }
         Availability::Disabled(reason) if CAPABILITY_ENTRIES.contains(&action.id().0) => {
             before(ui);
-            let icon = action_icon(action.id().0);
-            greyed_entry(ui, icon, &menu_label(action), None, &reason);
+            let icon = action_icon(action);
+            greyed_entry(ui, icon, &menu_label(action), None, reason);
             true
         }
         _ => false,
@@ -1408,10 +1985,11 @@ fn action_entry(
     } else {
         cx.keys.text_for(Intent::Action(id))
     };
+    let text = menu_label(action);
     if entry(
         ui,
-        action_icon(id.0),
-        &menu_label(action),
+        action_icon(action),
+        label_of(action, &text),
         shortcut,
         is_destructive(id.0),
     )
@@ -1443,34 +2021,84 @@ fn intent_entry(
     }
 }
 
+/// Whether each action applies to what a menu is about: asked for all of
+/// them at once ([`ext::availabilities`]), since a plugin behind the C
+/// interface is handed the whole selection with every question.
+#[derive(Debug)]
+pub struct Answers(HashMap<ActionId, Availability>);
+
+impl Answers {
+    /// Asks all `actions` about `ctx`.
+    #[must_use]
+    pub fn to(actions: &[Arc<dyn ext::Action>], ctx: &ActionCtx) -> Self {
+        let answers = ext::availabilities(actions, ctx);
+        Self(actions.iter().map(|a| a.id()).zip(answers).collect())
+    }
+
+    /// Asks `actions` about `ctx`, but for those `kept` has the answer of.
+    /// The answers of the actions that are answered
+    /// [together](Action::together) go there, for the next frame of the
+    /// same menu; Rick's own cost nothing to ask and stay as they are now.
+    fn keeping(
+        actions: &[Arc<dyn Action>],
+        ctx: &ActionCtx,
+        kept: &mut HashMap<ActionId, Availability>,
+    ) -> Self {
+        let (once, always): (Vec<_>, Vec<_>) = actions
+            .iter()
+            .filter(|action| !kept.contains_key(&action.id()))
+            .cloned()
+            .partition(|action| action.together().is_some());
+        kept.extend(Self::to(&once, ctx).0);
+        let mut answers = Self::to(&always, ctx);
+        answers
+            .0
+            .extend(kept.iter().map(|(id, a)| (*id, a.clone())));
+        answers
+    }
+
+    /// The answer of the action `id`.
+    pub(crate) fn of(&self, id: ActionId) -> &Availability {
+        self.0.get(&id).unwrap_or(&Availability::Hidden)
+    }
+
+    fn enabled(&self, action: &dyn ext::Action) -> bool {
+        *self.of(action.id()) == Availability::Enabled
+    }
+}
+
 /// The available actions among `ids`, in that order.
 fn available<'a>(
     actions: &'a [Arc<dyn ext::Action>],
     ids: &[&str],
-    action_ctx: &ActionCtx,
+    answers: &Answers,
 ) -> Vec<&'a Arc<dyn ext::Action>> {
     ids.iter()
         .filter_map(|id| actions.iter().find(|a| a.id().0 == *id))
-        .filter(|a| a.availability(action_ctx) == Availability::Enabled)
+        .filter(|a| answers.enabled(&***a))
         .collect()
 }
 
 /// Where a paste from the menu on `target` goes: into the folder the menu
 /// was opened on, when that one folder is what the menu is about; into the
 /// pane's folder on a file, on several entries and on the empty area.
-fn paste_ctx(cx: &PaneCx<'_>, action_ctx: &ActionCtx, target: Option<&Entry>) -> ActionCtx {
+fn paste_ctx<'a>(
+    cx: &PaneCx<'_>,
+    action_ctx: &'a ActionCtx,
+    target: Option<&Entry>,
+) -> Cow<'a, ActionCtx> {
     match target {
         Some(folder)
             if folder.kind == types::EntryKind::Dir
                 && matches!(action_ctx.selection.as_slice(), [one] if one.id == folder.id) =>
         {
-            ActionCtx {
+            Cow::Owned(ActionCtx {
                 location: cx.tab.location_of(folder),
                 selection: Vec::new(),
                 ..action_ctx.clone()
-            }
+            })
         }
-        _ => action_ctx.clone(),
+        _ => Cow::Borrowed(action_ctx),
     }
 }
 
@@ -1494,19 +2122,52 @@ fn paste_entry(
         Availability::Disabled(why) if action.id().0 == "core.paste" => {
             start(ui);
             let shortcut = cx.keys.text_for(Intent::Action(action.id()));
-            greyed_entry(
-                ui,
-                action_icon(action.id().0),
-                &menu_label(action),
-                shortcut,
-                &why,
-            );
+            greyed_entry(ui, action_icon(action), &menu_label(action), shortcut, &why);
         }
         Availability::Disabled(_) | Availability::Hidden => {}
     }
 }
 
-/// The context menu (SPEC.md *Context menu*): a 260 px card of groups
+/// A submenu of an extension's own, with the actions it has to show.
+pub struct ExtensionGroup<'a> {
+    /// What it reads.
+    pub label: Text,
+    /// The name of its icon; empty for none.
+    pub icon: &'static str,
+    /// Its actions that are enabled, in the order they were registered;
+    /// never empty.
+    pub members: Vec<&'a Arc<dyn ext::Action>>,
+}
+
+/// The extensions' groups with an action that `answers` says is enabled, in
+/// the order of their keys.
+#[must_use]
+pub fn extension_groups<'a>(
+    actions: &'a [Arc<dyn ext::Action>],
+    answers: &Answers,
+) -> Vec<ExtensionGroup<'a>> {
+    let mut groups: Vec<ExtensionGroup<'a>> = Vec::new();
+    for action in actions {
+        let ActionGroup::Extension { label, icon } = action.group() else {
+            continue;
+        };
+        if !answers.enabled(&**action) {
+            continue;
+        }
+        match groups.iter_mut().find(|group| group.label == label) {
+            Some(group) => group.members.push(action),
+            None => groups.push(ExtensionGroup {
+                label,
+                icon,
+                members: vec![action],
+            }),
+        }
+    }
+    groups.sort_by_key(|group| group.label.key());
+    groups
+}
+
+/// The context menu (SPEC.md *Context menu*): a card of groups at least 260 px wide
 /// separated by hairlines, each entry with an icon slot, its label and its
 /// shortcut, destructive entries in `status/danger`, submenus opening to
 /// the right. On `entry` the file's menu — Open, Edit, Change, the
@@ -1515,25 +2176,16 @@ fn paste_entry(
 /// tooltip instead: *Paste* while the clipboard is empty — on a folder it
 /// pastes into that folder — and an entry the location's capabilities rule
 /// out (New folder, New file and Download…).
-pub fn context_menu(
-    ui: &mut egui::Ui,
-    cx: &mut PaneCx<'_>,
-    action_ctx: &ActionCtx,
-    entry_of: Option<&Entry>,
-) {
-    scrolling(ui, |ui| context_entries(ui, cx, action_ctx, entry_of));
+pub fn context_menu(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entry_of: Option<&Entry>) {
+    card_contents(ui, |ui| context_entries(ui, cx, entry_of));
 }
 
 /// The entries of [`context_menu`].
 #[allow(clippy::too_many_lines)]
-fn context_entries(
-    ui: &mut egui::Ui,
-    cx: &mut PaneCx<'_>,
-    action_ctx: &ActionCtx,
-    entry_of: Option<&Entry>,
-) {
-    card_width(ui);
+fn context_entries(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entry_of: Option<&Entry>) {
     let actions = cx.app.registry().actions();
+    let (action_ctx, answers) = menu_context(cx, entry_of);
+    let action_ctx = &*action_ctx;
     let mut any = false;
     let group_start = |ui: &mut egui::Ui, any: &mut bool, shown: &mut bool| {
         if !*shown && *any {
@@ -1563,7 +2215,7 @@ fn context_entries(
                 });
                 ui.close();
             }
-            if entry(ui, None, &t!("open-in-new-tab"), None, false).clicked() {
+            if entry(ui, Some(icons::TAB), &t!("open-in-new-tab"), None, false).clicked() {
                 cx.requests
                     .push(Request::NewTabAt(cx.tab.location_of(target)));
                 ui.close();
@@ -1575,31 +2227,30 @@ fn context_entries(
             }
             for id in *ids {
                 if *id == "menu.copy_as" {
-                    let copies = available(actions, COPY_AS, action_ctx);
+                    let copies = available(actions, COPY_AS, &answers);
                     if copies.is_empty() {
                         continue;
                     }
                     group_start(ui, &mut any, &mut shown);
-                    submenu(ui, None, &t!("menu-copy-as"), |ui| {
+                    submenu(ui, Some(icons::COPY_AS), &t!("menu-copy-as"), |ui| {
                         for action in copies {
                             action_entry(ui, cx, action_ctx, &**action);
                         }
                     });
                     continue;
                 }
-                let Some(action) = actions.iter().find(|a| a.id().0 == *id) else {
-                    continue;
-                };
-                if matches!(*id, "core.paste" | "core.paste_link") {
-                    let into = paste_ctx(cx, action_ctx, entry_of);
-                    paste_entry(ui, cx, &into, &**action, |ui| {
+                for action in listed(actions, id) {
+                    if matches!(*id, "core.paste" | "core.paste_link") {
+                        let into = paste_ctx(cx, action_ctx, entry_of);
+                        paste_entry(ui, cx, &into, &**action, |ui| {
+                            group_start(ui, &mut any, &mut shown);
+                        });
+                        continue;
+                    }
+                    listed_entry(ui, cx, action_ctx, &answers, &**action, |ui| {
                         group_start(ui, &mut any, &mut shown);
                     });
-                    continue;
                 }
-                listed_entry(ui, cx, action_ctx, &**action, |ui| {
-                    group_start(ui, &mut any, &mut shown);
-                });
             }
         }
     } else {
@@ -1628,86 +2279,65 @@ fn context_entries(
                         );
                     }
                     id => {
-                        let Some(action) = actions.iter().find(|a| a.id().0 == id) else {
-                            continue;
-                        };
-                        if id == "core.paste" {
-                            paste_entry(ui, cx, action_ctx, &**action, |ui| {
+                        for action in listed(actions, id) {
+                            if id == "core.paste" {
+                                paste_entry(ui, cx, action_ctx, &**action, |ui| {
+                                    group_start(ui, &mut any, &mut shown);
+                                });
+                                continue;
+                            }
+                            listed_entry(ui, cx, action_ctx, &answers, &**action, |ui| {
                                 group_start(ui, &mut any, &mut shown);
                             });
-                            continue;
                         }
-                        listed_entry(ui, cx, action_ctx, &**action, |ui| {
-                            group_start(ui, &mut any, &mut shown);
-                        });
                     }
                 }
             }
         }
     }
 
-    // Extensions: Compress, the plugin groups (a submenu, or the one entry
-    // of a group with one), Install as application, Compute hash….
+    // Extensions: a submenu for each group, or the one entry of a group with
+    // one; then Compute hash….
     let mut shown = false;
-    let compress = available(actions, COMPRESS, action_ctx);
-    if !compress.is_empty() {
+    for group in extension_groups(actions, &answers) {
         group_start(ui, &mut any, &mut shown);
-        submenu(ui, group_icon("Compress"), "Compress", |ui| {
-            for action in compress {
+        if let [one] = group.members.as_slice() {
+            let icon = action_icon(&***one).or_else(|| icons::in_menu(group.icon));
+            let shortcut = cx.keys.text_for(Intent::Action(one.id()));
+            if entry(ui, icon, outside(&one.label().get()), shortcut, false).clicked() {
+                cx.requests.push(Request::RunAction {
+                    action: one.id(),
+                    ctx: action_ctx.clone(),
+                });
+                ui.close();
+            }
+            continue;
+        }
+        let label = group.label.get();
+        submenu(ui, icons::in_menu(group.icon), outside(&label), |ui| {
+            for action in group.members {
                 action_entry(ui, cx, action_ctx, &**action);
             }
         });
     }
-    let mut extension_groups: Vec<&'static str> = actions
-        .iter()
-        .filter_map(|a| match a.group() {
-            ActionGroup::Extension(name) => Some(name),
-            ActionGroup::Core => None,
-        })
-        .collect();
-    extension_groups.sort_unstable();
-    extension_groups.dedup();
-    for name in extension_groups {
-        let members: Vec<&Arc<dyn ext::Action>> = actions
-            .iter()
-            .filter(|a| {
-                a.group() == ActionGroup::Extension(name)
-                    && a.availability(action_ctx) == Availability::Enabled
-            })
-            .collect();
-        match members.as_slice() {
-            [] => {}
-            [one] => {
-                group_start(ui, &mut any, &mut shown);
-                let one: &dyn ext::Action = &***one;
-                let icon = action_icon(one.id().0).or_else(|| group_icon(name));
-                let shortcut = cx.keys.text_for(Intent::Action(one.id()));
-                if entry(ui, icon, &one.label(), shortcut, false).clicked() {
-                    cx.requests.push(Request::RunAction {
-                        action: one.id(),
-                        ctx: action_ctx.clone(),
-                    });
-                    ui.close();
-                }
-            }
-            _ => {
-                group_start(ui, &mut any, &mut shown);
-                submenu(ui, group_icon(name), name, |ui| {
-                    for action in members {
-                        action_entry(ui, cx, action_ctx, &**action);
-                    }
-                });
-            }
-        }
-    }
-    if let Some(hash) = available(actions, &["core.hash"], action_ctx).first() {
+    if let Some(hash) = available(actions, &["core.hash"], &answers).first() {
         group_start(ui, &mut any, &mut shown);
         action_entry(ui, cx, action_ctx, &***hash);
     }
 
-    // Info: Properties on a selection, Folder properties on the empty area.
+    // Info: Calculate size on folders, Properties on a selection, Folder
+    // properties on the empty area.
     let mut shown = false;
     group_start(ui, &mut any, &mut shown);
+    if action_ctx.selection.iter().any(app::has_contents) {
+        intent_entry(
+            ui,
+            cx,
+            Some(icons::CALCULATE),
+            &t!("menu-calculate-size"),
+            Intent::CalculateSize,
+        );
+    }
     let label = if entry_of.is_some() {
         t!("properties")
     } else {
@@ -1718,7 +2348,32 @@ fn context_entries(
 
 #[cfg(test)]
 mod tests {
-    use super::held;
+    use super::{COPY_AS, EMPTY_GROUPS, FILE_GROUPS, action_icon, held};
+
+    /// SPEC.md *Context menu*: every entry of Rick's own has an icon.
+    #[test]
+    fn every_action_of_ricks_own_in_the_menu_has_an_icon() {
+        let fake = std::sync::Arc::new(platform::Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let app = app::App::new(app::Config {
+            platform: fake.clone(),
+            ui: std::sync::Arc::new(crate::EguiHost::new()),
+            extensions: Vec::new(),
+            config_dir: Some(platform::ConfigDir::config_dir(fake.as_ref())),
+            start: None,
+        });
+        let listed = || {
+            let groups = FILE_GROUPS.iter().chain(EMPTY_GROUPS);
+            groups.chain([&COPY_AS]).copied().flatten().copied()
+        };
+        let mut seen = 0;
+        for action in app.registry().actions() {
+            if listed().any(|id| id == action.id().0) {
+                seen += 1;
+                assert!(action_icon(&**action).is_some(), "{}", action.id().0);
+            }
+        }
+        assert!(seen > 15, "{seen} actions of the menu's lists");
+    }
 
     /// SPEC.md *A menu that does not fit*: a card is held in its room the
     /// way egui holds an area on the screen, so that a card that fits

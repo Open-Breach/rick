@@ -6,8 +6,9 @@
 //! nor `tracker3` installed — reports it here, quietly: nothing is shown
 //! where the extension would have worked, and the Extensions dialogue
 //! marks the plugin with the attention dot and gives the reason (SPEC.md
-//! *Attention*). The host and the plugins share this crate, so what a
-//! plugin reports the host reads.
+//! *Attention*). A plugin that shares this crate with the host reports into
+//! the host's list; one with a copy of its own hands on what it reports
+//! ([`forward`]).
 //!
 //! # Worked example
 //!
@@ -29,7 +30,7 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use types::ExtId;
 
@@ -41,16 +42,36 @@ fn reports() -> MutexGuard<'static, BTreeMap<&'static str, String>> {
     REPORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Takes a report, or `None` where one is taken back; see [`forward`].
+pub type Report = Box<dyn Fn(ExtId, Option<String>) + Send + Sync>;
+
+static ELSEWHERE: OnceLock<Report> = OnceLock::new();
+
+/// Has every [`report`] and [`clear`] of this copy of the crate handed to
+/// `report`, for good: a plugin with a copy of its own tells Rick. `false`
+/// when it was done before.
+#[must_use]
+pub fn forward(report: Report) -> bool {
+    ELSEWHERE.set(report).is_ok()
+}
+
 /// Says that the extension `id` needs the user's attention, with the
 /// reason its card gives, a sentence in the user's language. A later
 /// report replaces an earlier one.
 pub fn report(id: ExtId, reason: impl Into<String>) {
-    reports().insert(id.0, reason.into());
+    let reason = reason.into();
+    match ELSEWHERE.get() {
+        Some(elsewhere) => elsewhere(id, Some(reason)),
+        None => drop(reports().insert(id.0, reason)),
+    }
 }
 
 /// Takes the report of `id` back: it is in order again.
 pub fn clear(id: ExtId) {
-    reports().remove(id.0);
+    match ELSEWHERE.get() {
+        Some(elsewhere) => elsewhere(id, None),
+        None => drop(reports().remove(id.0)),
+    }
 }
 
 /// Why the extension with this id needs attention, if it said so.

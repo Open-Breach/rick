@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ext::platform::Fake;
 use ext::{
     Action, ActionCtx, ActionId, ActionOutcome, Availability, Invocation, Level, PaneId, Provider,
     Registry, UiHost,
 };
 use ext_vfs_archive::{Format, create};
+use platform::Fake;
 use runtime::JobRunner;
 use types::{ConflictAnswer, Entry, Location, Resolution};
 
@@ -66,10 +66,7 @@ fn harness() -> Harness {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(
-        vfs_local::PROVIDER_ID,
-        ext::platform::paths::from_path(path),
-    )
+    Location::new(vfs_local::PROVIDER_ID, sys::paths::from_path(path))
 }
 
 fn entries(paths: &[PathBuf]) -> Vec<Entry> {
@@ -127,6 +124,27 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// What a selection holds is looked up by the job and not while the action
+/// runs, where a deep folder would hold Rick up: what is missing fails the
+/// job.
+#[test]
+fn the_job_looks_up_what_there_is_to_compress() {
+    let h = harness();
+    let (docs, note) = tree(h.dir.path());
+    let ctx = h.ctx(h.dir.path(), &[docs, note.clone()]);
+    fs::remove_file(&note).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        h.run(actions::COMPRESS, ctx),
+        ActionOutcome::Started(_)
+    ));
+    let archives = fs::read_dir(h.dir.path()).map_or(0, |dir| {
+        dir.flatten()
+            .filter(|e| actions::is_archive(&e.file_name().to_string_lossy()))
+            .count()
+    });
+    assert_eq!(archives, 0, "no archive of a part");
 }
 
 /// A tree to compress: `docs/` with two files and a folder, and a file
@@ -354,6 +372,53 @@ fn an_existing_name_asks_through_the_conflict_queue_and_a_folder_merges() {
     assert!(docs.join("extra.txt").is_file(), "merged, not replaced");
 }
 
+/// Extract here: an entry behind a link that leads out of the folder is not
+/// written, nobody is asked about it, the rest is extracted and the job
+/// says which one is missing.
+#[test]
+fn what_a_link_would_carry_out_of_the_folder_is_left_out_and_named() {
+    let mut h = harness();
+    let (jobs, mut events) = JobRunner::with_events();
+    h.jobs = jobs;
+    let root = h.dir.path().join("downloads");
+    let outside = h.dir.path().join("outside");
+    for folder in [&root, &outside] {
+        fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+    }
+    if sys::fs::symlink(&outside, &root.join("probe")).is_err() {
+        // Not every Windows user may make links.
+        return;
+    }
+    fs::write(outside.join("taken"), "mine").unwrap_or_else(|e| panic!("{e}"));
+    let archive = root.join("made.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap_or_else(|e| panic!("{e}")));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.add_symlink("docs", "../outside", options)
+        .unwrap_or_else(|e| panic!("{e}"));
+    for name in ["docs/marker", "docs/taken", "last"] {
+        zip.start_file(name, options)
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::io::Write::write_all(&mut zip, b"theirs").unwrap_or_else(|e| panic!("{e}"));
+    }
+    zip.finish().unwrap_or_else(|e| panic!("{e}"));
+
+    h.run(EXTRACT_HERE, h.ctx(&root, &[archive]));
+    assert_eq!(
+        contents(&outside),
+        [("taken".to_owned(), "mine".to_owned())]
+    );
+    assert!(root.join("last").is_file());
+    let failed = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+        runtime::JobEvent::Finished { result, .. } => result.err().map(|e| e.to_string()),
+        _ => None,
+    });
+    let said = failed.unwrap_or_else(|| panic!("the job says nothing"));
+    assert!(
+        said.contains("docs/marker") && said.contains("docs/taken"),
+        "{said}"
+    );
+}
+
 #[test]
 fn the_extension_registers_five_actions() {
     let h = harness();
@@ -361,6 +426,6 @@ fn the_extension_registers_five_actions() {
     assert_eq!(h.registry.extensions(), &[ID]);
     for action in h.registry.actions() {
         assert!(action.id().0.starts_with("compress."));
-        assert_eq!(action.group(), ext::ActionGroup::Core);
+        assert_eq!(action.group(), actions::GROUP);
     }
 }

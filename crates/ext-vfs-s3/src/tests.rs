@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ext::{Capabilities, ConnectionFieldKind, Registry};
+use ext::{Capabilities, FieldKind, Registry};
 use platform::Fake;
 use types::{EntryKind, Location};
 
@@ -175,7 +175,7 @@ fn the_schema_names_the_fields_and_the_secret() {
     );
     assert!(matches!(
         schema.field("path_style").map(|f| &f.kind),
-        Some(ConnectionFieldKind::Bool { default: true })
+        Some(FieldKind::Check { on: true })
     ));
 }
 
@@ -188,7 +188,7 @@ fn the_extension_registers_a_provider_and_a_connector_with_the_platform() {
         Err(types::Error::Unsupported(_))
     ));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake);
+    let mut registry = Registry::with_host(platform::lend(fake));
     registry.load(&ext).unwrap_or_else(|e| panic!("{e}"));
     let provider = &registry.providers()[0];
     assert_eq!(provider.id(), PROVIDER_ID);
@@ -219,7 +219,7 @@ fn the_extension_registers_a_provider_and_a_connector_with_the_platform() {
 fn the_root_lists_the_accounts_without_a_request() {
     use futures::StreamExt as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake)));
     let provider = S3Provider::new(Arc::clone(&conns));
     conns.update(vec![
         ext::Connection {
@@ -282,7 +282,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
         return;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake.clone()));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake.clone())));
     let provider = S3Provider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -528,7 +528,7 @@ fn against_a_store_list_upload_download_move_across_buckets_and_delete_round_tri
 fn capabilities_say_what_each_place_offers() {
     ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = S3Provider::new(Arc::new(S3Connections::new(fake)));
+    let provider = S3Provider::new(Arc::new(S3Connections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     let creating = Capabilities::CREATE_DIR | Capabilities::CREATE_FILE;
 
@@ -592,19 +592,17 @@ fn a_flat_listing_gives_the_files_and_each_folder_once() {
     );
 }
 
-/// An address on this machine that refuses a connection: a port that was
-/// free a moment ago and has no listener.
-fn refusing_address() -> std::net::SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
-}
+/// An address on this machine that refuses a connection. The system never
+/// hands out port 1, so no server of another test can come to listen on it,
+/// as it can on a port that was bound and let go.
+const REFUSING_ADDRESS: &str = "127.0.0.1:1";
 
 /// A request that never reaches the service is a lost connection, which
 /// keeps the pane where it is, and no error of the plugin's own (SPEC.md
 /// *Removed and unreachable locations*).
 #[test]
 fn a_refused_connection_is_a_lost_connection() {
-    let url = format!("http://{}/", refusing_address());
+    let url = format!("http://{REFUSING_ADDRESS}/");
     super::client::install_crypto();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -706,7 +704,7 @@ pub(crate) fn listing_body(key: &str) -> String {
 pub(crate) fn connected(endpoint: &str, buckets: &str) -> (Arc<S3Connections>, S3Provider) {
     use platform::Secrets as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake.clone()));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake.clone())));
     let provider = S3Provider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -1320,7 +1318,7 @@ fn against_a_store_named_buckets_show_without_listing_and_refusals_keep_their_co
         .map_or(0, |d| d.as_millis());
     let bucket = format!("rick-named-{stamp}");
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(S3Connections::new(fake.clone()));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake.clone())));
     let provider = S3Provider::new(Arc::clone(&conns));
     // admin: lists; named: the same key with the bucket and a mistyped one
     // named; pasted: the bucket's address as the endpoint; badkey and
@@ -1636,7 +1634,7 @@ fn a_mistyped_bucket_name_is_caught_per_name_either_way() {
 #[test]
 fn an_unreachable_host_fails_the_first_check_and_the_rest_is_not_run() {
     use ext::CheckOutcome::{Failed, NotRun};
-    let (good, lines) = test_of(&format!("http://{}", refusing_address()), "packages");
+    let (good, lines) = test_of(&format!("http://{REFUSING_ADDRESS}"), "packages");
     assert!(!good);
     assert_eq!(
         outcomes(&lines),
@@ -1768,4 +1766,60 @@ fn the_connector_tests_with_the_typed_secret_or_the_keychain_s_and_stores_nothin
     assert!(!run(Some("nobody"), "").good);
     // The test builds its own client and leaves the connection's alone.
     assert!(!conns.is_connected("test"), "the test left a client behind");
+}
+
+/// The interface keeps whether a connection is open until it is told of a
+/// change, and it is told once for each, when it may ask at once.
+#[test]
+fn a_connection_that_opens_or_closes_is_told_of_once() {
+    use std::sync::Mutex;
+
+    use ext::Connector as _;
+    use platform::Secrets as _;
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let conns = Arc::new(S3Connections::new(platform::lend(fake.clone())));
+    let connection = |region: &str| {
+        let settings = [("access_key", "key"), ("region", region)];
+        let settings = settings.map(|(key, text)| (key.to_owned(), text.to_owned()));
+        ext::Connection {
+            name: "work".into(),
+            settings: settings.into(),
+        }
+    };
+    let key = ext::secret_key(PROVIDER_ID, "work", "secret_key");
+    fake.store_secret(&key, "secret")
+        .unwrap_or_else(|e| panic!("{e}"));
+    // What it answers when it says that it changed.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (tell, asked) = (Arc::clone(&told), Arc::downgrade(&conns));
+    conns.on_change(Arc::new(move || {
+        let open = asked
+            .upgrade()
+            .is_some_and(|conns| conns.is_connected("work"));
+        tell.lock().unwrap_or_else(|e| panic!("{e}")).push(open);
+    }));
+    let said = || std::mem::take(&mut *told.lock().unwrap_or_else(|e| panic!("{e}")));
+    let open = || {
+        let client = runtime::block_on(conns.client("work"));
+        client.map_or_else(|e| panic!("{e}"), drop);
+    };
+
+    conns.update(vec![connection("auto")]);
+    assert!(said().is_empty() && !conns.is_connected("work"));
+    // Opened by whoever needs it first, a listing for one.
+    open();
+    open();
+    assert_eq!(said(), [true]);
+    conns.update(vec![connection("auto")]);
+    assert!(said().is_empty() && conns.is_connected("work"));
+    conns.disconnect("work");
+    conns.disconnect("work");
+    assert_eq!(said(), [false]);
+    // One that is another now is closed, and one that is gone.
+    open();
+    conns.update(vec![connection("eu-west-1")]);
+    assert_eq!(said(), [true, false]);
+    open();
+    conns.update(Vec::new());
+    assert_eq!(said(), [true, false]);
 }

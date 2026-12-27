@@ -4,6 +4,7 @@
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
+use ext::t;
 use serde::Deserialize;
 use types::Error;
 
@@ -24,8 +25,30 @@ fn message(text: impl Into<String>) -> Error {
     }
 }
 
+/// What is wrong with a JSON, without the text that stood where none
+/// belongs: that may be the key or the token itself.
+fn wrong(error: &serde_json::Error) -> String {
+    let said = error.to_string();
+    match said.split_once("string \"") {
+        Some((before, _)) => format!("{before}string at column {}", error.column()),
+        None => said,
+    }
+}
+
+/// `path`, where a key file could not be read, as an error may name it. A
+/// text that does not look like a path may be the key itself, typed without
+/// the JSON around it.
+pub(crate) fn path_to_show(path: &str) -> &str {
+    let file = std::path::Path::new(path);
+    if file.is_absolute() || file.extension().is_some_and(|ext| ext == "json") {
+        path
+    } else {
+        "…"
+    }
+}
+
 /// What a service account's key file holds, the parts that matter.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 pub struct ServiceAccount {
     /// The account's e-mail, the JWT's issuer.
     pub client_email: String,
@@ -34,6 +57,16 @@ pub struct ServiceAccount {
     /// Where the JWT is exchanged for a token.
     #[serde(default = "default_token_uri")]
     pub token_uri: String,
+}
+
+/// Without the key.
+impl std::fmt::Debug for ServiceAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceAccount")
+            .field("client_email", &self.client_email)
+            .field("token_uri", &self.token_uri)
+            .finish_non_exhaustive()
+    }
 }
 
 fn default_token_uri() -> String {
@@ -47,11 +80,7 @@ impl ServiceAccount {
     ///
     /// The plugin's error when the text is not a service account's JSON.
     pub fn parse(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| {
-            message(format!(
-                "the service account key is not the JSON of one: {e}"
-            ))
-        })
+        serde_json::from_str(json).map_err(|e| message(t!("gcs-key-not-json", error = wrong(&e))))
     }
 
     /// The DER of the private key, out of its PEM.
@@ -64,7 +93,7 @@ impl ServiceAccount {
             .collect();
         base64::engine::general_purpose::STANDARD
             .decode(body)
-            .map_err(|e| message(format!("the private key is not PEM: {e}")))
+            .map_err(|e| message(t!("gcs-key-not-pem", error = e.to_string())))
     }
 
     /// A signed JWT asking for a token valid from `now` for an hour.
@@ -75,10 +104,10 @@ impl ServiceAccount {
     pub fn jwt(&self, now: SystemTime) -> Result<String, Error> {
         let der = self.key_der()?;
         let key = ring::signature::RsaKeyPair::from_pkcs8(&der)
-            .map_err(|e| message(format!("the private key is not an RSA PKCS#8 key: {e}")))?;
+            .map_err(|e| message(t!("gcs-key-not-rsa", error = e.to_string())))?;
         let iat = now
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(|_| message("the clock is before 1970"))?
+            .map_err(|_| message(t!("gcs-clock-before-1970")))?
             .as_secs();
         let exp = iat + LIFETIME.as_secs();
         let header = base64url(br#"{"alg":"RS256","typ":"JWT"}"#);
@@ -108,12 +137,21 @@ fn base64url(bytes: &[u8]) -> String {
 }
 
 /// A bearer token and when to renew it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Token {
     /// The token itself.
     pub access_token: String,
     /// When it should be renewed: its end less a margin.
     pub renew_at: SystemTime,
+}
+
+/// Without the token itself.
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Token")
+            .field("renew_at", &self.renew_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Token {
@@ -133,8 +171,12 @@ struct TokenResponse {
 
 /// A token's fields out of the token endpoint's answer, valid from `now`.
 pub(crate) fn parse_token(json: &str, now: SystemTime) -> Result<Token, Error> {
-    let response: TokenResponse = serde_json::from_str(json)
-        .map_err(|e| message(format!("the token endpoint answered no token: {e}")))?;
+    let response: TokenResponse = serde_json::from_str(json).map_err(|e| {
+        message(format!(
+            "the token endpoint answered no token: {}",
+            wrong(&e)
+        ))
+    })?;
     let lifetime = response.expires_in.map_or(LIFETIME, Duration::from_secs);
     Ok(Token {
         access_token: response.access_token,
@@ -148,7 +190,10 @@ pub(crate) async fn fetch_token(
     account: &ServiceAccount,
 ) -> Result<Token, Error> {
     let now = SystemTime::now();
-    let jwt = account.jwt(now)?;
+    // To read an RSA key and to sign with it is arithmetic for a while, and
+    // the plugin has one thread for all else.
+    let signer = account.clone();
+    let jwt = ext::runtime::compute::run(move || signer.jwt(now)).await?;
     let body =
         format!("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={jwt}");
     let response = http
@@ -157,13 +202,14 @@ pub(crate) async fn fetch_token(
         .body(body)
         .send()
         .await
-        .map_err(|e| message(format!("the token endpoint did not answer: {e}")))?;
+        .map_err(|e| message(t!("gcs-token-no-answer", error = e.to_string())))?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(message(format!(
-            "the token endpoint refused the service account ({status}): {}",
-            text.chars().take(200).collect::<String>()
+        return Err(message(t!(
+            "gcs-token-refused",
+            status = status.to_string(),
+            answer = text.chars().take(200).collect::<String>()
         )));
     }
     parse_token(&text, now)

@@ -51,6 +51,9 @@ default_set=(
   "preview-markup|[^|]*|previewer"
   "preview-hex|[^|]*|previewer"
   "preview-icons|[^|]*|previewer"
+  "preview-sheet|[^|]*|previewer"
+  "preview-font|[^|]*|previewer"
+  "preview-ebook|[^|]*|previewer"
   "search-walk|Subdirectory search|search-index"
   "action-compress|Compress and extract|action"
   "action-compare|Compare|action"
@@ -67,6 +70,11 @@ separate=(
   "vfs-gcs|Google Cloud Storage|provider"
   "preview-office|[^|]*|previewer"
   "preview-3d|[^|]*|previewer"
+  "preview-psd|[^|]*|previewer"
+  "preview-data|[^|]*|previewer"
+  "preview-raw|[^|]*|previewer"
+  "preview-mail|[^|]*|previewer"
+  "preview-notebook|[^|]*|previewer"
 )
 # The media previewer is in the default set on Linux, where GStreamer is
 # the system's, and separate where the runtime travels with it.
@@ -94,8 +102,12 @@ echo "$out"
 # The plugin of `spec` is listed as loaded with its points.
 loaded() {
   local id="${1%%|*}" rest="${1#*|}"
-  local name="${rest%%|*}" points="${rest#*|}"
-  echo "$out" | grep -Eq "^$id +$name +[^ ]+ +$points +loaded +" || { echo "$id plugin not loaded with points '$points'"; exit 1; }
+  # Cut at the last bar: a name may be a pattern with one in it.
+  local name="${rest%|*}" points="${rest##*|}"
+  # A here-string, not a pipe: grep -q stops reading at the first match,
+  # and under pipefail the echo's broken pipe failed the check at random
+  # (ci.yml run 46936034244, bundle job).
+  grep -Eq "^$id +$name +[^ ]+ +$points +loaded +" <<<"$out" || { echo "$id plugin not loaded with points '$points'"; exit 1; }
 }
 
 here=("${default_set[@]}")

@@ -1,12 +1,15 @@
 //! Windows: the Recycle Bin through `IFileOperation`, `ShellExecute`, the
 //! shell Properties dialogue, `%APPDATA%\Rick`, the drives from
 //! `GetLogicalDrives` with `GetVolumeInformationW` and `GetDiskFreeSpaceExW`
-//! and ejected through `DeviceIoControl`, the known folders through
+//! and ejected through `DeviceIoControl`, network shares by their UNC path
+//! through `WNetAddConnection3W`, the known folders through
 //! `SHGetKnownFolderPath`, the Recent folder's shortcuts resolved with
-//! `IShellLinkW`, and drag and drop through OLE's `DoDragDrop` and the
+//! `IShellLinkW`, files on the clipboard as `CF_HDROP`, and drag and drop through OLE's `DoDragDrop` and the
 //! cursor position.
 
+pub(crate) mod clipboard;
 mod drag;
+mod shares;
 
 use std::ffi::c_void;
 use std::fs;
@@ -16,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::SystemTime;
 
-use types::Error;
+use types::{CancelToken, Error};
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Foundation::{HWND, PROPERTYKEY, RPC_E_CHANGED_MODE};
 use windows::Win32::Storage::FileSystem::{
@@ -54,15 +57,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, Interface, PCWSTR, PWSTR, w};
 
+use crate::ImageFormat;
 use crate::Native;
-use crate::fs::windows::{filetime, io_error, wide};
 use crate::traits::{
     Activation, Application, Chrome, ConfigDir, ControlsSide, DesktopBackground, DragSource,
-    DropTarget, Elevate, ElevatedOutput, ImageFormat, IncomingFiles, Monitor, Mount, OpenWith,
-    Point, Properties, PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder,
-    StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
-    WindowRef,
+    DropTarget, Elevate, IncomingFiles, Monitor, Mount, OpenWith, Point, Properties,
+    PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder, StandardFolders, Terminal, Trash,
+    Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
+use crate::{AskShare, ShareAddress};
+use crate::{ElevatedOutput, TrashedItem};
+use sys::fs::windows::{filetime, io_error, wide};
 
 /// `System.Recycle.DeletedFrom`: the folder a recycled item came from.
 const PKEY_RECYCLE_DELETED_FROM: PROPERTYKEY = PROPERTYKEY {
@@ -425,7 +430,11 @@ fn system_drive() -> Option<char> {
 
 impl Volumes for Native {
     /// Every drive letter with the volume label, the drive type, the file
-    /// system and the free space; the system drive first.
+    /// system and the free space; the system drive first. None is a system
+    /// volume: a volume without a drive letter, the EFI or the recovery
+    /// partition, has no path to open and is not listed (SPEC.md *System
+    /// volumes*). After the drives, the network shares Windows is connected
+    /// to without a drive letter.
     fn volumes(&self) -> Result<Vec<Volume>, Error> {
         // SAFETY: a plain query with no pointers.
         let mask = unsafe { GetLogicalDrives() };
@@ -501,6 +510,7 @@ impl Volumes for Native {
                 total,
                 free,
                 read_only,
+                system: false,
             });
         }
         // The system drive first, the rest by letter.
@@ -508,6 +518,7 @@ impl Volumes for Native {
             let letter = v.mount_point.to_string_lossy().chars().next();
             (letter != system, letter)
         });
+        out.extend(shares::connected());
         Ok(out)
     }
 
@@ -559,6 +570,21 @@ impl Volumes for Native {
         // SAFETY: balances the successful `CreateFileW` above.
         let _ = unsafe { CloseHandle(handle) };
         result
+    }
+
+    /// By the UNC path, through `WNetAddConnection3W`, which asks for the
+    /// password itself.
+    fn connect_share(
+        &self,
+        address: &ShareAddress,
+        _ask: &AskShare<'_>,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, Error> {
+        shares::connect(address, cancel)
+    }
+
+    fn disconnect_share(&self, volume: &Volume) -> Result<(), Error> {
+        shares::disconnect(volume)
     }
 
     /// The shell's format dialogue is part of the system.
@@ -687,7 +713,8 @@ impl Mount for Native {
              else {{ $image | Get-Disk | Get-Partition | Get-Volume }}; \
              $volumes | Where-Object {{ $_.DriveLetter }} | ForEach-Object {{ $_.DriveLetter.ToString() }}"
         );
-        let output = std::process::Command::new("powershell.exe")
+        let mut powershell = std::process::Command::new("powershell.exe");
+        let output = crate::process::no_window(&mut powershell)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -743,6 +770,7 @@ impl Mount for Native {
             total: None,
             free: None,
             read_only: format == ImageFormat::Iso,
+            system: false,
         })
     }
 }
@@ -962,7 +990,9 @@ impl OpenWith for Native {
             .map_err(Error::from_io)
     }
 
-    /// Notepad, which every Windows has: one window a file.
+    /// Notepad, which every Windows has: one window a file, whatever the
+    /// files' types. Not each file's own association, as on Linux: the
+    /// shell's `open` of a `.bat` or a `.cmd` runs it.
     fn open_in_text_editor(&self, paths: &[PathBuf]) -> Result<(), Error> {
         for path in paths {
             let dir = path.parent().unwrap_or(path);
@@ -1102,7 +1132,8 @@ impl Terminal for Native {
             process
         } else {
             let mut process = std::process::Command::new("cmd.exe");
-            process
+            // The one that runs `start`; the one it starts has a window.
+            crate::process::no_window(&mut process)
                 .args(["/c", "start", "", "/D"])
                 .arg(&dir)
                 .arg("cmd.exe");

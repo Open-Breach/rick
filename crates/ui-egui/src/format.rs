@@ -97,6 +97,38 @@ impl Dates {
     }
 }
 
+/// The largest sizes [`size`] writes, one for every unit: four digits, a
+/// unit's last value before the next unit takes over.
+pub(crate) fn longest_sizes() -> impl Iterator<Item = String> {
+    (0..6).map(|power| size(Some(1000 << (10 * power))))
+}
+
+/// Every form a date takes in `format`: today, yesterday and the weekdays
+/// before them, and in another year every month with each day of the week,
+/// before and after noon. The longest of them is the longest date there
+/// is, but for the widths of its digits.
+pub(crate) fn date_forms(now: SystemTime, format: DateFormat) -> Vec<String> {
+    local(now).map_or_default(|now| forms(&now, format, system_locale()))
+}
+
+fn forms(now: &Zoned, format: DateFormat, locale: Locale) -> Vec<String> {
+    let today = now.date();
+    let recent = (0..=6).filter_map(|days| {
+        let span = jiff::Span::new().days(days);
+        today.checked_sub(span).ok()
+    });
+    let year = today.year().saturating_sub(1);
+    let months = (1..=12).flat_map(|month| {
+        (22..=28).filter_map(move |day| jiff::civil::Date::new(year, month, day).ok())
+    });
+    recent
+        .chain(months)
+        .flat_map(|date| [10, 22].map(|hour| date.at(hour, 28, 0, 0)))
+        .filter_map(|time| time.to_zoned(now.time_zone().clone()).ok())
+        .map(|time| written(&time, now, format, locale))
+        .collect()
+}
+
 /// A time exactly, `YYYY-MM-DD HH:MM:SS` in local time, whatever the
 /// setting.
 #[must_use]
@@ -114,12 +146,36 @@ pub fn brief(time: Option<SystemTime>, now: SystemTime) -> String {
         return String::new();
     };
     match days_ago(&time, &now) {
-        0 => format!("Today {}", write(&time, "%H:%M")),
-        1 => format!("Yesterday {}", write(&time, "%H:%M")),
+        0 | 1 => format!("{} {}", smart_day(&time, &now), write(&time, "%H:%M")),
         2..=6 => write(&time, "%a %H:%M"),
         _ if time.year() == now.year() => write(&time, "%b %-d"),
         _ => write(&time, "%Y-%m-%d"),
     }
+}
+
+/// When the days begin that a list is grouped by, as the smart dates tell
+/// them, and when today ends: the user's days, which a change of the clocks
+/// makes shorter or longer. `None` for a time the calendar does not have.
+#[must_use]
+pub fn days(now: SystemTime) -> Option<(model::Days, SystemTime)> {
+    days_of(&local(now)?)
+}
+
+fn days_of(now: &Zoned) -> Option<(model::Days, SystemTime)> {
+    let start = |date: jiff::civil::Date| {
+        date.to_zoned(now.time_zone().clone())
+            .ok()
+            .map(SystemTime::from)
+    };
+    let today = now.date();
+    let before = |days: i32| today.checked_sub(jiff::Span::new().days(days)).ok();
+    let days = model::Days {
+        today: start(today)?,
+        yesterday: start(before(1)?)?,
+        week: start(before(6)?)?,
+        month: start(today.first_of_month())?,
+    };
+    Some((days, start(today.tomorrow().ok()?)?))
 }
 
 /// The calendar days from the day of `time` to the day of `now`, each in
@@ -150,8 +206,8 @@ fn written(time: &Zoned, now: &Zoned, format: DateFormat, locale: Locale) -> Str
 /// written as a date, never as a weekday.
 fn smart_day(time: &Zoned, now: &Zoned) -> String {
     match days_ago(time, now) {
-        0 => "Today".to_owned(),
-        1 => "Yesterday".to_owned(),
+        0 => t!("group-date-today"),
+        1 => t!("group-date-yesterday"),
         2..=6 => write(time, "%a"),
         _ if time.year() == now.year() => write(time, "%b %-d"),
         _ => write(time, "%b %-d %Y"),
@@ -309,6 +365,25 @@ pub fn stamp(time: SystemTime) -> String {
     local_time(time, "%Y-%m-%d %H:%M")
 }
 
+/// What the Type column says of `entry`: [`model::type_of`] in the user's
+/// language where it is a word.
+#[must_use]
+pub fn type_text(entry: &types::Entry) -> String {
+    type_label(model::type_of(entry))
+}
+
+/// [`type_text`] for the type text of a model.
+#[must_use]
+pub fn type_label(type_name: String) -> String {
+    match type_name.as_str() {
+        model::FOLDER_TYPE => t!("type-folder"),
+        model::FILE_TYPE => t!("type-file"),
+        model::LINK_TYPE => t!("preview-type-link"),
+        model::SPECIAL_TYPE => t!("preview-type-special"),
+        _ => type_name,
+    }
+}
+
 /// The type of an entry in words, as the head of a dialogue names it:
 /// *Folder*, *Symbolic link*, *JPEG image*, *PDF document*, *Executable
 /// file*. A file is named after the family of its extension; one in no
@@ -357,7 +432,7 @@ fn named_type(kind: &EntryKind, name: &str, executable: bool, binary: bool) -> S
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico" | "heic"
         | "avif" | "svg" => t!("type-image", format = format),
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" => t!("type-video", format = format),
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => {
+        "mp3" | "flac" | "wav" | "ogg" | "oga" | "m4a" | "aac" | "opus" => {
             t!("type-audio", format = format)
         }
         "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => {
@@ -410,6 +485,33 @@ mod tests {
         assert_eq!(binary_type_name(&file, "rider", true), "Executable file");
     }
 
+    /// Every date of the last two years has one of the forms the date
+    /// columns are sized by, digits aside, and so has every size.
+    #[test]
+    fn every_date_and_size_has_one_of_the_forms_measured() {
+        crate::english();
+        let plain = |text: String| text.replace(|c: char| c.is_ascii_digit(), "0");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        let zoned = Zoned::try_from(now).unwrap_or_else(|e| panic!("{e}"));
+        for locale in [Locale::POSIX, Locale::en_US, Locale::de_CH, Locale::ja_JP] {
+            for format in DateFormat::ALL {
+                let forms: Vec<String> = forms(&zoned, format, locale)
+                    .into_iter()
+                    .map(plain)
+                    .collect();
+                let longest = forms.iter().map(|form| form.chars().count()).max();
+                for hours in (0..730 * 24).step_by(7) {
+                    let time = Zoned::try_from(now - Duration::from_secs(hours * 3600))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    let date = written(&time, &zoned, format, locale);
+                    assert!(Some(date.chars().count()) <= longest, "{date} {locale:?}");
+                }
+            }
+        }
+        let sizes: Vec<String> = longest_sizes().map(plain).collect();
+        assert_eq!(sizes[..3], ["0000 B", "0000 KiB", "0000 MiB"]);
+    }
+
     #[test]
     fn sizes_pick_a_unit() {
         assert_eq!(size(None), "—");
@@ -423,6 +525,7 @@ mod tests {
 
     #[test]
     fn dates_are_relative_when_recent() {
+        crate::english();
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + 12 * 3600);
         let smart = DateFormat::SmartTime;
         assert_eq!(date(None, now, smart), (String::new(), String::new()));
@@ -444,6 +547,30 @@ mod tests {
     }
 
     /// A moment in UTC, for dates that read the same on every machine.
+    /// The groups by date begin where the user's days do: at midnight of
+    /// the user's time zone, also over a change of the clocks.
+    #[test]
+    fn days_begin_at_the_users_midnight() {
+        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap_or(jiff::tz::TimeZone::UTC);
+        let time = |month: i8, day: i8, hour: i8| -> SystemTime {
+            jiff::civil::date(2026, month, day)
+                .at(hour, 0, 0, 0)
+                .to_zoned(berlin.clone())
+                .map_or(SystemTime::UNIX_EPOCH, SystemTime::from)
+        };
+        let now = jiff::civil::date(2026, 4, 2)
+            .at(1, 0, 0, 0)
+            .to_zoned(berlin.clone())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let expected = model::Days {
+            today: time(4, 2, 0),
+            yesterday: time(4, 1, 0),
+            week: time(3, 27, 0),
+            month: time(4, 1, 0),
+        };
+        assert_eq!(days_of(&now), Some((expected, time(4, 3, 0))));
+    }
+
     fn at(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Zoned {
         jiff::civil::date(year, month, day)
             .at(hour, minute, 7, 0)
@@ -454,6 +581,7 @@ mod tests {
     /// Issue 149: the four date formats, as SPEC.md *Dates* writes them.
     #[test]
     fn the_four_date_formats_write_a_date_as_the_spec_does() {
+        crate::english();
         // Today is Thursday 2026-08-27.
         let now = at(2026, 8, 27, 16, 30);
         let cases = [

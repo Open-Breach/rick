@@ -5,10 +5,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use ext::Color;
+use ext::t;
+use sys::process::no_window;
 use types::Error;
+
+use crate::copies::{Copies, Listener, lock};
 
 /// What Subversion says about one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,16 +54,16 @@ impl FileStatus {
 
     /// The column text.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Modified => "Modified",
-            Self::Added => "Added",
-            Self::Deleted => "Deleted",
-            Self::Replaced => "Replaced",
-            Self::Conflict => "Conflict",
-            Self::Missing => "Missing",
-            Self::Unversioned => "Unversioned",
-            Self::Contains => "Changes inside",
+            Self::Modified => t!("svn-status-modified"),
+            Self::Added => t!("svn-status-added"),
+            Self::Deleted => t!("svn-status-deleted"),
+            Self::Replaced => t!("svn-status-replaced"),
+            Self::Conflict => t!("svn-status-conflict"),
+            Self::Missing => t!("svn-status-missing"),
+            Self::Unversioned => t!("svn-status-unversioned"),
+            Self::Contains => t!("svn-status-contains"),
         }
     }
 
@@ -129,7 +133,7 @@ pub struct Snapshot {
 #[derive(Debug, thiserror::Error)]
 pub enum SvnError {
     /// The location is not inside a working copy.
-    #[error("not inside a Subversion working copy")]
+    #[error("{}", t!("svn-not-a-working-copy"))]
     NotAWorkingCopy,
     /// The `svn` command exited non-zero.
     #[error("{program}: {stderr}")]
@@ -140,10 +144,10 @@ pub enum SvnError {
         stderr: String,
     },
     /// The `svn` command could not be run.
-    #[error("svn could not be run: {0}")]
+    #[error("{}", t!("svn-not-run", error = .0.to_string()))]
     Io(#[from] std::io::Error),
     /// `svn` printed XML that could not be read.
-    #[error("svn output not understood: {0}")]
+    #[error("{}", t!("svn-output-not-understood", error = .0.as_str()))]
     Parse(String),
 }
 
@@ -163,7 +167,7 @@ pub fn to_error(error: SvnError) -> Error {
 /// `SvnError::Command` with svn's stderr when it exits non-zero, `Io` when
 /// it cannot start.
 pub fn svn(dir: &Path, args: &[String]) -> Result<String, SvnError> {
-    let output = Command::new("svn")
+    let output = no_window(&mut Command::new("svn"))
         .arg("--non-interactive")
         .args(args)
         .current_dir(dir)
@@ -298,29 +302,35 @@ impl Snapshot {
     #[must_use]
     pub fn revision_text(&self) -> String {
         self.revision
-            .map_or_else(|| "unknown".to_owned(), |r| format!("r{r}"))
+            .map_or_else(|| t!("svn-revision-unknown"), |r| format!("r{r}"))
     }
 }
 
 /// Working copies under the directories seen so far, and their snapshots.
-#[derive(Default)]
 pub struct WorkingCopies {
-    roots: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
+    folders: Copies,
     snapshots: Mutex<HashMap<PathBuf, Arc<Snapshot>>>,
+    listener: Arc<Listener>,
+}
+
+impl Default for WorkingCopies {
+    fn default() -> Self {
+        let listener = Arc::<Listener>::default();
+        Self {
+            folders: Copies::new(find_working_copy, Arc::clone(&listener)),
+            snapshots: Mutex::default(),
+            listener,
+        }
+    }
 }
 
 impl std::fmt::Debug for WorkingCopies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkingCopies")
-            .field("roots", &lock(&self.roots).len())
+            .field("roots", &self.folders.len())
             .field("snapshots", &lock(&self.snapshots).len())
-            .finish()
+            .finish_non_exhaustive()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Plain maps; a panic elsewhere leaves them usable.
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The working copy holding `dir`: the nearest ancestor with a `.svn`
@@ -338,15 +348,29 @@ pub fn find_working_copy(dir: &Path) -> Option<PathBuf> {
 }
 
 impl WorkingCopies {
-    /// The working copy holding `dir`, cached.
+    /// Has `tell` called when a working copy other than the one said was
+    /// found, and when a status was read or dropped.
+    pub fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        self.listener.listens(tell);
+    }
+
+    /// The working copy holding `dir`, as far as it is known: a folder not
+    /// asked about before is looked up in the background, and `on_change`
+    /// tells when that finds another one than is said here.
     #[must_use]
     pub fn working_copy(&self, dir: &Path) -> Option<PathBuf> {
-        if let Some(known) = lock(&self.roots).get(dir) {
-            return known.clone();
-        }
-        let found = find_working_copy(dir);
-        lock(&self.roots).insert(dir.to_path_buf(), found.clone());
-        found
+        self.folders.of(dir)
+    }
+
+    /// The working copy holding `dir` once a look has settled that.
+    #[allow(clippy::option_option)]
+    pub(crate) fn settled(&self, dir: &Path) -> Option<Option<PathBuf>> {
+        self.folders.settled(dir)
+    }
+
+    /// The working copy holding `dir`, looked up now unless it is known.
+    pub(crate) fn look(&self, dir: &Path) -> Option<PathBuf> {
+        self.folders.look(dir)
     }
 
     /// The cached snapshot of `root`, if any.
@@ -363,6 +387,7 @@ impl WorkingCopies {
     pub fn refresh(&self, root: &Path) -> Result<Arc<Snapshot>, SvnError> {
         let snapshot = Arc::new(Snapshot::read(root)?);
         lock(&self.snapshots).insert(root.to_path_buf(), Arc::clone(&snapshot));
+        self.listener.changed();
         Ok(snapshot)
     }
 
@@ -370,7 +395,14 @@ impl WorkingCopies {
     /// holding it, and which working copy directories at or below it
     /// belong to.
     pub fn invalidate(&self, path: &Path) {
-        lock(&self.snapshots).retain(|root, _| !(path.starts_with(root) || root.starts_with(path)));
-        lock(&self.roots).retain(|dir, _| !dir.starts_with(path));
+        self.folders.forget(path);
+        let mut snapshots = lock(&self.snapshots);
+        let before = snapshots.len();
+        snapshots.retain(|root, _| !(path.starts_with(root) || root.starts_with(path)));
+        let dropped = snapshots.len() < before;
+        drop(snapshots);
+        if dropped {
+            self.listener.changed();
+        }
     }
 }

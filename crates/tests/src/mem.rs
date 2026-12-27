@@ -657,6 +657,7 @@ impl MemExtension {
                 id: ExtId(id),
                 name: "In-memory provider",
                 description: "",
+                icon: "",
                 version: Version::new(0, 1, 0),
                 api_version: API_VERSION,
                 requires: Capabilities::empty(),
@@ -672,14 +673,27 @@ impl MemExtension {
         }
     }
 
+    /// The extension with its provider in `section` of the side panel, as
+    /// a manifest with a kind of connection declares it.
+    #[must_use]
+    pub fn in_section(mut self, section: ext::ConnectionSection) -> Self {
+        self.manifest.connections = Box::leak(Box::new([ext::ConnectionSpec {
+            provider: self.provider.id,
+            section,
+            title: "In-memory account",
+        }]));
+        self
+    }
+
     /// [`new`](Self::new) with a connector whose connections are titled by
     /// the Fluent key `title`: the provider's root folders are its
-    /// accounts, as *Always preview on ‹account›* needs them.
+    /// accounts, as *Always preview on ‹account›* needs them, listed under
+    /// Cloud.
     #[must_use]
     pub fn with_accounts(provider: Arc<MemProvider>, title: &'static str) -> Self {
         Self {
             accounts: Some(title),
-            ..Self::new(provider)
+            ..Self::new(provider).in_section(ext::ConnectionSection::Cloud)
         }
     }
 }

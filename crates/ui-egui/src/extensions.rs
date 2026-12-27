@@ -40,7 +40,7 @@ use crate::copy_button::CopyButton;
 use crate::shell::Request;
 use crate::theme::{self, ICON, TEXT_BODY, TEXT_CAPS, TEXT_SECONDARY};
 use crate::widgets::{self, ButtonKind};
-use crate::{dialog, format, icons};
+use crate::{dialog, format, icons, plugin_text};
 
 /// The dialogue's width.
 const WIDTH: f32 = 840.0;
@@ -174,13 +174,13 @@ impl Kind {
     }
 }
 
-/// A plugin's name as its row shows it: the manifest's, or its id when
-/// the manifest gave none.
-fn name_of(plugin: &Plugin) -> &str {
+/// A plugin's name as its row shows it: its own in the language in use,
+/// or its id when the manifest gave none.
+fn name_of(plugin: &Plugin) -> String {
     if plugin.name.is_empty() {
-        &plugin.id
+        plugin.id.clone()
     } else {
-        &plugin.name
+        plugin_text::name(&plugin.id, &plugin.name)
     }
 }
 
@@ -214,7 +214,8 @@ fn waits_for_restart(app: &App, plugin: &Plugin) -> bool {
 
 /// What the plugin fills its points with: the points in the order of the
 /// kinds, a provider with the schemes of its locations and a previewer
-/// with its file types — *Provider · azure://*.
+/// with its file types — *Provider · azure://* — and after them the kinds
+/// this Rick does not know.
 fn contributes(app: &App, plugin: &Plugin) -> String {
     let mut parts = Vec::new();
     let detail = |name: String, of: String| {
@@ -244,6 +245,9 @@ fn contributes(app: &App, plugin: &Plugin) -> String {
     }
     if plugin.points.contains(Points::DECORATOR) {
         parts.push(t!("extensions-decorator"));
+    }
+    for kind in &plugin.unknown_kinds {
+        parts.push(t!("extensions-point-unknown", kind = kind.as_str()));
     }
     parts.join("; ")
 }
@@ -338,9 +342,10 @@ impl ExtensionsDialog {
         let mut listed: Vec<&Plugin> = app
             .plugins()
             .iter()
-            .filter(|plugin| found(name_of(plugin), &plugin.id))
+            .filter(|plugin| found(&name_of(plugin), &plugin.id))
             .collect();
-        listed.sort_by_key(|plugin| (Kind::of(plugin.points), name_of(plugin).to_lowercase()));
+        listed
+            .sort_by_cached_key(|plugin| (Kind::of(plugin.points), name_of(plugin).to_lowercase()));
         let chosen = listed
             .iter()
             .find(|plugin| Some(&plugin.path) == self.chosen.as_ref())
@@ -636,6 +641,7 @@ impl ExtensionsDialog {
                     }
                 }
                 ui.add_space(8.0);
+                crate::focus::reveal(ui);
             });
     }
 }
@@ -1098,7 +1104,7 @@ fn row(
         ui.painter().rect_filled(inner, radius, scheme.bg_subtle);
     }
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, name.to_owned())
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, name.clone())
     });
     if response.clicked() {
         *asked = Some(Ask::Choose(plugin.path.clone()));
@@ -1116,7 +1122,7 @@ fn row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         icon,
     );
@@ -1149,7 +1155,7 @@ fn row(
     let left = inner.left() + 36.0;
     let galley = widgets::elided(
         ui,
-        name,
+        &name,
         FontId::proportional(TEXT_BODY),
         text,
         right - left,
@@ -1242,7 +1248,7 @@ fn available_row(
     ui.painter().text(
         pos2(inner.left() + 10.0 + ICON / 2.0, inner.center().y),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(ICON),
         scheme.icon_default,
     );
@@ -1376,6 +1382,7 @@ fn available_details(
                 ]),
             }
             info_rows(ui, &rows, asked);
+            crate::focus::reveal(ui);
         });
 }
 
@@ -1419,7 +1426,7 @@ fn available_head(ui: &mut egui::Ui, plugin: &Available, install: bool, asked: &
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );
@@ -1507,10 +1514,11 @@ fn details(
             ui.spacing_mut().item_spacing = vec2(0.0, GAP);
             ui.set_width(above.width());
             head(ui, app, plugin, asked);
-            if !plugin.description.is_empty() {
+            let description = plugin_text::description(&plugin.id, &plugin.description);
+            if !description.is_empty() {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(&plugin.description)
+                        egui::RichText::new(description)
                             .size(TEXT_BODY)
                             .line_height(Some(19.0))
                             .color(scheme.text_primary),
@@ -1526,6 +1534,7 @@ fn details(
             }
             update_or_attention(ui, app, plugin, update, asked);
             info_card(ui, app, plugin, asked);
+            crate::focus::reveal(ui);
         });
 }
 
@@ -1539,7 +1548,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
     ui.painter().text(
         tile.center(),
         Align2::CENTER_CENTER,
-        icons::for_plugin(&plugin.id),
+        icons::declared(&plugin.icon),
         FontId::proportional(26.0),
         scheme.icon_default,
     );
@@ -1548,7 +1557,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
     widgets::line(
         ui,
         pos2(left, band.top() + 14.0),
-        name_of(plugin),
+        &name_of(plugin),
         FontId::proportional(15.0),
         scheme.text_primary,
         right - left,

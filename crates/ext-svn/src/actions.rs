@@ -8,14 +8,17 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    UiHost,
+    Text, TextLater, UiHost,
 };
 use types::{Entry, Error, Progress};
 
 use crate::wc::{FileStatus, SvnError, WorkingCopies, svn, to_error};
 
 /// The group every action belongs to.
-pub const GROUP: ActionGroup = ActionGroup::Extension("SVN");
+pub const GROUP: ActionGroup = ActionGroup::Extension {
+    label: Text("svn-menu"),
+    icon: "GIT_BRANCH",
+};
 
 /// What every SVN action shares.
 pub struct Shared {
@@ -72,17 +75,50 @@ fn spawn_svn(
     root: PathBuf,
     args: Vec<String>,
 ) -> ActionOutcome {
+    spawn_after(shared, jobs, name, root, None, args)
+}
+
+/// The same with `first` run before `args`, where there is any.
+fn spawn_after(
+    shared: &Shared,
+    jobs: &JobRunner,
+    name: String,
+    root: PathBuf,
+    first: Option<Vec<String>>,
+    args: Vec<String>,
+) -> ActionOutcome {
     let copies = Arc::clone(&shared.copies);
     let handle = jobs.spawn_named(name.clone(), move |job| async move {
         job.progress.report(Progress::Message(name));
         let result = {
             let root = root.clone();
-            ext::blocking(move || svn(&root, &args).map_err(to_error)).await
+            ext::blocking(move || {
+                if let Some(first) = first {
+                    svn(&root, &first).map_err(to_error)?;
+                }
+                svn(&root, &args).map_err(to_error)
+            })
+            .await
         };
         copies.invalidate(&root);
         result.map(|_| ())
     });
     ActionOutcome::Started(handle.id)
+}
+
+/// Runs `read` in the background and has what it says shown as a text
+/// titled `title`.
+fn show_later(
+    title: String,
+    read: impl FnOnce() -> Result<String, SvnError> + Send + 'static,
+) -> ActionOutcome {
+    let (arrives, later) = TextLater::channel();
+    ext::runtime::handle().spawn(async move {
+        let text = ext::blocking(move || read().map_err(to_error)).await;
+        // Nobody waits any more when Rick is closing.
+        let _ = arrives.send(text.map(|text| (title, text)));
+    });
+    ActionOutcome::Text(later)
 }
 
 fn strings(parts: &[&str]) -> Vec<String> {
@@ -128,8 +164,8 @@ macro_rules! impl_action {
             fn id(&self) -> ActionId {
                 Self::id_label().0
             }
-            fn label(&self) -> String {
-                ext::t!(Self::id_label().1)
+            fn label(&self) -> Text {
+                Text(Self::id_label().1)
             }
             fn group(&self) -> ActionGroup {
                 GROUP
@@ -173,7 +209,7 @@ impl_action!(Update,
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_svn(shared, jobs, "SVN update".to_owned(), root, args))
+        Ok(spawn_svn(shared, jobs, t!("svn-job-update"), root, args))
     }
 );
 
@@ -188,6 +224,7 @@ impl_action!(Commit,
         }
         let paths = rela_paths(&root, &ctx.selection);
         let mut args = strings(&["commit", "-m", &message]);
+        let mut first = None;
         if !paths.is_empty() {
             // What was selected but never added is added first, then only
             // the selection is committed.
@@ -195,12 +232,12 @@ impl_action!(Commit,
             if !new.is_empty() {
                 let mut add = strings(&["add", "--parents", "--"]);
                 add.extend(new);
-                svn(&root, &add).map_err(to_error)?;
+                first = Some(add);
             }
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_svn(shared, jobs, "SVN commit".to_owned(), root, args))
+        Ok(spawn_after(shared, jobs, t!("svn-commit"), root, first, args))
     }
 );
 
@@ -208,29 +245,37 @@ impl_action!(Revert,
     availability: needs_selection,
     run: |shared, jobs, ui, root, ctx| {
         let paths = rela_paths(&root, &ctx.selection);
-        let what = if paths.len() == 1 { paths[0].clone() } else { format!("{} items", paths.len()) };
-        if !ui.confirm(&t!("svn-revert"), &format!("Revert the changes to {what}? This cannot be undone.")) {
+        let question = match paths.as_slice() {
+            [one] => t!("svn-revert-one", path = one.as_str()),
+            many => t!("svn-revert-many", count = many.len()),
+        };
+        if !ui.confirm(&t!("svn-revert"), &question) {
             return Ok(ActionOutcome::Done);
         }
         let mut args = strings(&["revert", "-R", "--"]);
         args.extend(paths);
-        Ok(spawn_svn(shared, jobs, "SVN revert".to_owned(), root, args))
+        Ok(spawn_svn(shared, jobs, t!("svn-job-revert"), root, args))
     }
 );
 
 impl_action!(Log,
     availability: inside,
-    run: |_shared, _jobs, ui, root, ctx| {
+    run: |_shared, _jobs, _ui, root, ctx| {
         let mut args = strings(&["log", "-l", "100"]);
         let paths = rela_paths(&root, &ctx.selection);
         if !paths.is_empty() {
             args.push("--".to_owned());
             args.extend(paths);
         }
-        let log = svn(&root, &args).map_err(to_error)?;
-        let log = log.trim();
-        ui.show(&t!("svn-svn-log"), if log.is_empty() || log.chars().all(|c| c == '-') { "No commits yet." } else { log });
-        Ok(ActionOutcome::Done)
+        Ok(show_later(t!("svn-svn-log"), move || {
+            let log = svn(&root, &args)?;
+            let log = log.trim();
+            Ok(if log.is_empty() || log.chars().all(|c| c == '-') {
+                t!("svn-no-commits")
+            } else {
+                log.to_owned()
+            })
+        }))
     }
 );
 
@@ -241,7 +286,7 @@ impl_action!(Add,
         // new inside it instead of refusing.
         let mut args = strings(&["add", "--parents", "--force", "--"]);
         args.extend(rela_paths(&root, &ctx.selection));
-        Ok(spawn_svn(shared, jobs, "SVN add".to_owned(), root, args))
+        Ok(spawn_svn(shared, jobs, t!("svn-job-add"), root, args))
     }
 );
 

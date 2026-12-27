@@ -1,0 +1,81 @@
+# The command line of rick-zfs, the privileged helper of the ZFS plugin.
+#
+# Rick ships the helper and the plugin calls it, and the two may be of
+# different versions, so this is a part of the contract between them
+# (specs/plugin-boundary.md §8): it only grows. A line here is never changed
+# and never removed; what is new gets a line of its own. The tests of
+# `helper` and those of the crate `rick` hold the code to it.
+
+# Where the plugin finds it: the name of the file beside the running Rick,
+# and the variable that names another place.
+file rick-zfs
+variable RICK_ZFS_HELPER
+
+# The polkit action it runs under where the policy is installed.
+action org.openbreach.rick.zfs
+
+# How it ends. Arguments it refuses, among them a command it does not know,
+# reach no zfs. Both of these say why in one line on standard error that
+# begins as given here. Otherwise zfs has run once, in the C locale, with
+# the very arguments, and its standard output, its standard error and its
+# exit code are the helper's.
+exit 64 refused
+exit 69 no zfs
+error rick-zfs:
+
+# The properties `set` and `inherit` take.
+property compression
+property atime
+property relatime
+property copies
+property recordsize
+property quota
+property refquota
+
+# The commands, by example: arguments it takes, with " | " between them.
+takes snapshot | tank@a
+takes snapshot | tank/home/ann@rick-2026-11-10-120000
+takes snapshot | tank/my data_1.2:x-y@before update_1.2:x-y
+takes snapshot | -r | tank/home@weekly
+takes rename | tank/home@a | tank/home@b c
+takes destroy | tank/home@a
+takes inherit | compression | tank/home
+takes inherit | atime | tank/home
+takes inherit | relatime | tank/home
+takes inherit | copies | tank/home
+takes inherit | recordsize | tank/home
+takes inherit | quota | tank/home
+takes inherit | refquota | tank/my data
+takes set | compression=off | tank/home
+takes set | compression=on | tank/home
+takes set | compression=lz4 | tank/home
+takes set | compression=zstd | tank/home
+takes set | compression=gzip | tank/home
+takes set | compression=zle | tank/home
+takes set | compression=zstd-3 | tank/home
+takes set | compression=zstd-fast-10 | tank/home
+takes set | atime=on | tank/home
+takes set | atime=off | tank/home
+takes set | relatime=on | tank/home
+takes set | relatime=off | tank/home
+takes set | copies=1 | tank/home
+takes set | copies=2 | tank/home
+takes set | copies=3 | tank/home
+takes set | recordsize=4K | tank/home
+takes set | recordsize=8K | tank/home
+takes set | recordsize=16K | tank/home
+takes set | recordsize=32K | tank/home
+takes set | recordsize=64K | tank/home
+takes set | recordsize=128K | tank/home
+takes set | recordsize=256K | tank/home
+takes set | recordsize=512K | tank/home
+takes set | recordsize=1M | tank/home
+takes set | recordsize=131072 | tank/home
+takes set | recordsize=512 | tank/home
+takes set | recordsize=16M | tank/home
+takes set | quota=none | tank/home
+takes set | quota=53687091200 | tank/home
+takes set | quota=50G | tank/home
+takes set | refquota=none | tank/home
+takes set | refquota=1.5T | tank/my data
+takes set | compression=lz4 | atime=off | relatime=on | copies=2 | recordsize=1M | quota=1024 | refquota=none | tank

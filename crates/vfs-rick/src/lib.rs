@@ -11,8 +11,8 @@
 //! | Favorites | the pinned folders and files, with their own ids and paths |
 //! | Recent | the system's recently-used list, the use time as `accessed` |
 //! | Trash | what the view's provider lists: the trash plugin's; nothing without it |
-//! | This Machine | the drives of the machine, one folder entry per mount root |
-//! | Network | the mounted network file systems, then what each network provider lists at its root: its connections |
+//! | This Machine | the drives of the machine, one folder entry per mount root; with hidden entries asked for, the system volumes too, as hidden entries |
+//! | Network | the mounted network file systems, with the system's own as This Machine has them, then what each network provider lists at its root: its connections |
 //! | Cloud | what each cloud provider lists at its root: its accounts, as they list them |
 //!
 //! Because they are provider-backed paths they sit in a tab, the
@@ -49,12 +49,13 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use ext::{
-    Capabilities, ChangeStream, CopyOptions, Depth, EntryStream, FsChange, LinkKind, ListOptions,
-    Provider, ReadHandle, RemoveMode, WriteHandle, WriteOptions, async_trait,
+    Capabilities, ChangeStream, ConnectionSection, CopyOptions, Depth, EntryStream, FsChange,
+    LinkKind, ListOptions, Provider, ReadHandle, RemoveMode, WriteHandle, WriteOptions,
+    async_trait,
 };
 use futures::StreamExt;
 use futures::stream;
-use platform::{Platform, VolumeKind};
+use platform::{Platform, Volume, VolumeKind};
 use runtime::{ProgressSink, watch};
 use types::{Attrs, CancelToken, Entry, EntryId, EntryKind, Error, Location, ProviderId, VPath};
 use vfs::Mounts;
@@ -64,16 +65,6 @@ pub const PROVIDER_ID: ProviderId = ProviderId("rick");
 
 /// The scheme the virtual locations are written with: `rick://trash`.
 pub const SCHEME: &str = "rick://";
-
-/// Provider ids that count as cloud providers: account-addressed object
-/// stores, one plugin each (SPEC.md "Object storage"). The Cloud section
-/// shows while one of them is mounted (QUESTIONS.md 87).
-pub const CLOUD_PROVIDERS: &[&str] = &["s3", "azure", "gcs"];
-
-/// Provider ids that count as network providers: host-addressed
-/// connections, listed under Network beside the mounted shares, one row
-/// per connection the provider lists at its root.
-pub const NETWORK_PROVIDERS: &[&str] = &["ssh"];
 
 /// The six virtual locations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -170,18 +161,6 @@ pub fn parse_uri(text: &str) -> Option<Location> {
         .map(Virtual::location)
 }
 
-/// Whether a provider id names a cloud provider.
-#[must_use]
-pub fn is_cloud_provider(id: ProviderId) -> bool {
-    CLOUD_PROVIDERS.contains(&id.0)
-}
-
-/// Whether a provider id names a network provider.
-#[must_use]
-pub fn is_network_provider(id: ProviderId) -> bool {
-    NETWORK_PROVIDERS.contains(&id.0)
-}
-
 /// The pinned locations, as the application keeps them; the Favorites view
 /// lists them.
 pub trait Favorites: Send + Sync {
@@ -229,6 +208,9 @@ pub fn view_name(loc: &Location) -> Option<&str> {
 
 /// The providers extensions registered for views, by view name.
 type Views = Arc<RwLock<BTreeMap<String, Arc<dyn Provider>>>>;
+
+/// The overview each provider's root is listed in, by provider.
+type Sections = Arc<RwLock<BTreeMap<ProviderId, ConnectionSection>>>;
 
 /// The folder entry for a path on the local disk, with the local provider's
 /// own id when the path can be examined and a hashed one otherwise.
@@ -319,6 +301,9 @@ pub struct RickProvider {
     /// The views extensions serve, by name; a location in one of them is
     /// theirs.
     views: Views,
+    /// Which overview lists what a provider has at its root, as the
+    /// extensions declare it; a provider of no section is in neither.
+    sections: Sections,
     /// One change counter per virtual location; a watch stream yields a
     /// `Rescan` on every increment.
     changes: [watch::Sender<u64>; 6],
@@ -345,6 +330,7 @@ impl RickProvider {
             favorites,
             mounts,
             views: Arc::default(),
+            sections: Arc::default(),
             changes: std::array::from_fn(|_| watch::channel(0).0),
         }
     }
@@ -357,6 +343,16 @@ impl RickProvider {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(name.to_owned(), provider);
+    }
+
+    /// Lists what `provider` has at its root, its connections or accounts,
+    /// in the overview of `section` once the provider is mounted: Network
+    /// beside the mounted shares, or Cloud.
+    pub fn add_section(&self, provider: ProviderId, section: ConnectionSection) {
+        self.sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(provider, section);
     }
 
     /// The provider serving the view `rick://<name>`, if an extension
@@ -414,19 +410,30 @@ impl RickProvider {
     }
 
     /// The volumes of the given kinds as folder entries at their mount
-    /// roots.
-    async fn list_volumes(&self, network: bool) -> Result<Vec<Entry>, Error> {
+    /// roots. The system volumes are the hidden entries of these views
+    /// (SPEC.md *System volumes*): listed only when `hidden` entries are
+    /// asked for, which is the tab's hidden-files toggle, and carrying
+    /// the hidden attribute. Volumes that share a name among those listed
+    /// are told apart by their mount point.
+    async fn list_volumes(&self, network: bool, hidden: bool) -> Result<Vec<Entry>, Error> {
         let platform = Arc::clone(&self.platform);
         blocking(move || {
-            let volumes = platform.volumes()?;
-            Ok(volumes
+            let volumes: Vec<Volume> = platform
+                .volumes()?
                 .into_iter()
                 .filter(|v| (v.kind == VolumeKind::Network) == network)
-                .map(|v| {
-                    let mut entry = local_dir_entry(&v.mount_point, Some(v.name.clone()));
+                .filter(|v| hidden || !v.system)
+                .collect();
+            let names = Volume::names_among(&volumes);
+            Ok(volumes
+                .into_iter()
+                .zip(names)
+                .map(|(v, name)| {
+                    let mut entry = local_dir_entry(&v.mount_point, Some(name));
                     entry.size = v.total;
-                    // A mount root under a dot directory is no hidden file.
-                    entry.attrs.remove(Attrs::HIDDEN);
+                    // A mount root under a dot directory is no hidden
+                    // file; a system volume is hidden wherever it is.
+                    entry.attrs.set(Attrs::HIDDEN, v.system);
                     entry
                 })
                 .collect())
@@ -434,24 +441,28 @@ impl RickProvider {
         .await
     }
 
-    /// The roots of the mounted providers `pick` accepts.
-    fn provider_roots(&self, pick: fn(ProviderId) -> bool) -> Vec<ProviderId> {
+    /// The mounted providers of `section`.
+    fn provider_roots(&self, section: ConnectionSection) -> Vec<ProviderId> {
+        let sections = self
+            .sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ids: Vec<ProviderId> = self
             .mounts
             .ids()
             .into_iter()
-            .filter(|id| pick(*id))
+            .filter(|id| sections.get(id) == Some(&section))
             .collect();
         ids.sort();
         ids
     }
 
-    /// What each mounted provider `pick` accepts lists at its root, its
+    /// What each mounted provider of `section` lists at its root, its
     /// accounts or connections, with the provider's own ids and paths; a
     /// provider whose root cannot be listed is one row for the provider.
-    async fn list_roots(&self, pick: fn(ProviderId) -> bool, cancel: CancelToken) -> Vec<Entry> {
+    async fn list_roots(&self, section: ConnectionSection, cancel: CancelToken) -> Vec<Entry> {
         let mut out = Vec::new();
-        for id in self.provider_roots(pick) {
+        for id in self.provider_roots(section) {
             let Some(provider) = self.mounts.provider(id) else {
                 continue;
             };
@@ -485,7 +496,7 @@ impl RickProvider {
     /// The Cloud overview: what each cloud provider lists at its root, its
     /// accounts.
     async fn list_cloud(&self, cancel: CancelToken) -> Result<Vec<Entry>, Error> {
-        Ok(self.list_roots(is_cloud_provider, cancel).await)
+        Ok(self.list_roots(ConnectionSection::Cloud, cancel).await)
     }
 }
 
@@ -520,6 +531,7 @@ impl Provider for RickProvider {
             favorites: Arc::clone(&self.favorites),
             mounts: Arc::clone(&self.mounts),
             views: Arc::clone(&self.views),
+            sections: Arc::clone(&self.sections),
             changes: self.changes.clone(),
         };
         stream::once(async move {
@@ -531,10 +543,10 @@ impl Provider for RickProvider {
                 Virtual::Recent => this.list_recent().await,
                 // Served by the trash plugin's view; nothing without it.
                 Virtual::Trash => Ok(Vec::new()),
-                Virtual::Machine => this.list_volumes(false).await,
+                Virtual::Machine => this.list_volumes(false, opts.hidden).await,
                 Virtual::Network => {
-                    let mut entries = this.list_volumes(true).await?;
-                    entries.extend(this.list_roots(is_network_provider, cancel).await);
+                    let mut entries = this.list_volumes(true, opts.hidden).await?;
+                    entries.extend(this.list_roots(ConnectionSection::Network, cancel).await);
                     Ok(entries)
                 }
                 Virtual::Cloud => this.list_cloud(cancel).await,
@@ -819,11 +831,15 @@ mod tests {
     }
 
     async fn collect(provider: &RickProvider, which: Virtual) -> Vec<Entry> {
-        let mut stream = provider.list(
-            &which.location(),
-            ListOptions::default(),
-            CancelToken::new(),
-        );
+        collect_with(provider, which, ListOptions::default()).await
+    }
+
+    async fn collect_with(
+        provider: &RickProvider,
+        which: Virtual,
+        opts: ListOptions,
+    ) -> Vec<Entry> {
+        let mut stream = provider.list(&which.location(), opts, CancelToken::new());
         let mut out = Vec::new();
         while let Some(batch) = stream.next().await {
             out.extend(batch.unwrap_or_else(|e| panic!("{e}")));
@@ -849,8 +865,110 @@ mod tests {
         assert!(is_trash(&trash_location()));
         assert!(Virtual::Machine.is_overview());
         assert!(!Virtual::Trash.is_overview());
-        assert!(is_cloud_provider(ProviderId("s3")));
-        assert!(!is_cloud_provider(vfs_local::PROVIDER_ID));
+    }
+
+    /// Issue 367: the system volumes are the hidden entries of the This
+    /// Machine and Network views. They are listed when the tab shows
+    /// hidden files and carry the hidden attribute; no setting brings
+    /// them back.
+    #[test]
+    fn the_views_list_the_system_volumes_as_hidden_entries() {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let home = fake
+            .standard_folder(platform::StandardFolder::Home)
+            .unwrap_or_default();
+        let (provider, _mounts) = provider(&fake, Vec::new());
+        // A stick, a share, and a system volume of each kind: a subvolume
+        // of the system disk and a share the system mounted for itself.
+        for (name, kind, system) in [
+            ("USB", VolumeKind::Removable, false),
+            ("nas", VolumeKind::Network, false),
+            ("log", VolumeKind::Fixed, true),
+            ("kubelet", VolumeKind::Network, true),
+        ] {
+            fake.add_volume(Volume {
+                name: name.into(),
+                mount_point: home.join(name),
+                kind,
+                fs_type: "btrfs".into(),
+                device: None,
+                total: Some(100),
+                free: Some(40),
+                read_only: false,
+                system,
+            });
+        }
+        let with_hidden = ListOptions {
+            hidden: true,
+            ..ListOptions::default()
+        };
+        runtime::block_on(async {
+            let rows = |entries: Vec<Entry>| -> Vec<(String, bool)> {
+                entries
+                    .into_iter()
+                    .map(|e| (e.name, e.attrs.contains(Attrs::HIDDEN)))
+                    .collect()
+            };
+            assert_eq!(
+                rows(collect(&provider, Virtual::Machine).await),
+                [("USB".to_owned(), false)]
+            );
+            assert_eq!(
+                rows(collect(&provider, Virtual::Network).await),
+                [("nas".to_owned(), false)]
+            );
+            assert_eq!(
+                rows(collect_with(&provider, Virtual::Machine, with_hidden).await),
+                [("USB".to_owned(), false), ("log".to_owned(), true)]
+            );
+            assert_eq!(
+                rows(collect_with(&provider, Virtual::Network, with_hidden).await),
+                [("nas".to_owned(), false), ("kubelet".to_owned(), true)]
+            );
+        });
+    }
+
+    /// Issue 367: on the A16 the boot partition and a subvolume both read
+    /// *boot* in the This Machine view. Two rows of one name show their
+    /// mount points; with hidden files off only one of them is listed,
+    /// and it keeps its name.
+    #[test]
+    fn volumes_of_one_name_are_told_apart_in_the_view() {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let home = fake
+            .standard_folder(platform::StandardFolder::Home)
+            .unwrap_or_default();
+        let (provider, _mounts) = provider(&fake, Vec::new());
+        for (mount_point, system) in [(home.join("boot"), false), (home.join("lib/boot"), true)] {
+            fake.add_volume(Volume {
+                name: "boot".into(),
+                mount_point,
+                kind: VolumeKind::Fixed,
+                fs_type: "btrfs".into(),
+                device: None,
+                total: None,
+                free: None,
+                read_only: false,
+                system,
+            });
+        }
+        let with_hidden = ListOptions {
+            hidden: true,
+            ..ListOptions::default()
+        };
+        runtime::block_on(async {
+            let names = |entries: Vec<Entry>| -> Vec<String> {
+                entries.into_iter().map(|e| e.name).collect()
+            };
+            assert_eq!(names(collect(&provider, Virtual::Machine).await), ["boot"]);
+            assert_eq!(
+                names(collect_with(&provider, Virtual::Machine, with_hidden).await),
+                [
+                    format!("boot ({})", home.join("boot").display()),
+                    format!("boot ({})", home.join("lib/boot").display()),
+                ]
+            );
+        });
     }
 
     #[test]
@@ -884,6 +1002,7 @@ mod tests {
             total: Some(100),
             free: Some(40),
             read_only: false,
+            system: false,
         });
         fake.add_volume(Volume {
             name: "nas".into(),
@@ -894,6 +1013,7 @@ mod tests {
             total: None,
             free: None,
             read_only: false,
+            system: false,
         });
         let trashed = home.join("doomed.txt");
         std::fs::write(&trashed, "y").unwrap_or_else(|e| panic!("{e}"));

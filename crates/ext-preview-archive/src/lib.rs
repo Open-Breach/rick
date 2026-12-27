@@ -36,14 +36,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use ext::Text;
-use ext::platform::ImageFormat;
+use ext::t;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Icon,
     InfoSection, Listing, ListingEntry, Manifest, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, TextBlock, TextLayer, Transport, Version,
-    async_trait,
+    Previewer, Provider, Registry, RenderRequest, TextBlock, TextLayer, Version, async_trait,
 };
 pub use ext_vfs_archive::Resolver;
+use sys::ImageFormat;
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
 /// The extension id.
@@ -92,6 +92,7 @@ impl ArchivePreview {
                 id: ID,
                 name: "Archive preview",
                 description: "Lists what is inside archives and disk images, zip, the tar family, 7z, RAR, ISO and more, without extracting or mounting them.",
+                icon: "FILE_ARCHIVE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -116,16 +117,22 @@ impl Extension for ArchivePreview {
     /// through the archive provider's setting in the store the host lends
     /// and the bundle under the host's config directory.
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
-        reg.translations(&[("en", include_str!("../locales/en.ftl"))]);
+        reg.translations(&[
+            ("en", include_str!("../locales/en.ftl")),
+            ("de", include_str!("../locales/de.ftl")),
+        ]);
         reg.previewer(Arc::new(ArchivePreviewer::new(Arc::new(Resolver::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|p| p.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         )))));
         Ok(())
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(ArchivePreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(ArchivePreview::new()) as Arc<dyn Extension>);
 
 /// Previews archives and disk images.
 #[derive(Debug)]
@@ -194,7 +201,7 @@ pub enum Format {
 impl Format {
     /// The name shown in the status bar.
     #[must_use]
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
             Self::Zip => "zip",
             Self::Tar(Compression::None) => "tar",
@@ -206,7 +213,7 @@ impl Format {
             Self::SevenZ => "7z",
             Self::Rar => "RAR",
             Self::Iso | Self::Disk(ImageFormat::Iso) => "ISO 9660",
-            Self::Disk(ImageFormat::Img) => "raw disk image",
+            Self::Disk(ImageFormat::Img) => return t!("preview-archive-raw-disk-image"),
             Self::Disk(ImageFormat::Dmg) => "DMG",
             Self::Disk(ImageFormat::Vhd) => "VHD",
             Self::Disk(ImageFormat::Vhdx) => "VHDX",
@@ -214,6 +221,7 @@ impl Format {
             Self::Disk(ImageFormat::Vdi) => "VDI",
             Self::Disk(ImageFormat::Qcow2) => "QCOW2",
         }
+        .to_owned()
     }
 }
 
@@ -589,28 +597,38 @@ fn tree(raw: Vec<RawEntry>) -> std::collections::BTreeMap<Key, (Vec<String>, Raw
 /// The stats line under the list.
 fn stats_line(totals: &Totals, facts: &Facts, truncated: bool, shown: usize) -> String {
     let mut stats = if facts.encrypted_headers {
-        "Encrypted archive: the list of files needs a password".to_owned()
+        t!("preview-archive-list-needs-a-password")
     } else {
         let mut s = format!(
-            "{} file{}, {} folder{}, {}",
-            totals.files,
-            if totals.files == 1 { "" } else { "s" },
-            totals.dirs,
-            if totals.dirs == 1 { "" } else { "s" },
+            "{}, {}, {}",
+            t!("preview-archive-files", count = totals.files),
+            t!("preview-archive-folders", count = totals.dirs),
             format_size(totals.size)
         );
         if let Some(compressed) = totals.compressed {
-            let _ = write!(s, " ({} compressed)", format_size(compressed));
+            let packed = t!(
+                "preview-archive-size-compressed",
+                size = format_size(compressed)
+            );
+            let _ = write!(s, " {packed}");
         }
         if totals.encrypted > 0 {
-            let _ = write!(s, ", {} encrypted", totals.encrypted);
+            let encrypted = t!("preview-archive-count-encrypted", count = totals.encrypted);
+            let _ = write!(s, ", {encrypted}");
         }
         s
     };
     if truncated {
-        let _ = write!(stats, " · first {shown} entries shown");
+        let first = t!("preview-archive-first-entries-shown", count = shown);
+        let _ = write!(stats, " · {first}");
     }
     stats
+}
+
+/// `1 entry`, `12 entries`, or `256+ entries` for a list that was cut.
+fn entry_count(count: usize, cut: bool) -> String {
+    let shown = format!("{count}{}", if cut { "+" } else { "" });
+    t!("preview-archive-entries", count = count, shown = shown)
 }
 
 /// Builds the explorer-ordered tree from the entries a format read:
@@ -770,6 +788,7 @@ impl ArchiveDoc {
 /// The list as text: one line per entry, indented by depth, the size after
 /// a file's name, the stats line first.
 fn fallback_text(listing: &Listing) -> String {
+    let encrypted = t!("preview-archive-entry-encrypted");
     let mut out = String::new();
     out.push_str(&listing.stats);
     out.push('\n');
@@ -790,15 +809,16 @@ fn fallback_text(listing: &Listing) -> String {
             out.push_str(&format_size(size));
         }
         if entry.encrypted {
-            out.push_str("  (encrypted)");
+            out.push_str("  ");
+            out.push_str(&encrypted);
         }
     }
     if listing.entries.len() > FALLBACK_LINES {
-        let _ = write!(
-            out,
-            "\n\n… and {} more",
-            listing.entries.len() - FALLBACK_LINES
-        );
+        out.push_str("\n\n");
+        out.push_str(&t!(
+            "preview-archive-and-more",
+            count = listing.entries.len() - FALLBACK_LINES
+        ));
     }
     out
 }
@@ -829,15 +849,27 @@ impl PreviewDoc for ArchiveDoc {
 
     fn sections(&self) -> Vec<InfoSection> {
         let mut rows = vec![
-            ("Format".to_owned(), self.format.name().to_owned()),
-            ("Entries".to_owned(), self.listing.entries.len().to_string()),
-            ("Files".to_owned(), self.totals.files.to_string()),
-            ("Folders".to_owned(), self.totals.dirs.to_string()),
-            ("Uncompressed".to_owned(), format_size(self.totals.size)),
+            (t!("preview-archive-format"), self.format.name()),
+            (
+                t!("preview-archive-entry-count"),
+                self.listing.entries.len().to_string(),
+            ),
+            (
+                t!("preview-archive-file-count"),
+                self.totals.files.to_string(),
+            ),
+            (
+                t!("preview-archive-folder-count"),
+                self.totals.dirs.to_string(),
+            ),
+            (
+                t!("preview-archive-uncompressed"),
+                format_size(self.totals.size),
+            ),
         ];
         let compressed = self.totals.compressed.or(self.file_size);
         if let Some(compressed) = compressed {
-            rows.push(("Compressed".to_owned(), format_size(compressed)));
+            rows.push((t!("preview-archive-compressed"), format_size(compressed)));
             if self.totals.size > 0 {
                 // A percentage; the rounding is the point.
                 #[allow(
@@ -846,36 +878,34 @@ impl PreviewDoc for ArchiveDoc {
                     clippy::cast_sign_loss
                 )]
                 let percent = (compressed as f64 * 100.0 / self.totals.size as f64).round() as u64;
-                rows.push(("Ratio".to_owned(), format!("{percent} %")));
+                rows.push((t!("preview-archive-ratio"), format!("{percent} %")));
             }
         }
         if let Some(size) = self.file_size {
-            rows.push(("Size".to_owned(), format_size(size)));
+            rows.push((t!("preview-archive-size"), format_size(size)));
         }
         if self.facts.encrypted_headers {
-            rows.push(("Encrypted".to_owned(), "the file list itself".to_owned()));
+            rows.push((
+                t!("preview-archive-encrypted"),
+                t!("preview-archive-encrypted-list"),
+            ));
         } else if self.totals.encrypted > 0 {
             rows.push((
-                "Encrypted".to_owned(),
-                format!(
-                    "{} entr{}",
-                    self.totals.encrypted,
-                    if self.totals.encrypted == 1 {
-                        "y"
-                    } else {
-                        "ies"
-                    }
-                ),
+                t!("preview-archive-encrypted"),
+                entry_count(self.totals.encrypted, false),
             ));
         }
         if self.facts.solid {
-            rows.push(("Solid".to_owned(), "Yes".to_owned()));
+            rows.push((t!("preview-archive-solid"), t!("preview-archive-yes")));
         }
         rows.extend(self.facts.rows.iter().cloned());
         if self.listing.truncated {
             rows.push((
-                "Shown".to_owned(),
-                format!("first {} entries", self.listing.entries.len()),
+                t!("preview-archive-shown"),
+                t!(
+                    "preview-archive-first-entries",
+                    count = self.listing.entries.len()
+                ),
             ));
         }
         vec![InfoSection {
@@ -892,7 +922,7 @@ impl PreviewDoc for ArchiveDoc {
             self.totals.compressed.or(self.file_size),
             self.facts.encrypted_headers,
         ) {
-            (_, true) => "encrypted".to_owned(),
+            (_, true) => t!("preview-archive-status-encrypted"),
             (Some(compressed), false) => {
                 format!(
                     "{} → {}",
@@ -903,13 +933,9 @@ impl PreviewDoc for ArchiveDoc {
             (None, false) => format_size(self.totals.size),
         };
         vec![
-            format!(
-                "{entries}{} entr{}",
-                if self.listing.truncated { "+" } else { "" },
-                if entries == 1 { "y" } else { "ies" }
-            ),
+            entry_count(entries, self.listing.truncated),
             sizes,
-            self.format.name().to_owned(),
+            self.format.name(),
         ]
     }
 
@@ -919,10 +945,6 @@ impl PreviewDoc for ArchiveDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("archives have no controls of their own"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

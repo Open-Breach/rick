@@ -9,10 +9,10 @@
 //! index, the same safety rules and the same extraction. Every path is
 //! normalised to `/`-separated components without `.`; an entry that is
 //! absolute or carries `..` is marked and never written; links are kept
-//! only when their target stays inside the folder; special entries are
-//! skipped; set-uid and set-gid bits are stripped.
+//! only when they lead to a place inside the folder, by way of the other
+//! links too, and nothing is written through one that does not; special
+//! entries are skipped; set-uid and set-gid bits are stripped.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -20,9 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ext::t;
+use sys::fs::{Below, resolve_below};
 use types::{CancelToken, Error};
 
 use crate::error::{InstallError, err, io_read, io_write};
+use crate::own_files;
 
 /// The compression around a tar stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,11 +49,11 @@ pub enum Format {
     Tar(Codec),
     /// A zip file.
     Zip,
-    /// An unpacked folder on the disk, walked as an archive whose entries
-    /// are the files below it: the source of an application that is
-    /// unpacked already, as Rick is when it installs the folder it runs
-    /// from. No file name says it; a caller that has a folder names the
-    /// format itself.
+    /// The folder Rick runs from, walked as an archive whose entries are
+    /// Rick's own files in it ([`crate::own_files`]) and everything below
+    /// Rick's own folders: the source of *Install to the standard
+    /// location*. Anything else in the folder is no entry. No file name
+    /// says it; a caller that has the folder names the format itself.
     Folder,
     /// An AppImage: one file that is the application, taken as an archive
     /// whose only entry is the file itself. It is told by its name or its
@@ -119,13 +122,13 @@ impl Format {
         match (by_name, by_magic) {
             (_, Some(magic)) => Ok(magic),
             (Some(Self::Tar(Codec::Plain)), None) => Ok(Self::Tar(Codec::Plain)),
-            (Some(named), None) => Err(err(InstallError::Corrupt(format!(
-                "the file is named like a {} archive but does not start like one",
-                named.name()
+            (Some(named), None) => Err(err(InstallError::Corrupt(t!(
+                "installer-corrupt-misnamed",
+                format = named.name()
             )))),
-            (None, None) => Err(err(InstallError::Corrupt(
-                "not a tar or zip archive".to_owned(),
-            ))),
+            (None, None) => Err(err(InstallError::Corrupt(t!(
+                "installer-corrupt-no-archive"
+            )))),
         }
     }
 
@@ -413,9 +416,10 @@ impl Read for Lazy {
     }
 }
 
-/// Walks the folder at `root` as an archive: every entry below it, each
-/// folder before what it holds and the names in order, with paths
-/// relative to `root`. A link is an entry with its target and is not
+/// Walks the folder Rick runs from at `root` as an archive: at its top
+/// only the entries [`own_files::is_ricks`] names, and every entry below
+/// those, each folder before what it holds and the names in order, with
+/// paths relative to `root`. A link is an entry with its target and is not
 /// followed; a name that is not UTF-8 is marked like a hostile path and
 /// never written. The third argument of `f` is the bytes of the files
 /// passed so far.
@@ -440,8 +444,9 @@ fn visit_folder(root: &Path, f: &mut CountingVisitor<'_>) -> Result<(), Error> {
         for entry in entries {
             count += 1;
             if count > MAX_ENTRIES {
-                return Err(err(InstallError::Corrupt(format!(
-                    "more than {MAX_ENTRIES} entries"
+                return Err(err(InstallError::Corrupt(t!(
+                    "installer-corrupt-too-many",
+                    count = MAX_ENTRIES
                 ))));
             }
             let name = entry.file_name();
@@ -465,13 +470,18 @@ fn visit_folder(root: &Path, f: &mut CountingVisitor<'_>) -> Result<(), Error> {
             } else {
                 ItemKind::Other
             };
+            // At the top, only what is Rick's: the rest of the folder is
+            // not walked, read or copied (issue 335).
+            if folder.is_empty() && !own_files::is_ricks(&path, kind == ItemKind::Dir) {
+                continue;
+            }
             let link = (kind == ItemKind::Symlink)
                 .then(|| std::fs::read_link(entry.path()).ok())
                 .flatten()
                 .map(|target| target.to_string_lossy().into_owned());
             let mode = match kind {
                 ItemKind::Symlink => 0o777,
-                _ => ext::platform::fs::unix_mode(&entry.path())
+                _ => sys::fs::unix_mode(&entry.path())
                     .ok()
                     .flatten()
                     .unwrap_or(if kind == ItemKind::Dir { 0o755 } else { 0o644 }),
@@ -514,8 +524,9 @@ fn visit_tar(path: &Path, codec: Codec, f: &mut CountingVisitor<'_>) -> Result<(
         let mut entry = entry.map_err(io_read)?;
         count += 1;
         if count > MAX_ENTRIES {
-            return Err(err(InstallError::Corrupt(format!(
-                "more than {MAX_ENTRIES} entries"
+            return Err(err(InstallError::Corrupt(t!(
+                "installer-corrupt-too-many",
+                count = MAX_ENTRIES
             ))));
         }
         let (normalised, hostile) = normalise(&entry.path_bytes());
@@ -561,8 +572,9 @@ fn visit_zip(path: &Path, f: &mut CountingVisitor<'_>) -> Result<(), Error> {
     let file = File::open(path).map_err(io_read)?;
     let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
     if archive.len() > MAX_ENTRIES {
-        return Err(err(InstallError::Corrupt(format!(
-            "more than {MAX_ENTRIES} entries"
+        return Err(err(InstallError::Corrupt(t!(
+            "installer-corrupt-too-many",
+            count = MAX_ENTRIES
         ))));
     }
     let mut passed: u64 = 0;
@@ -707,11 +719,97 @@ pub type OnProgress<'a> = dyn FnMut(u64) + 'a;
 /// The permission bits an entry keeps: no set-uid, set-gid or sticky bit.
 const MODE_MASK: u32 = 0o777;
 
+/// What the summary says of an entry behind a link that leads out.
+const BEHIND: &str = "installer-skipped-behind-a-link";
+/// What it says of a second entry in one place.
+const TWICE: &str = "installer-skipped-twice";
+
+/// The folder an extraction writes to, empty when it began: what is in it
+/// is the archive's, and a link of the archive is never followed out of it.
+struct Dest<'a> {
+    root: &'a Path,
+    /// The folder looked at last, by its path below the root, and where it
+    /// really is; forgotten when a link is made.
+    last: Option<(String, PathBuf)>,
+    /// The symbolic links made, by the archive's path and by the place.
+    links: Vec<(String, PathBuf)>,
+}
+
+impl Dest<'_> {
+    /// Where `rel` leads, a link at its end followed too; `None` when it
+    /// leads outside.
+    fn followed(&self, rel: impl AsRef<Path>) -> Result<Option<PathBuf>, Error> {
+        let below = resolve_below(self.root, rel.as_ref(), &mut |_| false).map_err(io_write)?;
+        Ok(match below {
+            Below::Inside(place) => Some(place),
+            Below::Outside(_) => None,
+        })
+    }
+
+    /// Where the entry `rel` is on disk, written without the links on the
+    /// way to it; `None` when one of them leads outside.
+    fn place(&mut self, rel: &str) -> Result<Option<PathBuf>, Error> {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let folder = parent(rel);
+        if let Some((last, at)) = &self.last
+            && last == folder
+        {
+            return Ok(Some(at.join(name)));
+        }
+        let Some(at) = self.followed(folder)? else {
+            return Ok(None);
+        };
+        let place = at.join(name);
+        self.last = Some((folder.to_owned(), at));
+        Ok(Some(place))
+    }
+
+    /// The place of a new entry: with its folder made, or why the entry is
+    /// left out, as the key of the text.
+    fn fresh(&mut self, rel: &str) -> Result<Result<PathBuf, &'static str>, Error> {
+        let Some(place) = self.place(rel)? else {
+            return Ok(Err(BEHIND));
+        };
+        if std::fs::symlink_metadata(&place).is_ok() {
+            return Ok(Err(TWICE));
+        }
+        if let Some(folder) = place.parent() {
+            std::fs::create_dir_all(folder).map_err(io_write)?;
+        }
+        Ok(Ok(place))
+    }
+
+    /// Notes the symbolic link made at `place` for the entry `path`.
+    fn made_link(&mut self, path: &str, place: PathBuf) {
+        self.last = None;
+        self.links.push((path.to_owned(), place));
+    }
+
+    /// Takes away the links that lead outside now that everything is there,
+    /// and answers their paths: read as text a link may stay inside that
+    /// leaves the folder by way of another.
+    fn drop_outside(self) -> Result<Vec<String>, Error> {
+        let mut gone = Vec::new();
+        for (path, place) in &self.links {
+            let rel = place.strip_prefix(self.root).unwrap_or(place);
+            if self.followed(rel)?.is_none() {
+                gone.push((path.clone(), place));
+            }
+        }
+        gone.into_iter()
+            .map(|(path, place)| {
+                std::fs::remove_file(place).map_err(io_write)?;
+                Ok(path)
+            })
+            .collect()
+    }
+}
+
 /// Unpacks the archive into `dest`, which must exist and be empty, under
-/// the archive-safety rules: hostile paths, outside-pointing links, special
-/// entries and duplicate names are left out and listed; set-uid and
-/// set-gid bits are stripped; the bytes written are checked against what
-/// the index declares.
+/// the archive-safety rules: hostile paths, outside-pointing links and what
+/// lies behind them, special entries and duplicate names are left out and
+/// listed; set-uid and set-gid bits are stripped; the bytes written are
+/// checked against what the index declares.
 ///
 /// # Errors
 ///
@@ -728,7 +826,11 @@ pub fn extract(
     progress: &mut OnProgress<'_>,
 ) -> Result<Skipped, Error> {
     let mut skipped = Skipped::default();
-    let mut written_paths: HashSet<String> = HashSet::new();
+    let mut dest = Dest {
+        root: dest,
+        last: None,
+        links: Vec::new(),
+    };
     let mut written_bytes: u64 = 0;
     let budget = index.total_size.saturating_mul(2).saturating_add(64 << 20);
     let mut buf = vec![0u8; 1 << 16];
@@ -736,34 +838,31 @@ pub fn extract(
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        let mut skip = |why: String| {
+            skipped.entries.push((item.path.clone(), why));
+            Ok(Visit::Next)
+        };
         if item.hostile {
-            skipped.entries.push((
-                item.path.clone(),
-                "its path is absolute or leaves the folder".to_owned(),
-            ));
-            return Ok(Visit::Next);
+            return skip(t!("installer-skipped-unsafe-path"));
         }
         let Some(rel) = index.relative(&item.path) else {
             // The top-level folder itself.
             return Ok(Visit::Next);
         };
-        let target = dest.join(rel);
         match item.kind {
             ItemKind::Dir => {
-                std::fs::create_dir_all(&target).map_err(io_write)?;
-                let _ = ext::platform::fs::set_unix_mode(&target, item.mode & MODE_MASK | 0o700);
+                let Some(place) = dest.followed(rel)? else {
+                    return skip(t!(BEHIND));
+                };
+                std::fs::create_dir_all(&place).map_err(io_write)?;
+                let _ = sys::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o700);
             }
             ItemKind::File => {
-                if !written_paths.insert(rel.to_owned()) {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "written twice by the archive".to_owned()));
-                    return Ok(Visit::Next);
-                }
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(io_write)?;
-                }
-                let mut file = File::create(&target).map_err(io_write)?;
+                let place = match dest.fresh(rel)? {
+                    Ok(place) => place,
+                    Err(why) => return skip(t!(why)),
+                };
+                let mut file = File::create_new(&place).map_err(io_write)?;
                 loop {
                     let got = reader.read(&mut buf).map_err(io_read)?;
                     if got == 0 {
@@ -771,9 +870,15 @@ pub fn extract(
                     }
                     written_bytes += got as u64;
                     if written_bytes > budget {
-                        return Err(err(InstallError::Corrupt(
-                            "the archive unpacks to far more than it declares".to_owned(),
-                        )));
+                        // A folder that grows while it is copied is no
+                        // damaged archive: the refusal says so (issue 335).
+                        return Err(err(if format == Format::Folder {
+                            InstallError::FolderGrew {
+                                folder: path.display().to_string(),
+                            }
+                        } else {
+                            InstallError::Corrupt(t!("installer-corrupt-larger"))
+                        }));
                     }
                     io::Write::write_all(&mut file, &buf[..got]).map_err(io_write)?;
                     if cancel.is_cancelled() {
@@ -782,33 +887,21 @@ pub fn extract(
                 }
                 drop(file);
                 progress(written_bytes);
-                let _ = ext::platform::fs::set_unix_mode(&target, item.mode & MODE_MASK | 0o600);
+                let _ = sys::fs::set_unix_mode(&place, item.mode & MODE_MASK | 0o600);
             }
             ItemKind::Symlink => {
                 let Some(link) = item.link.as_deref() else {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "a link without a target".to_owned()));
-                    return Ok(Visit::Next);
+                    return skip(t!("installer-skipped-no-target"));
                 };
-                let inside = resolve_link(rel, link).is_some();
-                if !inside {
-                    skipped.entries.push((
-                        item.path.clone(),
-                        format!("a link to {link}, outside the app's folder"),
-                    ));
-                    return Ok(Visit::Next);
+                if resolve_link(rel, link).is_none() {
+                    return skip(t!("installer-skipped-link-outside", target = link));
                 }
-                if !written_paths.insert(rel.to_owned()) {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "written twice by the archive".to_owned()));
-                    return Ok(Visit::Next);
-                }
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(io_write)?;
-                }
-                ext::platform::fs::symlink(Path::new(link), &target).map_err(io_write)?;
+                let place = match dest.fresh(rel)? {
+                    Ok(place) => place,
+                    Err(why) => return skip(t!(why)),
+                };
+                sys::fs::symlink(Path::new(link), &place).map_err(io_write)?;
+                dest.made_link(&item.path, place);
             }
             ItemKind::HardLink => {
                 let source = item
@@ -816,35 +909,38 @@ pub fn extract(
                     .as_deref()
                     .map(|l| normalise(l.as_bytes()))
                     .and_then(|(p, hostile)| (!hostile).then_some(p))
-                    .and_then(|p| index.relative(&p).map(str::to_owned))
-                    .filter(|p| written_paths.contains(p));
-                let Some(source) = source else {
-                    skipped.entries.push((
-                        item.path.clone(),
-                        "a hard link to something outside the app's folder".to_owned(),
-                    ));
-                    return Ok(Visit::Next);
+                    .and_then(|p| index.relative(&p).map(str::to_owned));
+                let source = match source {
+                    Some(source) => dest.place(&source)?,
+                    None => None,
                 };
-                if !written_paths.insert(rel.to_owned()) {
-                    skipped
-                        .entries
-                        .push((item.path.clone(), "written twice by the archive".to_owned()));
-                    return Ok(Visit::Next);
+                let meta = source
+                    .as_ref()
+                    .and_then(|source| std::fs::symlink_metadata(source).ok())
+                    .filter(|meta| !meta.is_dir());
+                let (Some(source), Some(meta)) = (source, meta) else {
+                    return skip(t!("installer-skipped-hard-link-outside"));
+                };
+                let place = match dest.fresh(rel)? {
+                    Ok(place) => place,
+                    Err(why) => return skip(t!(why)),
+                };
+                std::fs::hard_link(&source, &place).map_err(io_write)?;
+                if meta.is_symlink() {
+                    dest.made_link(&item.path, place);
                 }
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(io_write)?;
-                }
-                std::fs::hard_link(dest.join(&source), &target).map_err(io_write)?;
             }
             ItemKind::Other => {
-                skipped.entries.push((
-                    item.path.clone(),
-                    "a device node, FIFO or other special entry".to_owned(),
-                ));
+                return skip(t!("installer-skipped-special"));
             }
         }
         Ok(Visit::Next)
     })?;
+    for link in dest.drop_outside()? {
+        skipped
+            .entries
+            .push((link, t!("installer-skipped-link-outside-by-another")));
+    }
     progress(written_bytes);
     Ok(skipped)
 }

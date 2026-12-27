@@ -20,6 +20,8 @@ use tests::local;
 use types::{CancelToken, Entry};
 use ui_egui::{EguiHost, Intent, RickUi};
 
+use crate::plugins::library_of;
+
 /// The plugin's library stem and extension id.
 const STEM: &str = "ext_preview_icons";
 const ID: &str = "preview-icons";
@@ -29,25 +31,6 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../ext-preview-icons/tests/fixtures")
         .join(name)
-}
-
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
 }
 
 /// The manifest the bundler would write for the plugin.
@@ -258,11 +241,13 @@ fn with_the_plugin_disabled_an_ico_shows_the_card_that_says_plugin_available() {
     harness.state_mut().app_mut().set_plugins(vec![app::Plugin {
         id: toml.id.clone(),
         name: toml.name.clone(),
+        icon: toml.icon.clone(),
         version: toml.version.clone(),
         points: ext::Points::PREVIEWER,
         previews: toml.previews.clone(),
         markers: Vec::new(),
         connections: Vec::new(),
+        unknown_kinds: Vec::new(),
         status: app::PluginStatus::Disabled,
         path: dir.path().join("plugins").join(&toml.id),
         description: String::new(),

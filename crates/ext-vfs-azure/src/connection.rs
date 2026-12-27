@@ -2,13 +2,14 @@
 //! client per storage account, built on first use.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ext::Host;
 use ext::Text;
-use ext::platform::Platform;
 use ext::{
-    Connection, ConnectionField, ConnectionFieldKind, ConnectionForm, ConnectionReaction,
-    ConnectionSchema, ConnectionTest, ConnectionTestForm, Connector, async_trait, secret_key,
+    Connection, ConnectionForm, ConnectionReaction, ConnectionSchema, ConnectionTest,
+    ConnectionTestForm, Connector, Field, async_trait, secret_key,
 };
 use types::{CancelToken, Error, ProviderId};
 
@@ -21,8 +22,8 @@ pub mod field {
     pub const ACCOUNT: &str = "account";
     /// The account key, base64, in the keychain.
     pub const KEY: &str = "key";
-    /// An emulator's endpoint (scheme, host and port); the public service
-    /// when empty.
+    /// The account's own address, as Azure shows it, or an emulator's
+    /// endpoint (scheme, host and port); the public service when empty.
     pub const ENDPOINT: &str = "endpoint";
 }
 
@@ -32,28 +33,14 @@ pub fn schema() -> ConnectionSchema {
     ConnectionSchema {
         title: Text("azure-azure-blob"),
         fields: vec![
-            ConnectionField {
-                key: field::ACCOUNT,
-                label: Text("azure-storage-account"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: true,
-            },
-            ConnectionField {
-                key: field::KEY,
-                label: Text("azure-account-key"),
-                kind: ConnectionFieldKind::Secret,
-                required: true,
-            },
-            ConnectionField {
-                key: field::ENDPOINT,
-                label: Text("azure-endpoint-empty-for-azure"),
-                kind: ConnectionFieldKind::Text {
-                    default: String::new(),
-                },
-                required: false,
-            },
+            Field::text(field::ACCOUNT, Text("azure-storage-account"), "", "").required(),
+            Field::secret(field::KEY, Text("azure-account-key")).required(),
+            Field::text(
+                field::ENDPOINT,
+                Text("azure-endpoint-empty-for-azure"),
+                "",
+                "",
+            ),
         ],
     }
 }
@@ -62,18 +49,36 @@ pub fn schema() -> ConnectionSchema {
 struct Conn {
     settings: Connection,
     client: tokio::sync::Mutex<Option<Arc<AzureClient>>>,
+    /// Whether there is a client, for those who cannot wait for the lock.
+    /// It changes with that held.
+    open: AtomicBool,
 }
+
+/// Whoever follows the connections.
+type Tell = Arc<dyn Fn() + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `work` where it may wait: the plugin has one thread for everything
+/// else, and to read a secret, a file or the system's certificates takes as
+/// long as it takes.
+pub(crate) async fn waiting<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    ext::runtime::blocking(work)
+        .await
+        .unwrap_or_else(|lost| Err(Error::Io(std::io::Error::other(lost))))
+}
+
 /// The connector: the connections the application handed over and their
 /// clients.
 pub struct AzureConnections {
-    platform: Arc<dyn Platform>,
+    host: Arc<dyn Host>,
     schema: ConnectionSchema,
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
+    tell: Mutex<Option<Tell>>,
 }
 
 impl std::fmt::Debug for AzureConnections {
@@ -88,11 +93,21 @@ impl AzureConnections {
     /// No connections yet; the application hands them over through
     /// [`Connector::update`].
     #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
+    pub fn new(host: Arc<dyn Host>) -> Self {
         Self {
-            platform,
+            host,
             schema: schema(),
             conns: Mutex::new(BTreeMap::new()),
+            tell: Mutex::new(None),
+        }
+    }
+
+    /// Says that a connection was opened or closed. No lock is held here:
+    /// whoever hears of it may ask at once.
+    fn changed(&self) {
+        let tell = lock(&self.tell).clone();
+        if let Some(tell) = tell {
+            tell();
         }
     }
 
@@ -108,17 +123,11 @@ impl AzureConnections {
 
     /// The account key of the connection `name`, from the keychain.
     async fn key_of(&self, name: &str) -> Result<String, Error> {
-        let platform = Arc::clone(&self.platform);
+        let host = Arc::clone(&self.host);
         let key = secret_key(PROVIDER_ID, name, field::KEY);
-        ext::runtime::handle()
-            .spawn_blocking(move || platform.get_secret(&key))
-            .await
-            .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?
-            .ok_or_else(|| {
-                message(format!(
-                    "connection {name} has no account key in the keychain"
-                ))
-            })
+        waiting(move || host.get_secret(&key))
+            .await?
+            .ok_or_else(|| message(ext::t!("azure-no-key-in-keychain", name = name)))
     }
 
     /// The client of `name`, built on first use with the key from the
@@ -132,14 +141,16 @@ impl AzureConnections {
         let settings = &conn.settings;
         let account = settings
             .get(field::ACCOUNT)
-            .ok_or_else(|| message(format!("connection {name} has no storage account")))?;
+            .ok_or_else(|| message(ext::t!("azure-no-account", name = name)))?;
         let secret = self.key_of(name).await?;
-        let client = Arc::new(AzureClient::new(
-            account,
-            &secret,
-            settings.get(field::ENDPOINT).unwrap_or_default(),
-        )?);
+        let account = account.to_owned();
+        let endpoint = settings.get(field::ENDPOINT).unwrap_or_default().to_owned();
+        let client = waiting(move || AzureClient::new(&account, &secret, &endpoint));
+        let client = Arc::new(client.await?);
         *slot = Some(Arc::clone(&client));
+        conn.open.store(true, Ordering::Release);
+        drop(slot);
+        self.changed();
         Ok(client)
     }
 }
@@ -168,9 +179,18 @@ impl Connector for AzureConnections {
                 Arc::new(Conn {
                     settings: connection.clone(),
                     client: tokio::sync::Mutex::new(None),
+                    open: AtomicBool::new(false),
                 })
             });
             conns.insert(connection.name, conn);
+        }
+        let closed = old.iter().any(|(name, conn)| {
+            let kept = conns.get(name).is_some_and(|now| Arc::ptr_eq(now, conn));
+            !kept && conn.open.load(Ordering::Acquire)
+        });
+        drop(conns);
+        if closed {
+            self.changed();
         }
     }
 
@@ -182,16 +202,25 @@ impl Connector for AzureConnections {
     }
 
     fn disconnect(&self, name: &str) {
-        if let Ok(conn) = self.conn(name)
-            && let Ok(mut slot) = conn.client.try_lock()
-        {
-            *slot = None;
+        let closed = self.conn(name).is_ok_and(|conn| {
+            let slot = conn.client.try_lock();
+            slot.is_ok_and(|mut slot| {
+                conn.open.store(false, Ordering::Release);
+                slot.take().is_some()
+            })
+        });
+        if closed {
+            self.changed();
         }
     }
 
     fn is_connected(&self, name: &str) -> bool {
         self.conn(name)
-            .is_ok_and(|conn| conn.client.try_lock().is_ok_and(|slot| slot.is_some()))
+            .is_ok_and(|conn| conn.open.load(Ordering::Acquire))
+    }
+
+    fn on_change(&self, tell: Tell) {
+        *lock(&self.tell) = Some(tell);
     }
 
     /// The one thing to say about the form: an empty endpoint is Azure's

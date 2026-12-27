@@ -8,8 +8,9 @@
 //! line (specs/system-integration.md §4): it opens the same install form
 //! in the running Rick, on an archive or an AppImage. `rick install-rick
 //! <folder> <version>` installs the Rick unpacked in a folder to the
-//! standard location, copied from the folder as it is
-//! ([`archive::Format::Folder`]) with no form and nothing written outside
+//! standard location: Rick's own files, named by [`own_files`], copied
+//! from the folder as they are ([`archive::Format::Folder`]) and nothing
+//! else of it, with no form and nothing written outside
 //! the app folder: what the integration dialog's *Install to the standard
 //! location* runs (specs/system-integration.md §6.1).
 //!
@@ -49,6 +50,7 @@ pub mod error;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 pub mod install;
+pub mod own_files;
 pub mod provider;
 pub mod record;
 
@@ -110,6 +112,7 @@ pub fn supported() -> bool {
 pub struct InstallerExtension {
     manifest: Manifest,
     /// The libraries a test puts in the place of the machine's.
+    #[cfg(any(test, feature = "fixtures"))]
     libraries: Option<install::Libraries>,
 }
 
@@ -128,6 +131,7 @@ impl InstallerExtension {
                 id: ID,
                 name: "Installer",
                 description: "Installs a tar or zip archive or an AppImage as an application under ~/.local/opt, with its desktop entry, icon and commands, and updates, reverts, repairs and uninstalls it; runs an AppImage as it is. Linux only.",
+                icon: "DOWNLOAD_SIMPLE",
                 version: Version::parse(env!("CARGO_PKG_VERSION"))
                     .unwrap_or_else(|_| Version::new(0, 0, 0)),
                 api_version: API_VERSION,
@@ -139,6 +143,7 @@ impl InstallerExtension {
                 connections: &[],
                 commands: actions::COMMANDS,
             },
+            #[cfg(any(test, feature = "fixtures"))]
             libraries: None,
         }
     }
@@ -166,13 +171,13 @@ impl Extension for InstallerExtension {
             ("en", include_str!("../locales/en.ftl")),
             ("de", include_str!("../locales/de.ftl")),
         ]);
-        let platform = reg
-            .platform()
+        let host = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the installer needs the platform services the host lends",
+                "the installer needs the services the host lends",
             ))?
             .clone();
-        let provider = Arc::new(AppsProvider::new(platform));
+        let provider = Arc::new(AppsProvider::new(host)?);
         reg.view(VIEW, Arc::clone(&provider) as Arc<dyn Provider>);
         reg.decorator(Arc::new(AppsDecorator::new(Arc::clone(&provider))) as Arc<dyn Decorator>);
         #[cfg(any(test, feature = "fixtures"))]
@@ -192,7 +197,13 @@ impl Extension for InstallerExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(InstallerExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(InstallerExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;
