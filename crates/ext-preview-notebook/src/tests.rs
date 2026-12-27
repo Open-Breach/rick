@@ -443,10 +443,10 @@ fn parts(blocks: &[Block]) -> usize {
                 1 + items.iter().map(|item| 1 + parts(item)).sum::<usize>()
             }
             Block::Quote(blocks) => 1 + parts(blocks),
-            Block::Table { rows, .. } => {
+            Block::Table { header, rows } => {
                 let cells =
                     |row: &Vec<Vec<Inline>>| row.iter().map(|cell| 1 + line(cell)).sum::<usize>();
-                1 + rows.iter().map(|row| 1 + cells(row)).sum::<usize>()
+                1 + cells(header) + rows.iter().map(|row| 1 + cells(row)).sum::<usize>()
             }
             Block::Code { .. } | Block::Image(_) | Block::Rule => 1,
         })
@@ -464,6 +464,8 @@ fn what_is_shown_is_bounded_and_says_so() {
         json!({"text/plain": "a".repeat(size)}),
         json!({"text/html": format!("<table>{}</table>", row.repeat(size / row.len()))}),
         json!({"text/html": "<br>a".repeat(size / 5)}),
+        json!({"text/html": format!("<table><thead><tr>{}", "<th>a".repeat(size / 5))}),
+        json!({"text/markdown": format!("|{}\n|{}\n", "a|".repeat(50_000), "-|".repeat(50_000)).repeat(200)}),
         json!({"text/markdown": "- a\n\n".repeat(size / 5)}),
         json!({"text/markdown": "> ".repeat(size / 2)}),
         json!({"text/latex": "$".repeat(size)}),
@@ -492,8 +494,14 @@ fn what_is_shown_is_bounded_and_says_so() {
             Some("the first 1 MiB shown")
         );
     }
+    in_time(start);
+}
 
-    // More cells, more results, more text and more pictures than are shown.
+/// More cells, more results, more text and more pictures than are shown.
+#[test]
+fn how_much_is_shown_is_bounded_and_says_so() {
+    let start = Instant::now();
+    let size = 20 * 1024 * 1024;
     let doc = open(&Value::Array(vec![
         json!({"cell_type": "code", "source": "a"});
         5000
@@ -559,8 +567,12 @@ fn what_is_shown_is_bounded_and_says_so() {
     );
     assert!(doc.document().is_some());
 
-    // An unoptimised build on a busy machine; the limits, not the time, are
-    // what the test is for.
+    in_time(start);
+}
+
+/// An unoptimised build on a busy machine; the limits, not the time, are what
+/// the tests are for.
+fn in_time(start: Instant) {
     assert!(
         start.elapsed() < Duration::from_secs(90),
         "{:?}",

@@ -330,9 +330,13 @@ fn within(blocks: &mut Vec<Block>, left: &mut usize) -> bool {
         Block::Heading { text, .. } | Block::Paragraph(text) => keep(text, left, |_, _| true),
         Block::List { items, .. } => keep(items, left, within),
         Block::Quote(blocks) => within(blocks, left),
-        Block::Table { rows, .. } => keep(rows, left, |row, left| {
-            keep(row, left, |cell, left| keep(cell, left, |_, _| true))
-        }),
+        Block::Table { header, rows } => {
+            let cells = |row: &mut Vec<Vec<Inline>>, left: &mut usize| {
+                keep(row, left, |cell, left| keep(cell, left, |_, _| true))
+            };
+            // Without `&&`: where the header is cut, the rows go.
+            cells(header, left) & keep(rows, left, cells)
+        }
         Block::Code { .. } | Block::Image(_) | Block::Rule => true,
     })
 }
