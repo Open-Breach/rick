@@ -701,6 +701,15 @@ fn what_a_message_makes_of_itself_is_bounded() {
         "quotes",
         format!("{html}{}", "<img alt='".repeat(200_001)).as_bytes(),
     );
+    // Tags in a tag are its attributes.
+    for tag in ["<img ", "<img src=x ", "<a href=x ", "<img <a "] {
+        let within = format!("{html}{}>", tag.repeat(3_000_000 / tag.len()));
+        quick("tags in a tag", within.as_bytes());
+    }
+    quick(
+        "heads",
+        format!("{html}{}", "<head>".repeat(400_000)).as_bytes(),
+    );
     let pictures = format!(
         "{html}{}",
         "<img src='https://x.example/a.png'>".repeat(100_000)

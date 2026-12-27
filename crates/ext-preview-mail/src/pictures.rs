@@ -3,6 +3,10 @@
 
 use std::ops::Range;
 
+use types::CancelToken;
+
+use crate::error::MailError;
+
 /// What the address of a picture the message holds is replaced by, before
 /// its number. No colon stands in it, so the reader takes it for a file
 /// beside the document, which shows inside a link too.
@@ -17,7 +21,11 @@ pub(crate) fn number(source: &str) -> Option<usize> {
 /// replaced by the number it gives; and how many pictures are on the web.
 /// One that will not show and has no words to stand for it is left without
 /// an address, so that the long one of a tracking picture does not.
-pub(crate) fn rewrite(html: &str, mut find: impl FnMut(&str) -> Option<usize>) -> (String, usize) {
+pub(crate) fn rewrite(
+    html: &str,
+    cancel: &CancelToken,
+    mut find: impl FnMut(&str) -> Result<Option<usize>, MailError>,
+) -> Result<(String, usize), MailError> {
     let mut out = String::with_capacity(html.len());
     let (mut copied, mut at, mut web) = (0, 0, 0);
     while let Some(open) = html[at..].find('<').map(|found| at + found) {
@@ -27,21 +35,25 @@ pub(crate) fn rewrite(html: &str, mut find: impl FnMut(&str) -> Option<usize>) -
             at = open + end;
             continue;
         }
-        if !is_picture(tag) {
-            at = open + 1;
+        at = open + 1;
+        if !is_tag(tag, "img") {
             continue;
         }
-        let Some((source, alt)) = attributes(tag) else {
+        if cancel.is_cancelled() {
+            return Err(MailError::Cancelled);
+        }
+        let Some((end, [source, alt])) = attributes(tag, ["src", "alt"]) else {
             break;
         };
-        at = open + 4;
+        // What stands in a tag is no tag, and is not read again.
+        at = open + end;
+        let decode = |range: Range<usize>| html_escape::decode_html_entities(&tag[range]);
         let Some(source) = source else {
             continue;
         };
-        let decode = |range: Range<usize>| html_escape::decode_html_entities(&tag[range]);
         let value = decode(value_of(tag, &source));
         let value = value.trim();
-        let new = find(value).map(|number| format!("{INSIDE}{number}"));
+        let new = find(value)?.map(|number| format!("{INSIDE}{number}"));
         if new.is_none() {
             web += usize::from(is_web(value));
             if alt.is_some_and(|alt| !decode(value_of(tag, &alt)).trim().is_empty()) {
@@ -53,21 +65,17 @@ pub(crate) fn rewrite(html: &str, mut find: impl FnMut(&str) -> Option<usize>) -
         out.push_str(&new.unwrap_or_default());
         out.push('"');
         copied = open + source.end;
-        at = copied;
     }
     out.push_str(&html[copied..]);
-    (out, web)
+    Ok((out, web))
 }
 
-/// Whether the tag at the start of `tag` is a picture.
-fn is_picture(tag: &str) -> bool {
-    let bytes = tag.as_bytes();
-    bytes
-        .get(1..4)
-        .is_some_and(|name| name.eq_ignore_ascii_case(b"img"))
-        && bytes
-            .get(4)
-            .is_some_and(|after| after.is_ascii_whitespace() || *after == b'/')
+/// Whether `name` is the tag at the start of `tag`.
+fn is_tag(tag: &str, name: &str) -> bool {
+    let bytes = &tag.as_bytes()[1..];
+    let after = bytes.get(name.len());
+    after.is_some_and(|after| after.is_ascii_whitespace() || b"/>".contains(after))
+        && bytes[..name.len()].eq_ignore_ascii_case(name.as_bytes())
 }
 
 fn is_web(source: &str) -> bool {
@@ -80,22 +88,22 @@ fn is_web(source: &str) -> bool {
 /// Where a value stands in a tag, with its quotes.
 type Place = Option<Range<usize>>;
 
-/// Where `src` and `alt` stand in the tag at the start of `tag`; `None`
-/// when the tag does not end.
-fn attributes(tag: &str) -> Option<(Place, Place)> {
+/// The end of the tag at the start of `tag`, and where the values of the
+/// attributes `names` stand in it; `None` when the tag does not end.
+fn attributes<const N: usize>(tag: &str, names: [&str; N]) -> Option<(usize, [Place; N])> {
     let bytes = tag.as_bytes();
-    let (mut source, mut alt): (Place, Place) = (None, None);
+    let mut places = [const { None }; N];
     let skip = |mut at: usize, wanted: fn(u8) -> bool| {
         while bytes.get(at).copied().is_some_and(wanted) {
             at += 1;
         }
         at
     };
-    let mut at = 4;
+    let mut at = skip(1, |b| b.is_ascii_alphanumeric());
     loop {
         at = skip(at, |b| b.is_ascii_whitespace() || b == b'/');
         if *bytes.get(at)? == b'>' {
-            return Some((source, alt));
+            return Some((at + 1, places));
         }
         let name = at;
         // An attribute may start with a stray `=`.
@@ -113,9 +121,9 @@ fn attributes(tag: &str) -> Option<(Place, Place)> {
             }
             _ => skip(start, |b| !b.is_ascii_whitespace() && b != b'>'),
         };
-        for (wanted, found) in [(&b"src"[..], &mut source), (b"alt", &mut alt)] {
-            if name.eq_ignore_ascii_case(wanted) && found.is_none() {
-                *found = Some(start..at);
+        for (wanted, place) in names.iter().zip(&mut places) {
+            if name.eq_ignore_ascii_case(wanted.as_bytes()) && place.is_none() {
+                *place = Some(start..at);
             }
         }
     }
@@ -133,7 +141,8 @@ mod tests {
     use super::*;
 
     fn rewritten(html: &str) -> (String, usize) {
-        rewrite(html, |source| (source == "cid:a&b").then_some(7))
+        let find = |source: &str| Ok((source == "cid:a&b").then_some(7));
+        rewrite(html, &CancelToken::new(), find).unwrap_or_else(|e| panic!("{e}"))
     }
 
     #[test]
@@ -173,9 +182,28 @@ mod tests {
                 "<img title=\"> src='http://x'\" src=\"\" src='cid:a&b'>",
                 1,
             ),
+            // Nor is a tag in another one.
+            (
+                "<img <img src='http://x' <a href=x>>",
+                "<img <img src=\"\" <a href=x>>",
+                1,
+            ),
         ] {
             assert_eq!(rewritten(html), (expected.to_owned(), web), "{html}");
         }
+    }
+
+    #[test]
+    fn a_long_text_can_be_given_up() {
+        let cancel = CancelToken::new();
+        let mut asked = 0;
+        let result = rewrite(&"<img src=x>".repeat(9), &cancel, |_| {
+            asked += 1;
+            cancel.cancel();
+            Ok(None)
+        });
+        assert!(matches!(result, Err(MailError::Cancelled)));
+        assert_eq!(asked, 1);
     }
 
     #[test]
@@ -196,6 +224,10 @@ mod tests {
             "<!-- <img src='http://x'>",
             "a < b",
             "<é",
+            "<a",
+            "<a href='x",
+            "</head",
+            "<head",
         ] {
             assert_eq!(rewritten(html), (html.to_owned(), 0), "{html}");
         }

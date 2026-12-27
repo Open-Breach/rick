@@ -712,17 +712,8 @@ impl<'m> Reader<'m> {
     }
 
     fn html(&mut self, text: &str) -> Result<Vec<Block>, MailError> {
-        let mut failed = Ok(());
-        let (text, web) = pictures::rewrite(text, |source| {
-            if failed.is_err() {
-                return None;
-            }
-            self.find(source).unwrap_or_else(|error| {
-                failed = Err(error);
-                None
-            })
-        });
-        failed?;
+        let cancel = self.cancel;
+        let (text, web) = pictures::rewrite(text, cancel, |source| self.find(source))?;
         self.web += web;
         let mut document = html::render(self.take(&text));
         let mut used = HashSet::new();
