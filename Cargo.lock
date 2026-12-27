@@ -2587,6 +2587,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-preview-psd"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "image",
+ "platform",
+ "runtime",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "types",
+ "vfs-local",
+]
+
+[[package]]
 name = "ext-preview-sheet"
 version = "0.6.2"
 dependencies = [
