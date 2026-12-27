@@ -446,7 +446,7 @@ the pull request that brought the change.
   from the desktop, after which it missed changes of the theme and did not
   answer *Show in folder* until it was started again. zbus is updated for
   it (RUSTSEC-2026-0724); the screen reader support and the system's file
-  dialogue still have the older version (#NNN).
+  dialogue still have the older version (#452).
 
 ## [0.6.2] - 2026-12-03
 
