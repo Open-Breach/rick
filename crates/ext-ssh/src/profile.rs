@@ -108,9 +108,7 @@ impl Probe {
         } else if self.has("stat-c") {
             Ok(Profile::Busybox)
         } else {
-            Err(Error::Unsupported(
-                "the host has no stat the SSH plugin knows; Unix-like hosts only",
-            ))
+            Err(Error::Unsupported(ext::i18n::label(ext::t!("ssh-no-stat"))))
         }
     }
 }

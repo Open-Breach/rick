@@ -21,7 +21,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
+use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, said, t};
 use types::{CancelToken, Error};
 
 use crate::auth::ServiceAccount;
@@ -35,15 +35,6 @@ pub(crate) fn labels() -> [String; 3] {
         t!("gcs-test-credentials"),
         t!("gcs-test-list-buckets"),
     ]
-}
-
-/// What an error says, without the kind of error before it.
-fn said(error: &Error) -> String {
-    match error {
-        Error::Extension { source, .. } => source.to_string(),
-        Error::Io(inner) => inner.to_string(),
-        other => other.to_string(),
-    }
 }
 
 /// The checks with these outcomes, a detail by the one that did not pass.
@@ -160,7 +151,12 @@ pub(crate) fn account_of(key: &str) -> Result<ServiceAccount, Error> {
     }
     let json = std::fs::read_to_string(trimmed).map_err(|e| Error::Extension {
         ext: crate::ID,
-        source: t!("gcs-test-key-file", path = trimmed, error = e.to_string()).into(),
+        source: t!(
+            "gcs-test-key-file",
+            path = trimmed,
+            error = ext::said_io(&e)
+        )
+        .into(),
     })?;
     ServiceAccount::parse(&json)
 }

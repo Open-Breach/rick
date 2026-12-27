@@ -981,6 +981,7 @@ fn a_missing_library_says_how_to_install_it_and_browsing_to_it_stores_the_path()
     assert_eq!(pane.install, ext::platform::sevenzip::install_hint());
     assert_eq!(pane.setting, (ID, LIBRARY_SETTING));
     assert_eq!(pane.filters.len(), 1);
+    assert_eq!(pane.filters[0].name, LIBRARY_NAME);
     assert!(
         pane.detail.contains(&dir.path().display().to_string()),
         "{}",

@@ -100,6 +100,14 @@ pub(crate) fn ext_error_text(text: String) -> Error {
     }
 }
 
+/// The message of `key` as the kernel's `Unsupported` error. The actions of
+/// other plugins make and unpack archives through this crate, so its texts
+/// are registered here as well.
+pub(crate) fn unsupported(key: &str) -> Error {
+    library::register_texts();
+    Error::Unsupported(ext::i18n::label(ext::t!(key)))
+}
+
 /// An I/O error as the kernel's.
 pub(crate) fn io_error(error: io::Error) -> Error {
     Error::from_io(error)
@@ -559,7 +567,7 @@ impl Provider for ArchiveProvider {
         let resolver = Arc::clone(&self.inner.resolver);
         Ok(bridge::reader(move |sink| {
             copy_out(&resolver, &split.archive, format, &split.inner, sink)
-                .map_err(|error| io::Error::other(error.to_string()))
+                .map_err(io::Error::other)
         }))
     }
 
@@ -781,7 +789,7 @@ impl AsyncWrite for ArchiveWriter {
                 self.done = true;
                 Poll::Ready(match joined {
                     Ok(Ok(())) => Ok(()),
-                    Ok(Err(error)) => Err(io::Error::other(error.to_string())),
+                    Ok(Err(error)) => Err(io::Error::other(error)),
                     Err(join) => Err(io::Error::other(join)),
                 })
             }

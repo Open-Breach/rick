@@ -3,6 +3,7 @@
 //! own, and the decorator that adds the version, kind, scope, state and
 //! commands columns.
 
+use ext::i18n::label;
 use ext::t;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -500,9 +501,7 @@ impl Provider for AppsProvider {
     }
 
     async fn remove(&self, _loc: &Location, _mode: RemoveMode) -> Result<(), Error> {
-        Err(Error::Unsupported(
-            "use Uninstall to remove an installed app",
-        ))
+        Err(Error::Unsupported(label(t!("installer-use-uninstall"))))
     }
 
     async fn link(

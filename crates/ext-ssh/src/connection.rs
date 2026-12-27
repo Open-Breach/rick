@@ -47,6 +47,15 @@ const TRIES: usize = 3;
 /// The identity files tried after the host's, under `~/.ssh/`.
 const DEFAULT_IDENTITIES: [&str; 4] = ["id_ed25519", "id_ecdsa", "id_rsa", "id_dsa"];
 
+/// What an error of the SSH library says: the message of the system's own
+/// error where it carries one, the protocol's words otherwise.
+fn said_russh(error: &russh::Error) -> String {
+    match error {
+        russh::Error::IO(error) => ext::said_io(error),
+        other => other.to_string(),
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -86,7 +95,7 @@ impl Handler {
                 self.refuse(t!(
                     "ssh-known-hosts-unread",
                     file = self.known_hosts.display().to_string(),
-                    error = error.to_string()
+                    error = ext::said_io(&error)
                 ));
                 return false;
             }
@@ -329,7 +338,7 @@ impl Live {
                     alias = self.alias.as_str(),
                     host = host,
                     port = port,
-                    error = e.to_string()
+                    error = said_russh(&e)
                 ))
             })?;
         Ok(Tunnel {
@@ -664,7 +673,12 @@ impl Pool {
                         ))
                     })?
                     .map_err(|e| {
-                        Error::unreachable(format!("{label}: {}:{}: {e}", host.host, host.port))
+                        Error::unreachable(format!(
+                            "{label}: {}:{}: {}",
+                            host.host,
+                            host.port,
+                            ext::said_io(&e)
+                        ))
                     })?;
             client::connect_stream(config, tcp, handler).await
         } else {
@@ -685,7 +699,7 @@ impl Pool {
                         message(t!(
                             "ssh-jump-host-failed",
                             host = hop.alias.as_str(),
-                            error = e.to_string()
+                            error = ext::said(&e)
                         ))
                     })?;
                 bastion = Some(live);
@@ -700,7 +714,7 @@ impl Pool {
                 if let Some(reason) = lock(&refusal).take() {
                     return Err(message(reason));
                 }
-                return Err(message(format!("{label}: {error}")));
+                return Err(message(format!("{label}: {}", said_russh(&error))));
             }
         };
         if let Err(error) = self.authenticate(&mut handle, host).await {
@@ -1086,7 +1100,10 @@ impl Pool {
                 // A connection that died under the channel is a lost
                 // connection; anything else is the server's own answer.
                 Err(error) if live.handle.is_closed() => {
-                    return Err(Error::unreachable(format!("{alias}: {error}")));
+                    return Err(Error::unreachable(format!(
+                        "{alias}: {}",
+                        said_russh(&error)
+                    )));
                 }
                 Err(error) => return Err(ssh_error(error)),
             }

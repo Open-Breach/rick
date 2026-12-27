@@ -30,7 +30,7 @@ use types::{EntryKind, Error};
 
 use crate::format::{Codec, Format};
 use crate::index::{Item, climbs, normalize};
-use crate::{ext_error, io_error};
+use crate::{ext_error, io_error, unsupported};
 
 /// One entry about to be unpacked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,7 +336,7 @@ impl Place<'_, '_> {
 }
 
 fn leaves() -> Error {
-    Error::Unsupported("an entry's path leaves the folder it is extracted to")
+    unsupported("vfs-archive-path-leaves")
 }
 
 /// The path of an entry below the target folder: nothing but plain names,

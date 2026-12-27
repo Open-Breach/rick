@@ -2,6 +2,12 @@
 
 vfs-archive-sevenzip-library = 7-Zip library (7z.so / 7z.dll) for disk images
 vfs-archive-name-taken = an entry with that name is in the archive
+vfs-archive-no-root = a root cannot be compressed
+vfs-archive-not-created = this archive format cannot be created
+vfs-archive-one-file-not-several = a compressed file holds one file; use an archive for several
+vfs-archive-one-file-not-a-folder = a compressed file holds one file; use an archive for a folder
+vfs-archive-path-leaves = an entry's path leaves the folder it is extracted to
+vfs-archive-not-an-archive = not an archive
 
 # The 7-Zip library behind the disk images: the message when it is missing
 # and what the preview pane says about it. $hint is one of the ways to
@@ -15,6 +21,16 @@ vfs-archive-install-macos = build 7z.so from the 7-Zip sources at https://7-zip.
 vfs-archive-install-windows = install 7-Zip from https://7-zip.org, which puts 7z.dll in C:\Program Files\7-Zip
 vfs-archive-no-handler = the 7-Zip library at { $path } has no { $handler } handler
 vfs-archive-no-file-system = no partition table or file system the 7-Zip library knows
+vfs-archive-extract-failed = 7-Zip: extracting failed: { $reason }
+vfs-archive-result-method = unsupported method
+vfs-archive-result-data = data error
+vfs-archive-result-crc = CRC error
+vfs-archive-result-unavailable = data unavailable
+vfs-archive-result-end = unexpected end of data
+vfs-archive-result-after-end = data after the end
+vfs-archive-result-headers = headers error
+vfs-archive-result-password = wrong password
+vfs-archive-result-unknown = unknown error
 
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-vfs-archive-name = Archives

@@ -1,6 +1,7 @@
 //! The view: the trash's items as entries, a trashed folder browsable below
 //! them, and the decorator that shows where each item came from.
 
+use ext::i18n::label;
 use ext::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -444,9 +445,7 @@ impl Provider for TrashProvider {
             return Err(Error::Unsupported("empty the trash with its own action"));
         };
         if !below.is_empty() {
-            return Err(Error::Unsupported(
-                "delete the trashed folder itself, not a part of it",
-            ));
+            return Err(Error::Unsupported(label(t!("trash-delete-whole-folder"))));
         }
         let item = self.item_named(&name).await?;
         let trash = Arc::clone(&self.trash);

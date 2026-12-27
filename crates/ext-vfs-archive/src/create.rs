@@ -17,7 +17,7 @@ use types::Error;
 
 use crate::format::{Codec, Format};
 use crate::index::normalize;
-use crate::{ext_error, io_error};
+use crate::{ext_error, io_error, unsupported};
 
 /// One entry of the archive to be: a file or folder on disk and its path
 /// inside the archive.
@@ -78,7 +78,7 @@ pub fn collect(items: &[PathBuf]) -> Result<Vec<Source>, Error> {
     for item in items {
         let name = item
             .file_name()
-            .ok_or(Error::Unsupported("a root cannot be compressed"))?;
+            .ok_or_else(|| unsupported("vfs-archive-no-root"))?;
         let inner = normalize(name.as_encoded_bytes());
         walk(item, &inner, &mut out)?;
     }
@@ -174,7 +174,7 @@ pub fn create(
     before: &mut Before<'_>,
 ) -> Result<(), Error> {
     if !format.writable() && !matches!(format, Format::Single(_)) {
-        return Err(Error::Unsupported("this archive format cannot be created"));
+        return Err(unsupported("vfs-archive-not-created"));
     }
     let dir = out.parent().unwrap_or_else(|| Path::new("."));
     let temp = tempfile::Builder::new()
@@ -189,7 +189,7 @@ pub fn create(
             Format::SevenZ => write_7z(&mut file, sources, before)?,
             Format::Single(codec) => write_single(&mut file, codec, sources, before)?,
             Format::Rar | Format::Image | Format::Disk(_) => {
-                return Err(Error::Unsupported("this archive format cannot be created"));
+                return Err(unsupported("vfs-archive-not-created"));
             }
         }
         file.sync_all().map_err(Error::from_io)?;
@@ -345,14 +345,10 @@ fn write_single(
     before: &mut Before<'_>,
 ) -> Result<(), Error> {
     let [source] = sources else {
-        return Err(Error::Unsupported(
-            "a compressed file holds one file; use an archive for several",
-        ));
+        return Err(unsupported("vfs-archive-one-file-not-several"));
     };
     if !matches!(source.kind, SourceKind::File { .. }) {
-        return Err(Error::Unsupported(
-            "a compressed file holds one file; use an archive for a folder",
-        ));
+        return Err(unsupported("vfs-archive-one-file-not-a-folder"));
     }
     before(source, 0)?;
     let sink: Box<dyn Write + Send> = Box::new(io::BufWriter::with_capacity(

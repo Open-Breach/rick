@@ -22,11 +22,12 @@ pub mod session;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ext::i18n::label;
 use ext::platform::Platform;
 use ext::{
     API_VERSION, Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability,
     Capabilities, Extension, Field, JobRunner, Key, Manifest, MenuPlace, Modifiers, Platforms,
-    Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View,
+    Points, Registry, SettingsSchema, Shortcut, Text, UiHost, Version, View, t,
 };
 use types::{Error, ExtId, Location, ProviderId};
 
@@ -183,14 +184,13 @@ impl Action for OpenConsole {
             }
             _ => ctx.location.clone(),
         };
-        let dir = local_path(&folder).ok_or(Error::Unsupported(
-            "the console opens in a folder on the local disk",
-        ))?;
+        let dir = local_path(&folder)
+            .ok_or_else(|| Error::Unsupported(label(t!("terminal-local-only"))))?;
         if wants_system_terminal(self.platform.as_ref()) {
             let platform = self
                 .platform
                 .as_ref()
-                .ok_or(Error::Unsupported("no platform to open a terminal with"))?;
+                .ok_or_else(|| Error::Unsupported(label(t!("terminal-no-platform"))))?;
             platform.open_terminal(&dir, None)?;
             return Ok(ActionOutcome::Done);
         }

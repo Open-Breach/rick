@@ -89,7 +89,7 @@ fn not_run(program: &str, error: &std::io::Error) -> String {
     t!(
         "search-windows-tool-not-run",
         program = program,
-        error = error.to_string()
+        error = ext::said_io(error)
     )
 }
 
@@ -118,7 +118,7 @@ impl Service for Process {
         }
         let output = child
             .wait_with_output()
-            .map_err(|e| format!("{}: {e}", command.program))?;
+            .map_err(|e| format!("{}: {}", command.program, ext::said_io(&e)))?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
@@ -249,9 +249,11 @@ impl Reader {
             return;
         }
         if let Some(error) = read_error {
-            let _ = self
-                .tx
-                .blocking_send(Err(tool_error(format!("{}: {error}", self.program))));
+            let _ = self.tx.blocking_send(Err(tool_error(format!(
+                "{}: {}",
+                self.program,
+                ext::said_io(&error)
+            ))));
             return;
         }
         // The tool closed its output: its complaint, when it failed without
@@ -280,9 +282,11 @@ impl Reader {
                 })));
             }
             Err(error) => {
-                let _ = self
-                    .tx
-                    .blocking_send(Err(tool_error(format!("{}: {error}", self.program))));
+                let _ = self.tx.blocking_send(Err(tool_error(format!(
+                    "{}: {}",
+                    self.program,
+                    ext::said_io(&error)
+                ))));
             }
         }
     }

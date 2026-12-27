@@ -21,7 +21,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
+use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, said, t};
 use types::{CancelToken, Error};
 
 use crate::client::{S3Client, S3Error};
@@ -43,15 +43,6 @@ fn check(label: String, outcome: CheckOutcome, detail: String) -> ConnectionChec
         label,
         outcome,
         detail,
-    }
-}
-
-/// What an error says, without the kind of error before it.
-fn said(error: &Error) -> String {
-    match error {
-        Error::Extension { source, .. } => source.to_string(),
-        Error::Io(inner) => inner.to_string(),
-        other => other.to_string(),
     }
 }
 

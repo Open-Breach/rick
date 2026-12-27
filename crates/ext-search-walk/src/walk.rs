@@ -6,9 +6,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ext::i18n::label;
 use ext::platform::fs::{RawEntry, RawKind};
 use ext::runtime::mpsc;
-use ext::{BoxStream, Filter, Query, QueryKind, SearchHit};
+use ext::{BoxStream, Filter, Query, QueryKind, SearchHit, t};
 use futures::StreamExt;
 use futures::stream;
 use ignore::{WalkBuilder, WalkState};
@@ -92,12 +93,10 @@ impl Options {
 #[must_use = "the walk starts, but its matches are lost unless the stream is polled"]
 pub fn search(q: &Query, cancel: CancelToken) -> BoxStream<'static, Result<Vec<SearchHit>, Error>> {
     let Some(root_loc) = &q.root else {
-        return failed(Error::Unsupported("the subdirectory search needs a root"));
+        return failed(Error::Unsupported(label(t!("search-walk-no-root"))));
     };
     if root_loc.provider != PROVIDER_ID {
-        return failed(Error::Unsupported(
-            "the subdirectory search walks the local filesystem only",
-        ));
+        return failed(Error::Unsupported(label(t!("search-walk-local-only"))));
     }
     let root = match ext::platform::paths::to_path(&root_loc.path) {
         Ok(root) => root,

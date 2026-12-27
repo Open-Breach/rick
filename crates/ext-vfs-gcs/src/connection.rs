@@ -121,7 +121,7 @@ impl GcsConnections {
                         message(ext::t!(
                             "gcs-key-file",
                             path = trimmed,
-                            error = e.to_string()
+                            error = ext::said_io(&e)
                         ))
                     })
                 }

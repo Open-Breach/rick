@@ -4,6 +4,7 @@ compare-compare = Compare
 compare-select-two-files-or-two-folders = select two files or two folders
 compare-select-two-files-or-two-folders-2 = select two files or two folders, or open a second pane
 compare-job = Compare { $title }
+compare-failed-see-tab = the comparison failed; see the tab
 
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-action-compare-name = Compare

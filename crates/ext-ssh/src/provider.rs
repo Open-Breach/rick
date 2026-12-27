@@ -187,7 +187,7 @@ impl ChannelReader {
         Some(match output.error() {
             Error::NotFound => std::io::Error::from(std::io::ErrorKind::NotFound),
             Error::PermissionDenied => std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-            other => std::io::Error::other(other.to_string()),
+            other => std::io::Error::other(other),
         })
     }
 }
@@ -307,11 +307,11 @@ impl AsyncWrite for ChannelWriter {
                 };
                 if output.status != 0 {
                     discard(&pool, &alias, &temporary).await;
-                    return Err(std::io::Error::other(output.error().to_string()));
+                    return Err(std::io::Error::other(output.error()));
                 }
                 place(&pool, &alias, &temporary, &target)
                     .await
-                    .map_err(|e| std::io::Error::other(e.to_string()))
+                    .map_err(std::io::Error::other)
             }));
         }
         let Some(future) = self.finishing.as_mut() else {

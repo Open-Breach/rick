@@ -153,7 +153,14 @@ fn a_host_that_refuses_the_connection_is_a_lost_connection() {
             .await
     });
     match first {
-        Some(Err(error)) => assert!(error.is_unreachable(), "{error}"),
+        Some(Err(error)) => {
+            assert!(error.is_unreachable(), "{error}");
+            // The kernel's message for a refused connection, not the
+            // system's own words.
+            let said = ext::said(&error);
+            assert!(said.starts_with("box: 127.0.0.1:1: "), "{said}");
+            assert!(!said.contains("os error"), "{said}");
+        }
         other => panic!("the listing went through: {other:?}"),
     }
 }

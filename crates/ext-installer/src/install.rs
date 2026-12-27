@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use ext::ProgressSink;
+use ext::i18n::label;
 use ext::platform::{Platform, fs as pfs};
 use ext::t;
 use types::{CancelToken, Error, Progress};
@@ -1656,9 +1657,7 @@ pub fn edit_launcher(
 /// error from starting it.
 pub fn launch(installed: &Installed) -> Result<(), Error> {
     let Some(desktop) = installed.desktop_entry().filter(|p| p.is_file()) else {
-        return Err(Error::Unsupported(
-            "the app has no desktop entry to launch through; Repair writes one",
-        ));
+        return Err(Error::Unsupported(label(t!("installer-no-desktop-entry"))));
     };
     let status = Command::new("gio")
         .arg("launch")
@@ -1669,12 +1668,13 @@ pub fn launch(installed: &Installed) -> Result<(), Error> {
         .status();
     match status {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(Error::Io(std::io::Error::other(format!(
-            "gio launch ended with {status}"
+        Ok(status) => Err(Error::Io(std::io::Error::other(t!(
+            "installer-gio-failed",
+            status = status.to_string()
         )))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::Unsupported(
-            "gio is not installed; it launches apps through their desktop entries",
-        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(Error::Unsupported(label(t!("installer-gio-missing"))))
+        }
         Err(e) => Err(Error::from_io(e)),
     }
 }

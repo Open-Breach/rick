@@ -117,7 +117,7 @@ pub fn io_read(error: io::Error) -> Error {
     match error.kind() {
         io::ErrorKind::NotFound => Error::NotFound,
         io::ErrorKind::PermissionDenied => Error::PermissionDenied,
-        _ => err(InstallError::Corrupt(error.to_string())),
+        _ => err(InstallError::Corrupt(ext::said_io(&error))),
     }
 }
 
