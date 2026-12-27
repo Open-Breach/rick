@@ -808,3 +808,51 @@ fn a_file_that_is_replaced_while_it_is_renamed_keeps_the_field() {
     let new = fs::read_to_string(folder.join("mine.txt")).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(new, "new");
 }
+
+/// A file of one pane that gets a second name in the folder of the other:
+/// the keyboard position in the first is left alone.
+#[test]
+fn a_change_in_one_pane_does_not_move_the_keyboard_in_the_other() {
+    let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let [left, right] = ["left", "right"].map(|name| tmp.path().join(name));
+    for folder in [&left, &right] {
+        fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for name in ["a.txt", "m.txt", "z.txt"] {
+        fs::write(left.join(name), name).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = harness(&left, egui::vec2(1200.0, 700.0));
+    let first = harness.state().app().model().focused;
+    let dir = model::SplitDir::Right;
+    let split = app::Command::Split { pane: first, dir };
+    let app = harness.state_mut().app_mut();
+    app.handle(split, &mut Vec::new());
+    settle(&mut harness);
+    let model = harness.state().app().model();
+    let second = model.panes().map(|(pane, _)| pane).find(|p| *p != first);
+    let second = second.unwrap_or_else(|| panic!("no second pane"));
+    let to = local(&right);
+    let navigate = app::Command::Navigate { pane: second, to };
+    let app = harness.state_mut().app_mut();
+    app.handle(navigate, &mut Vec::new());
+    settle(&mut harness);
+    click(&mut harness, "m.txt");
+    settle(&mut harness);
+    fs::hard_link(left.join("m.txt"), right.join("other.txt")).unwrap_or_else(|e| panic!("{e}"));
+    let is_listed = |harness: &Harness<'_, RickUi>| {
+        let tab = harness.state().app().model().active_tab(second);
+        tab.is_some_and(|(_, tab)| tab.rows().any(|e| e.name == "other.txt"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !is_listed(&harness) {
+        assert!(Instant::now() < deadline, "the second name is not listed");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    harness.step();
+    harness.step();
+    let tab = tab(&harness);
+    let selected: Vec<_> = tab.selected().map(|e| e.name.as_str()).collect();
+    assert_eq!(selected, ["z.txt"]);
+}

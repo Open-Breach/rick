@@ -2095,12 +2095,14 @@ impl RickUi {
         }
     }
 
-    /// The tabs go on in the row that another one has become.
-    fn follow(&mut self, change: &FsChange) {
-        if let FsChange::Renamed { from, to } = change {
-            for tab_ui in self.tabs.values_mut() {
-                tab_ui.follow(&self.ctx, *from, to.id);
-            }
+    /// The tab whose list has changed goes on in the row that another one
+    /// has become. No other tab: the old id can be right in another folder.
+    fn follow(&mut self, pane: PaneId, change: &FsChange) {
+        if let FsChange::Renamed { from, to } = change
+            && let Some((tab, _)) = self.app.model().active_tab(pane)
+            && let Some(tab_ui) = self.tabs.get_mut(&tab)
+        {
+            tab_ui.follow(&self.ctx, *from, to.id);
         }
     }
 
@@ -2109,7 +2111,7 @@ impl RickUi {
         self.failed_in = None;
         for event in events {
             match event {
-                Event::Changed { change, .. } => self.follow(&change),
+                Event::Changed { pane, change } => self.follow(pane, &change),
                 Event::Thumbnail { id, size, frame } => {
                     self.thumbnails.arrived(&self.ctx, id, size, frame);
                 }
