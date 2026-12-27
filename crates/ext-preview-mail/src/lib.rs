@@ -115,7 +115,13 @@ impl Extension for MailPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(MailPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(MailPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Previews saved messages.
 #[derive(Debug, Default)]

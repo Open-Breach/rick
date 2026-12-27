@@ -705,6 +705,94 @@ fn databases_show_what_they_show_without_the_interface() {
     assert!(compare(&both, &noise).is_none());
 }
 
+/// A photo of each format, upright and turned, and one that is cut off.
+#[test]
+fn raw_photos_show_what_they_show_without_the_interface() {
+    let raw = ext_preview_raw::RawPreview::new();
+    let (_dir, _host, both) = both("ext_preview_raw", &raw, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for format in ["cr2", "cr3", "nef", "arw", "dng"] {
+        for turn in [1, 6] {
+            let photo = ext_preview_raw::fixtures::photo(format, turn);
+            let photo = write(files.path(), &format!("{turn}.{format}"), &photo);
+            assert!(compare(&both, &photo).is_none());
+        }
+    }
+    let photo = ext_preview_raw::fixtures::photo("nef", 1);
+    let cut = write(files.path(), "cut.nef", &photo[..photo.len() / 8]);
+    assert!(compare(&both, &cut).is_none());
+    assert_ne!(refused(&both, &cut), "");
+}
+
+/// A message with a picture, a link, a table and an attachment, and one that
+/// is cut off.
+#[test]
+fn messages_show_what_they_show_without_the_interface() {
+    let mail = ext_preview_mail::MailPreview::new();
+    let (_dir, _host, both) = both("ext_preview_mail", &mail, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let message = format!(
+        "From: =?utf-8?Q?J=C3=BCrgen?= <juergen@example.org>\r\n\
+         To: Ann <ann@example.org>\r\nSubject: Rates\r\n\
+         Date: Sat, 20 Nov 2021 14:22:01 -0800\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=m\r\n\r\n\
+         --m\r\nContent-Type: multipart/related; boundary=r\r\n\r\n\
+         --r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>See <a href=\"https://example.org/a\">the list</a>.</p>\
+         <table><tr><th>port</th></tr><tr><td>Oban</td></tr></table>\
+         <img src=\"cid:map@x\" alt=\"the map\">\r\n\
+         --r\r\nContent-Type: image/png\r\nContent-ID: <map@x>\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{PIXEL}\r\n--r--\r\n\
+         --m\r\nContent-Type: text/csv\r\n\
+         Content-Disposition: attachment; filename=rates.csv\r\n\r\na,b\r\n--m--\r\n"
+    );
+    for (name, bytes) in [
+        ("whole.eml", message.as_str()),
+        ("cut.eml", &message[..message.len() / 2]),
+        ("plain.eml", "Subject: Hello\r\n\r\nOnly text.\r\n"),
+    ] {
+        let shown = compare(&both, &write(files.path(), name, bytes.as_bytes()));
+        let Some(Content::Document(shown)) = shown else {
+            panic!("{name} is no document");
+        };
+        let shown = format!("{shown:?}");
+        assert_eq!(shown.contains("data: Some"), name == "whole.eml", "{shown}");
+    }
+}
+
+/// A notebook with every kind of result, and one that is cut off.
+#[test]
+fn notebooks_show_what_they_show_without_the_interface() {
+    let notebook = ext_preview_notebook::NotebookPreview::new();
+    let (_dir, _host, both) = both("ext_preview_notebook", &notebook, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let whole = serde_json::json!({
+        "nbformat": 4, "nbformat_minor": 5,
+        "metadata": {"language_info": {"name": "python"}},
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": "# Tide\n\nWhere $a_1$ holds."},
+            {"cell_type": "code", "execution_count": 3, "metadata": {}, "source": "print(1)", "outputs": [
+                {"output_type": "stream", "name": "stdout", "text": ["printed\n"]},
+                {"output_type": "display_data", "metadata": {}, "data": {"image/png": PIXEL}},
+                {"output_type": "execute_result", "execution_count": 3, "metadata": {}, "data": {
+                    "text/html": "<table><tr><th>port</th></tr><tr><td>Oban</td></tr></table>"}},
+                {"output_type": "error", "ename": "E", "evalue": "no", "traceback": ["\u{1b}[31mE\u{1b}[0m: no"]}
+            ]}
+        ]
+    })
+    .to_string();
+    let shown = compare(&both, &write(files.path(), "whole.ipynb", whole.as_bytes()));
+    let Some(Content::Document(shown)) = shown else {
+        panic!("no document");
+    };
+    assert!(format!("{shown:?}").contains("data: Some"), "{shown:?}");
+    let cut = write(files.path(), "cut.ipynb", &whole.as_bytes()[..200]);
+    compare(&both, &cut);
+}
+
+/// A PNG of one pixel, in base64.
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 /// Every plugin that ships, and in the same folder one for the loader there
 /// was before the interface.
 #[test]

@@ -115,7 +115,13 @@ impl Extension for RawPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(RawPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(RawPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// The format a file has by its name.
 fn format_of(name: &str) -> Option<&'static str> {
