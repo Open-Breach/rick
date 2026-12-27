@@ -61,6 +61,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `work` where it may wait: the plugin has one thread for everything
+/// else, and to read a secret, a file or the system's certificates takes as
+/// long as it takes.
+pub(crate) async fn waiting<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    ext::runtime::blocking(work)
+        .await
+        .unwrap_or_else(|lost| Err(Error::Io(std::io::Error::other(lost))))
+}
+
 /// The connector: the connections the application handed over and their
 /// clients.
 pub struct AzureConnections {
@@ -114,10 +125,8 @@ impl AzureConnections {
     async fn key_of(&self, name: &str) -> Result<String, Error> {
         let host = Arc::clone(&self.host);
         let key = secret_key(PROVIDER_ID, name, field::KEY);
-        ext::runtime::handle()
-            .spawn_blocking(move || host.get_secret(&key))
-            .await
-            .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?
+        waiting(move || host.get_secret(&key))
+            .await?
             .ok_or_else(|| message(ext::t!("azure-no-key-in-keychain", name = name)))
     }
 
@@ -134,11 +143,10 @@ impl AzureConnections {
             .get(field::ACCOUNT)
             .ok_or_else(|| message(ext::t!("azure-no-account", name = name)))?;
         let secret = self.key_of(name).await?;
-        let client = Arc::new(AzureClient::new(
-            account,
-            &secret,
-            settings.get(field::ENDPOINT).unwrap_or_default(),
-        )?);
+        let account = account.to_owned();
+        let endpoint = settings.get(field::ENDPOINT).unwrap_or_default().to_owned();
+        let client = waiting(move || AzureClient::new(&account, &secret, &endpoint));
+        let client = Arc::new(client.await?);
         *slot = Some(Arc::clone(&client));
         conn.open.store(true, Ordering::Release);
         drop(slot);

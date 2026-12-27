@@ -63,6 +63,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `work` where it may wait: the plugin has one thread for everything
+/// else, and to read a secret, a file or the system's certificates takes as
+/// long as it takes.
+pub(crate) async fn waiting<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    ext::runtime::blocking(work)
+        .await
+        .unwrap_or_else(|lost| Err(Error::Io(std::io::Error::other(lost))))
+}
+
 /// The connector: the connections the application handed over and their
 /// clients.
 pub struct GcsConnections {
@@ -123,37 +134,33 @@ impl GcsConnections {
         let settings = &conn.settings;
         let project = settings
             .get(field::PROJECT)
-            .ok_or_else(|| message(ext::t!("gcs-no-project", name = name)))?;
+            .ok_or_else(|| message(ext::t!("gcs-no-project", name = name)))?
+            .to_owned();
+        let endpoint = settings.get(field::ENDPOINT).unwrap_or_default().to_owned();
         let host = Arc::clone(&self.host);
         let key = secret_key(PROVIDER_ID, name, field::KEY);
-        let secret = ext::runtime::handle()
-            .spawn_blocking(move || -> Result<Option<String>, Error> {
-                let Some(secret) = host.get_secret(&key)? else {
-                    return Ok(None);
-                };
-                let trimmed = secret.trim();
-                if trimmed.starts_with('{') {
-                    Ok(Some(trimmed.to_owned()))
-                } else {
-                    std::fs::read_to_string(trimmed).map(Some).map_err(|e| {
-                        message(ext::t!(
-                            "gcs-key-file",
-                            path = path_to_show(trimmed),
-                            error = e.to_string()
-                        ))
+        let client = waiting(move || {
+            let account = match host.get_secret(&key)? {
+                None => None,
+                Some(secret) => {
+                    let trimmed = secret.trim();
+                    Some(if trimmed.starts_with('{') {
+                        ServiceAccount::parse(trimmed)?
+                    } else {
+                        let json = std::fs::read_to_string(trimmed).map_err(|e| {
+                            message(ext::t!(
+                                "gcs-key-file",
+                                path = path_to_show(trimmed),
+                                error = e.to_string()
+                            ))
+                        })?;
+                        ServiceAccount::parse(&json)?
                     })
                 }
-            })
-            .await
-            .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?;
-        let account = secret
-            .map(|json| ServiceAccount::parse(&json))
-            .transpose()?;
-        let client = Arc::new(GcsClient::new(
-            project,
-            settings.get(field::ENDPOINT).unwrap_or_default(),
-            account,
-        )?);
+            };
+            GcsClient::new(&project, &endpoint, account)
+        });
+        let client = Arc::new(client.await?);
         *slot = Some(Arc::clone(&client));
         conn.open.store(true, Ordering::Release);
         drop(slot);
@@ -257,10 +264,7 @@ impl Connector for GcsConnections {
             (true, Some(name)) => {
                 let host = Arc::clone(&self.host);
                 let key = secret_key(PROVIDER_ID, name, field::KEY);
-                ext::runtime::handle()
-                    .spawn_blocking(move || host.get_secret(&key))
-                    .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
+                waiting(move || host.get_secret(&key)).await
             }
             (true, None) => Ok(None),
         };

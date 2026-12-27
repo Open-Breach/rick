@@ -174,6 +174,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `work` where it may wait: the plugin has one thread for everything
+/// else, and to read a secret, a file or the system's certificates takes as
+/// long as it takes.
+pub(crate) async fn waiting<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    ext::runtime::blocking(work)
+        .await
+        .unwrap_or_else(|lost| Err(Error::Io(std::io::Error::other(lost))))
+}
+
 /// The connector: the connections the application handed over and their
 /// clients.
 pub struct S3Connections {
@@ -256,10 +267,8 @@ impl S3Connections {
     async fn secret_of(&self, name: &str) -> Result<String, Error> {
         let host = Arc::clone(&self.host);
         let key = secret_key(PROVIDER_ID, name, field::SECRET_KEY);
-        ext::runtime::handle()
-            .spawn_blocking(move || host.get_secret(&key))
-            .await
-            .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?
+        waiting(move || host.get_secret(&key))
+            .await?
             .ok_or_else(|| message(t!("s3-no-secret-in-keychain", name = name)))
     }
 
@@ -271,18 +280,22 @@ impl S3Connections {
         if let Some(client) = slot.as_ref() {
             return Ok(Arc::clone(client));
         }
-        let settings = &conn.settings;
-        let access_key = settings
-            .get(field::ACCESS_KEY)
-            .ok_or_else(|| message(t!("s3-no-access-key", name = name)))?;
+        if conn.settings.get(field::ACCESS_KEY).is_none() {
+            return Err(message(t!("s3-no-access-key", name = name)));
+        }
         let secret = self.secret_of(name).await?;
-        let client = Arc::new(S3Client::new(
-            &conn.endpoint,
-            settings.get(field::REGION).unwrap_or_default(),
-            access_key,
-            &secret,
-            settings.get(field::PATH_STYLE) != Some("false"),
-        )?);
+        let made = Arc::clone(&conn);
+        let client = waiting(move || {
+            let settings = &made.settings;
+            S3Client::new(
+                &made.endpoint,
+                settings.get(field::REGION).unwrap_or_default(),
+                settings.get(field::ACCESS_KEY).unwrap_or_default(),
+                &secret,
+                settings.get(field::PATH_STYLE) != Some("false"),
+            )
+        });
+        let client = Arc::new(client.await?);
         *slot = Some(Arc::clone(&client));
         conn.open.store(true, Ordering::Release);
         drop(slot);
