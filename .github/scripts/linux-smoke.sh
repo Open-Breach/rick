@@ -115,7 +115,7 @@ if [ "$what" = plugins ]; then
     fi
   done < <(find "$root/plugins" -mindepth 1 -maxdepth 1 -type d | sort)
   separate="$(find "$dist" -maxdepth 1 \( -name 'rick-plugin-*.deb' -o -name 'rick-plugin-*.rpm' \) | wc -l)"
-  [ "$separate" -eq 14 ] || fail "$separate plugin packages in $dist, and Linux has fourteen separate plugins"
+  [ "$separate" -eq 15 ] || fail "$separate plugin packages in $dist, and Linux has fifteen separate plugins"
   echo "Rick's smoke test passed for the plugin packages on $target"
   exit 0
 fi

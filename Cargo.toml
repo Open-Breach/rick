@@ -34,6 +34,7 @@ ext-preview-ebook = { path = "crates/ext-preview-ebook" }
 ext-preview-psd = { path = "crates/ext-preview-psd" }
 ext-preview-data = { path = "crates/ext-preview-data" }
 ext-preview-raw = { path = "crates/ext-preview-raw" }
+ext-preview-heic = { path = "crates/ext-preview-heic" }
 ext-preview-notebook = { path = "crates/ext-preview-notebook" }
 ext-git = { path = "crates/ext-git" }
 ext-vfs-trash = { path = "crates/ext-vfs-trash" }
@@ -189,8 +190,13 @@ anyhow = "1"
 # The command line of the binary (specs/system-integration.md §4): the core
 # subcommands by derive, the plugins' added from their manifests.
 clap = { version = "4", features = ["derive"] }
-# The platform keychain (SPEC.md "Package layout": `Secrets`, 0.2).
-keyring = "4"
+# The platform keychain (SPEC.md "Package layout": `Secrets`, 0.2): the
+# interface and one store per operating system. Not the `keyring` crate,
+# which brings the same but holds the Linux store on zbus 5 (4.2).
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["crypto-rust", "rt-tokio"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+windows-native-keyring-store = "1"
 # The provider plugins of issue 21 and the SSH plugin of issue 34. SSH
 # through russh, with ring as the one crypto library of the process (the
 # cloud plugins' TLS uses it too), no aws-lc; the clouds through reqwest
@@ -262,12 +268,12 @@ objc2-foundation = { version = "0.3", default-features = false }
 objc2-app-kit = { version = "0.3", default-features = false }
 raw-window-handle = "0.6"
 rayon = "1"
-rfd = { version = "0.16", default-features = false }
+rfd = { version = "0.18", default-features = false }
 # The session bus, for the `org.freedesktop.FileManager1` service the
 # running instance owns on Linux (specs/system-integration.md §7.1): pure
-# Rust, on the one tokio runtime, and the version `rfd`'s portal backend
-# and the keychain already bring, so the lock file gains nothing.
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+# Rust, on the one tokio runtime. The keychain is on the same version;
+# egui's screen reader support alone still brings zbus 5 (deny.toml).
+zbus = { version = "6.9", default-features = false, features = ["service", "tokio"] }
 rustix = { version = "1", default-features = false }
 semver = "1"
 serde = { version = "1", features = ["derive"] }

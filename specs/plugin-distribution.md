@@ -14,7 +14,7 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 
 ## 2. Decisions
 
-1. **A default set ships inside.** Nineteen plugins are part of every install, in the archives and in the `rick` package; fifteen are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
+1. **A default set ships inside.** Nineteen plugins are part of every install, in the archives and in the `rick` package; sixteen are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
 2. **One package per separate plugin.** The package is the `.rkp` that *Install from file…* already reads. A release attaches one per separate plugin and platform.
 3. **A signed registry.** Rick reads one index, `https://get.openbreach.dev/registry/index.json`, signed with a key whose public half is compiled into Rick. Open-Breach's own plugins only.
 4. **A build fits every Rick that speaks its protocol** (`specs/plugin-boundary.md` §8, since phase 4 of it). The registry names the range of protocols per build, and Rick offers the newest build of a plugin whose range it is in (§3).
@@ -42,9 +42,9 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 | Search | `search-walk`, and the indexers of the platform: `search-baloo` and `search-tracker` on Linux, `search-spotlight` on macOS, `search-windows` on Windows |
 | Actions | `action-rename`, `action-compress`, `action-compare`, `action-terminal`, `installer` |
 
-**The separate plugins** are these fifteen: `git`, `svn`, `zfs` (Linux), `ssh`, `vfs-s3`, `vfs-azure`, `vfs-gcs`, `preview-psd`, `preview-data`, `preview-raw`, `preview-mail`, `preview-notebook`, `preview-office`, `preview-3d` and `preview-media`.
+**The separate plugins** are these sixteen: `git`, `svn`, `zfs` (Linux), `ssh`, `vfs-s3`, `vfs-azure`, `vfs-gcs`, `preview-psd`, `preview-data`, `preview-raw`, `preview-heic`, `preview-mail`, `preview-notebook`, `preview-office`, `preview-3d` and `preview-media`.
 
-- **Media is split by platform.** `preview-media` belongs to the default set on Linux, where GStreamer is the system's and the plugin is small, and is separate on macOS and Windows, where the runtime travels with it. That is fourteen separate plugins on each platform.
+- **Media is split by platform.** `preview-media` belongs to the default set on Linux, where GStreamer is the system's and the plugin is small, and is separate on macOS and Windows, where the runtime travels with it. That is fifteen separate plugins on each platform.
 - **Where the list lives.** Each plugin crate says it in its own `Cargo.toml`, under `[package.metadata.rick]`: `separate = true`, or `separate = ["macos", "windows"]` for a split by platform. A crate that says nothing is in the default set.
 - **The archives and the `rick` package carry the default set**, in `plugins/` beside the binary as today, and no separate plugin. `cargo xtask bundle` still lays out every plugin, so a development build has them all with nothing installed by hand; the release takes the separate ones out of the tree it archives.
 - **Versions.** A plugin has its own version, in its crate's `Cargo.toml`. A change of the plugin comes with a new one; the release stops where a plugin's crate changed since the release before and its version did not. A release publishes the separate plugins whose version the registry does not have yet, and no other: where none changed, it attaches no package.

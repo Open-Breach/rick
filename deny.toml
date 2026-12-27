@@ -33,12 +33,12 @@ deny = [
     { crate = "runtime", wrappers = ["sys", "platform", "ext", "vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests", "plugins-registry"] },
     # What an extension links for itself: the plain system calls and pure
     # helpers. `platform` re-exports them for the kernel.
-    { crate = "sys", wrappers = ["platform", "plugin-abi", "ext-preview-office", "ext-preview-archive", "ext-preview-data", "ext-git", "ext-svn", "ext-zfs", "ext-vfs-archive", "ext-search-walk", "ext-search-windows", "ext-search-spotlight", "ext-search-tracker", "ext-search-baloo", "ext-ssh", "ext-action-compress", "ext-action-compare", "ext-action-terminal", "ext-action-rename", "ext-installer"] },
+    { crate = "sys", wrappers = ["platform", "plugin-abi", "ext-preview-office", "ext-preview-heic", "ext-preview-archive", "ext-preview-data", "ext-git", "ext-svn", "ext-zfs", "ext-vfs-archive", "ext-search-walk", "ext-search-windows", "ext-search-spotlight", "ext-search-tracker", "ext-search-baloo", "ext-ssh", "ext-action-compress", "ext-action-compare", "ext-action-terminal", "ext-action-rename", "ext-installer"] },
     # No `ext-*` crate and not `ext`: an extension asks the host
     # (`ext::Host`), so the desktop's libraries stay out of the plugins
     # (specs/plugin-boundary.md §9).
     { crate = "platform", wrappers = ["vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "plugins-native", "ui-egui", "rick", "tests"] },
-    { crate = "ext", wrappers = ["platform", "vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests", "ext-preview-text", "ext-preview-code", "ext-preview-image", "ext-preview-pdf", "ext-preview-office", "ext-preview-media", "ext-preview-archive", "ext-preview-markup", "ext-preview-hex", "ext-preview-icons", "ext-preview-sheet", "ext-preview-font", "ext-preview-ebook", "ext-preview-psd", "ext-preview-data", "ext-preview-3d", "ext-git", "ext-svn", "ext-zfs", "ext-vfs-trash", "ext-vfs-archive", "ext-search-walk", "ext-search-windows", "ext-search-spotlight", "ext-search-tracker", "ext-search-baloo", "ext-ssh", "ext-vfs-s3", "ext-vfs-azure", "ext-vfs-gcs", "ext-action-compress", "ext-action-compare", "ext-action-terminal", "ext-action-rename", "ext-installer", "plugins-native", "plugin-abi", "plugin-sdk", "plugin-probe", "plugin-panic", "ext-preview-raw", "ext-preview-mail", "ext-preview-notebook"] },
+    { crate = "ext", wrappers = ["platform", "vfs", "vfs-local", "vfs-rick", "model", "ops", "app", "ui-egui", "rick", "tests", "ext-preview-text", "ext-preview-code", "ext-preview-image", "ext-preview-pdf", "ext-preview-office", "ext-preview-media", "ext-preview-archive", "ext-preview-markup", "ext-preview-hex", "ext-preview-icons", "ext-preview-sheet", "ext-preview-font", "ext-preview-ebook", "ext-preview-psd", "ext-preview-data", "ext-preview-3d", "ext-git", "ext-svn", "ext-zfs", "ext-vfs-trash", "ext-vfs-archive", "ext-search-walk", "ext-search-windows", "ext-search-spotlight", "ext-search-tracker", "ext-search-baloo", "ext-ssh", "ext-vfs-s3", "ext-vfs-azure", "ext-vfs-gcs", "ext-action-compress", "ext-action-compare", "ext-action-terminal", "ext-action-rename", "ext-installer", "plugins-native", "plugin-abi", "plugin-sdk", "plugin-probe", "plugin-panic", "ext-preview-raw", "ext-preview-heic", "ext-preview-mail", "ext-preview-notebook"] },
     { crate = "vfs", wrappers = ["vfs-local", "vfs-rick", "ops", "app", "ui-egui", "rick", "tests"] },
     { crate = "vfs-local", wrappers = ["vfs-rick", "ops", "app", "ui-egui", "rick", "tests"] },
     { crate = "vfs-rick", wrappers = ["ops", "app", "ui-egui", "rick", "tests"] },
@@ -53,7 +53,7 @@ deny = [
     # The C interface (specs/plugin-boundary.md), which both sides of a
     # plugin are written against.
     { crate = "plugin-abi", wrappers = ["plugin-sdk", "plugins-native", "tests"] },
-    { crate = "plugin-sdk", wrappers = ["ext-action-compare", "ext-action-compress", "ext-action-rename", "ext-action-terminal", "ext-git", "ext-installer", "ext-preview-3d", "ext-preview-archive", "ext-preview-data", "ext-preview-ebook", "ext-preview-font", "ext-preview-hex", "ext-preview-icons", "ext-preview-mail", "ext-preview-markup", "ext-preview-media", "ext-preview-notebook", "ext-preview-office", "ext-preview-psd", "ext-preview-raw", "ext-preview-sheet", "ext-search-baloo", "ext-search-spotlight", "ext-search-tracker", "ext-search-walk", "ext-search-windows", "ext-ssh", "ext-svn", "ext-vfs-archive", "ext-vfs-azure", "ext-vfs-gcs", "ext-vfs-s3", "ext-vfs-trash", "ext-zfs", "plugin-probe"] },
+    { crate = "plugin-sdk", wrappers = ["ext-action-compare", "ext-action-compress", "ext-action-rename", "ext-action-terminal", "ext-git", "ext-installer", "ext-preview-3d", "ext-preview-archive", "ext-preview-data", "ext-preview-ebook", "ext-preview-font", "ext-preview-heic", "ext-preview-hex", "ext-preview-icons", "ext-preview-mail", "ext-preview-markup", "ext-preview-media", "ext-preview-notebook", "ext-preview-office", "ext-preview-psd", "ext-preview-raw", "ext-preview-sheet", "ext-search-baloo", "ext-search-spotlight", "ext-search-tracker", "ext-search-walk", "ext-search-windows", "ext-ssh", "ext-svn", "ext-vfs-archive", "ext-vfs-azure", "ext-vfs-gcs", "ext-vfs-s3", "ext-vfs-trash", "ext-zfs", "plugin-probe"] },
     # The client of the plugin registry (issue 251) sits below `app`, which
     # asks it and keeps what it answers; it is the one place the kernel's
     # side reaches the network from. It uses `runtime` only for the
@@ -124,6 +124,8 @@ deny = [
     { crate = "ext-preview-data", wrappers = ["rick", "tests"] },
     # The camera RAW previewer plugin of issue 406, loaded the same way.
     { crate = "ext-preview-raw", wrappers = ["rick", "tests"] },
+    # The HEIC previewer plugin of issue 399, loaded the same way.
+    { crate = "ext-preview-heic", wrappers = ["rick", "tests"] },
     # The mail previewer plugin of issue 408, loaded the same way.
     { crate = "ext-preview-mail", wrappers = ["rick", "tests"] },
     # The notebook previewer plugin of issue 409, loaded the same way.
@@ -148,18 +150,18 @@ unknown-git = "deny"
 allow-git = ["https://github.com/memorysafety/rav1d"]
 
 [advisories]
-# rfd's XDG portal backend goes through ashpd 0.14 → zbus 5, whose companion
-# crates were merged into zbus 6 and declared unmaintained as standalone crates
-# (RUSTSEC-2026-0370..0372). Nothing to fix on our side until ashpd moves to
-# zbus 6; revisit when rfd/ashpd release against it.
+# egui's screen reader support (accesskit_unix → atspi) is on zbus 5, whose
+# companion crates were merged into zbus 6 and declared unmaintained as
+# standalone crates (RUSTSEC-2026-0370..0372). Nothing to fix on our side
+# until those two move to zbus 6, as Rick itself has.
 # `paste` is a proc macro egui_dock 0.21 uses at build time; `ttf-parser` is
 # read by winit's Wayland decorations (sctk-adwaita → ab_glyph). Both are
 # "unmaintained" notices, not vulnerabilities; revisit when egui_dock and
 # winit move on.
 ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; transitive via rfd → ashpd" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; transitive via rfd → ashpd" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; transitive via rfd → ashpd" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; transitive via accesskit_unix → atspi" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; transitive via accesskit_unix → atspi" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; transitive via accesskit_unix → atspi" },
     { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc macro; transitive via egui_dock" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads font tables; transitive via winit → sctk-adwaita → ab_glyph" },
     { id = "RUSTSEC-2025-0141", reason = "bincode 1 decodes two-face's grammar dump and syntect's theme dump; no alternative without repacking them" },
@@ -180,15 +182,10 @@ ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; transitive via pdfium-render alone, which has no release or feature without it; upstream: https://github.com/ajrcarey/pdfium-render/pull/287" },
     # A vulnerability with a fix, in zbus 6 alone: a message whose header
     # has a field or flag that zbus 5 does not know ends that connection to
-    # D-Bus, and nothing more. Rick's lasting ones are on the user's own
-    # session bus: until Rick is started again it misses changes of the
-    # desktop's theme, does not answer *Show in folder* of other programs,
-    # or is silent to a screen reader. Mounting and ejecting open one of
-    # their own on the system bus each time, so that one call fails. The
-    # helpers that run as root open none. egui's screen reader support
-    # (accesskit_unix → atspi) has no release on zbus 6 yet; remove the
-    # entry when it has. `platform` itself and the keychain
-    # (zbus-secret-service-keyring-store 2) can move before that. Looked at
-    # on 2026-12-27.
-    { id = "RUSTSEC-2026-0724", reason = "a message can cut Rick off from D-Bus, nothing more; fixed in zbus 6, which accesskit_unix and atspi do not take yet" },
+    # D-Bus, and nothing more. Rick's own connections and the keychain's are
+    # on zbus 6. egui's screen reader support (accesskit_unix → atspi) has
+    # no release on it yet, so Rick can fall silent to a screen reader until
+    # it is started again; remove the entry when it has. Looked at on
+    # 2026-12-27.
+    { id = "RUSTSEC-2026-0724", reason = "a message can cut a screen reader off from Rick, nothing more; fixed in zbus 6, which accesskit_unix and atspi do not take yet" },
 ]

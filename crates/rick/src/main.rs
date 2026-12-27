@@ -107,6 +107,8 @@ fn built_ins() -> Vec<Arc<dyn ext::Extension>> {
     extensions.push(Arc::new(ext_preview_data::DataPreview::new()));
     #[cfg(feature = "preview-raw")]
     extensions.push(Arc::new(ext_preview_raw::RawPreview::new()));
+    #[cfg(feature = "preview-heic")]
+    extensions.push(Arc::new(ext_preview_heic::HeicPreview::new()));
     #[cfg(feature = "preview-mail")]
     extensions.push(Arc::new(ext_preview_mail::MailPreview::new()));
     #[cfg(feature = "preview-notebook")]

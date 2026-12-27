@@ -16,6 +16,7 @@
 //!   the shell in a console has handed its terminal to a job;
 //! - [`sevenzip`] binds the 7-Zip library (`7z.so`, `7z.dll`) at run time
 //!   for the disk images, whose formats [`ImageFormat`] names;
+//! - [`heif`] binds `libheif` at run time for the HEIC photos;
 //! - [`agent`] opens the SSH agent's socket, a Unix socket or the OpenSSH
 //!   named pipe;
 //! - [`command_block`] finds the block of the `rick` command in Rick's
@@ -32,6 +33,7 @@
 pub mod agent;
 pub mod command_block;
 pub mod fs;
+pub mod heif;
 mod image_format;
 pub mod paths;
 pub mod process;

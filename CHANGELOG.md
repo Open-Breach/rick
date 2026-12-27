@@ -120,6 +120,12 @@ the pull request that brought the change.
   date in *File info*. The footer says that it is the embedded picture and
   gives both sizes. The Icons view shows them too, and only the parts
   needed are read. A plugin of its own, under *Extensions* (#441).
+- **HEIC photos in the preview**: what iPhones take shows upright, with
+  camera, lens, exposure and date in *File info*, and in the Icons view.
+  Rick uses the libheif of your system for it and does not bring one: where
+  it or its HEVC decoder is missing, the pane says which and gives the
+  command that installs it. A plugin of its own, under *Extensions*
+  (#453).
 - **Saved e-mails in the preview**: an EML file shows subject, sender,
   recipients and date, then the message with the pictures it holds, then
   its attachments with type and size. Nothing is loaded from the web,
@@ -241,6 +247,16 @@ the pull request that brought the change.
 
 ### Fixed
 
+- The preview of an HTML file whose head has no end tag shows the page; it
+  was empty (#447).
+- Table cells that span several columns or rows no longer move the cells
+  after them into the wrong column in the preview of HTML files, e-books
+  and mails (#447).
+- A link that holds only a picture from the web, or nothing at all, no
+  longer shows its address in the preview of HTML files, Markdown files and
+  e-books. A link around a heading or a box is a link on its text (#447).
+- Thumbnails of large RAW photos are made side by side, like those of other
+  pictures, not one after the other (#447).
 - A setting or a place in the side panel changed right before Rick exits is
   saved. It could be lost when Rick ended before it was written (#438).
 - The preview of an HTML or Markdown file no longer hangs or closes Rick
@@ -410,7 +426,7 @@ the pull request that brought the change.
   column header's menu (#410).
 - A folder and something in it, both selected, are downloaded once (#410).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
-  Until Rick can show them they appear in the hex view (#412).
+  Without their plugins, HEIC and CR3 show in the hex view (#412).
 - *Run* on an executable script starts it when the console is set to the
   system terminal: the terminal opened without the script. On Linux the
   window also stays open after the script, with your shell in it, so its
@@ -445,6 +461,10 @@ the pull request that brought the change.
   the default (#396).
 - serde_json, p521 and ecdsa are updated for four published advisories
   (#396).
+- Linux: another program can no longer cut Rick off from the desktop with a
+  message of a later D-Bus: following the theme, *Show in folder*, mounting
+  and the keychain are on zbus 6, which has the fix for RUSTSEC-2026-0724.
+  The support for screen readers has no fixed release yet (#451).
 
 ## [0.6.2] - 2026-12-03
 

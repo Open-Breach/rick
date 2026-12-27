@@ -198,6 +198,10 @@ pub fn extensions() -> Vec<(&'static str, Arc<dyn Extension>)> {
             Arc::new(ext_preview_raw::RawPreview::new()),
         ),
         (
+            "ext-preview-heic",
+            Arc::new(ext_preview_heic::HeicPreview::new()),
+        ),
+        (
             "ext-preview-mail",
             Arc::new(ext_preview_mail::MailPreview::new()),
         ),
@@ -353,6 +357,7 @@ const KINDS: &[PreviewerKinds] = &[
     // Data formats (specs/readme.md, *File types*).
     ("ext-preview-data", Kind::Programming, &[]),
     ("ext-preview-raw", Kind::Media, &[]),
+    ("ext-preview-heic", Kind::Media, &[]),
     ("ext-preview-mail", Kind::Documents, &[]),
     ("ext-preview-notebook", Kind::Documents, &[]),
 ];
@@ -802,9 +807,10 @@ pub fn install(version: &str, platforms: &[String]) -> String {
     let mut out: Vec<String> = blocks.into_iter().flatten().collect();
     out.push(VERIFY.to_owned());
     out.push(
-        "The Office preview is a separate download and needs LibreOffice installed. Audio and \
-         video are in the Linux archive, where they need the GStreamer plug-ins, and a separate \
-         download on macOS and Windows."
+        "The Office preview is a separate download and needs LibreOffice installed; so is the \
+         HEIC preview, which needs libheif with an HEVC decoder. Audio and video are in the \
+         Linux archive, where they need the GStreamer plug-ins, and a separate download on macOS \
+         and Windows."
             .to_owned(),
     );
     out.push(

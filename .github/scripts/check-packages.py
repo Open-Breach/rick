@@ -22,9 +22,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-# The separate plugins of a platform: fourteen each. ZFS is Linux only, and the
+# The separate plugins of a platform: fifteen each. ZFS is Linux only, and the
 # media previewer is separate where the GStreamer runtime travels with it.
-EVERYWHERE = {"git", "svn", "ssh", "vfs-s3", "vfs-azure", "vfs-gcs", "preview-office", "preview-3d", "preview-psd", "preview-data", "preview-raw", "preview-mail", "preview-notebook"}
+EVERYWHERE = {"git", "svn", "ssh", "vfs-s3", "vfs-azure", "vfs-gcs", "preview-office", "preview-3d", "preview-psd", "preview-data", "preview-raw", "preview-heic", "preview-mail", "preview-notebook"}
 TOP = ["app", "app_version", "platform", "plugins"]
 ENTRY = ["id", "name", "description", "version", "api_version", "protocol", "protocol_min", "meta", "file", "size", "sha256"]
 

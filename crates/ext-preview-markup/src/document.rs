@@ -33,8 +33,79 @@ enum Frame {
         in_head: bool,
         row: Vec<Vec<Inline>>,
         cell: Option<Vec<Inline>>,
+        spans: Spans,
     },
 }
+
+/// Where the cells of a table that reach over several columns or rows leave
+/// room for others.
+#[derive(Debug, Default)]
+struct Spans {
+    /// The number of the row being filled, and whether its tag began it.
+    row: usize,
+    is_open: bool,
+    /// The column after the last cell of the row.
+    column: usize,
+    /// For each column the first row that no cell above reaches into.
+    free_from: Vec<usize>,
+    /// For each column whether a cell of any row begins in it.
+    begins: Vec<bool>,
+}
+
+impl Spans {
+    /// The column of the row's next cell, which takes `columns` and `rows`
+    /// from there.
+    fn place(&mut self, columns: usize, rows: usize) -> usize {
+        let taken = self.free_from.iter().skip(self.column);
+        let taken = taken.take_while(|free| **free > self.row).count();
+        let at = self.column + taken;
+        self.column = at.saturating_add(columns.max(1));
+        if rows > 1 && at < MAX_COLUMNS {
+            let end = self.column.min(MAX_COLUMNS);
+            if self.free_from.len() < end {
+                self.free_from.resize(end, 0);
+            }
+            let free = self.row.saturating_add(rows);
+            for column in &mut self.free_from[at..end] {
+                *column = free.max(*column);
+            }
+        }
+        at
+    }
+
+    /// A cell begins at place `at` of its row.
+    fn begin(&mut self, at: usize) {
+        if self.begins.len() <= at {
+            self.begins.resize(at + 1, false);
+        }
+        self.begins[at] = true;
+    }
+
+    /// Takes the places out of `row` that no row has a cell for: a table
+    /// laid out in twelve columns may use two.
+    fn narrow(&self, row: &mut Vec<Vec<Inline>>) {
+        let mut begins = self.begins.iter();
+        row.retain(|_| begins.next().is_none_or(|begins| *begins));
+    }
+
+    /// The row ends, if there was one: one without cells is a row as well.
+    fn end_row(&mut self, has_cells: bool) {
+        if has_cells || self.is_open {
+            self.row += 1;
+        }
+        self.is_open = false;
+        self.column = 0;
+    }
+}
+
+/// Cells after this column stand where the one before them ends, as if no
+/// cell took more than one place.
+const MAX_COLUMNS: usize = 1000;
+
+/// How many empty cells a document may get for the places that others reach
+/// over, and no more than one for each byte of its markup; the cells after
+/// that move up.
+const MAX_EMPTY: usize = 50_000;
 
 /// A link with a longer address is only its text.
 const MAX_HREF: usize = 2048;
@@ -50,6 +121,8 @@ struct Link {
     text: String,
     /// Whether a picture stands for it already.
     pictured: bool,
+    /// Whether it began before the cell being filled, around the table.
+    around: bool,
 }
 
 /// Collects blocks and inlines into a document.
@@ -61,6 +134,11 @@ pub struct Builder {
     beyond: usize,
     /// How many tables are open inside the cell being filled.
     inner_tables: usize,
+    /// How many more empty cells may be added.
+    empty: usize,
+    /// Whether something was left out since the last item or quotation began
+    /// because it shows nothing.
+    emptied: bool,
     inlines: Vec<Inline>,
     style: Style,
     link: Option<Link>,
@@ -85,12 +163,22 @@ impl Builder {
             stack: vec![Frame::Root(Vec::new())],
             beyond: 0,
             inner_tables: 0,
+            empty: MAX_EMPTY,
+            emptied: false,
             inlines: Vec::new(),
             style: Style::empty(),
             link: None,
             repeated: 0,
             image: None,
             heading: None,
+        }
+    }
+
+    /// An empty document for `len` bytes of markup.
+    pub(crate) fn for_markup(len: usize) -> Self {
+        Self {
+            empty: MAX_EMPTY.min(len),
+            ..Self::new()
         }
     }
 
@@ -141,10 +229,14 @@ impl Builder {
         }
         match self.stack.pop() {
             Some(Frame::Item(blocks)) => {
-                if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
+                if let Some(Frame::List { items, ordered, .. }) = self.stack.last_mut()
+                    // The numbers of the others stay.
+                    && (*ordered || !blocks.is_empty() || !self.emptied)
+                {
                     items.push(blocks);
                 }
             }
+            Some(Frame::Quote(blocks)) if blocks.is_empty() => self.emptied = true,
             Some(Frame::Quote(blocks)) => self.push(Block::Quote(blocks)),
             Some(Frame::List {
                 ordered,
@@ -155,7 +247,18 @@ impl Builder {
                 start,
                 items,
             }),
-            Some(Frame::Table { header, rows, .. }) if !header.is_empty() || !rows.is_empty() => {
+            Some(Frame::Table {
+                mut header,
+                mut rows,
+                spans,
+                ..
+            }) if !header.is_empty() || !rows.is_empty() => {
+                if spans.begins.contains(&false) {
+                    spans.narrow(&mut header);
+                    for row in &mut rows {
+                        spans.narrow(row);
+                    }
+                }
                 self.push(Block::Table { header, rows });
             }
             _ => {}
@@ -184,7 +287,7 @@ impl Builder {
         if !self.in_cell() {
             return false;
         }
-        self.end_link();
+        self.divide_link();
         if let Some(Frame::Table {
             cell: Some(cell), ..
         }) = self.stack.last_mut()
@@ -278,23 +381,38 @@ impl Builder {
             href: href.to_owned(),
             text: String::new(),
             pictured: false,
+            around: false,
         });
     }
 
-    /// Closes the link, if one is open.
+    /// A block begins or ends inside the link, which ends it, unless it has
+    /// nothing to show yet: then it goes on in the block.
+    fn divide_link(&mut self) {
+        match &mut self.link {
+            Some(link) if !link.pictured && link.text.trim().is_empty() => link.text.clear(),
+            _ => self.end_link(),
+        }
+    }
+
+    /// Closes the link, if one is open. One without a text or a picture
+    /// shows nothing: its address is no text to read. It leaves a link with
+    /// an empty text, which [`Self::end_paragraph`] and [`Self::end_cell`]
+    /// take out.
     pub fn end_link(&mut self) {
         if let Some(Link {
             href,
             text,
             pictured,
+            ..
         }) = self.link.take()
         {
-            let text = match (text.trim().is_empty(), pictured) {
-                (true, true) => return,
-                (true, false) => href.clone(),
-                (false, _) => text,
-            };
-            self.inline_target().push(Inline::Link { text, href });
+            if !text.trim().is_empty() {
+                self.inline_target().push(Inline::Link { text, href });
+            } else if !pictured {
+                self.inline_target().push(nothing());
+                // The space between two words.
+                self.text(&text);
+            }
         }
     }
 
@@ -330,7 +448,12 @@ impl Builder {
     /// Closes the picture, if one is open.
     pub fn end_image(&mut self) {
         if let Some((source, alt)) = self.image.take() {
-            self.image(&alt, &source);
+            // One that shows, and has no words to stand for it in a link.
+            if alt.trim().is_empty() && !is_web(&source) {
+                self.picture(&alt, &source);
+            } else {
+                self.image(&alt, &source);
+            }
         }
     }
 
@@ -344,6 +467,9 @@ impl Builder {
         };
         if self.link.is_some() {
             self.text(alt);
+            if alt.trim().is_empty() {
+                self.inline_target().push(nothing());
+            }
             return;
         }
         self.inline_target().push(Inline::Image(image));
@@ -355,10 +481,12 @@ impl Builder {
         if self.new_line_in_cell() {
             return;
         }
-        self.end_link();
+        self.divide_link();
         let mut inlines = std::mem::take(&mut self.inlines);
+        let cleaned = clean(&mut inlines);
         trim_inlines(&mut inlines);
         if inlines.is_empty() {
+            self.emptied |= cleaned;
             return;
         }
         let block = match (inlines.len(), inlines.first()) {
@@ -408,7 +536,10 @@ impl Builder {
     pub fn start_item(&mut self) {
         self.end_paragraph();
         if self.in_cell() {
+            // The mark of the item is not the text of a link around the list.
+            let link = self.link.take();
             self.text("• ");
+            self.link = link;
             return;
         }
         if self.beyond == 0 {
@@ -420,6 +551,7 @@ impl Builder {
                 self.start_list(false, 1);
             }
         }
+        self.emptied = false;
         self.open(Frame::Item(Vec::new()));
     }
 
@@ -449,6 +581,7 @@ impl Builder {
     pub fn start_quote(&mut self) {
         self.end_paragraph();
         if !self.in_cell() {
+            self.emptied = false;
             self.open(Frame::Quote(Vec::new()));
         }
     }
@@ -508,6 +641,7 @@ impl Builder {
                 in_head: false,
                 row: Vec::new(),
                 cell: None,
+                spans: Spans::default(),
             });
         }
     }
@@ -517,6 +651,7 @@ impl Builder {
         if self.inner_tables > 0 {
             return;
         }
+        self.end_row_group();
         if let Some(Frame::Table { in_head, .. }) = self.stack.last_mut() {
             *in_head = true;
         }
@@ -527,15 +662,31 @@ impl Builder {
         if self.inner_tables > 0 {
             return;
         }
-        self.end_row();
+        self.end_row_group();
         if let Some(Frame::Table { in_head, .. }) = self.stack.last_mut() {
             *in_head = false;
+        }
+    }
+
+    /// A part of the table begins or ends: no cell reaches into the next.
+    pub fn end_row_group(&mut self) {
+        if self.inner_tables > 0 {
+            return;
+        }
+        self.end_row();
+        if let Some(Frame::Table { spans, .. }) = self.stack.last_mut() {
+            spans.free_from.clear();
         }
     }
 
     /// Starts a row.
     pub fn start_row(&mut self) {
         self.end_row();
+        if self.inner_tables == 0
+            && let Some(Frame::Table { spans, .. }) = self.stack.last_mut()
+        {
+            spans.is_open = true;
+        }
     }
 
     /// Ends the row, if one has cells.
@@ -550,10 +701,14 @@ impl Builder {
             rows,
             in_head,
             row,
+            spans,
             ..
         }) = self.stack.last_mut()
-            && !row.is_empty()
         {
+            spans.end_row(!row.is_empty());
+            if row.is_empty() {
+                return;
+            }
             let row = std::mem::take(row);
             if *in_head && header.is_empty() {
                 *header = row;
@@ -563,9 +718,10 @@ impl Builder {
         }
     }
 
-    /// Starts a cell; `header` marks a `th`, which makes a first row the
-    /// header.
-    pub fn start_cell(&mut self, header: bool) {
+    /// Starts a cell that takes `columns` and `rows`, one of each or more;
+    /// `header` marks a `th`, which makes a first row the header. The places
+    /// it reaches over stay empty where another cell comes after them.
+    pub fn start_cell(&mut self, header: bool, columns: usize, rows: usize) {
         if self.inner_tables > 0 {
             self.end_paragraph();
             return;
@@ -573,17 +729,28 @@ impl Builder {
         self.end_cell();
         // A caption, or text that is in no cell.
         self.end_paragraph();
+        if let Some(link) = &mut self.link {
+            link.around = true;
+        }
         if let Some(Frame::Table {
             cell,
             in_head,
-            rows,
+            rows: body,
             header: head,
-            ..
+            row,
+            spans,
         }) = self.stack.last_mut()
         {
-            if header && rows.is_empty() && head.is_empty() {
+            if header && body.is_empty() && head.is_empty() {
                 *in_head = true;
             }
+            let at = spans.place(columns, rows);
+            if at < MAX_COLUMNS {
+                let missing = at.saturating_sub(row.len()).min(self.empty);
+                self.empty -= missing;
+                row.resize(row.len() + missing, Vec::new());
+            }
+            spans.begin(row.len());
             *cell = Some(Vec::new());
         }
     }
@@ -594,10 +761,19 @@ impl Builder {
             return;
         }
         self.end_image();
-        self.end_link();
+        let in_cell = self.in_cell();
+        match &self.link {
+            // One around the table goes on in the first cell with a text.
+            Some(link) if link.around || !in_cell => self.divide_link(),
+            _ => self.end_link(),
+        }
+        if !in_cell {
+            return;
+        }
         if let Some(Frame::Table { cell, row, .. }) = self.stack.last_mut()
             && let Some(mut cell) = cell.take()
         {
+            clean(&mut cell);
             trim_inlines(&mut cell);
             row.push(cell);
         }
@@ -627,6 +803,64 @@ impl Builder {
         };
         Document { blocks }
     }
+}
+
+/// Stands in a run where a link or a picture of the web shows nothing, until
+/// [`clean`].
+fn nothing() -> Inline {
+    Inline::Link {
+        text: String::new(),
+        href: String::new(),
+    }
+}
+
+/// Whether an address is one of the web.
+fn is_web(source: &str) -> bool {
+    let start = source.get(..6).unwrap_or(source).to_ascii_lowercase();
+    ["//", "http:", "https:"]
+        .iter()
+        .any(|scheme| start.starts_with(scheme))
+}
+
+/// Takes what [`nothing`] marks out of a run, with the rest of a line that
+/// held nothing else. Whether there was any.
+fn clean(inlines: &mut Vec<Inline>) -> bool {
+    let mark = nothing();
+    let is_empty = |inline: &Inline| *inline == mark;
+    if !inlines.iter().any(is_empty) {
+        return false;
+    }
+    let mut kept: Vec<Inline> = Vec::with_capacity(inlines.len());
+    let mut left_out = false;
+    for mut inline in inlines.drain(..) {
+        if is_empty(&inline) {
+            // The space between a break and the link is not a line. Looked at
+            // once: there may be many links after a long text.
+            if !left_out
+                && let [.., Inline::Break, Inline::Text { text, .. }] = &kept[..]
+                && text.trim().is_empty()
+            {
+                kept.pop();
+            }
+            left_out = true;
+            continue;
+        }
+        if left_out && matches!(kept.last(), None | Some(Inline::Break)) {
+            match &mut inline {
+                Inline::Break => {
+                    left_out = false;
+                    continue;
+                }
+                Inline::Text { text, .. } if text.trim().is_empty() => continue,
+                Inline::Text { text, .. } => *text = text.trim_start().to_owned(),
+                Inline::Link { .. } | Inline::Image(_) => {}
+            }
+        }
+        left_out = false;
+        kept.push(inline);
+    }
+    *inlines = kept;
+    true
 }
 
 /// Drops leading and trailing whitespace and breaks of a run.
