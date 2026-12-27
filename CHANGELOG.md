@@ -100,6 +100,11 @@ the pull request that brought the change.
   ISBN, and in the Icons view a book shows its cover. A book with DRM says
   that its text is protected. The file list still opens an EPUB as an
   archive (#437).
+- **Photoshop files in the preview**: PSD and PSB show the picture as
+  Photoshop saved it, with its transparency, and *File info* the size,
+  colour mode, depth, resolution and the names of the layers. A file
+  saved without *Maximize Compatibility* says so and shows its small
+  thumbnail. A plugin of its own, under *Extensions* (#PR).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
