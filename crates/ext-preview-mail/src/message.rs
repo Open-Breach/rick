@@ -716,6 +716,7 @@ impl<'m> Reader<'m> {
         let (text, web) = pictures::rewrite(text, cancel, |source| self.find(source))?;
         self.web += web;
         let mut document = html::render(self.take(&text));
+        pictures::unmark(&mut document.blocks);
         let mut used = HashSet::new();
         for image in document::images_mut(&mut document) {
             if let Some(number) = pictures::number(&image.source) {
@@ -724,9 +725,14 @@ impl<'m> Reader<'m> {
                 used.insert(Some(number));
             }
         }
+        let has_picture = !used.is_empty();
         // One the reader leaves out, or after the cut, stays in the list.
         let used = self.read.iter().filter(|(_, number)| used.contains(number));
         self.shown.extend(used.map(|(id, _)| *id));
+        // Such as a table that lays out nothing but pictures of the web.
+        if !has_picture && document.text().trim().is_empty() {
+            return Ok(Vec::new());
+        }
         Ok(document.blocks)
     }
 

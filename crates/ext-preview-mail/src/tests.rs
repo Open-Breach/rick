@@ -362,6 +362,78 @@ fn a_head_ends_at_the_body_too() {
 }
 
 #[test]
+fn the_address_of_a_link_is_no_text() {
+    const LINK: &str = "<a href=\"https://track.example/ls?u=AAAA&amp;v=1\">";
+    for (page, expected) in [
+        (
+            "<p>a</p>{}<img src='https://x.example/a.png'></a><p>b</p>",
+            "a\n\nb",
+        ),
+        (
+            "<p>a</p>{}<div>Shop now</div></a><p>b</p>",
+            "a\n\nShop now\n\nb",
+        ),
+        (
+            "{}<table><tr><td>Shop now</td></tr></table></a>",
+            "Shop now",
+        ),
+        (
+            "<table><tr><td>{}<div>Shop now</div></a></td></tr></table>",
+            "Shop now",
+        ),
+        (
+            "<table><tr><td>a<div>{}<p>b</p></a></div></td></tr></table>",
+            "a b",
+        ),
+        ("<ul><li>{}<img></a> {}<img></a> a</li></ul>", "• a"),
+        ("<blockquote><h1>{}<br></a>a</h1>b</blockquote>", "a\n\nb"),
+        ("<p>a {}<img></a> b</p>", "a  b"),
+        // Those with a text of their own stay, whatever it is.
+        ("{}Shop</a>", "Shop"),
+        (
+            "{}https://track.example/ls?u=AAAA&amp;v=1</a>",
+            "https://track.example/ls?u=AAAA&v=1",
+        ),
+        (
+            "<table><tr><td>{}<img src='https://x.example/a.png'></a></td></tr></table>",
+            "This message has no text.",
+        ),
+    ] {
+        assert_eq!(html(&page.replace("{}", LINK)), expected, "{page}");
+    }
+    // Neither do they change.
+    let doc = open(format!(
+        "Subject: s\nContent-Type: text/html\n\n{LINK}a</a><a href=b/>b</a><a href=' c '>c</a><a href=''>d</a><a href='javascript:x'>e</a>"
+    ));
+    let Some(Block::Paragraph(inlines)) = doc.document.blocks.last() else {
+        panic!("{:?}", doc.document);
+    };
+    let links: Vec<_> = inlines
+        .iter()
+        .filter_map(|inline| match inline {
+            ext::Inline::Link { text, href } => Some((text.as_str(), href.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("a", "https://track.example/ls?u=AAAA&v=1"),
+            ("b", "b/"),
+            ("c", "c")
+        ]
+    );
+    // One with a picture of the message still shows that.
+    let linked = format!(
+        "Subject: s\nContent-Type: text/html\n\n{LINK}<img src='data:image/png;base64,{}'></a>",
+        base64(&png(4, 4)).replace("\r\n", "")
+    );
+    let doc = open(linked);
+    assert_eq!(pictures(&doc).len(), 1);
+    assert!(!doc.document.text().contains("no text"));
+}
+
+#[test]
 fn what_a_message_is_wrapped_in_is_told_and_not_checked() {
     let signed = "Subject: s\nContent-Type: multipart/signed; boundary=b; protocol=\"application/pgp-signature\"\n\n--b\n\nHello\n--b\nContent-Type: application/pgp-signature; name=signature.asc\n\nxx\n--b--\n";
     let doc = open(signed);

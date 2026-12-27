@@ -1,8 +1,10 @@
-//! The pictures in the HTML of a message: those the message holds are
-//! marked for what they are, and those of the web are not there.
+//! The HTML of a message before the reader of HTML files gets it, and after:
+//! the pictures the message holds are marked for what they are, those of the
+//! web are not there, and neither is the address of a link without a text.
 
 use std::ops::Range;
 
+use ext::{Block, Inline};
 use types::CancelToken;
 
 use crate::error::MailError;
@@ -12,6 +14,11 @@ use crate::error::MailError;
 /// beside the document, which shows inside a link too.
 const INSIDE: &str = "inside/";
 
+/// Stands at the end of the address of every link. The reader shows the
+/// address where a link has no text, and is told from the sender by it: no
+/// text has this character, which stands for nothing.
+const MARK: char = '\u{fdd0}';
+
 /// The number of the picture an address was replaced by.
 pub(crate) fn number(source: &str) -> Option<usize> {
     source.strip_prefix(INSIDE)?.parse().ok()
@@ -20,7 +27,8 @@ pub(crate) fn number(source: &str) -> Option<usize> {
 /// `html` with the address of every picture `find` knows, by its address,
 /// replaced by the number it gives; and how many pictures are on the web.
 /// One that will not show and has no words to stand for it is left without
-/// an address, so that the long one of a tracking picture does not.
+/// an address, so that the long one of a tracking picture does not. The
+/// addresses of links are marked, for [`unmark`].
 ///
 /// The end tag of a head may be missing, and the reader leaves everything
 /// out up to it, so a head that goes on to the body is made none.
@@ -49,18 +57,28 @@ pub(crate) fn rewrite(
         } else if is_tag(tag, "body") {
             endless = heads.len();
         }
-        if !is_tag(tag, "img") {
+        let is_link = is_tag(tag, "a");
+        if !is_link && !is_tag(tag, "img") {
             continue;
         }
         if cancel.is_cancelled() {
             return Err(MailError::Cancelled);
         }
-        let Some((end, [source, alt])) = attributes(tag, ["src", "alt"]) else {
+        let Some((end, [href, source, alt])) = attributes(tag, ["href", "src", "alt"]) else {
             break;
         };
         // What stands in a tag is no tag, and is not read again.
         at = open + end;
         let decode = |range: Range<usize>| html_escape::decode_html_entities(&tag[range]);
+        if is_link {
+            let href = href.map(|href| value_of(tag, &href));
+            if let Some(href) = href.filter(|href| !decode(href.clone()).trim().is_empty()) {
+                out.push_str(&html[copied..open + href.end]);
+                out.push(MARK);
+                copied = open + href.end;
+            }
+            continue;
+        }
         let Some(source) = source else {
             continue;
         };
@@ -84,6 +102,75 @@ pub(crate) fn rewrite(
         out.replace_range(head + 1..head + 5, "html");
     }
     Ok((out, web))
+}
+
+/// Takes the marks of [`rewrite`] off the links again, and the links out
+/// that have only their address for a text, with the lines they leave empty.
+pub(crate) fn unmark(blocks: &mut Vec<Block>) {
+    blocks.retain_mut(|block| match block {
+        Block::Paragraph(line) | Block::Heading { text: line, .. } => {
+            unmark_line(line);
+            !line.is_empty()
+        }
+        Block::List { items, .. } => {
+            items.retain_mut(|item| {
+                let was_empty = item.is_empty();
+                unmark(item);
+                was_empty || !item.is_empty()
+            });
+            !items.is_empty()
+        }
+        Block::Quote(blocks) => {
+            unmark(blocks);
+            !blocks.is_empty()
+        }
+        Block::Table { header, rows } => {
+            let cells = header.iter_mut().chain(rows.iter_mut().flatten());
+            cells.for_each(unmark_line);
+            true
+        }
+        Block::Image(_) | Block::Code { .. } | Block::Rule => true,
+    });
+}
+
+fn unmark_line(line: &mut Vec<Inline>) {
+    let is_blank = |inline: &Inline| match inline {
+        Inline::Break => true,
+        Inline::Text { text, .. } => text.trim().is_empty(),
+        Inline::Link { .. } | Inline::Image(_) => false,
+    };
+    let mut kept: Vec<Inline> = Vec::with_capacity(line.len());
+    let mut left_out = false;
+    for mut inline in line.drain(..) {
+        if let Inline::Link { text, href } = &mut inline
+            && let Some(address) = href.strip_suffix(MARK)
+        {
+            if text == href {
+                left_out = true;
+                continue;
+            }
+            *href = address.trim_end().to_owned();
+        }
+        // A tag that is broken shows as the text it is.
+        if let Inline::Text { text, .. } = &mut inline {
+            text.retain(|c| c != MARK);
+        }
+        // The rest of a line that held nothing else.
+        if left_out && matches!(kept.last(), None | Some(Inline::Break)) {
+            if is_blank(&inline) {
+                continue;
+            }
+            if let Inline::Text { text, .. } = &mut inline {
+                *text = text.trim_start().to_owned();
+            }
+        }
+        left_out = false;
+        kept.push(inline);
+    }
+    while kept.last().is_some_and(is_blank) {
+        kept.pop();
+    }
+    *line = kept;
 }
 
 /// Whether `name` is the tag at the start of `tag`.
@@ -200,8 +287,8 @@ mod tests {
             ),
             // Nor is a tag in another one.
             (
-                "<img <img src='http://x' <a href=x>>",
-                "<img <img src=\"\" <a href=x>>",
+                "<img <img src='http://x' <a href=x>><a <img src='http://x'>",
+                "<img <img src=\"\" <a href=x>><a <img src='http://x'>",
                 1,
             ),
         ] {
@@ -210,11 +297,19 @@ mod tests {
     }
 
     #[test]
-    fn heads_without_an_end_are_none() {
+    fn links_are_marked_and_heads_without_an_end_are_none() {
         for (html, expected) in [
             (
+                "<A class=b HREF='x?a&amp;b '>y</A><a href=x/>",
+                "<A class=b HREF='x?a&amp;b \u{fdd0}'>y</A><a href=x/\u{fdd0}>",
+            ),
+            (
+                "<a><a name=x><a href=''><a href=\"&#32;\"><abbr href=x>",
+                "<a><a name=x><a href=''><a href=\"&#32;\"><abbr href=x>",
+            ),
+            (
                 "<img src=x><HEAD><a href=x><head/><Body>",
-                "<img src=\"\"><html><a href=x><html/><Body>",
+                "<img src=\"\"><html><a href=x\u{fdd0}><html/><Body>",
             ),
             ("<head></head><body><head>", "<head></head><body><html>"),
             ("<head></HEAD ><body>", "<head></HEAD ><body>"),
