@@ -115,7 +115,7 @@ the pull request that brought the change.
   picture the camera put inside, upright, with camera, lens, exposure and
   date in *File info*. The footer says that it is the embedded picture and
   gives both sizes. The Icons view shows them too, and only the parts
-  needed are read. A plugin of its own, under *Extensions* (#PR).
+  needed are read. A plugin of its own, under *Extensions* (#441).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
