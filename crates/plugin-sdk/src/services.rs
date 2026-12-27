@@ -1,19 +1,21 @@
 //! What Rick lends the plugin while it registers: its folder and the
-//! user's, the settings, the volumes, starting a program, the user's
-//! terminal, clipboard, keychain and trash, and the questions to the user.
+//! user's, the settings, the volumes, starting a program, also as the
+//! administrator, the user's terminal, clipboard, keychain and trash, and
+//! the questions to the user.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::host::Volume;
-use ext::{Host, Prompts, Registry, SettingsStore, TrashedItem, Value};
+use ext::{ElevatedOutput, Host, Prompts, Registry, SettingsStore, TrashedItem, Value};
 use plugin_abi::args::{Args, Fault, Pack, missing};
 use plugin_abi::connection::Asked;
 use plugin_abi::contract::{
     Call, DESKTOP_CLIPBOARD_TEXT, DESKTOP_DELETE_TRASHED, DESKTOP_EMPTY_TRASH, DESKTOP_GET_SECRET,
     DESKTOP_LIST_TRASH, DESKTOP_OPEN_TERMINAL, DESKTOP_RESTORE_TRASHED, DESKTOP_RUN_DETACHED,
-    DESKTOP_STORE_SECRET, DESKTOP_TRASH, DESKTOP_VOLUMES, PROMPTS_ASK, SETTINGS_GET, SETTINGS_SET,
+    DESKTOP_RUN_ELEVATED, DESKTOP_STORE_SECRET, DESKTOP_TRASH, DESKTOP_VOLUMES, PROMPTS_ASK,
+    SETTINGS_GET, SETTINGS_SET,
 };
 use plugin_abi::link::Remote;
 use types::{Answer, Error, ExtId, Question, VPath};
@@ -154,6 +156,27 @@ impl Host for Rick {
             |_| Ok(()),
         )?;
         Ok(())
+    }
+
+    fn run_elevated(&self, program: &Path, args: &[OsString]) -> Result<ElevatedOutput, Error> {
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.ok_or(Error::Unsupported("no administrator prompt here"))?;
+        let output = desktop.call(
+            &DESKTOP_RUN_ELEVATED,
+            |call| {
+                call.path("program", program.into());
+                call.paths("args", args.iter().map(|arg| VPath::from_os_str(arg)));
+            },
+            |answer| {
+                Ok(ElevatedOutput {
+                    // One that is none is no success either.
+                    code: answer.int("code").and_then(|code| code.try_into().ok()),
+                    stdout: answer.bytes("stdout").to_vec(),
+                    stderr: answer.bytes("stderr").to_vec(),
+                })
+            },
+        );
+        Ok(output?)
     }
 
     fn open_terminal(&self, dir: &Path, command: Option<&[String]>) -> Result<(), Error> {

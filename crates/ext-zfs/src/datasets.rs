@@ -13,10 +13,15 @@
 //! holds is in none either, so most folders are answered without a look
 //! into any snapshot. Without `zfs`, or when the list
 //! fails, there are no datasets: that is logged once, at `debug`.
+//!
+//! What is asked on the UI thread waits for none of these calls: it goes
+//! through [`Datasets::known`] and [`Datasets::last_read`], which have what
+//! is missing read in the background, and whoever took
+//! [`Datasets::on_change`] is told once it is there.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -40,6 +45,12 @@ struct Read {
 /// A property read and when it was made.
 type ReadProperties = (Instant, Arc<Vec<Property>>);
 
+/// The snapshots of a dataset, oldest first, and its properties.
+type LastRead = (Arc<Vec<Snapshot>>, Arc<Vec<Property>>);
+
+/// Who is told that something changed.
+type Tell = Arc<dyn Fn() + Send + Sync>;
+
 /// A dataset and a folder below its mount point.
 type Folder = (String, PathBuf);
 
@@ -54,7 +65,6 @@ struct Held {
 
 /// The datasets of this machine and their snapshots, as far as `zfs`
 /// tells.
-#[derive(Debug)]
 pub struct Datasets {
     zfs: Arc<dyn Zfs>,
     ttl: Duration,
@@ -63,10 +73,27 @@ pub struct Datasets {
     properties: Mutex<HashMap<String, ReadProperties>>,
     /// What was last found for each folder shown.
     holding: Mutex<HashMap<Folder, Held>>,
-    /// Held while a snapshot list is read, so that readers of one stale
-    /// list take turns and all but the first find it read.
+    /// Held while a snapshot list or properties are read, so that readers
+    /// of the same take turns and all but the first find it read.
     reading: Mutex<()>,
+    /// How often something was dropped: what was being read then is read
+    /// once more.
+    dropped: AtomicU64,
+    /// Whether the file systems were asked for in the background.
+    looking: AtomicBool,
+    /// When a dataset was last asked for in the background.
+    asked: Mutex<HashMap<String, Instant>>,
+    tell: Mutex<Option<Tell>>,
     told: AtomicBool,
+}
+
+impl std::fmt::Debug for Datasets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Datasets")
+            .field("zfs", &self.zfs)
+            .field("filesystems", &self.filesystems)
+            .finish_non_exhaustive()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,6 +118,10 @@ impl Datasets {
             properties: Mutex::default(),
             holding: Mutex::default(),
             reading: Mutex::default(),
+            dropped: AtomicU64::new(0),
+            looking: AtomicBool::new(false),
+            asked: Mutex::default(),
+            tell: Mutex::default(),
             told: AtomicBool::new(false),
         }
     }
@@ -99,6 +130,51 @@ impl Datasets {
     #[must_use]
     pub fn zfs(&self) -> &Arc<dyn Zfs> {
         &self.zfs
+    }
+
+    /// Has `tell` called, from any thread, whenever another answer is known
+    /// than before: the file systems, a dataset's snapshots or its
+    /// properties. A later one replaces an earlier one.
+    pub fn on_change(&self, tell: Tell) {
+        *lock(&self.tell) = Some(tell);
+    }
+
+    /// Tells it. No lock is held meanwhile, since whoever is told may ask.
+    fn changed(&self) {
+        let tell = lock(&self.tell).clone();
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+
+    /// The datasets for whoever must not wait: `None` until the file
+    /// systems were read. The first who asks has that done in the
+    /// background, and it is told when there are any.
+    #[must_use]
+    pub fn known(self: &Arc<Self>) -> Option<&Self> {
+        if self.filesystems.get().is_some() {
+            return Some(self);
+        }
+        if !self.looking.swap(true, Ordering::Relaxed) {
+            self.in_background(|sets| {
+                if !sets.filesystems().is_empty() {
+                    sets.changed();
+                }
+            });
+        }
+        None
+    }
+
+    fn in_background(self: &Arc<Self>, work: impl FnOnce(&Self) + Send + 'static) {
+        let sets = Arc::clone(self);
+        ext::runtime::handle().spawn(async move {
+            // Lost only when the work panicked, which said so itself.
+            let _ = ext::blocking(move || {
+                work(&sets);
+                Ok(())
+            })
+            .await;
+        });
     }
 
     /// Logs, once per process, why there are no datasets.
@@ -172,29 +248,45 @@ impl Datasets {
             return Ok(newest_first(&fresh));
         }
         // One reader at a time: whoever waited finds the list read.
-        let _reading = lock(&self.reading);
+        let reading = lock(&self.reading);
         if let Some(fresh) = self.fresh(dataset) {
             return Ok(newest_first(&fresh));
         }
-        let out = self.run(&parse::list_snapshots_args(dataset))?;
-        let read: Vec<Snapshot> = parse::snapshots(&out)
-            .into_iter()
-            .filter(|s| s.dataset == dataset)
-            .collect();
-        let read = Arc::new(read);
-        let before = lock(&self.snapshots).insert(
-            dataset.to_owned(),
-            Read {
+        let args = parse::list_snapshots_args(dataset);
+        let (before, read) = self.read_into(&self.snapshots, dataset, || {
+            let read = parse::snapshots(&self.run(&args)?).into_iter();
+            Ok(Read {
                 at: Instant::now(),
-                snapshots: Arc::clone(&read),
-            },
-        );
+                snapshots: Arc::new(read.filter(|s| s.dataset == dataset).collect()),
+            })
+        })?;
+        drop(reading);
         // The same snapshots hold the same folders: what was found stays
         // current unless the list changed.
-        if !before.is_some_and(|before| same_snapshots(&before.snapshots, &read)) {
+        if !before.is_some_and(|before| same_snapshots(&before.snapshots, &read.snapshots)) {
             self.outdate(dataset);
+            self.changed();
         }
-        Ok(newest_first(&read))
+        Ok(newest_first(&read.snapshots))
+    }
+
+    /// Keeps in `of` what `read` gives for `dataset`, read once more when
+    /// something was dropped meanwhile: it may be from before a change. Gives
+    /// what was kept before and what is now.
+    fn read_into<T: Clone>(
+        &self,
+        of: &Mutex<HashMap<String, T>>,
+        dataset: &str,
+        read: impl Fn() -> Result<T, Error>,
+    ) -> Result<(Option<T>, T), Error> {
+        loop {
+            let dropped = self.dropped.load(Ordering::Acquire);
+            let new = read()?;
+            let mut of = lock(of);
+            if self.dropped.load(Ordering::Acquire) == dropped {
+                return Ok((of.insert(dataset.to_owned(), new.clone()), new));
+            }
+        }
     }
 
     /// The cached snapshot list of `dataset`, newest first, when it is
@@ -214,9 +306,48 @@ impl Datasets {
     /// Forgets the snapshot list and the properties of `dataset`: the next
     /// request reads them.
     pub fn invalidate(&self, dataset: &str) {
+        // Before they go, so that a read under way is not kept.
+        self.dropped.fetch_add(1, Ordering::AcqRel);
         lock(&self.snapshots).remove(dataset);
         lock(&self.properties).remove(dataset);
+        lock(&self.asked).remove(dataset);
         self.outdate(dataset);
+        self.changed();
+    }
+
+    /// The snapshots, oldest first, and the properties of `dataset` as they
+    /// were last read, whenever that was; `None` when one of them was not,
+    /// or was dropped since. It does not wait: what is missing or older than
+    /// the TTL is read in the background, a dataset once in that time, and
+    /// it is told when that says something else.
+    #[must_use]
+    pub fn last_read(self: &Arc<Self>, dataset: &str) -> Option<LastRead> {
+        let snapshots = lock(&self.snapshots).get(dataset).cloned();
+        let properties = lock(&self.properties).get(dataset).cloned();
+        let fresh = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < self.ttl);
+        if !fresh(snapshots.as_ref().map(|read| read.at))
+            || !fresh(properties.as_ref().map(|read| read.0))
+        {
+            self.read_soon(dataset);
+        }
+        Some((snapshots?.snapshots, properties?.1))
+    }
+
+    fn read_soon(self: &Arc<Self>, dataset: &str) {
+        {
+            let mut asked = lock(&self.asked);
+            if asked.get(dataset).is_some_and(|at| at.elapsed() < self.ttl) {
+                return;
+            }
+            asked.insert(dataset.to_owned(), Instant::now());
+        }
+        let dataset = dataset.to_owned();
+        self.in_background(move |sets| {
+            let read = sets.snapshots(&dataset).map(drop);
+            if let Err(error) = read.and_then(|()| sets.properties(&dataset).map(drop)) {
+                tracing::debug!(%dataset, %error, "ZFS info not read");
+            }
+        });
     }
 
     /// Marks what was found for the folders of `dataset` as found against
@@ -317,8 +448,18 @@ impl Datasets {
         if let Some(fresh) = self.cached_properties(dataset) {
             return Ok(fresh);
         }
-        let read = Arc::new(props::read(&*self.zfs, dataset)?);
-        lock(&self.properties).insert(dataset.to_owned(), (Instant::now(), Arc::clone(&read)));
+        let reading = lock(&self.reading);
+        if let Some(fresh) = self.cached_properties(dataset) {
+            return Ok(fresh);
+        }
+        let (before, (_, read)) = self.read_into(&self.properties, dataset, || {
+            let read = props::read(&*self.zfs, dataset)?;
+            Ok((Instant::now(), Arc::new(read)))
+        })?;
+        drop(reading);
+        if before.is_none_or(|(_, before)| before != read) {
+            self.changed();
+        }
         Ok(read)
     }
 
@@ -487,6 +628,41 @@ mod tests {
         assert_eq!(sets.snapshots("tank/home").unwrap_or_default().len(), 1);
         sets.invalidate("tank/home");
         assert_eq!(sets.snapshots("tank/home").unwrap_or_default().len(), 2);
+    }
+
+    /// A `zfs` during whose first answer Rick changes the dataset.
+    #[derive(Debug, Default)]
+    struct Overtaken {
+        sets: OnceLock<std::sync::Weak<Datasets>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Zfs for Overtaken {
+        fn run(&self, _: &[String]) -> Result<Output, Error> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Ok(Output::ok("tank/home@a\t100\t1\ntank/home@b\t200\t1\n"));
+            }
+            if let Some(sets) = self.sets.get().and_then(std::sync::Weak::upgrade) {
+                sets.invalidate("tank/home");
+            }
+            Ok(Output::ok("tank/home@a\t100\t1\n"))
+        }
+
+        fn program(&self) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    /// A list that was asked for before a snapshot was made and arrives
+    /// after it is not kept: it would show for half a minute.
+    #[test]
+    fn a_list_that_a_change_overtakes_is_read_again() {
+        let zfs = Arc::new(Overtaken::default());
+        let sets = Arc::new(Datasets::new(zfs.clone()));
+        let _ = zfs.sets.set(Arc::downgrade(&sets));
+        assert_eq!(sets.snapshots("tank/home").map(|l| l.len()).ok(), Some(2));
+        assert_eq!(sets.cached("tank/home").map(|l| l.len()), Some(2));
+        assert_eq!(zfs.calls.load(Ordering::SeqCst), 2);
     }
 
     /// The same snapshots hold the same folders, so a list that reads the

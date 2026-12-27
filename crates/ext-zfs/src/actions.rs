@@ -81,10 +81,10 @@ fn entry_location(at: &Location, entry: &Entry) -> Location {
 /// mount point plus the path below the snapshot, or the file of a versions
 /// view.
 #[must_use]
-pub fn live_path(datasets: &Datasets, loc: &Location) -> Option<PathBuf> {
+pub fn live_path(datasets: &Arc<Datasets>, loc: &Location) -> Option<PathBuf> {
     match target(loc).ok()? {
         Target::Snapshot { dataset, rel, .. } => {
-            let fs = datasets.named(&dataset)?;
+            let fs = datasets.known()?.named(&dataset)?;
             Some(if rel.as_os_str().is_empty() {
                 fs.mountpoint.clone()
             } else {
@@ -97,9 +97,12 @@ pub fn live_path(datasets: &Datasets, loc: &Location) -> Option<PathBuf> {
 }
 
 /// The live folder of the pane and the dataset it lies in.
-fn live_folder<'a>(datasets: &'a Datasets, ctx: &ActionCtx) -> Option<(PathBuf, &'a FileSystem)> {
+fn live_folder<'a>(
+    datasets: &'a Arc<Datasets>,
+    ctx: &ActionCtx,
+) -> Option<(PathBuf, &'a FileSystem)> {
     let dir = local_path(&ctx.location)?;
-    let fs = datasets.dataset_of(&dir)?;
+    let fs = datasets.known()?.dataset_of(&dir)?;
     Some((dir, fs))
 }
 
@@ -181,16 +184,17 @@ impl Action for Browse {
 pub struct Live(pub Arc<Shared>);
 
 impl Live {
-    fn destination(&self, ctx: &ActionCtx) -> Option<PathBuf> {
+    /// The live folder, whether it is still there or not: a menu does not
+    /// look.
+    fn folder(&self, ctx: &ActionCtx) -> Option<PathBuf> {
         if ctx.location.provider != PROVIDER_ID {
             return None;
         }
         let live = live_path(&self.0.datasets, &ctx.location)?;
-        let folder = match target(&ctx.location).ok()? {
-            Target::Versions(_) => live.parent().map(Path::to_path_buf)?,
-            _ => live,
-        };
-        Some(nearest_existing(&folder))
+        match target(&ctx.location).ok()? {
+            Target::Versions(_) => live.parent().map(Path::to_path_buf),
+            _ => Some(live),
+        }
     }
 }
 
@@ -212,7 +216,7 @@ impl Action for Live {
     }
 
     fn availability(&self, ctx: &ActionCtx) -> Availability {
-        if self.destination(ctx).is_some() {
+        if self.folder(ctx).is_some() {
             Availability::Enabled
         } else {
             Availability::Hidden
@@ -225,8 +229,8 @@ impl Action for Live {
         _jobs: &JobRunner,
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
-        self.destination(&ctx)
-            .map(|dir| ActionOutcome::Navigate(local(&dir)))
+        self.folder(&ctx)
+            .map(|dir| ActionOutcome::Navigate(local(&nearest_existing(&dir))))
             .ok_or(Error::Unsupported("not inside a snapshot"))
     }
 }

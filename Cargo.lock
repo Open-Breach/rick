@@ -2944,6 +2944,7 @@ dependencies = [
  "futures",
  "jiff",
  "platform",
+ "plugin-sdk",
  "runtime",
  "sys",
  "tempfile",

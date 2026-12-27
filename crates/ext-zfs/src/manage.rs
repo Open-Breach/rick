@@ -386,7 +386,8 @@ fn name_form(title: String, ok: String, dataset: &str, name: String, extra: Opti
 /// The dataset of the pane's live location.
 fn live_dataset(shared: &Shared, ctx: &ActionCtx) -> Option<String> {
     let dir = local_path(&ctx.location)?;
-    shared.datasets.dataset_of(&dir).map(|fs| fs.name.clone())
+    let fs = shared.datasets.known()?.dataset_of(&dir)?;
+    Some(fs.name.clone())
 }
 
 /// The snapshots selected at the dataset level of the `zfs` provider, with

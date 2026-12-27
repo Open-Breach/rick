@@ -30,8 +30,9 @@ What differs for the plugin:
 - Its jobs run on a runtime of its own with one thread, `rick-plugin`. Long
   computing belongs on the compute pool, as before.
 - Of the services (`ext::Host`) it has the config folder, the user's home,
-  the settings, the volumes, starting a program, the user's terminal, and the
-  keychain to read and store a secret; the others answer *not supported*.
+  the settings, the volumes, starting a program, also as the administrator,
+  the user's terminal, and the keychain to read and store a secret; the
+  others answer *not supported*.
 - What Rick asks of a connector again and again, whether a connection is
   open, is kept until the connector says that it changed
   (`Connector::on_change`).

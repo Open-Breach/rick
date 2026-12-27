@@ -1638,6 +1638,24 @@ calls! {
         ],
         ..IMMEDIATE
     };
+    /// Runs a program with its arguments as the administrator, through the
+    /// system's own prompt, and answers what it wrote once it has ended;
+    /// without a code when it did not end by itself.
+    DESKTOP_RUN_ELEVATED = Call {
+        name: "desktop.run_elevated",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[
+            need("program", Type::Path).from(2),
+            need("args", Type::List(&Type::Path)).from(2),
+        ],
+        gives: &[
+            may("code", Type::Int).from(2),
+            need("stdout", Type::Bytes).from(2),
+            need("stderr", Type::Bytes).from(2),
+        ],
+        ..IMMEDIATE
+    };
     /// The text on the clipboard; none when it holds something else. The
     /// program that owns it may take its time.
     DESKTOP_CLIPBOARD_TEXT = Call {
