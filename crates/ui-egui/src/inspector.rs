@@ -23,13 +23,12 @@
 //! Nothing here asks for width: the pane is as wide as the dock makes it,
 //! labels truncate, rows clip, and the content is fitted or scrolled.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use app::{App, Command, PreviewTable};
+use app::{App, Command, PreviewDocument, PreviewTable};
 use egui::{Align, Align2, FontId, Rect, pos2, vec2};
 use ext::t;
-use ext::{Content, ControlValue, Grid, Invocation, PreviewControl};
+use ext::{Content, ControlValue, Invocation, PreviewControl};
 use model::{PaneId, SettingsChange, TextPreview};
 use types::{Entry, EntryId, ExtId};
 
@@ -728,9 +727,14 @@ fn apply_acts(
             }
             (Act::Copy, Some(pane)) => {
                 requests.push(Request::Command(
-                    match previews.get(pane).and_then(copied_table) {
-                        Some(grid) => Command::PreviewCopyTable(pane, PreviewTable(grid)),
-                        None => Command::PreviewCopy(pane),
+                    match previews.get(pane).and_then(copied_content) {
+                        Some(Content::Grid(grid)) => {
+                            Command::PreviewCopyTable(pane, PreviewTable(grid))
+                        }
+                        Some(Content::Document(document)) => {
+                            Command::PreviewCopyDocument(pane, PreviewDocument(document))
+                        }
+                        _ => Command::PreviewCopy(pane),
                     },
                 ));
             }
@@ -801,7 +805,7 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
     // centred in the content there is nothing for them to act on.
     let shown = slot.filter(|_| previewer.is_some());
     let copy = shown.is_some_and(|s| {
-        copied_table(s).is_some()
+        copied_content(s).is_some()
             || s.text_layer().is_some()
                 && s.pages().is_none()
                 && !matches!(s.content(), Some(Content::Listing(_)))
@@ -850,13 +854,15 @@ fn collect<'a>(ui: &egui::Ui, app: &'a App, previews: &mut Previews) -> View<'a>
     view
 }
 
-/// The table *Copy* copies: the one shown, where the file has no text of
-/// its own to copy instead.
-fn copied_table(slot: &Slot) -> Option<Arc<dyn Grid>> {
-    match slot.content() {
-        Some(Content::Grid(grid)) if slot.text_layer().is_none() => Some(Arc::clone(grid)),
-        _ => None,
-    }
+/// What *Copy* copies: the table or the document shown, where the file has
+/// no text of its own to copy instead.
+fn copied_content(slot: &Slot) -> Option<Content> {
+    slot.content()
+        .filter(|content| {
+            slot.text_layer().is_none()
+                && matches!(content, Content::Grid(_) | Content::Document(_))
+        })
+        .cloned()
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour on.

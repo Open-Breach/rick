@@ -182,6 +182,10 @@ pub fn extensions() -> Vec<(&'static str, Arc<dyn Extension>)> {
             Arc::new(ext_preview_font::FontPreview::new()),
         ),
         (
+            "ext-preview-ebook",
+            Arc::new(ext_preview_ebook::EbookPreview::new()),
+        ),
+        (
             "ext-preview-hex",
             Arc::new(ext_preview_hex::HexPreview::new()),
         ),
@@ -314,8 +318,8 @@ const KINDS: &[PreviewerKinds] = &[
     ("ext-preview-code", Kind::Programming, &[]),
     ("ext-preview-media", Kind::Media, &[]),
     ("ext-preview-office", Kind::Documents, &[]),
-    // An eBook is a document (specs/readme.md, *File types*), though its
-    // preview is the list of what the book holds.
+    // An eBook is a document (specs/readme.md, *File types*), though the
+    // archive previewer declares it too.
     (
         "ext-preview-archive",
         Kind::Archives,
@@ -324,6 +328,7 @@ const KINDS: &[PreviewerKinds] = &[
     ("ext-preview-icons", Kind::Media, &[]),
     ("ext-preview-sheet", Kind::Documents, &[]),
     ("ext-preview-font", Kind::Documents, &[]),
+    ("ext-preview-ebook", Kind::Documents, &[]),
 ];
 
 /// The kind of the type `name` that the previewer of the crate

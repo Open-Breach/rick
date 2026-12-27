@@ -86,6 +86,7 @@ ext-preview-icons = { workspace = true }
 ext-preview-sheet = { workspace = true }
 # The font previewer plugin of issue 403, the same way.
 ext-preview-font = { workspace = true }
+ext-preview-ebook = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
 plugin-abi = { workspace = true }

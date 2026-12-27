@@ -53,6 +53,7 @@ default_set=(
   "preview-icons|[^|]*|previewer"
   "preview-sheet|[^|]*|previewer"
   "preview-font|[^|]*|previewer"
+  "preview-ebook|[^|]*|previewer"
   "search-walk|Subdirectory search|search-index"
   "action-compress|Compress and extract|action"
   "action-compare|Compare|action"

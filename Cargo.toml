@@ -30,6 +30,7 @@ ext-preview-hex = { path = "crates/ext-preview-hex" }
 ext-preview-icons = { path = "crates/ext-preview-icons" }
 ext-preview-sheet = { path = "crates/ext-preview-sheet" }
 ext-preview-font = { path = "crates/ext-preview-font" }
+ext-preview-ebook = { path = "crates/ext-preview-ebook" }
 ext-git = { path = "crates/ext-git" }
 ext-vfs-trash = { path = "crates/ext-vfs-trash" }
 ext-vfs-archive = { path = "crates/ext-vfs-archive" }

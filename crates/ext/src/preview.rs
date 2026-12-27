@@ -240,6 +240,7 @@
 //! assert!(matches!(doc.controls()[0], PreviewControl::Choice { current: 1, .. }));
 //! ```
 
+use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -649,6 +650,101 @@ pub struct Document {
     pub blocks: Vec<Block>,
 }
 
+impl Document {
+    /// The document as plain text: a blank line between blocks, a mark
+    /// before the items of a list, the cells of a table separated by tabs,
+    /// the alt text of a picture and the text of a link.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        write_blocks(&self.blocks, "", &mut text);
+        text
+    }
+}
+
+/// Writes blocks one below the other, each line but the first after
+/// `indent`.
+fn write_blocks(blocks: &[Block], indent: &str, text: &mut String) {
+    let mut first = true;
+    for block in blocks {
+        let start = text.len();
+        if !first {
+            text.push('\n');
+            // The items of a list inside an item follow its text at once.
+            if indent.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(indent);
+        }
+        let content = text.len();
+        write_block(block, indent, text);
+        if text.len() == content {
+            // A picture without alt text, a rule: no line of their own.
+            text.truncate(start);
+        } else {
+            first = false;
+        }
+    }
+}
+
+fn write_block(block: &Block, indent: &str, text: &mut String) {
+    match block {
+        Block::Heading { text: inlines, .. } | Block::Paragraph(inlines) => {
+            write_inlines(inlines, &format!("\n{indent}"), text);
+        }
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => {
+            for (index, item) in (0u64..).zip(items) {
+                if index > 0 {
+                    text.push('\n');
+                    text.push_str(indent);
+                }
+                if *ordered {
+                    let _ = write!(text, "{}. ", start.saturating_add(index));
+                } else {
+                    text.push_str("• ");
+                }
+                write_blocks(item, &format!("{indent}  "), text);
+            }
+        }
+        Block::Code { text: code, .. } => {
+            text.push_str(&code.replace('\n', &format!("\n{indent}")));
+        }
+        Block::Quote(blocks) => write_blocks(blocks, indent, text),
+        Block::Table { header, rows } => {
+            let header = Some(header).filter(|row| !row.is_empty());
+            for (index, row) in header.into_iter().chain(rows).enumerate() {
+                if index > 0 {
+                    text.push('\n');
+                    text.push_str(indent);
+                }
+                for (column, cell) in row.iter().enumerate() {
+                    if column > 0 {
+                        text.push('\t');
+                    }
+                    write_inlines(cell, " ", text);
+                }
+            }
+        }
+        Block::Image(image) => text.push_str(&image.alt),
+        Block::Rule => {}
+    }
+}
+
+/// Writes inlines, a line break as `line`.
+fn write_inlines(inlines: &[Inline], line: &str, text: &mut String) {
+    for inline in inlines {
+        match inline {
+            Inline::Text { text: run, .. } | Inline::Link { text: run, .. } => text.push_str(run),
+            Inline::Image(image) => text.push_str(&image.alt),
+            Inline::Break => text.push_str(line),
+        }
+    }
+}
+
 /// One block of a [`Document`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -950,6 +1046,73 @@ mod tests {
         fn playing(&self) -> bool {
             self.playing.load(Ordering::Relaxed)
         }
+    }
+
+    #[test]
+    fn a_document_has_its_text() {
+        let run = |text: &str| Inline::Text {
+            text: text.to_owned(),
+            style: Style::empty(),
+        };
+        let line = |text: &str| Block::Paragraph(vec![run(text)]);
+        let picture = |alt: &str| Image {
+            alt: alt.to_owned(),
+            source: "a.png".to_owned(),
+            data: None,
+        };
+        let list = |ordered, start, items| Block::List {
+            ordered,
+            start,
+            items,
+        };
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: vec![run("Title")],
+                },
+                Block::Rule,
+                Block::Image(picture("")),
+                Block::Paragraph(vec![
+                    run("a "),
+                    Inline::Link {
+                        text: "link".to_owned(),
+                        href: "https://example.org".to_owned(),
+                    },
+                    Inline::Break,
+                    run("b "),
+                    Inline::Image(picture("sign")),
+                ]),
+                list(
+                    true,
+                    4,
+                    vec![
+                        vec![
+                            line("four"),
+                            list(false, 1, vec![vec![line("x")], vec![line("y")]]),
+                        ],
+                        vec![line("five"), line("more")],
+                    ],
+                ),
+                Block::Table {
+                    header: vec![vec![run("A")], vec![run("B")]],
+                    rows: vec![vec![
+                        vec![run("1")],
+                        vec![run("2"), Inline::Break, run("3")],
+                    ]],
+                },
+                Block::Quote(vec![line("q"), line("r")]),
+                Block::Code {
+                    language: None,
+                    text: "x\n  y".to_owned(),
+                },
+            ],
+        };
+        assert_eq!(
+            document.text(),
+            "Title\n\na link\nb sign\n\n4. four\n  • x\n  • y\n5. five\n  more\n\nA\tB\n1\t2 3\n\nq\n\nr\n\nx\n  y"
+        );
+        assert_eq!(Document::default().text(), "");
     }
 
     #[test]

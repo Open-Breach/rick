@@ -2449,6 +2449,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-preview-ebook"
+version = "0.6.2"
+dependencies = [
+ "encoding_rs",
+ "ext",
+ "ext-preview-code",
+ "ext-preview-markup",
+ "html-escape",
+ "image",
+ "quick-xml",
+ "thiserror 2.0.21",
+ "tracing",
+ "types",
+ "zip",
+]
+
+[[package]]
 name = "ext-preview-font"
 version = "0.6.2"
 dependencies = [
@@ -7551,6 +7568,7 @@ dependencies = [
  "ext-preview-3d",
  "ext-preview-archive",
  "ext-preview-code",
+ "ext-preview-ebook",
  "ext-preview-font",
  "ext-preview-hex",
  "ext-preview-icons",
@@ -8751,6 +8769,7 @@ dependencies = [
  "ext-preview-3d",
  "ext-preview-archive",
  "ext-preview-code",
+ "ext-preview-ebook",
  "ext-preview-font",
  "ext-preview-hex",
  "ext-preview-icons",
