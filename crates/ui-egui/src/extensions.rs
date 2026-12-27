@@ -193,6 +193,9 @@ fn attention(app: &App, plugin: &Plugin) -> Option<String> {
     if let PluginStatus::Refused(reason) = &plugin.status {
         return Some(t!("extensions-refused", reason = reason.as_str()));
     }
+    if plugin.status == PluginStatus::Untrusted && enabled(app, plugin) {
+        return Some(t!("extensions-untrusted"));
+    }
     app.missing_library(&plugin.id)
         .map(|library| t!("extensions-missing-library", name = library))
         .or_else(|| ext::attention::of(&plugin.id))
@@ -207,9 +210,13 @@ fn enabled(app: &App, plugin: &Plugin) -> bool {
 /// installed or removed in this session, or its switch no longer says what
 /// the host did at start.
 fn waits_for_restart(app: &App, plugin: &Plugin) -> bool {
-    plugin.removed
-        || plugin.status == PluginStatus::Installed
-        || enabled(app, plugin) == (plugin.status == PluginStatus::Disabled)
+    match plugin.status {
+        _ if plugin.removed => true,
+        PluginStatus::Installed => true,
+        // It is not loaded by the next start either.
+        PluginStatus::Untrusted => false,
+        _ => enabled(app, plugin) == (plugin.status == PluginStatus::Disabled),
+    }
 }
 
 /// What the plugin fills its points with: the points in the order of the
@@ -262,6 +269,7 @@ fn status(plugin: &Plugin) -> String {
         PluginStatus::Loaded => t!("extensions-status-loaded"),
         PluginStatus::Disabled => t!("extensions-status-disabled"),
         PluginStatus::Refused(reason) => reason.clone(),
+        PluginStatus::Untrusted => t!("extensions-status-untrusted"),
         PluginStatus::Installed => t!("extensions-status-installed"),
     }
 }
@@ -279,6 +287,8 @@ enum Ask {
     Restart,
     Choose(PathBuf),
     Toggle(String, bool),
+    /// *Allow…* on a plugin that is not allowed yet.
+    Trust(PathBuf),
     Copy(String),
     Settings(String),
     OpenFolder(PathBuf),
@@ -466,6 +476,9 @@ impl ExtensionsDialog {
             }
             Some(Ask::Restart) => requests.push(Request::Restart),
             Some(Ask::Choose(path)) => self.chosen = Some(path),
+            Some(Ask::Trust(path)) => {
+                requests.push(Request::Command(Command::AskAboutPlugin(path)));
+            }
             Some(Ask::Toggle(id, enabled)) => {
                 requests.push(Request::Command(Command::Settings(
                     SettingsChange::Plugin { id, enabled },
@@ -1615,7 +1628,16 @@ fn update_or_attention(
 ) {
     let Some(update) = update else {
         if let Some(text) = attention(app, plugin) {
-            attention_card(ui, &t!("extensions-needs-attention"), &text, None);
+            let title = t!("extensions-needs-attention");
+            let allow = t!("extensions-allow");
+            let button = (plugin.status == PluginStatus::Untrusted).then_some((
+                icons::FAILED,
+                allow.as_str(),
+                true,
+            ));
+            if attention_card(ui, &title, &text, button) {
+                *asked = Some(Ask::Trust(plugin.path.clone()));
+            }
         }
         return;
     };
@@ -1634,20 +1656,26 @@ fn update_or_attention(
     } else {
         t!("extensions-update")
     };
-    if attention_card(ui, &title, &text, Some((&label, !update.updating))) {
+    if attention_card(
+        ui,
+        &title,
+        &text,
+        Some((icons::INSTALL, &label, !update.updating)),
+    ) {
         *asked = Some(Ask::InstallAvailable(update.id.clone()));
     }
 }
 
 /// The attention card: `bg/card` with an amber border, never an amber
 /// fill, the dot, `title` and the reason, and under them the card's
-/// button when it has one, with whether it takes a click. Returns
+/// button when it has one: its icon, its label and whether it takes a
+/// click. Returns
 /// whether the button was clicked.
 fn attention_card(
     ui: &mut egui::Ui,
     title: &str,
     text: &str,
-    button: Option<(&str, bool)>,
+    button: Option<(&str, &str, bool)>,
 ) -> bool {
     let scheme = theme::scheme(ui);
     let mut clicked = false;
@@ -1682,16 +1710,11 @@ fn attention_card(
                 .wrap()
                 .selectable(false),
             );
-            if let Some((label, enabled)) = button {
+            if let Some((icon, label, enabled)) = button {
                 ui.add_space(2.0);
-                let update = widgets::button_of(
-                    ui,
-                    Some(icons::INSTALL),
-                    label,
-                    ButtonKind::Primary,
-                    enabled,
-                );
-                clicked = update.clicked() && enabled;
+                let button =
+                    widgets::button_of(ui, Some(icon), label, ButtonKind::Primary, enabled);
+                clicked = button.clicked() && enabled;
             }
         });
     clicked
@@ -1742,12 +1765,16 @@ impl InfoRow {
     }
 }
 
-/// The info card: *Contributes*, *Status*, *Location* and, for a plugin
-/// with settings, *Config* — the two paths monospace, every row with a
-/// copy button.
+/// The info card: *Contributes*, *Uses*, *Status*, *Location* and, for a
+/// plugin with settings, *Config* — the two paths monospace, every row with
+/// a copy button — and under it that *Uses* is only what the plugin says.
 fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) {
     let mut rows = vec![
         InfoRow::text(t!("extensions-contributes"), contributes(app, plugin)),
+        InfoRow::text(
+            t!("extensions-uses"),
+            app::trust::permission_names(&plugin.permissions),
+        ),
         InfoRow::text(t!("extensions-status"), status(plugin)),
         InfoRow::path(
             t!("extensions-location"),
@@ -1763,6 +1790,10 @@ fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<A
         ));
     }
     info_rows(ui, &rows, asked);
+    let note = egui::RichText::new(t!("plugin-permissions-note"))
+        .size(TEXT_SECONDARY)
+        .color(theme::scheme(ui).text_secondary);
+    ui.add(egui::Label::new(note).wrap().selectable(false));
 }
 
 /// An info card of `rows`: the label, the value and a copy button each,

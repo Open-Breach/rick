@@ -253,8 +253,9 @@ for clip in sample.avi sample-h264.mp4; do
 done
 
 # The plugin packages, installed the way Install from file… does it: each
-# is unpacked into the per-user plugins folder, its folder whole, and every
-# separate plugin then loads, which it can only do from there: those of this
+# is unpacked into the per-user plugins folder, its folder whole, and
+# allowed, and every separate plugin then loads, which it can only do from
+# there: those of this
 # build, and the registry's for the plugins that did not change. This runs
 # where the build's own packages are at hand: in the job whose build is also
 # the archive, for its deb and for the archive.
@@ -275,9 +276,13 @@ else
     unzip -q "$package" -d "$user_plugins"
   done
   ls "$user_plugins"
+  # Unpacked by hand, no plugin of them is loaded before the user allows it.
+  refused="$("$rick" --list-plugins | grep -c ' not allowed  */' || true)"
+  [ "$refused" -eq "${#packages[@]}" ] || fail "$refused of ${#packages[@]} unpacked plugins wait to be allowed"
+  "$repo/.github/scripts/allow-plugins.sh" "$(dirname "$user_plugins")"
   "$repo/.github/scripts/check-plugins.sh" "$root" --archive --installed
   # Empty again, for the test of the archive that follows in this container.
-  rm -rf "$user_plugins"
+  rm -rf "$user_plugins" "$(dirname "$user_plugins")/rick.toml"
 fi
 
 echo "Rick's smoke test passed for the $what on $target"

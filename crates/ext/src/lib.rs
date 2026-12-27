@@ -57,6 +57,7 @@ pub mod form;
 pub mod hash;
 pub mod host;
 pub mod i18n;
+pub mod permission;
 pub mod plugin;
 pub mod preview;
 pub mod provider;

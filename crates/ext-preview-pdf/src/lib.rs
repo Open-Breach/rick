@@ -87,6 +87,7 @@ impl PdfPreview {
                 platforms: Platforms::ALL,
                 previews: &["pdf"],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

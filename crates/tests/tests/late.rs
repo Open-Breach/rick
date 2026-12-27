@@ -73,6 +73,7 @@ impl Late {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[ConnectionSpec {
                     provider: STORE,
                     section: ConnectionSection::Cloud,

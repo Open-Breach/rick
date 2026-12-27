@@ -69,6 +69,7 @@ fn load_plugins() -> &'static Host {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     for (_, id) in PLUGINS {
         let row = host
@@ -829,6 +830,7 @@ fn load_plugins_disabling(disabled: &[&str]) -> &'static Host {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     let _ = dir.keep();
     Box::leak(Box::new(host))

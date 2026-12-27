@@ -172,6 +172,11 @@ impl GcsExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[
+                    ext::permission::FILESYSTEM,
+                    ext::permission::NETWORK,
+                    ext::permission::CREDENTIALS,
+                ],
                 connections: &[ConnectionSpec {
                     provider: PROVIDER_ID,
                     section: ConnectionSection::Cloud,

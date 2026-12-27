@@ -162,6 +162,7 @@ impl MarkupPreview {
                 platforms: Platforms::ALL,
                 previews: EXTENSIONS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

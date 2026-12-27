@@ -337,10 +337,7 @@ fn an_available_plugin_is_installed_and_loaded_after_restart_now() {
 
     // The process that starts: the host loads the plugin from the
     // per-user folder, and the session is back.
-    let plugins = Host::load(&Options {
-        dirs: vec![(Source::PerUser, per_user.clone())],
-        ..Options::default()
-    });
+    let plugins = started(&per_user);
     let [row] = plugins.plugins() else {
         panic!("one plugin: {:?}", plugins.plugins());
     };
@@ -712,6 +709,16 @@ fn the_search_narrows_the_available_list_and_opening_it_fetches() {
     harness.get_by_label("No extension matches");
 }
 
+/// Rick's start with the plugins of `per_user`, the folder in its config
+/// directory: one of the registry needs no question.
+fn started(per_user: &Path) -> Host {
+    Host::load(&Options {
+        dirs: vec![(Source::PerUser, per_user.to_owned())],
+        trusted: per_user.parent().map(crate::plugins::trust),
+        ..Options::default()
+    })
+}
+
 /// The plugin rows as the binary hands them to the application.
 fn rows(host: &Host) -> Vec<app::Plugin> {
     host.plugins()
@@ -736,9 +743,11 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
                 })
                 .collect(),
             unknown_kinds: p.unknown_kinds.clone(),
+            permissions: p.permissions.clone(),
             status: match &p.status {
                 PluginStatus::Loaded => app::PluginStatus::Loaded,
                 PluginStatus::Disabled => app::PluginStatus::Disabled,
+                PluginStatus::Untrusted => app::PluginStatus::Untrusted,
                 PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
             },
             path: p.dir.clone(),
@@ -841,10 +850,7 @@ fn a_plugin_built_for_the_rick_before_is_updated_and_loads_after_a_restart() {
     drop(harness);
 
     // The next start loads it.
-    let host = Host::load(&Options {
-        dirs: vec![(Source::PerUser, per_user)],
-        ..Options::default()
-    });
+    let host = started(&per_user);
     assert_eq!(host.plugins()[0].status, PluginStatus::Loaded);
     drop(host);
 }
@@ -1062,7 +1068,16 @@ fn install_from_url_downloads_a_package_and_handles_it_as_a_file() {
         count(&harness, "Enter the https:// address of a plugin package."),
         0
     );
-    click(&mut harness, "Install");
+    harness.get_by_label("Install").click();
+    // It is unpacked, and Rick asks whether it may load it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while count(&harness, "Allow the plugin Probe?") == 0 {
+        assert!(Instant::now() < deadline, "nothing was asked");
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    steps(&mut harness);
+    click(&mut harness, "Allow");
     assert_eq!(count(&harness, "Install from URL"), 0, "the prompt is gone");
     let per_user = fake.config_dir().join("plugins");
     assert!(per_user.join("probe").join(MANIFEST_FILE).is_file());

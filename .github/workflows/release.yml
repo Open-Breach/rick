@@ -884,8 +884,8 @@ jobs:
           fi
           # The packages, installed the way Install from file… does it:
           # each is unpacked into the per-user plugins folder, which is
-          # empty on this runner, its folder whole. Every separate plugin
-          # of the platform then loads, which it can only do from there.
+          # empty on this runner, its folder whole, and allowed. Every
+          # separate plugin of the platform then loads, which it can only do from there.
           case "${{ runner.os }}" in
             macOS) user_plugins="$HOME/Library/Application Support/Rick/plugins" ;;
             Windows) user_plugins="$(cygpath -u "$APPDATA")/Rick/plugins" ;;
@@ -906,6 +906,7 @@ jobs:
             python3 -m zipfile -e "$package" "$user_plugins"
           done
           ls "$user_plugins"
+          "$GITHUB_WORKSPACE/.github/scripts/allow-plugins.sh" "$(dirname "$user_plugins")"
           "$GITHUB_WORKSPACE/.github/scripts/check-plugins.sh" . --archive --installed
           # The media preview, played for real: the host's test binary
           # loads the plugins as rick does and plays the sample video

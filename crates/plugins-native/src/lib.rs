@@ -12,7 +12,8 @@
 //! `<config dir>/plugins/` (per-user wins on an id clash), reads every
 //! [`plugin.toml`](PluginToml), refuses a plugin whose `rick`,
 //! `api_version`, `toolchain` or `platforms` do not fit this host, skips
-//! the ids `rick.toml` disables, and loads the rest with [`load_library`]: the
+//! the ids `rick.toml` disables and the per-user plugins the application
+//! does not vouch for ([`Options::trusted`]), and loads the rest with [`load_library`]: the
 //! library's entry point, named after its file
 //! ([`ext::plugin::entry_point`]), is called with a registry of its own
 //! and the result wrapped as a [`Loaded`] extension that the application
@@ -46,7 +47,7 @@ mod manifest;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use host::{Host, Options, PLUGINS_DIR, Plugin, PluginStatus, Source};
+pub use host::{Host, Options, PLUGINS_DIR, Plugin, PluginStatus, Source, Trusted};
 pub use load::{LoadError, Loaded, crate_stem, load_library};
 pub use manifest::{
     CommandToml, ConnectionToml, LOCALES_DIR, Library, MANIFEST_FILE, ManifestError, PluginToml,

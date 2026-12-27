@@ -1284,6 +1284,7 @@ impl IndexExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -2124,6 +2125,7 @@ mod held_folder {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -3411,6 +3413,7 @@ mod net {
                     platforms: Platforms::ALL,
                     previews: &[],
                     markers: &[],
+                    permissions: &[],
                     connections: &[ext::ConnectionSpec {
                         provider: ID,
                         section: ext::ConnectionSection::Network,
@@ -4673,6 +4676,7 @@ impl AsksLater {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -5226,6 +5230,7 @@ fn app_image_runner(ran: &Arc<Mutex<Vec<String>>>) -> Arc<dyn Extension> {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         },
@@ -5543,6 +5548,7 @@ fn console_opener(console: &Arc<FakeConsole>) -> Arc<dyn Extension> {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         },
@@ -6221,6 +6227,7 @@ mod integration {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: INSTALL_COMMANDS,
             },
@@ -6581,6 +6588,7 @@ mod timeline {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -6803,6 +6811,7 @@ mod timeline {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },
@@ -7880,6 +7889,7 @@ mod install {
     use super::*;
     use crate::plugins::{Origin, RECORD_FILE, Record};
     use crate::{Offering, PluginStatus, RegistryCommand};
+    use types::Answer;
 
     /// The Rick the tests ask as.
     const RICK: &str = "0.6.0";
@@ -8204,7 +8214,9 @@ mod install {
         let file = h.root.path().join("hello.rkp");
         fs::write(&file, &bytes).unwrap_or_else(|e| panic!("{e}"));
         h.send(Command::InstallPlugin(file));
-        h.settle();
+        // It came with no list to vouch for it, so the user is asked.
+        answer(&mut h, Answer::Cancelled);
+        assert_eq!(h.app.plugins()[0].status, PluginStatus::Untrusted);
         let plugins_dir = h.app.plugins_dir();
         let folder = plugins_dir.join("hello");
         let noted = h.app.installed().get(&folder).cloned();
@@ -8224,6 +8236,22 @@ mod install {
         assert_eq!(again.app.installed(), &Record::default());
         assert_eq!(Record::read(&plugins_dir), Record::default());
         assert!(plugins_dir.join("by-hand").is_dir());
+    }
+
+    /// Waits for the question whether a plugin of others may be loaded and
+    /// answers it.
+    fn answer(h: &mut Harness, picked: Answer) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.app.model().questions.is_empty() {
+            assert!(Instant::now() < deadline, "nothing is asked");
+            runtime::block_on(async {
+                let tick = h.app.tick(&mut h.events);
+                let _ = tokio::time::timeout(Duration::from_millis(20), tick).await;
+            });
+        }
+        let id = h.app.model().questions[0].id;
+        h.send(Command::AnswerQuestion { id, answer: picked });
+        h.settle();
     }
 
     /// A config directory whose per-user plugins folder holds Hello in
@@ -8256,6 +8284,7 @@ mod install {
             connections: Vec::new(),
             status,
             unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             path: folder.to_owned(),
             built_in: false,
             removed: false,
@@ -8549,7 +8578,7 @@ mod install {
         let mut h = start(&server, &signer);
         h.take_events();
         h.send(Command::InstallPluginFrom(format!("  {address} ")));
-        h.settle();
+        answer(&mut h, Answer::Choice(1));
 
         assert_eq!(
             jobs(&h.app),
@@ -8803,6 +8832,7 @@ mod suggest {
             connections: Vec::new(),
             status,
             unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             path: std::path::PathBuf::from("/plugins").join(id),
             built_in: false,
             removed: false,
@@ -9072,6 +9102,7 @@ mod suggest {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             }))
@@ -10105,6 +10136,7 @@ mod decorators {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

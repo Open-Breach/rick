@@ -112,6 +112,7 @@ fn the_sheet_plugin_loads_through_the_host_and_opens_the_three_formats() {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     let row = host
         .plugins()
@@ -443,6 +444,7 @@ fn with_the_plugin_disabled_an_ods_shows_the_card_that_says_plugin_available() {
         markers: Vec::new(),
         connections: Vec::new(),
         unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: app::PluginStatus::Disabled,
         path: dir.path().join("plugins").join(&toml.id),
         description: String::new(),

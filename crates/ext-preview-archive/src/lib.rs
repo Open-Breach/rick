@@ -101,6 +101,7 @@ impl ArchivePreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM],
                 connections: &[],
                 commands: &[],
             },

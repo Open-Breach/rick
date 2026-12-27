@@ -48,6 +48,7 @@ impl Probe {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

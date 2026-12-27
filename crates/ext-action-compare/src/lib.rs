@@ -67,6 +67,7 @@ impl CompareExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM],
                 connections: &[],
                 commands: &[],
             },

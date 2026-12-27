@@ -75,6 +75,7 @@ impl TerminalExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },

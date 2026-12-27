@@ -98,6 +98,7 @@ impl Preview3d {
                 platforms: Platforms::ALL,
                 previews: &["stl", "obj", "3mf", "stp", "step"],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

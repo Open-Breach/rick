@@ -117,6 +117,7 @@ fn the_raw_plugin_loads_through_the_host_and_opens_every_format() {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     let row = host
         .plugins()

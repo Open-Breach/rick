@@ -40,6 +40,7 @@ fn plugin(id: &str, name: &str, points: Points, dir: &Path) -> Plugin {
         markers: Vec::new(),
         connections: Vec::new(),
         unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join(id),
         built_in: true,
@@ -91,6 +92,7 @@ fn plugins(beside: &Path, per_user: &Path) -> Vec<Plugin> {
             icon: String::new(),
             version: "1.0.0".to_owned(),
             unknown_kinds: vec!["widget".to_owned(), "hologram".to_owned()],
+            permissions: Vec::new(),
             ..plugin("hello", "Hello", Points::ACTION, per_user)
         },
     ]
@@ -440,7 +442,30 @@ fn install_from_file_unpacks_a_package_and_remove_deletes_a_user_s_plugin() {
     harness.get_by_label("User plugin");
     harness.get_by_label("Just unpacked.");
     harness.get_by_label("Previewer  ·  fr");
-    harness.get_by_label("Installed; loads at the next start");
+    // Nobody vouches for it, so Rick asks. *Not now* leaves it where it is,
+    // and its card has the question again.
+    let asked = "Allow the plugin Fresh?";
+    let ask = |harness: &mut Harness<'_, RickUi>| {
+        step_until(harness, "nothing was asked", |h| {
+            h.query_by_label(asked).is_some()
+        });
+    };
+    ask(&mut harness);
+    click(&mut harness, "Not now");
+    step_until(&mut harness, "the question stays", |h| {
+        h.query_by_label(asked).is_none()
+    });
+    harness.get_by_label("Not allowed yet; not loaded");
+    harness.get_by_label("nothing declared");
+    assert_eq!(count(&harness, "restart"), 0, "a start changes nothing");
+    harness.get_by_label("8 installed  ·  7 enabled  ·  2 need attention");
+    click(&mut harness, "Allow…");
+    ask(&mut harness);
+    click(&mut harness, "Allow");
+    step_until(&mut harness, "it is not allowed", |h| {
+        h.query_by_label("Installed; loads at the next start")
+            .is_some()
+    });
     assert_eq!(count(&harness, "restart"), 2, "the row and the details");
     harness.get_by_label("8 installed  ·  7 enabled  ·  1 needs attention");
 

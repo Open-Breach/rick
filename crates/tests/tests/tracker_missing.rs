@@ -84,6 +84,7 @@ fn tracker() -> Arc<dyn Extension> {
         platforms: Platforms::ALL,
         previews: &[],
         markers: &[],
+        permissions: &[],
         connections: &[],
         commands: &[],
     }))
@@ -130,6 +131,7 @@ fn window(dir: &Path) -> Harness<'static, RickUi> {
         markers: Vec::new(),
         connections: Vec::new(),
         unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: PluginStatus::Loaded,
         path: dir.join("search-tracker"),
         built_in: true,

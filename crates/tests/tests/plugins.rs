@@ -147,6 +147,7 @@ pub(crate) fn plugin_stems() -> Vec<String> {
 fn options(dirs: Vec<(Source, PathBuf)>) -> Options {
     Options {
         dirs,
+        trusted: Some(Arc::new(|_, _| true)),
         ..Options::default()
     }
 }
@@ -606,6 +607,7 @@ fn a_plugin_s_package_installs_from_file_and_loads_from_the_per_user_folder() {
             os,
             plugins_native::HOST_RICK,
             &separate,
+            &xtask::package::Published::default(),
         )
         .unwrap_or_else(|e| panic!("{e}"))
     };
@@ -616,10 +618,12 @@ fn a_plugin_s_package_installs_from_file_and_loads_from_the_per_user_folder() {
     let [package] = made.as_slice() else {
         panic!("one package, of the one separate plugin: {made:?}");
     };
-    assert_eq!(
-        package.file,
-        format!("git-{}-{platform}.rkp", env!("CARGO_PKG_VERSION"))
-    );
+    // The plugin's own version, not that of Rick.
+    let bundled = bundle.join("git").join(MANIFEST_FILE);
+    let version = PluginToml::read(&bundled)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .version;
+    assert_eq!(package.file, format!("git-{version}-{platform}.rkp"));
     for name in [
         package.file.clone(),
         xtask::package::manifest_name(&platform),
@@ -693,6 +697,136 @@ fn a_per_user_plugin_wins_over_the_one_beside_the_binary() {
                 .unwrap_or_default()
         )
     );
+}
+
+/// What the binary tells the host of the user's plugins: what the record and
+/// the settings of `config_dir` say now.
+pub(crate) fn trust(config_dir: &Path) -> plugins_native::Trusted {
+    let settings = app::settings::load(&config_dir.join(app::SETTINGS_FILE)).unwrap_or_default();
+    let trust = app::trust::Trust::new(
+        &config_dir.join(app::plugins::PLUGINS_DIR),
+        settings.plugins.allowed,
+        &config_dir.join(app::CACHE_DIR),
+    );
+    Arc::new(move |id, folder| trust.allows(id, folder))
+}
+
+/// The question about a plugin of others, from the first start with it
+/// (specs/system-integration.md §9): it is not loaded and does not take the
+/// place of the plugin that came with Rick; Rick asks once, names the file
+/// and its hash, and loads it at the next start when it was allowed, until
+/// a file of its folder changes.
+#[test]
+fn a_plugin_of_others_is_loaded_once_it_is_allowed_and_asked_about_when_it_changed() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let beside = dir.path().join("bin").join("plugins");
+    let config_dir = dir.path().join("config");
+    let per_user = config_dir.join("plugins");
+    install(&beside, "plugin_probe", |_| {});
+    let folder = install(&per_user, "plugin_probe", |_| {});
+    // One start of Rick, and the app with the rows it gave.
+    let start = || {
+        let host = Host::load(&Options {
+            dirs: vec![
+                (Source::BesideBinary, beside.clone()),
+                (Source::PerUser, per_user.clone()),
+            ],
+            trusted: Some(trust(&config_dir)),
+            ..Options::default()
+        });
+        let theirs = |plugin: &&plugins_native::Plugin| plugin.source == Source::PerUser;
+        let status = host.plugins().iter().find(theirs).map(|p| p.status.clone());
+        let from: Vec<PathBuf> = host.loaded().iter().map(|p| p.path().to_owned()).collect();
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let mut app = App::new(Config {
+            platform: fake,
+            ui: Arc::new(EguiHost::new()),
+            extensions: Vec::new(),
+            config_dir: Some(config_dir.clone()),
+            start: None,
+        });
+        app.set_plugins(rows(&host));
+        (app, status, from)
+    };
+    let row = |app: &App| {
+        let mut rows = app.plugins().iter();
+        rows.find(|row| row.path == folder)
+            .map(|row| row.status.clone())
+    };
+    let answer = |app: &mut App, events: &mut Vec<Event>, picked: types::Answer| {
+        wait_for(app, events, "the question", |app| {
+            !app.model().questions.is_empty()
+        });
+        let [question] = app.model().questions.as_slice() else {
+            panic!("one question: {:?}", app.model().questions);
+        };
+        let (id, text) = (question.id, question.text.clone());
+        let command = Command::AnswerQuestion { id, answer: picked };
+        app.handle(command, events);
+        settle(app, events);
+        assert_eq!(app.model().questions, [], "asked once");
+        text
+    };
+
+    // The first start. The plugin beside the binary goes on working.
+    let mut events = Vec::new();
+    let (mut app, status, from) = start();
+    assert_eq!(status, Some(PluginStatus::Untrusted));
+    assert_eq!(from.len(), 1);
+    assert!(from[0].starts_with(&beside), "{from:?}");
+    let text = answer(&mut app, &mut events, types::Answer::Cancelled);
+    assert!(text.contains(&folder.display().to_string()), "{text}");
+    assert!(text.contains("SHA-256: "), "{text}");
+    assert!(!text.contains("not the plugin you allowed"), "{text}");
+    assert_eq!(row(&app), Some(app::PluginStatus::Untrusted));
+
+    // *Not now* leaves nothing behind: the next start asks again.
+    let (mut app, status, _) = start();
+    assert_eq!(status, Some(PluginStatus::Untrusted));
+    answer(&mut app, &mut events, types::Answer::Choice(1));
+    assert_eq!(row(&app), Some(app::PluginStatus::Installed));
+    app.save_session().unwrap_or_else(|e| panic!("{e}"));
+
+    // Allowed: it loads, in place of the other, and nothing is asked.
+    let (mut app, status, from) = start();
+    assert_eq!(status, Some(PluginStatus::Loaded));
+    assert!(from[0].starts_with(&folder), "{from:?}");
+    settle(&mut app, &mut events);
+    assert_eq!(app.model().questions, []);
+
+    // Another file in its folder, and it is another plugin.
+    fs::write(folder.join("more.txt"), "more").unwrap_or_else(|e| panic!("{e}"));
+    let (mut app, status, _) = start();
+    assert_eq!(status, Some(PluginStatus::Untrusted));
+    let text = answer(&mut app, &mut events, types::Answer::Choice(0));
+    assert!(text.contains("not the plugin you allowed"), "{text}");
+    assert!(!folder.exists(), "*Remove* deletes it");
+    assert_eq!(row(&app), None);
+}
+
+/// A manifest cannot name a library outside the plugin's folder: what the
+/// user allows is the folder.
+#[test]
+fn a_library_outside_the_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let plugins = dir.path().join("plugins");
+    let folder = install(&plugins, "plugin_probe", |_| {});
+    let name = Library::for_crate("plugin_probe");
+    let name = name.for_os(std::env::consts::OS).unwrap_or_default();
+    fs::rename(folder.join(name), dir.path().join(name)).unwrap_or_else(|e| panic!("{e}"));
+    let mut toml = PluginToml::read(&folder.join(MANIFEST_FILE)).unwrap_or_else(|e| panic!("{e}"));
+    let outside = dir.path().join(name).display().to_string();
+    for path in [format!("../../{name}"), outside] {
+        toml.library = Library {
+            linux: path.clone(),
+            macos: path.clone(),
+            windows: path,
+        };
+        toml.write(&folder.join(MANIFEST_FILE))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let host = Host::load(&options(vec![(Source::BesideBinary, plugins.clone())]));
+        refused_with(&host, "probe", "library outside the plugin's folder");
+    }
 }
 
 /// Runs the app's loop until nothing has arrived for a while.
@@ -1060,9 +1194,11 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
                 })
                 .collect(),
             unknown_kinds: p.unknown_kinds.clone(),
+            permissions: p.permissions.clone(),
             status: match &p.status {
                 PluginStatus::Loaded => app::PluginStatus::Loaded,
                 PluginStatus::Disabled => app::PluginStatus::Disabled,
+                PluginStatus::Untrusted => app::PluginStatus::Untrusted,
                 PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
             },
             path: p.dir.clone(),
