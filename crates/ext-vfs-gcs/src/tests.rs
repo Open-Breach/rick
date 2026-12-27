@@ -925,6 +925,9 @@ fn a_key_is_shown_nowhere() {
         assert!(!text.contains(SECRET), "{text}");
     }
     // A path is still named.
-    let missing = said(super::check::account_of("/nowhere/rick").err());
-    assert!(missing.contains("/nowhere/rick"), "{missing}");
+    let nowhere = std::env::temp_dir().join("rick-nowhere");
+    let nowhere = nowhere.display().to_string();
+    let missing = super::check::account_of(&nowhere).err();
+    let missing = missing.map(|error| error.to_string()).unwrap_or_default();
+    assert!(missing.contains(&nowhere), "{missing}");
 }
