@@ -40,8 +40,9 @@ const POOL: &str = "RICK_TEST_POOL";
 /// when it may.
 const ZFS: &str = r#"#!/bin/sh
 d=$RICK_TEST_POOL
-for a in "$@"; do last=$a; printf '%s|' "$a"; done >> "$d/calls"
-echo >> "$d/calls"
+for last in "$@"; do :; done
+# In one write, since the background reads at the same time.
+echo "$(printf '%s|' "$@")" >> "$d/calls"
 home=$d/pool/home
 sort_of() { echo "$d/get-$(echo "$1" | tr / _)"; }
 case "$1 $6 $7" in
