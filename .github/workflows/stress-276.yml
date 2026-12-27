@@ -1,0 +1,41 @@
+name: stress 276
+# TEMPORARY, issue 276, on a branch of its own that is never merged: the
+# layouts test on the Windows runner, many times in a row. The job is named
+# as full.yml's, so that its cache of the dependencies is the one restored.
+on:
+  push:
+    branches: [settings-on-exit-stress]
+concurrency:
+  group: stress-276
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  check:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, runner: "${{ vars.RUNNER_WINDOWS || 'windows-latest' }}" }
+    name: stress (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with: { system: test, pdfium: "false", sevenzip: "false" }
+      - name: the layouts test, 200 times, other tests of its binary beside
+        run: >-
+          bash .github/scripts/stress-276.sh 200 4 120
+          session::layouts_save_switch_start_rename_and_delete
+          workspaces:: side_panel:: preview_pane:: dnd:: chrome::
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-276
+          path: ${{ runner.temp }}/stress-276.*
+          if-no-files-found: ignore
