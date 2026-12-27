@@ -186,6 +186,18 @@ fn forget(open: &Open, channel: ChannelId) {
         .remove(&channel);
 }
 
+/// The bytes of a command as an argument: a path in it need not be text.
+#[cfg(unix)]
+fn argument(command: Vec<u8>) -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(command)
+}
+
+/// As above; there is no shell to run it here.
+#[cfg(not(unix))]
+fn argument(command: Vec<u8>) -> std::ffi::OsString {
+    String::from_utf8_lossy(&command).into_owned().into()
+}
+
 impl Conn {
     fn authorized(&self, key: &PublicKey) -> bool {
         self.options
@@ -200,9 +212,7 @@ impl Conn {
         let mut process = tokio::process::Command::new("sh");
         if let Some(command) = command {
             process.arg("-c");
-            process.arg(std::ffi::OsStr::new(
-                std::str::from_utf8(&command).unwrap_or("exit 127"),
-            ));
+            process.arg(argument(command));
         }
         process
             .current_dir(&self.options.home)
@@ -526,3 +536,52 @@ sJWR7W+cGvJ/vLsw==
 
 /// The passphrase of [`ENCRYPTED_KEY`].
 pub const ENCRYPTED_KEY_PASSPHRASE: &str = "test";
+
+/// The key of [`ENCRYPTED_KEY`], unlocked.
+///
+/// # Panics
+///
+/// Never: the two belong together.
+#[must_use]
+pub fn encrypted_key() -> PrivateKey {
+    russh::keys::decode_secret_key(ENCRYPTED_KEY, Some(ENCRYPTED_KEY_PASSPHRASE))
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Starts an SSH agent at `socket` that holds `key`; `false` where agents
+/// are not reached through a socket.
+///
+/// # Errors
+///
+/// The I/O error of the socket, or that the agent does not take the key.
+#[cfg(unix)]
+pub async fn agent(socket: &Path, key: &PrivateKey) -> std::io::Result<bool> {
+    use futures::StreamExt as _;
+
+    /// One that holds whatever keys are added.
+    #[derive(Clone)]
+    struct Agent;
+    impl russh::keys::agent::server::Agent for Agent {}
+
+    let listener = tokio::net::UnixListener::bind(socket)?;
+    let accepting = futures::stream::unfold(listener, |listener| async move {
+        let next = listener.accept().await.map(|(stream, _)| stream);
+        Some((next, listener))
+    });
+    tokio::spawn(russh::keys::agent::server::serve(accepting.boxed(), Agent));
+    let client = russh::keys::agent::client::AgentClient::connect_uds(socket);
+    let mut client = client.await.map_err(std::io::Error::other)?;
+    let added = client.add_identity(key, &[]).await;
+    added.map_err(std::io::Error::other)?;
+    Ok(true)
+}
+
+/// As above.
+///
+/// # Errors
+///
+/// None.
+#[cfg(not(unix))]
+pub async fn agent(_: &Path, _: &PrivateKey) -> std::io::Result<bool> {
+    Ok(false)
+}

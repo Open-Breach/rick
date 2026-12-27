@@ -30,6 +30,7 @@ mod boundary_installer;
 mod boundary_parts;
 mod boundary_previews;
 mod boundary_providers;
+mod boundary_ssh;
 mod boundary_zfs;
 mod check_plugins;
 mod chrome;

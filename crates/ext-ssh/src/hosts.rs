@@ -417,8 +417,7 @@ impl Hosts {
     /// and a connection know the configuration as it is now.
     pub async fn fresh(self: &Arc<Self>) -> &Self {
         let hosts = Arc::clone(self);
-        let read = ext::runtime::handle().spawn_blocking(move || hosts.read_config());
-        if let Err(error) = read.await {
+        if let Err(error) = ext::runtime::blocking(move || hosts.read_config()).await {
             tracing::warn!(%error, "the SSH configuration was not read");
         }
         self
@@ -431,10 +430,10 @@ impl Hosts {
             return;
         }
         let hosts = Arc::clone(self);
-        ext::runtime::handle().spawn_blocking(move || {
+        ext::runtime::handle().spawn(ext::runtime::blocking(move || {
             hosts.soon.store(false, Ordering::Release);
             hosts.read_config();
-        });
+        }));
     }
 
     /// Every host, Rick's first in the order the settings hold them, then

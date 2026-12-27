@@ -582,6 +582,15 @@ process and the size of the files.
 written to a provider that throws it away and to as much read from one that
 makes it up, a MiB at a time (issue 393). Neither has a target.
 
+`ssh-<what>-linked` and `ssh-<what>-shipped` are the SSH plugin without the
+interface and behind it, where one thread does all it waits for and
+encrypts (issue 393), against the SSH server of the tests in the same
+process: `upload` and `download` of 512 MiB, as much down in eight files at
+once (`eight-files`) and from four hosts at once (`four-hosts`), 400
+questions of which eight are asked at a time (`questions`), and the longest
+of the questions asked while four hosts send (`question-meanwhile`). None
+has a target. Test: `boundary_ssh.rs`.
+
 All are within their limits but `boundary-menu` on Windows, 0.05 ms over it
 in the median; one of the five runs was within it.
 
