@@ -472,6 +472,7 @@ fn check_and_load(
             boundary::Services {
                 host: Some(platform::lend(options.platform())),
                 settings: options.settings.clone(),
+                prompts: options.prompts.clone(),
             },
         ),
         None => load_library(

@@ -13,12 +13,14 @@
 //! and it stays loaded: the next call may work.
 
 mod action;
+mod connector;
 mod console;
 mod decorator;
 mod desktop;
 mod jobs;
 mod outcome;
 mod preview;
+mod prompts;
 mod search;
 mod settings;
 
@@ -28,8 +30,8 @@ use std::sync::{Arc, OnceLock};
 
 use ext::i18n::FluentValue;
 use ext::{
-    API_VERSION, ColumnDef, ColumnId, Host, Manifest, Platforms, Points, Registry, SearchScope,
-    SettingsSchema, SettingsStore, Text, Version,
+    API_VERSION, ColumnDef, ColumnId, Host, Manifest, Platforms, Points, Prompts, Registry,
+    SearchScope, SettingsSchema, SettingsStore, Text, Version,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
@@ -162,11 +164,14 @@ fn all_kept(texts: &[&str]) -> &'static [&'static str] {
 /// What Rick lends a plugin while it registers.
 #[derive(Default)]
 pub struct Services {
-    /// Knows the folder of `rick.toml` and of the plugins' own files, and
-    /// opens the user's terminal.
+    /// Knows the folder of `rick.toml` and of the plugins' own files, opens
+    /// the user's terminal and holds the secrets.
     pub host: Option<Arc<dyn Host>>,
     /// The values of the settings.
     pub settings: Option<Arc<dyn SettingsStore>>,
+    /// Asks the user what a connection has to know. Without it a plugin
+    /// refuses what it would have to ask about.
+    pub prompts: Option<Arc<Prompts>>,
 }
 
 /// Opens the library at `path`, calls its entry point and returns the
@@ -241,6 +246,9 @@ fn register(
                 if let Some(settings) = services.settings {
                     args.object("settings", Arc::new(settings::Settings(settings)));
                 }
+                if let Some(prompts) = services.prompts {
+                    args.object("prompts", Arc::new(prompts::Asks(prompts)));
+                }
             },
             |answer| read(answer, id),
         )
@@ -256,7 +264,7 @@ fn register(
 /// Reads what the plugin registered.
 fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> {
     let link = Arc::clone(answer.link());
-    let manifest = manifest(&answer.record("manifest")?)?;
+    let manifest = manifest(&mut answer.record("manifest")?)?;
     let id = *id.get_or_init(|| manifest.id);
     let mut registry = Registry::new();
     let actions = Arc::new(action::Actions::new(link.other_side()));
@@ -306,6 +314,14 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
                 let remote = one.object("object")?;
                 registry.search_index(Arc::new(search::Remote::new(id, scope, remote)));
             }
+            "connector" => {
+                let provider = ProviderId(name(&link, one.some_text("provider")?)?);
+                let kinds = manifest.connections.iter();
+                let kind = kinds.copied().find(|kind| kind.provider == provider);
+                let title = kind.map_or(manifest.name, |kind| kind.title);
+                let remote = one.object("object")?;
+                registry.connector(Arc::new(connector::Remote::new(provider, title, remote)));
+            }
             "setting" => {
                 let field = one.field()?;
                 if field.kind.is_setting() {
@@ -340,7 +356,8 @@ fn provider(link: &Link, record: &mut Args<'_>) -> Result<Proxy, Fault> {
     Ok(Proxy::new(id, record.object("object")?))
 }
 
-fn manifest(record: &Args<'_>) -> Result<Manifest, Fault> {
+fn manifest(record: &mut Args<'_>) -> Result<Manifest, Fault> {
+    let connections = record.connection_kinds("connections")?;
     let text = |key| record.some_text(key).map(kept);
     // A point or a platform of a newer Rick is none of this one's.
     let points = record.texts("points");
@@ -364,7 +381,7 @@ fn manifest(record: &Args<'_>) -> Result<Manifest, Fault> {
             .collect(),
         previews: all_kept(&record.texts("previews")),
         markers: all_kept(&record.texts("markers")),
-        connections: &[],
+        connections: Box::leak(connections.into_boxed_slice()),
         commands: &[],
     })
 }

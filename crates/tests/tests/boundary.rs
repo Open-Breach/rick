@@ -7,6 +7,7 @@
 //! that speaks no protocol of this Rick is refused before its library is
 //! opened. Both kinds load side by side.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -14,19 +15,23 @@ use std::time::{Duration, Instant};
 
 use app::{App, Command, Config};
 use ext::{
-    Action, ActionCtx, ActionId, ActionOutcome, Availability, Capabilities, Console, Content,
+    Action, ActionCtx, ActionId, ActionOutcome, Availability, Capabilities, CheckOutcome,
+    Connection, ConnectionCheck, ConnectionForm, ConnectionTestForm, Connector, Console, Content,
     DecorateCtx, Decorator, Extension, Filter, Form, Frame, Invocation, JobRunner, Level,
-    ListOptions, PaneId, PreviewDoc, Previewer, Provider, Query, QueryKind, RenderRequest,
-    SearchHit, SearchIndex, UiHost, Values, View,
+    ListOptions, PaneId, PreviewDoc, Previewer, Prompts, Provider, Query, QueryKind, RenderRequest,
+    SearchHit, SearchIndex, UiHost, Values, View, secret_key,
 };
 use futures::StreamExt as _;
 use model::JobState;
-use platform::{ConfigDir as _, Fake};
-use plugin_probe::leads_to;
+use platform::{ConfigDir as _, Fake, Secrets as _};
 use plugin_probe::stand_in::{self, Badges, COLUMN, Folders, Many, entry};
+use plugin_probe::{connects, leads_to};
 use plugins_native::{Host, MANIFEST_FILE, Options, PluginStatus, Source};
 use tests::local;
-use types::{CancelToken, ConflictAnswer, Entry, Error, Location, Progress, Resolution};
+use types::{
+    Answer, CancelToken, ConflictAnswer, Entry, Error, Location, Progress, Question, QuestionKind,
+    Resolution,
+};
 use ui_egui::EguiHost;
 use xtask::boundary::{self, MOVED, PROBE};
 
@@ -1038,6 +1043,311 @@ fn a_cancelled_preview_has_ended_when_it_says_so() {
     assert!(matches!(opened.err(), Some(Error::Cancelled)));
     let took = began.elapsed();
     assert!(took >= stand_in::SLOW, "still at work: {took:?}");
+}
+
+/// The probe in a Rick whose keychain is `fake` and whose questions go to
+/// `prompts`.
+fn with_doors(fake: &Arc<Fake>, prompts: Option<&Arc<Prompts>>) -> (Host, Arc<dyn Connector>) {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    install_library(dir.path(), library(PROBE_STEM));
+    let host = Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: Some(fake.clone()),
+        prompts: prompts.cloned(),
+        ..Options::default()
+    });
+    // The library stays open for as long as the process.
+    let _ = dir.keep();
+    let connector = Arc::clone(&registry(&host, "probe").connectors()[0]);
+    (host, connector)
+}
+
+fn texts(of: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let owned = |(key, text): &(&str, &str)| ((*key).to_owned(), (*text).to_owned());
+    of.iter().map(owned).collect()
+}
+
+fn door(name: &str, house: &str) -> Connection {
+    Connection {
+        name: name.to_owned(),
+        settings: texts(&[("house", house), ("door", "7")]),
+    }
+}
+
+/// Connects, with the user giving `answers` to the questions one after the
+/// other. What was asked comes back too.
+fn connect(
+    connector: &Arc<dyn Connector>,
+    name: &str,
+    prompts: &Arc<Prompts>,
+    answers: Vec<Answer>,
+) -> (Result<(), Error>, Vec<Question>) {
+    runtime::block_on(async {
+        let (there, name) = (Arc::clone(connector), name.to_owned());
+        let mut opens = runtime::handle().spawn(async move { there.connect(&name).await });
+        let (mut answers, mut asked) = (answers.into_iter(), Vec::new());
+        loop {
+            let tick = tokio::time::sleep(Duration::from_millis(2));
+            tokio::select! {
+                opened = &mut opens => {
+                    return (opened.unwrap_or_else(|e| panic!("{e}")), asked);
+                }
+                () = tick => for question in prompts.take_new() {
+                    let answer = answers.next();
+                    prompts.answer(question.id, answer.unwrap_or_else(|| panic!("{question:?}")));
+                    asked.push(question);
+                },
+            }
+        }
+    })
+}
+
+/// Its dialogue does and its test finds what the same code does and finds
+/// when it is asked directly.
+#[test]
+fn a_connector_of_a_plugin_has_its_dialogue_and_its_test() {
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let (host, there) = with_doors(&fake, None);
+    let here = connects::Doors::new(platform::lend(fake.clone()), None);
+    let manifest = host.loaded()[0].manifest();
+    assert_eq!(manifest.connections, connects::KINDS);
+    assert_eq!(there.provider(), here.provider());
+
+    // The names of the others are in a choice, so it is another schema now.
+    let schema = |of: &dyn Connector| format!("{:?}", of.schema());
+    let before = schema(&*there);
+    assert_eq!(before, schema(&*here));
+    for connector in [&*there, &*here] {
+        connector.update(vec![door("home", "there"), door("work", "nowhere")]);
+    }
+    assert_eq!(schema(&*there), schema(&*here));
+    assert_ne!(schema(&*there), before);
+
+    let edited: BTreeSet<_> = ["door".to_owned()].into();
+    for (house, changed, edited, settled) in [
+        ("there", Some("house"), &BTreeSet::new(), false),
+        ("there", Some("house"), &edited, false),
+        ("there#9", Some("house"), &edited, false),
+        ("there#9", None, &edited, true),
+        ("", None, &edited, true),
+    ] {
+        let form = ConnectionForm {
+            values: &texts(&[("house", house), ("door", "1")]),
+            edited,
+            changed,
+            settled,
+        };
+        assert_eq!(there.react(&form), here.react(&form), "{form:?}");
+    }
+
+    assert_eq!(there.checks(), here.checks());
+    let key = secret_key(there.provider(), "home", "token");
+    let stored = fake.store_secret(&key, connects::TOKEN);
+    stored.unwrap_or_else(|e| panic!("{e}"));
+    let test = |of: &dyn Connector, form: &ConnectionTestForm<'_>| {
+        runtime::block_on(of.test(form, &CancelToken::new()))
+    };
+    let mut good = 0;
+    for (name, house, behind, token) in [
+        (None, "there", "home", connects::TOKEN),
+        (None, "there", "", connects::TOKEN),
+        (None, "there", "home", "wrong"),
+        (None, "nowhere", "home", connects::TOKEN),
+        // The one in the keychain, and one that is not there.
+        (Some("home"), "there", "work", ""),
+        (Some("work"), "there", "home", ""),
+    ] {
+        let values = texts(&[("house", house), ("behind", behind), ("token", token)]);
+        let form = ConnectionTestForm {
+            name,
+            values: &values,
+        };
+        let found = test(&*there, &form);
+        assert_eq!(found, test(&*here, &form), "{form:?}");
+        assert_eq!(found.checks.len(), 3);
+        good += usize::from(found.good);
+    }
+    assert_eq!(good, 3);
+
+    // Cancelled, it ends with what it had found.
+    let values = texts(&[("house", connects::SLOW)]);
+    let form = ConnectionTestForm {
+        name: None,
+        values: &values,
+    };
+    let cancel = CancelToken::new();
+    let found = runtime::block_on(async {
+        let mut test = there.test(&form, &cancel);
+        let first = tokio::time::timeout(Duration::from_millis(50), &mut test).await;
+        assert!(first.is_err(), "{first:?}");
+        cancel.cancel();
+        test.await
+    });
+    let not_run = |check: &ConnectionCheck| check.outcome == CheckOutcome::NotRun;
+    assert!(!found.good && found.checks.iter().all(not_run), "{found:?}");
+    assert_eq!(found.checks.len(), 3);
+}
+
+/// The questions on the way are Rick's to ask, and whether the connection
+/// is open is known here without asking again.
+#[test]
+fn a_connection_of_a_plugin_opens_asks_the_user_and_says_when_it_changed() {
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let prompts = Prompts::new();
+    let (_host, there) = with_doors(&fake, Some(&prompts));
+    let (tell, told) = std::sync::mpsc::channel();
+    there.on_change(Arc::new(move || {
+        let _ = tell.send(());
+    }));
+    let next = || told.recv_timeout(Duration::from_secs(30));
+    there.update(vec![
+        door("home", "there"),
+        door("work", "there"),
+        door("shed", connects::DRAUGHTY),
+    ]);
+    assert_eq!(next(), Ok(()));
+    assert!(!there.is_connected("home"));
+
+    // Not trusted, in both ways to say so, and no more is asked.
+    for answer in [Answer::Choice(1), Answer::Cancelled] {
+        let (opened, asked) = connect(&there, "home", &prompts, vec![answer]);
+        let refused = opened.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(refused.contains("the house is not trusted"), "{refused}");
+        assert_eq!(asked.len(), 1);
+        let QuestionKind::Choice { options, default } = &asked[0].kind else {
+            panic!("{asked:?}");
+        };
+        assert_eq!((&*options[0], &*options[1]), ("Trust it", "Go away"));
+        assert_eq!((*default, asked[0].warning), (1, true));
+        let shown = (&*asked[0].title, &*asked[0].text);
+        assert_eq!(shown, ("Unknown house", "there"));
+    }
+    // A token that is wrong, and one nobody types.
+    let typed = |secret: &str, remember| Answer::Secret {
+        secret: secret.to_owned(),
+        remember,
+    };
+    let answers = vec![Answer::Choice(0), typed("wrong", false)];
+    let (opened, asked) = connect(&there, "home", &prompts, answers);
+    assert!(matches!(opened, Err(Error::PermissionDenied)), "{opened:?}");
+    let remember = Some(true);
+    assert_eq!(asked[1].kind, QuestionKind::Secret { remember });
+    let answers = vec![Answer::Choice(0), Answer::Cancelled];
+    let (opened, _) = connect(&there, "home", &prompts, answers);
+    assert!(matches!(opened, Err(Error::Cancelled)), "{opened:?}");
+    assert!(!there.is_connected("home"));
+    assert!(fake.secrets().is_empty());
+
+    // The right one, which is kept, so that it is asked for once.
+    let answers = vec![Answer::Choice(0), typed(connects::TOKEN, true)];
+    let (opened, _) = connect(&there, "home", &prompts, answers);
+    assert!(opened.is_ok(), "{opened:?}");
+    assert_eq!(next(), Ok(()));
+    assert!(there.is_connected("home") && !there.is_connected("work"));
+    let kept = texts(&[("probe/home/token", connects::TOKEN)]);
+    assert_eq!(fake.secrets(), kept);
+    there.disconnect("home");
+    assert_eq!(next(), Ok(()));
+    assert!(!there.is_connected("home"));
+    let (opened, asked) = connect(&there, "home", &prompts, vec![Answer::Choice(0)]);
+    assert!(opened.is_ok(), "{opened:?}");
+    assert_eq!((next(), asked.len()), (Ok(()), 1));
+    assert!(there.is_connected("home"));
+
+    // One that is no longer there, and one that closes by itself.
+    there.update(vec![door("shed", connects::DRAUGHTY)]);
+    assert_eq!(next(), Ok(()));
+    assert!(!there.is_connected("home"));
+    let answers = vec![Answer::Choice(0), typed(connects::TOKEN, false)];
+    let (opened, _) = connect(&there, "shed", &prompts, answers);
+    assert!(opened.is_ok(), "{opened:?}");
+    assert_eq!((next(), next()), (Ok(()), Ok(())));
+    assert!(!there.is_connected("shed"));
+    let (opened, _) = connect(&there, "nobody", &prompts, Vec::new());
+    assert!(matches!(opened, Err(Error::NotFound)), "{opened:?}");
+}
+
+/// In a Rick that asks nobody, a plugin refuses what it had to ask about.
+#[test]
+fn a_connection_of_a_plugin_is_refused_when_nobody_can_be_asked() {
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let (_host, there) = with_doors(&fake, None);
+    there.update(vec![door("home", "there")]);
+    let refused = runtime::block_on(there.connect("home"));
+    let refused = refused.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(
+        refused.contains("nobody to ask about the house"),
+        "{refused}"
+    );
+    assert!(!there.is_connected("home"));
+}
+
+/// Neither side says one in its log, a Debug output or an error, whatever
+/// becomes of what it was sent with.
+#[test]
+fn a_secret_that_crosses_is_shown_nowhere() {
+    if !tests::alone("boundary::a_secret_that_crosses_is_shown_nowhere") {
+        return;
+    }
+    let wrong = "hunter2-e1f0";
+    let log = Log::default();
+    let writer = log.clone();
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .init();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let prompts = Prompts::new();
+    let (_host, there) = with_doors(&fake, Some(&prompts));
+    there.update(vec![door("home", "there")]);
+
+    let mut shown = Vec::new();
+    for secret in [connects::TOKEN, wrong] {
+        // Tests that pass, fail and panic.
+        for house in ["there", "nowhere", connects::HAUNTED] {
+            let values = texts(&[("house", house), ("token", secret)]);
+            let form = ConnectionTestForm {
+                name: None,
+                values: &values,
+            };
+            let found = runtime::block_on(there.test(&form, &CancelToken::new()));
+            assert_eq!(found.good, house == "there" && secret == connects::TOKEN);
+            shown.push(format!("{form:?} {found:?}"));
+        }
+        // Typed when asked, and kept.
+        let typed = Answer::Secret {
+            secret: secret.to_owned(),
+            remember: true,
+        };
+        shown.push(format!("{typed:?}"));
+        let (opened, asked) = connect(&there, "home", &prompts, vec![Answer::Choice(0), typed]);
+        assert_eq!(opened.is_ok(), secret == connects::TOKEN);
+        shown.push(format!("{opened:?} {asked:?}"));
+        // Read again.
+        let (opened, _) = connect(&there, "home", &prompts, vec![Answer::Choice(0)]);
+        assert_eq!(opened.is_ok(), secret == connects::TOKEN);
+        shown.push(format!("{opened:?}"));
+        let key = secret_key(there.provider(), "home", "token");
+        assert_eq!(fake.secrets().get(&key).map(String::as_str), Some(secret));
+        fake.remove_secret(&key).unwrap_or_else(|e| panic!("{e}"));
+    }
+    shown.push(ext::attention::of("probe").unwrap_or_default());
+    assert!(shown.last().is_some_and(|said| said.contains("panics")));
+    let lines = log.0.lock().unwrap_or_else(PoisonError::into_inner);
+    shown.push(String::from_utf8_lossy(&lines).into_owned());
+    // The plugin logs what it is handed.
+    for wanted in ["probe: testing a connection", "probe: connections"] {
+        assert!(
+            shown.last().is_some_and(|log| log.contains(wanted)),
+            "{wanted}"
+        );
+    }
+    for text in shown {
+        for secret in [connects::TOKEN, wrong] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
 }
 
 /// Everything the process logs.

@@ -39,12 +39,15 @@
 //! - a panic in a call ends that call and is reported, no more;
 //! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
 //!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
-//!   knows Rick's folder and opens the user's terminal. The other services
-//!   answer *not supported*.
+//!   knows Rick's folder, reads and stores secrets and opens the user's
+//!   terminal. The other services answer *not supported*;
+//! - a question asked through [`Registry::prompts`](ext::Registry::prompts)
+//!   is shown by Rick. One that cannot be asked is answered as dismissed.
 //!
 //! The protocol carries previewers, actions, decorators, providers that are
-//! read, views, search indexes, and the plugin's own settings. An extension that registers
-//! anything else is refused when it loads, and the message says what it was.
+//! read, views, search indexes, connectors with their kinds of connection,
+//! and the plugin's own settings. An extension that registers anything else
+//! is refused when it loads, and the message says what it was.
 //! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
 //! names that are taken, and it may lead to a job, a step that can be
 //! undone, a comparison, a terminal or a form that is shown later. Of a
@@ -53,6 +56,7 @@
 #![deny(unsafe_code)]
 
 mod action;
+mod connector;
 mod console;
 mod decorator;
 mod entry;
