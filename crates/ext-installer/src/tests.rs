@@ -2942,6 +2942,71 @@ fn run_is_not_offered_inside_the_mount_of_a_running_appimage() {
     }
 }
 
+/// The machine, with the threads its volumes are read on.
+struct Machine {
+    host: Arc<dyn ext::Host>,
+    asked: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl ext::Host for Machine {
+    fn config_dir(&self) -> Result<PathBuf, Error> {
+        self.host.config_dir()
+    }
+    fn home_dir(&self) -> Result<PathBuf, Error> {
+        self.host.home_dir()
+    }
+    fn volumes(&self) -> Result<Vec<ext::host::Volume>, Error> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push(std::thread::current().id());
+        self.host.volumes()
+    }
+}
+
+/// The volumes may be slow to read, and a menu is open on the thread that
+/// asks: they are read on another, only for a folder that is named like a
+/// mount, and once.
+#[test]
+fn the_volumes_are_not_read_while_a_menu_waits() {
+    if !supported() {
+        return;
+    }
+    let h = harness();
+    let machine = Arc::new(Machine {
+        host: platform::lend(h.fake.clone()),
+        asked: Mutex::default(),
+    });
+    let mut registry = Registry::with_host(machine.clone());
+    registry
+        .load(&InstallerExtension::new())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let run = registry
+        .actions()
+        .iter()
+        .find(|action| action.id() == RUN)
+        .unwrap_or_else(|| panic!("no Run"));
+    let asked = || {
+        let asked = machine.asked.lock();
+        asked.unwrap_or_else(PoisonError::into_inner).clone()
+    };
+    let image = tiny_appimage(this_machine(), 2, &[]);
+    let plain = h.file("Fix.AppImage", &image, 0o755);
+    assert_eq!(run.availability(&h.ctx_file(&plain)), Availability::Enabled);
+    assert!(asked().is_empty(), "nothing to ask about");
+
+    // A folder that has only the name.
+    fs::create_dir(h.dir.path().join(".mount_left")).unwrap_or_else(|e| panic!("{e}"));
+    let left = h.file(".mount_left/Fix.AppImage", &image, 0o755);
+    assert_eq!(run.availability(&h.ctx_file(&left)), Availability::Hidden);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while run.availability(&h.ctx_file(&left)) != Availability::Enabled {
+        assert!(Instant::now() < deadline, "the volumes were not read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let asked = asked();
+    assert_eq!(asked.len(), 1, "once");
+    assert_ne!(asked[0], std::thread::current().id());
+}
+
 /// *Run* is in the menu of one AppImage on the local file system and of
 /// nothing else: not of another program, an archive, a folder, a
 /// selection of two, a file on another provider; and not at all outside
