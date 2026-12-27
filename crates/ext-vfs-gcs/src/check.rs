@@ -21,7 +21,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
+use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, said, t};
 use types::{CancelToken, Error};
 
 use crate::auth::{ServiceAccount, path_to_show};
@@ -35,15 +35,6 @@ pub(crate) fn labels() -> [String; 3] {
         t!("gcs-test-credentials"),
         t!("gcs-test-list-buckets"),
     ]
-}
-
-/// What an error says, without the kind of error before it.
-fn said(error: &Error) -> String {
-    match error {
-        Error::Extension { source, .. } => source.to_string(),
-        Error::Io(inner) => inner.to_string(),
-        other => other.to_string(),
-    }
 }
 
 /// The checks with these outcomes, a detail by the one that did not pass.
@@ -167,7 +158,7 @@ pub(crate) fn account_of(key: &str) -> Result<ServiceAccount, Error> {
         source: t!(
             "gcs-test-key-file",
             path = path_to_show(trimmed),
-            error = e.to_string()
+            error = ext::said_io(&e)
         )
         .into(),
     })?;

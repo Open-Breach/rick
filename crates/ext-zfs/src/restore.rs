@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::Host;
+use ext::i18n::label;
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
     Text, UiHost, t,
@@ -65,12 +66,10 @@ pub fn items(shared: &Shared, locations: &[Location]) -> Result<Vec<Item>, Error
                 rel,
             }) = target(loc)
             else {
-                return Err(Error::Unsupported("only entries inside a snapshot restore"));
+                return Err(Error::Unsupported(label(t!("zfs-restore-outside"))));
             };
             if rel.as_os_str().is_empty() {
-                return Err(Error::Unsupported(
-                    "a whole snapshot is not restored over its dataset",
-                ));
+                return Err(Error::Unsupported(label(t!("zfs-restore-whole"))));
             }
             let datasets = shared.datasets.known().ok_or(Error::NotFound)?;
             let fs = datasets.named(&dataset).ok_or(Error::NotFound)?;
@@ -108,7 +107,7 @@ pub fn restore(
             if matches!(error, Error::Cancelled) {
                 return Err(error);
             }
-            let _ = writeln!(skipped, "{}: {error}", item.to.display());
+            let _ = writeln!(skipped, "{}: {}", item.to.display(), ext::said(&error));
         }
     }
     progress(items.len());
@@ -132,7 +131,7 @@ pub fn restore(
 fn put_back(from: &Path, to: &Path, trash: &dyn Host, cancel: &CancelToken) -> Result<(), Error> {
     let parent = to
         .parent()
-        .ok_or(Error::Unsupported("nothing to restore over the root"))?;
+        .ok_or_else(|| Error::Unsupported(label(t!("zfs-restore-root"))))?;
     std::fs::create_dir_all(parent).map_err(Error::from_io)?;
     let staging = staging_path(to);
     if let Err(error) = copy_tree(from, &staging, cancel) {
@@ -154,7 +153,7 @@ fn put_back(from: &Path, to: &Path, trash: &dyn Host, cancel: &CancelToken) -> R
             error.kind(),
             t!(
                 "zfs-restored-copy-at",
-                error = error.to_string(),
+                error = ext::said_io(&error),
                 path = staging.display().to_string()
             ),
         ))
@@ -325,7 +324,7 @@ impl Action for Restore {
             .0
             .host
             .clone()
-            .ok_or(Error::Unsupported("restoring needs the host's trash"))?;
+            .ok_or_else(|| Error::Unsupported(label(t!("zfs-restore-no-trash"))))?;
         let locations: Vec<Location> = ctx
             .selection
             .iter()

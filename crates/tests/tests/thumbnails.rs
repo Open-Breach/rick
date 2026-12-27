@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -314,8 +315,14 @@ fn a_changed_a_renamed_and_a_refreshed_file_are_drawn_again() {
     // Let the `.part` be answered: nothing draws it.
     pass(&mut harness, Duration::from_millis(300));
 
-    // Saved over in place: the id stays, size and time change.
-    fs::write(&edited, b"xx").unwrap_or_else(|e| panic!("{e}"));
+    // Saved over in place: the id stays, size and time change. In one step,
+    // for `fs::write` empties the file first, and a listing in between draws
+    // it once more.
+    fs::File::options()
+        .append(true)
+        .open(&edited)
+        .and_then(|mut file| file.write_all(b"x"))
+        .unwrap_or_else(|e| panic!("{e}"));
     until(&mut harness, "the edited picture is drawn again", |_| {
         opened("edited.probe") == 2
     });

@@ -2,6 +2,7 @@
 //! available in the view only. Delete permanently is the core action, which
 //! goes through the provider's `remove`.
 
+use ext::i18n::label;
 use ext::t;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -149,7 +150,7 @@ fn restore(
 ) -> Result<ActionOutcome, Error> {
     let items = provider.items_of(&ctx.selection);
     if items.is_empty() {
-        return Err(Error::Unsupported("nothing to restore"));
+        return Err(Error::Unsupported(label(t!("trash-nothing-to-restore"))));
     }
     let command = RestoreCommand {
         trash: Arc::clone(provider.trash()),

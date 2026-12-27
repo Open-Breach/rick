@@ -767,11 +767,14 @@ fn a_plugin_is_named_in_the_language_in_use() {
         scratch: _scratch,
         ..
     } = setup();
-    for (language, name, described) in [
-        ("en", "Azure Blob", "Browse Azure Blob Storage"),
-        ("de", "PDF-Vorschau", "Zeigt PDF-Dateien"),
-        ("en", "Azure Blob", "Browse Azure Blob Storage"),
-    ] {
+    let english = (
+        "en",
+        "Azure Blob",
+        "Browse Azure Blob Storage",
+        "Office preview",
+    );
+    let german = ("de", "PDF-Vorschau", "Zeigt PDF-Dateien", "Office-Vorschau");
+    for (language, name, described, off) in [english, german, english] {
         harness.state_mut().app_mut().handle(
             app::Command::Settings(model::SettingsChange::Language(Some(language.to_owned()))),
             &mut Vec::new(),
@@ -782,7 +785,7 @@ fn a_plugin_is_named_in_the_language_in_use() {
             harness.query_by_label_contains(described).is_some(),
             "{described}"
         );
-        // One that is not loaded has only its manifest.
-        assert!(harness.query_by_label("Office preview").is_some());
+        // So is one that is not loaded.
+        assert!(harness.query_by_label(off).is_some());
     }
 }

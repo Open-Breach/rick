@@ -2267,14 +2267,7 @@ impl RickUi {
             .plugins()
             .iter()
             .find(|row| row.id == id)
-            .map_or(id, |row| {
-                if row.name.is_empty() {
-                    id
-                } else {
-                    row.name.as_str()
-                }
-            })
-            .to_owned();
+            .map_or_else(|| id.to_owned(), crate::extensions::name_of);
         self.toast_with(
             crate::suggestion::installed_text(&name, pending),
             t!("extensions-restart-now"),
@@ -2290,7 +2283,7 @@ impl RickUi {
             Ok(binary) => self.relaunch_from(&binary),
             Err(error) => {
                 tracing::warn!(%error, "the running binary was not found");
-                self.toast(Level::Error, error.to_string());
+                self.toast(Level::Error, ext::said_io(&error));
             }
         }
     }
@@ -2776,7 +2769,7 @@ impl RickUi {
             && let Err(error) = self.app.platform().set_text(&text)
         {
             self.requests
-                .push(Request::Toast(Level::Error, error.to_string()));
+                .push(Request::Toast(Level::Error, ext::said(&error)));
         }
         let mut guard = 0;
         while !self.requests.is_empty() && guard < 16 {
@@ -5383,7 +5376,7 @@ impl RickUi {
             && let Err(error) = platform.set_text(text)
         {
             self.requests
-                .push(Request::Toast(Level::Error, error.to_string()));
+                .push(Request::Toast(Level::Error, ext::said(&error)));
         }
         if let Some((key, browse)) = decided.browse
             && dialog.browse.is_none()

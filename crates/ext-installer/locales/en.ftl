@@ -23,6 +23,7 @@ installer-fuse2-text =
     More in the AppImage documentation on FUSE:
     { $link }
 installer-installed-apps = Installed Apps…
+view-apps = Apps
 installer-open-install-folder = Open install folder
 installer-launch = Launch
 installer-update-from-archive = Update from archive…
@@ -41,6 +42,7 @@ installer-app-id = App id
 installer-main-executable = Main executable
 installer-icon = Icon
 installer-icon-file = Icon file
+installer-images = Images
 installer-category-gui = Category (GUI)
 installer-startupwmclass-gui = StartupWMClass (GUI)
 installer-commands-cli = Commands (CLI)
@@ -232,6 +234,15 @@ installer-error-unsupported = unsupported on this platform
 installer-error-no-record = no install record for { $name }
 installer-error-no-previous = { $name } has no previous version to revert to
 installer-error-not-a-program = this file is named like an AppImage but is not a program: it has no ELF header
+installer-source-kinds = the file must be a tar (gz, xz, bz2, zst) or zip archive or an AppImage
+installer-archive-not-a-file = the archive must be a file
+installer-no-rick-in-folder = the folder must hold the rick binary
+installer-select-one-source = select one tar or zip archive or one AppImage on the local disk
+installer-select-one-appimage = select one AppImage on the local disk
+installer-no-desktop-entry = the app has no desktop entry to launch through; Repair writes one
+installer-gio-failed = gio launch ended with { $status }
+installer-gio-missing = gio is not installed; it launches apps through their desktop entries
+installer-use-uninstall = use Uninstall to remove an installed app
 
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-installer-name = Installer

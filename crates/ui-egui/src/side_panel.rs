@@ -34,7 +34,7 @@ use std::path::Path;
 
 use std::sync::Arc;
 
-use app::{App, Command, ConnectionOp, Remedy, SuggestedConnection};
+use app::{App, Command, ConnectionOp, Remedy, SuggestedConnection, volume_name};
 use ext::{
     ActionCtx, ConnectionForm, ConnectionSection, Connector, Field, FieldKind, Invocation, Value,
 };
@@ -52,7 +52,7 @@ use crate::share_dialog::{self, ShareDialog};
 use crate::shell::Request;
 use crate::suggestion::Answer;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{dialog, fonts, format, icons, menus, paths, widgets};
+use crate::{dialog, fonts, format, icons, menus, paths, plugin_text, widgets};
 
 /// How far a row sits in from the panel's edges (SPEC.md *Rows*).
 const INSET: f32 = 6.0;
@@ -1053,10 +1053,17 @@ impl AddKind {
     /// the plugin is only suggested; its dialogue has a name of its own.
     fn title(&self, app: &App) -> String {
         match self {
-            Self::Plugin(connector) => app
-                .registry()
-                .connection_title(connector.provider())
-                .map_or_else(|| connector.schema().title.get(), str::to_owned),
+            Self::Plugin(connector) => {
+                let (registry, provider) = (app.registry(), connector.provider());
+                let plugin = registry
+                    .manifests()
+                    .iter()
+                    .find(|m| m.connections.iter().any(|kind| kind.provider == provider));
+                match plugin.zip(registry.connection_title(provider)) {
+                    Some((plugin, title)) => plugin_text::connection(plugin.id.0, title),
+                    None => connector.schema().title.get(),
+                }
+            }
             Self::Share => t!("panel-connect-share"),
         }
     }
@@ -1727,6 +1734,7 @@ fn suggested_items(
     suggested: &[SuggestedConnection],
 ) {
     for kind in suggested {
+        let title = plugin_text::connection(&kind.plugin.id, &kind.title);
         let (glyph, right, answer) = match kind.plugin.remedy {
             Remedy::Install {
                 installing: true, ..
@@ -1735,7 +1743,7 @@ fn suggested_items(
                 menus::greyed_item_with(
                     ui,
                     Some(icons::INSTALL),
-                    menus::outside(&kind.title),
+                    menus::outside(&title),
                     &waiting,
                     &waiting,
                 );
@@ -1748,7 +1756,7 @@ fn suggested_items(
             ),
             Remedy::Enable => (icons::PLUGIN, t!("suggest-enable"), Answer::Enable),
         };
-        let entry = menus::item_with(ui, Some(glyph), menus::outside(&kind.title), &right);
+        let entry = menus::item_with(ui, Some(glyph), menus::outside(&title), &right);
         // What choosing it does, in the plugin's own words.
         let entry = entry.on_hover_text(crate::suggestion::text(&kind.plugin));
         if entry.clicked() {
@@ -2356,7 +2364,7 @@ fn edit_dialog(
                             let selected = edit.icon == *name;
                             if ui
                                 .add(egui::Button::selectable(selected, *glyph))
-                                .on_hover_text(*name)
+                                .on_hover_text(icons::spoken(name))
                                 .clicked()
                             {
                                 (*name).clone_into(&mut edit.icon);
@@ -2416,7 +2424,7 @@ fn panel_volumes(volumes: &[Volume], section: Section) -> Vec<Volume> {
         .collect();
     let names = Volume::names_among(&listed);
     for (volume, name) in listed.iter_mut().zip(names) {
-        volume.name = name;
+        volume.name = volume_name(volume, &name);
     }
     listed
 }

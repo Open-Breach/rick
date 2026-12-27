@@ -151,7 +151,7 @@ impl GcsConnections {
                             message(ext::t!(
                                 "gcs-key-file",
                                 path = path_to_show(trimmed),
-                                error = e.to_string()
+                                error = ext::said_io(&e)
                             ))
                         })?;
                         ServiceAccount::parse(&json)?

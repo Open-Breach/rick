@@ -16,6 +16,7 @@ installer-fuse2-text =
     Mehr in der AppImage-Dokumentation zu FUSE:
     { $link }
 installer-installed-apps = Installierte Anwendungen…
+view-apps = Anwendungen
 installer-open-install-folder = Installationsordner öffnen
 installer-launch = Starten
 installer-update-from-archive = Aus Archiv aktualisieren…
@@ -56,6 +57,7 @@ installer-app-id = App-ID
 installer-main-executable = Hauptprogramm
 installer-icon = Symbol
 installer-icon-file = Symboldatei
+installer-images = Bilder
 installer-category-gui = Kategorie (GUI)
 installer-startupwmclass-gui = StartupWMClass (GUI)
 installer-commands-cli = Befehle (Kommandozeile)
@@ -244,6 +246,15 @@ installer-error-unsupported = auf dieser Plattform nicht unterstützt
 installer-error-no-record = kein Installationseintrag für { $name }
 installer-error-no-previous = von { $name } ist keine vorige Version vorhanden, zu der du zurückkehren könntest
 installer-error-not-a-program = diese Datei heißt wie ein AppImage, ist aber kein Programm: Sie hat keinen ELF-Header
+installer-source-kinds = die Datei muss ein Archiv (tar, auch mit gz, xz, bz2 oder zst, oder zip) oder ein AppImage sein
+installer-archive-not-a-file = das Archiv muss eine Datei sein
+installer-no-rick-in-folder = im Ordner muss das Programm rick liegen
+installer-select-one-source = ein tar- oder zip-Archiv oder ein AppImage auf einem lokalen Datenträger auswählen
+installer-select-one-appimage = ein AppImage auf einem lokalen Datenträger auswählen
+installer-no-desktop-entry = die Anwendung hat keinen Desktop-Eintrag, über den sie sich starten lässt; „Reparieren“ schreibt einen
+installer-gio-failed = gio launch ist fehlgeschlagen ({ $status })
+installer-gio-missing = gio ist nicht installiert; es startet Anwendungen über ihren Desktop-Eintrag
+installer-use-uninstall = eine installierte Anwendung entfernst du mit „Deinstallieren“
 
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-installer-name = Installer

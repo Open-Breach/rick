@@ -59,6 +59,10 @@ preview-archive-first-entries-shown = { $count ->
 preview-archive-entry-encrypted = (verschlüsselt)
 preview-archive-and-more = … und { $count } weitere
 
+preview-archive-too-large = das Archiv liegt auf einem anderen Rechner und ist größer als 256 MiB
+preview-archive-not-an-archive = das ist kein Archiv, das diese Vorschau auflisten kann
+preview-archive-damaged = das Archiv ist beschädigt, unvollständig oder von unbekannter Art
+
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-preview-archive-name = Archiv-Vorschau
 plugin-preview-archive-description = Listet auf, was in Archiven und Datenträgerabbildern steckt, in zip, der tar-Familie, 7z, RAR, ISO und anderen, ohne sie zu entpacken oder einzuhängen.

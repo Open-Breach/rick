@@ -433,11 +433,13 @@ impl Limit {
     }
 }
 
-/// An I/O error with a message, for a file that is not what it claims.
-fn invalid(message: impl Into<String>) -> Error {
+/// The I/O error for a file that is not what it claims; `reason`, in the
+/// words of the library that read it, is for the log.
+fn invalid(reason: impl std::fmt::Display) -> Error {
+    tracing::debug!(%reason, "archive: not read");
     Error::Io(std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        message.into(),
+        t!("preview-archive-damaged"),
     ))
 }
 
@@ -969,16 +971,17 @@ impl Previewer for ArchivePreviewer {
     ) -> Result<Box<dyn PreviewDoc>, Error> {
         let entry = provider.stat(loc).await?;
         let sniff = ext::read_bytes(&*provider, loc, Some(4096), &cancel).await?;
-        let (format, _) = detect(&entry.name, &sniff)
-            .ok_or(Error::Unsupported("not an archive this previewer lists"))?;
+        let (format, _) = detect(&entry.name, &sniff).ok_or_else(|| {
+            Error::Unsupported(ext::i18n::label(t!("preview-archive-not-an-archive")))
+        })?;
         let source = if let Some(path) = local_path(loc) {
             Source::Local(path)
         } else {
             let bytes = ext::read_bytes(&*provider, loc, Some(REMOTE_LIMIT + 1), &cancel).await?;
             if bytes.len() > REMOTE_LIMIT {
-                return Err(Error::Unsupported(
-                    "archive on a remote provider larger than 256 MiB",
-                ));
+                return Err(Error::Unsupported(ext::i18n::label(t!(
+                    "preview-archive-too-large"
+                ))));
             }
             let file = ext::blocking(move || {
                 let mut file = tempfile::Builder::new()

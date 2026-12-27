@@ -105,7 +105,7 @@ fn compare(mut record: Args<'_>) -> Result<Arc<Compare>, Fault> {
     let hear = move |said: Said<'_>| match said {
         Said::Done(mut args) => shown.finish_as(match args.compared() {
             Ok(result) => result,
-            Err(fault) => Err(fault.to_string()),
+            Err(fault) => Err(fault.said()),
         }),
         Said::Failed(fault) => tracing::debug!(%fault, "a comparison without a result"),
         Said::Item(_) | Said::Progress(_) => {}

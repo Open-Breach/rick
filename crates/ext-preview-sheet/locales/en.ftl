@@ -47,6 +47,8 @@ preview-sheet-reason-too-many-formats = more than 1,000,000 cell formats
 preview-sheet-reason-beginning-unread = its beginning cannot be read
 preview-sheet-reason-no-part = it has no part { $name }
 
+preview-sheet-file-too-large = workbook larger than 128 MiB
+
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-preview-sheet-name = Spreadsheet preview
 plugin-preview-sheet-description = Previews spreadsheets, XLSX, XLSM, XLS and ODS, as a table, one sheet at a time, without LibreOffice.

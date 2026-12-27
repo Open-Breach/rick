@@ -494,7 +494,7 @@ impl LicencesPage {
                 .spawn_blocking(move || {
                     std::fs::write(&path, text)
                         .map(|()| path.clone())
-                        .map_err(|e| format!("{}: {e}", path.display()))
+                        .map_err(|e| format!("{}: {}", path.display(), ext::said_io(&e)))
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));

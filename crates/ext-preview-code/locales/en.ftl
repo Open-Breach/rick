@@ -16,6 +16,9 @@ preview-code-plain-text = Plain text
 preview-code-language = Language
 preview-code-pretty-print = Pretty print
 
+preview-code-json-ends = the JSON breaks off in line { $line }
+preview-code-json-syntax = syntax error in line { $line }, column { $column }
+
 # The plugin itself, in the Extensions dialogue and the settings.
 plugin-preview-code-name = Code preview
 plugin-preview-code-description = Previews source code with syntax highlighting, and shows the source of Markdown and HTML files.

@@ -8,7 +8,7 @@
 //! pane; the rows are the tab's listing, so the keyboard and the selection
 //! work as in any list.
 
-use app::Command;
+use app::{Command, volume_name};
 use ext::t;
 use model::{SelectionChange, Volume, VolumeKind};
 use types::{Entry, Location};
@@ -365,7 +365,7 @@ fn drive_table(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, entries: &[Entry]) {
             };
         };
         match col {
-            0 => format!("{} {}", volume_icon(v.kind), entry.name),
+            0 => format!("{} {}", volume_icon(v.kind), volume_name(v, &entry.name)),
             1 => v.mount_point.display().to_string(),
             2 if v.fs_type.is_empty() => "—".to_owned(),
             2 => v.fs_type.clone(),
@@ -572,6 +572,45 @@ fn row_interaction(cx: &mut PaneCx<'_>, entry: &Entry, response: &egui::Response
 mod tests {
     use super::*;
     use crate::theme::Scheme;
+
+    #[test]
+    fn a_connected_share_is_named_in_the_language_in_use() {
+        if !crate::german("overview::tests::a_connected_share_is_named_in_the_language_in_use") {
+            return;
+        }
+        let shown = |kind, mount_point: &str, name: &str, row: &str| {
+            let volume = Volume {
+                name: name.to_owned(),
+                mount_point: mount_point.into(),
+                kind,
+                fs_type: String::new(),
+                device: None,
+                total: None,
+                free: None,
+                read_only: false,
+                system: false,
+            };
+            volume_name(&volume, row)
+        };
+        let share = "/run/user/1000/gvfs/smb-share:server=nas,share=projects";
+        let network = VolumeKind::Network;
+        for (name, row, german) in [
+            ("projects on nas", "projects on nas", "projects auf nas"),
+            (
+                "notes on tour on nas",
+                "notes on tour on nas",
+                "notes on tour auf nas",
+            ),
+            ("a on nas", "a on nas (/x on y)", "a auf nas (/x on y)"),
+            ("nas", "nas", "nas"),
+        ] {
+            assert_eq!(shown(network, share, name, row), german);
+        }
+        // A name somebody gave: a stick's label, a mount point.
+        let kept = "songs on tape";
+        assert_eq!(shown(VolumeKind::Removable, "/media/x", kept, kept), kept);
+        assert_eq!(shown(network, "/mnt/songs on tape", kept, kept), kept);
+    }
 
     /// A column of dashes under a short title, in a narrow font, would
     /// come out under the table's smallest column. The table widened it,

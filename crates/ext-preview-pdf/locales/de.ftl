@@ -28,6 +28,12 @@ preview-pdf-looked-in = Gesucht in:
 preview-pdf-not-there = { $path }: nicht vorhanden
 preview-pdf-system-loader = Bibliothekssuche des Systems: { $error }
 
+preview-pdf-too-large = die PDF-Datei ist größer als 1 GiB
+preview-pdf-encrypted = die PDF-Datei ist mit einem Passwort geschützt und lässt sich nicht anzeigen
+preview-pdf-damaged = die PDF-Datei ist beschädigt oder unvollständig
+preview-pdf-unread = die PDF-Datei ließ sich nicht lesen
+preview-pdf-library-filter = pdfium-Bibliothek
+
 # Das Plugin selbst, unter Erweiterungen und in den Einstellungen.
 plugin-preview-pdf-name = PDF-Vorschau
 plugin-preview-pdf-description = Zeigt PDF-Dateien Seite für Seite mit pdfium, mit Suche im Text.
