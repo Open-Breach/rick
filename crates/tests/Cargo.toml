@@ -97,6 +97,8 @@ rusqlite = { workspace = true }
 ext-preview-raw = { workspace = true }
 # The mail previewer plugin of issue 408, the same way.
 ext-preview-mail = { workspace = true }
+# The notebook previewer plugin of issue 409, the same way.
+ext-preview-notebook = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
 plugins-native = { workspace = true }

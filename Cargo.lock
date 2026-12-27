@@ -2628,6 +2628,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-preview-notebook"
+version = "0.6.2"
+dependencies = [
+ "base64 0.22.1",
+ "ext",
+ "ext-preview-code",
+ "ext-preview-markup",
+ "platform",
+ "runtime",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "types",
+ "vfs-local",
+]
+
+[[package]]
 name = "ext-preview-office"
 version = "0.6.2"
 dependencies = [
@@ -7681,6 +7700,7 @@ dependencies = [
  "ext-preview-mail",
  "ext-preview-markup",
  "ext-preview-media",
+ "ext-preview-notebook",
  "ext-preview-office",
  "ext-preview-pdf",
  "ext-preview-psd",
@@ -8887,6 +8907,7 @@ dependencies = [
  "ext-preview-mail",
  "ext-preview-markup",
  "ext-preview-media",
+ "ext-preview-notebook",
  "ext-preview-office",
  "ext-preview-pdf",
  "ext-preview-psd",

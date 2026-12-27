@@ -121,6 +121,10 @@ the pull request that brought the change.
   its attachments with type and size. Nothing is loaded from the web,
   tracking pictures included. The source is one toggle away. A plugin of
   its own, under *Extensions* (#442).
+- **Jupyter notebooks in the preview**: an IPYNB file shows its cells in
+  order, with text, code and results: printed text, pictures, tables and
+  errors. No code runs and nothing is loaded from the web. The source is
+  one toggle away. A plugin of its own, under *Extensions* (#443).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
