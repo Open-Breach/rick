@@ -40,7 +40,7 @@ pub fn render(text: &str) -> Document {
                     builder.start_row();
                 }
                 Tag::TableRow => builder.start_row(),
-                Tag::TableCell => builder.start_cell(false),
+                Tag::TableCell => builder.start_cell(false, 1, 1),
                 Tag::Emphasis => builder.push_style(Style::ITALIC),
                 Tag::Strong => builder.push_style(Style::BOLD),
                 Tag::Strikethrough => builder.push_style(Style::STRIKETHROUGH),

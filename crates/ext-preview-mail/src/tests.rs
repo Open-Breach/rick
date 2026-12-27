@@ -353,6 +353,7 @@ fn a_head_ends_at_the_body_too() {
         "<HTML><HEAD><META content=\"x\"><title>t</title><style>p{}</style><BODY>Hello</BODY></HTML>",
         "<head><title>t</title></head><body>Hello</body>",
         "<head><title>t</title><p>Hello</p>",
+        "<head><title>t</title><div>Hello</div><blockquote><body></body></blockquote>",
         "<head><title>t</title></head><body><head><body bgcolor=red>Hello",
         "<!-- <head> --><head lang=en><body>Hello",
     ] {
@@ -388,6 +389,15 @@ fn the_address_of_a_link_is_no_text() {
         ("<ul><li>{}<img></a> {}<img></a> a</li></ul>", "• a"),
         ("<blockquote><h1>{}<br></a>a</h1>b</blockquote>", "a\n\nb"),
         ("<p>a {}<img></a> b</p>", "a  b"),
+        (
+            "<p>a</p><ul><li>{}<img></a></li><li>{}<img></a></li></ul>",
+            "a",
+        ),
+        (
+            "<ul><li>{}<img src='https://x.example/a.png'></a></li></ul>",
+            "This message has no text.",
+        ),
+        ("a<br>{}<img></a><br>{}<img></a><br>b", "a\nb"),
         // Those with a text of their own stay, whatever it is.
         ("{}Shop</a>", "Shop"),
         (

@@ -716,7 +716,6 @@ impl<'m> Reader<'m> {
         let (text, web) = pictures::rewrite(text, cancel, |source| self.find(source))?;
         self.web += web;
         let mut document = html::render(self.take(&text));
-        pictures::unmark(&mut document.blocks);
         let mut used = HashSet::new();
         for image in document::images_mut(&mut document) {
             if let Some(number) = pictures::number(&image.source) {

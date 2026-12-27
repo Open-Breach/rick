@@ -29,7 +29,6 @@ mod error;
 mod math;
 mod page;
 mod read;
-mod spans;
 mod terminal;
 
 use std::panic::AssertUnwindSafe;
