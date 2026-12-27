@@ -199,9 +199,15 @@ struct Scanned {
 impl Scanned {
     /// Remembers `scan`, and says so when it is another one than before.
     fn keep(&self, scan: Scan) {
-        let before = std::mem::replace(&mut *lock(self), scan.clone());
-        let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
-        let tell = tell.clone().filter(|_| before != scan);
+        {
+            let mut last = lock(self);
+            if *last == scan {
+                return;
+            }
+            *last = scan;
+        }
+        let tell = self.tell.lock();
+        let tell = tell.unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(tell) = tell {
             tell();
         }
