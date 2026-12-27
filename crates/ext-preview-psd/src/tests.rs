@@ -980,6 +980,13 @@ fn a_file_is_known_by_its_content() {
     assert_eq!(score("a.PSB", b""), 200);
     assert_eq!(score("a.psd", b"GIF89a"), 0);
     assert_eq!(score("a.png", b""), 0);
+    // A text on these files, and a format there is not yet.
+    assert_eq!(
+        score("notes.txt", b"8BPS is the signature of a PSD file."),
+        0
+    );
+    assert_eq!(score("a.psd", b"8BPS\0\x03"), 0);
+    assert_eq!(score("a.psd", b"8BPS"), 0);
     let folder = entry("a.psd", EntryKind::Dir);
     assert_eq!(PsdPreviewer.score(&folder, b""), 0);
 }

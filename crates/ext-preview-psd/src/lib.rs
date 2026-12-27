@@ -139,7 +139,7 @@ impl Previewer for PsdPreviewer {
             })
         };
         if entry.kind == EntryKind::File
-            && (sniff.starts_with(file::SIGNATURE) || sniff.is_empty() && named())
+            && (file::is_photoshop(sniff) || sniff.is_empty() && named())
         {
             200
         } else {

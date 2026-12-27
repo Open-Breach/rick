@@ -18,6 +18,13 @@ use crate::source::Input;
 /// The first four bytes.
 pub(crate) const SIGNATURE: &[u8] = b"8BPS";
 
+/// Whether a file starts like one of Photoshop: the signature, which may be
+/// that of a text too, and the number of the format.
+pub(crate) fn is_photoshop(start: &[u8]) -> bool {
+    let number = start.strip_prefix(SIGNATURE);
+    number.is_some_and(|number| matches!(number, [0, 1 | 2, ..]))
+}
+
 /// Image resources looked at; Photoshop writes a few dozen.
 const MAX_RESOURCES: usize = 10_000;
 
