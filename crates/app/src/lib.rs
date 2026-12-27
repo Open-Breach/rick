@@ -6130,8 +6130,8 @@ impl App {
             });
             return;
         };
-        let alone = thumbnails::alone(self.registry.previewers(), &entry);
-        self.thumbnails.ask(pane, entry, size, alone);
+        let by = thumbnails::drawn_by(self.registry.previewers(), &self.mounts, &entry);
+        self.thumbnails.ask(pane, entry, size, by);
         self.start_thumbnails();
     }
 
