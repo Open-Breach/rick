@@ -630,7 +630,9 @@ fn every_plugin_declares_the_icon_and_the_section_it_had() {
         "ext-vfs-trash" => icons::TRASH,
         "ext-vfs-azure" | "ext-vfs-s3" | "ext-vfs-gcs" => icons::CLOUD,
         name if name.starts_with("ext-search-") => icons::SEARCH,
-        "ext-preview-image" | "ext-preview-icons" | "ext-preview-psd" => icons::PREVIEW,
+        "ext-preview-image" | "ext-preview-icons" | "ext-preview-psd" | "ext-preview-heic" => {
+            icons::PREVIEW
+        }
         "ext-preview-media" => icons::FILM,
         "ext-preview-hex" | "ext-preview-code" => icons::CODE,
         "ext-preview-text" | "ext-preview-markup" | "ext-preview-mail" | "ext-preview-notebook" => {

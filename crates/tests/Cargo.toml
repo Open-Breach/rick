@@ -95,6 +95,8 @@ ext-preview-data = { workspace = true }
 rusqlite = { workspace = true }
 # The camera RAW previewer plugin of issue 406, the same way.
 ext-preview-raw = { workspace = true }
+# The HEIC previewer plugin of issue 399, the same way.
+ext-preview-heic = { workspace = true }
 # The mail previewer plugin of issue 408, the same way.
 ext-preview-mail = { workspace = true }
 # The notebook previewer plugin of issue 409, the same way.

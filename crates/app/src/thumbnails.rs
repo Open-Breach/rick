@@ -33,6 +33,9 @@ const MODELS: ExtId = ExtId("preview-3d");
 /// not what the sensor saw.
 const RAW: ExtId = ExtId("preview-raw");
 
+/// The previewer of the HEIC photos, which decodes one whole photo at a time.
+const HEIC: ExtId = ExtId("preview-heic");
+
 /// The part of a RAW photo that is read for its thumbnail, as a divisor of
 /// its size: a quarter. Of the files of nineteen cameras it was a fifth at
 /// most, for those that hold no small picture beside the large one.
@@ -47,6 +50,8 @@ pub(crate) enum DrawnBy {
     Step,
     /// The reader of the RAW photos.
     Raw,
+    /// libheif, which takes several cores for one photo.
+    Heic,
 }
 
 impl DrawnBy {
@@ -55,7 +60,7 @@ impl DrawnBy {
     /// the user has selected.
     fn is_alone(self) -> bool {
         match self {
-            Self::Office | Self::Step => true,
+            Self::Office | Self::Step | Self::Heic => true,
             Self::Raw => false,
         }
     }
@@ -100,6 +105,8 @@ pub(crate) fn drawn_by(
         Some(DrawnBy::Step)
     } else if best == RAW && in_parts() {
         Some(DrawnBy::Raw)
+    } else if best == HEIC {
+        Some(DrawnBy::Heic)
     } else {
         None
     }
@@ -484,6 +491,8 @@ mod tests {
         let mut deleted = local.clone();
         deleted.id = EntryId::new(vfs_rick::PROVIDER_ID, 1);
         let by = |previewers: &[Arc<dyn Previewer>], entry| drawn_by(previewers, &mounts, entry);
+        let heic: Arc<dyn Previewer> = Arc::new(Named(HEIC, 3));
+        assert_eq!(by(&[heic], &local), Some(DrawnBy::Heic));
         let both = [image, raw];
         assert_eq!(by(&both, &local), Some(DrawnBy::Raw));
         assert_eq!(by(&both, &deleted), None);
@@ -503,6 +512,21 @@ mod tests {
         assert_eq!(names(&started), ["1.docx", "3.png"]);
         queue.ended(started[0].0);
         assert_eq!(names(&start(&mut queue, 8)), ["2.xlsx"]);
+    }
+
+    #[test]
+    fn heic_photos_leave_the_other_places_to_the_pictures() {
+        let mut queue = Queue::default();
+        for id in 1..=8 {
+            queue.ask(
+                A,
+                entry(id, "photo.heic", 1),
+                80,
+                (id < 7).then_some(DrawnBy::Heic),
+            );
+        }
+        queue.visible(A, &(1..9).map(cell).collect::<Vec<_>>());
+        assert_eq!(start(&mut queue, 8).len(), 3);
     }
 
     #[test]
