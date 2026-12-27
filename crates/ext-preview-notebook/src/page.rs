@@ -1,12 +1,10 @@
 //! The document of a notebook: its cells in order, each with its results
 //! under it, indented as a quotation is.
 
-use std::sync::Arc;
-
 use base64::Engine as _;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use ext::{Block, Document, Image, Inline, Style, t};
+use ext::{Block, Buffer, Document, Image, Inline, Style, t};
 use ext_preview_markup::{IMAGE_LIMIT, IMAGES_LIMIT, WINDOW, document, html, percent_decode};
 use types::CancelToken;
 
@@ -346,7 +344,7 @@ impl<'c> Writer<'c> {
 
     /// The PNG or JPEG picture in `base64`, unless there are too many. One
     /// that is none counts too: a text can name it any number of times.
-    fn picture(&mut self, base64: &str) -> Option<Arc<[u8]>> {
+    fn picture(&mut self, base64: &str) -> Option<Buffer> {
         let size = base64.len() / 4 * 3;
         if self.pictures == 0 || size > self.bytes {
             return None;

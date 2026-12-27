@@ -8,7 +8,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config};
@@ -24,6 +24,8 @@ use types::{CancelToken, Entry};
 use ui_egui::content::Drawn;
 use ui_egui::{EguiHost, Intent, RickUi};
 
+use crate::boundary::{library, shipped};
+
 /// The plugin's library stem and extension id.
 const STEM: &str = "ext_preview_sheet";
 const ID: &str = "preview-sheet";
@@ -35,28 +37,9 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-fn library_of(stem: &str) -> PathBuf {
-    let path = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
-
 /// The manifest the bundler would write for the plugin.
 fn manifest() -> PluginToml {
-    let mut toml = plugins_native::describe(&library_of(STEM)).unwrap_or_else(|e| panic!("{e}"));
+    let mut toml = plugins_native::describe(library(STEM)).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(STEM);
     toml
 }
@@ -71,8 +54,15 @@ fn install(plugins_dir: &Path) -> PluginToml {
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(library_of(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
     toml
+}
+
+/// The plugin as it ships, behind the C interface.
+fn plugin() -> Arc<dyn Extension> {
+    static PLUGIN: OnceLock<Arc<dyn Extension>> = OnceLock::new();
+    let load = || shipped(STEM).unwrap_or_else(|| panic!("not for this platform"));
+    Arc::clone(PLUGIN.get_or_init(load))
 }
 
 fn provider() -> Arc<dyn Provider> {
@@ -274,7 +264,7 @@ fn sheets() -> Vec<Arc<dyn Extension>> {
     vec![
         Arc::new(ext_preview_text::TextPreview::new()),
         Arc::new(ext_preview_office::OfficePreview::new()),
-        Arc::new(ext_preview_sheet::SheetPreview::new()),
+        plugin(),
     ]
 }
 

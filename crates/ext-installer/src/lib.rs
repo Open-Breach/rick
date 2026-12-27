@@ -112,6 +112,7 @@ pub fn supported() -> bool {
 pub struct InstallerExtension {
     manifest: Manifest,
     /// The libraries a test puts in the place of the machine's.
+    #[cfg(any(test, feature = "fixtures"))]
     libraries: Option<install::Libraries>,
 }
 
@@ -142,6 +143,7 @@ impl InstallerExtension {
                 connections: &[],
                 commands: actions::COMMANDS,
             },
+            #[cfg(any(test, feature = "fixtures"))]
             libraries: None,
         }
     }
@@ -169,13 +171,13 @@ impl Extension for InstallerExtension {
             ("en", include_str!("../locales/en.ftl")),
             ("de", include_str!("../locales/de.ftl")),
         ]);
-        let platform = reg
-            .platform()
+        let host = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the installer needs the platform services the host lends",
+                "the installer needs the services the host lends",
             ))?
             .clone();
-        let provider = Arc::new(AppsProvider::new(platform));
+        let provider = Arc::new(AppsProvider::new(host)?);
         reg.view(VIEW, Arc::clone(&provider) as Arc<dyn Provider>);
         reg.decorator(Arc::new(AppsDecorator::new(Arc::clone(&provider))) as Arc<dyn Decorator>);
         #[cfg(any(test, feature = "fixtures"))]
@@ -195,7 +197,13 @@ impl Extension for InstallerExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(InstallerExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(InstallerExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

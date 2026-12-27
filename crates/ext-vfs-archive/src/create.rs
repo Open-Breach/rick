@@ -88,7 +88,7 @@ pub fn collect(items: &[PathBuf]) -> Result<Vec<Source>, Error> {
 fn source_of(path: &Path, inner: Vec<u8>) -> Result<Source, Error> {
     let meta = std::fs::symlink_metadata(path).map_err(Error::from_io)?;
     let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let mode = ext::platform::fs::unix_mode(path).unwrap_or(None);
+    let mode = sys::fs::unix_mode(path).unwrap_or(None);
     let kind = if meta.file_type().is_symlink() {
         SourceKind::Symlink {
             target: std::fs::read_link(path).map_err(Error::from_io)?,

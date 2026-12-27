@@ -1,22 +1,24 @@
 //! The hosts: the user's OpenSSH configuration merged with Rick's own,
-//! and the plugin's settings file.
+//! and the plugin's settings.
 //!
 //! The configuration hosts come from `~/.ssh/config` ([`config`]), re-read
-//! when the file's modification time changes; Rick's own are the
+//! when the file's modification time changes, by those who may wait for a
+//! file ([`Hosts::fresh`]); the rest take them as last read. Rick's own are the
 //! connections the application hands the connector (`[[connections]]`
 //! tables of `rick.toml` with `provider = "ssh"`), whose fields are the
 //! host editor's ([`field`]). A Rick host with the alias of a configuration
-//! host hides it. The settings (`ssh.toml` in the config directory) say
+//! host hides it. The settings (`ssh.toml`, which Rick reads) say
 //! whether the configuration is read at all, how long an idle connection
 //! stays open and the preview size cap.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ext::Text;
-use ext::platform::Platform;
-use ext::{Connection, ConnectionSchema, Field};
+use ext::{Connection, ConnectionSchema, Field, SettingsStore, Value};
+use types::Error;
 
 use crate::config::{self, ConfigHost, Env, Hop, IdentityAgent};
 
@@ -57,7 +59,7 @@ pub mod setting {
     pub const PREVIEW_CAP_MIB: &str = "preview_size_cap_mib";
 }
 
-/// The plugin's settings, as `ssh.toml` holds them.
+/// The plugin's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// Whether the OpenSSH configuration's hosts are listed.
@@ -79,30 +81,20 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The settings from the text of `ssh.toml`; a key that is missing or
-    /// unreadable takes its default.
-    #[must_use]
-    pub fn parse(text: &str) -> Self {
-        let table = text.parse::<toml::Table>().unwrap_or_default();
+    /// What `store` holds; a value that is missing takes its default.
+    fn of(store: &dyn SettingsStore) -> Self {
+        let number = |key| match store.get(crate::ID, key) {
+            Some(Value::Integer(number)) => u64::try_from(number).ok(),
+            _ => None,
+        };
         let mut settings = Self::default();
-        if let Some(on) = table
-            .get(setting::READ_OPENSSH_CONFIG)
-            .and_then(toml::Value::as_bool)
-        {
+        if let Some(Value::Check(on)) = store.get(crate::ID, setting::READ_OPENSSH_CONFIG) {
             settings.read_openssh_config = on;
         }
-        if let Some(minutes) = table
-            .get(setting::IDLE_TIMEOUT_MINUTES)
-            .and_then(toml::Value::as_integer)
-            .and_then(|m| u64::try_from(m).ok())
-        {
-            settings.idle_timeout = Duration::from_mins(minutes);
+        if let Some(minutes) = number(setting::IDLE_TIMEOUT_MINUTES) {
+            settings.idle_timeout = Duration::from_secs(minutes.saturating_mul(60));
         }
-        if let Some(mib) = table
-            .get(setting::PREVIEW_CAP_MIB)
-            .and_then(toml::Value::as_integer)
-            .and_then(|m| u64::try_from(m).ok())
-        {
+        if let Some(mib) = number(setting::PREVIEW_CAP_MIB) {
             settings.preview_cap = mib.saturating_mul(1024 * 1024);
         }
         settings
@@ -301,10 +293,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The host list: the configuration's hosts and Rick's, with the settings.
 pub struct Hosts {
-    platform: Arc<dyn Platform>,
+    /// What Rick lends the plugin: the keychain, the terminal, the folders.
+    services: Arc<dyn ext::Host>,
+    /// The user's home directory.
+    home: PathBuf,
+    /// Rick's settings; the defaults hold without them.
+    settings: Option<Arc<dyn SettingsStore>>,
     rick: Mutex<Vec<Connection>>,
     config: Mutex<ConfigCache>,
-    settings: Mutex<(Option<SystemTime>, Settings)>,
+    /// Held while the configuration is read.
+    reading: Mutex<()>,
+    /// Whether it will be read soon anyway.
+    soon: AtomicBool,
 }
 
 impl std::fmt::Debug for Hosts {
@@ -317,29 +317,45 @@ impl std::fmt::Debug for Hosts {
 }
 
 impl Hosts {
-    /// An empty list over `platform`, whose home holds `~/.ssh/config` and
-    /// whose config directory holds `ssh.toml`.
-    #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
-        Self {
-            platform,
+    /// An empty list over `services`, whose home holds `~/.ssh/config`,
+    /// with the plugin's settings from `settings`. The configuration is not
+    /// read yet.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` when Rick lends no home directory.
+    pub fn new(
+        services: Arc<dyn ext::Host>,
+        settings: Option<Arc<dyn SettingsStore>>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            home: services.home_dir()?,
+            settings,
+            services,
             rick: Mutex::new(Vec::new()),
             config: Mutex::new(ConfigCache::default()),
-            settings: Mutex::new((None, Settings::default())),
-        }
+            reading: Mutex::new(()),
+            soon: AtomicBool::new(false),
+        })
     }
 
-    /// The platform the hosts were read from.
+    /// What Rick lends the plugin: the keychain, the terminal.
     #[must_use]
-    pub fn platform(&self) -> &Arc<dyn Platform> {
-        &self.platform
+    pub fn services(&self) -> &Arc<dyn ext::Host> {
+        &self.services
+    }
+
+    /// The user's home directory.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     /// The token environment: the home directory and the local user.
     #[must_use]
     pub fn env(&self) -> Env {
         Env {
-            home: self.platform.home_dir(),
+            home: self.home.clone(),
             user: local_user(),
         }
     }
@@ -347,30 +363,20 @@ impl Hosts {
     /// `~/.ssh/config`.
     #[must_use]
     pub fn config_path(&self) -> PathBuf {
-        self.platform.home_dir().join(".ssh").join("config")
+        self.home.join(".ssh").join("config")
     }
 
     /// `~/.ssh/known_hosts`.
     #[must_use]
     pub fn known_hosts_path(&self) -> PathBuf {
-        self.platform.home_dir().join(".ssh").join("known_hosts")
+        self.home.join(".ssh").join("known_hosts")
     }
 
-    /// The settings, re-read when `ssh.toml` changed on disk.
+    /// The settings, as Rick holds them now.
     #[must_use]
     pub fn settings(&self) -> Settings {
-        let path = self
-            .platform
-            .config_dir()
-            .join(format!("{}.toml", crate::ID.0));
-        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let mut cached = lock(&self.settings);
-        if cached.0 != modified || cached.0.is_none() {
-            let settings =
-                std::fs::read_to_string(&path).map_or_default(|text| Settings::parse(&text));
-            *cached = (modified, settings);
-        }
-        cached.1
+        let store = self.settings.as_deref();
+        store.map_or_else(Settings::default, Settings::of)
     }
 
     /// Replaces Rick's own hosts with the connections the application
@@ -379,21 +385,55 @@ impl Hosts {
         *lock(&self.rick) = connections;
     }
 
-    /// The configuration's hosts, re-read when the file changed on disk;
-    /// none when the setting says not to read it.
+    /// The configuration's hosts as last read; none when the setting says
+    /// not to read it. It waits for no file: [`read_config`](Self::read_config)
+    /// does.
     #[must_use]
     pub fn config_hosts(&self) -> Vec<ConfigHost> {
         if !self.settings().read_openssh_config {
             return Vec::new();
         }
+        lock(&self.config).hosts.clone()
+    }
+
+    /// Reads the configuration again when the file changed on disk, and not
+    /// at all when the setting says so. For the blocking pool.
+    pub fn read_config(&self) {
+        if !self.settings().read_openssh_config {
+            return;
+        }
+        // One reader at a time; whoever wants the hosts waits for none.
+        let _reading = lock(&self.reading);
         let path = self.config_path();
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let mut cache = lock(&self.config);
-        if cache.modified != modified || cache.modified.is_none() {
-            cache.hosts = config::load(&path, &self.env());
-            cache.modified = modified;
+        if modified.is_some() && lock(&self.config).modified == modified {
+            return;
         }
-        cache.hosts.clone()
+        let hosts = config::load(&path, &self.env());
+        *lock(&self.config) = ConfigCache { modified, hosts };
+    }
+
+    /// [`read_config`](Self::read_config) for whoever can wait: a listing
+    /// and a connection know the configuration as it is now.
+    pub async fn fresh(self: &Arc<Self>) -> &Self {
+        let hosts = Arc::clone(self);
+        if let Err(error) = ext::runtime::blocking(move || hosts.read_config()).await {
+            tracing::warn!(%error, "the SSH configuration was not read");
+        }
+        self
+    }
+
+    /// [`read_config`](Self::read_config) for whoever cannot, and takes the
+    /// hosts as last read: the next one to ask has them as they are now.
+    pub fn read_config_soon(self: &Arc<Self>) {
+        if self.soon.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let hosts = Arc::clone(self);
+        ext::runtime::handle().spawn(ext::runtime::blocking(move || {
+            hosts.soon.store(false, Ordering::Release);
+            hosts.read_config();
+        }));
     }
 
     /// Every host, Rick's first in the order the settings hold them, then
@@ -403,12 +443,13 @@ impl Hosts {
     #[must_use]
     pub fn all(&self) -> Vec<Host> {
         let env = self.env();
+        let config = self.config_hosts();
         let rick = lock(&self.rick);
         let mut hosts: Vec<Host> = rick
             .iter()
             .filter_map(|c| Host::from_connection(c, &env))
             .collect();
-        for entry in self.config_hosts() {
+        for entry in config {
             if !hosts.iter().any(|h| h.alias == entry.alias) {
                 let mut host = Host::from_config(&entry);
                 if let Some(overlay) = rick
@@ -499,7 +540,7 @@ impl Hosts {
 mod tests {
     use std::collections::BTreeMap;
 
-    use ext::platform::{ConfigDir as _, Fake};
+    use platform::{ConfigDir as _, Fake};
 
     use super::*;
 
@@ -523,7 +564,9 @@ mod tests {
             "Host nas\n  HostName 10.0.0.2\n  User serge\nHost bastion\n  Port 2200\n",
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        let hosts = Hosts::new(fake.clone());
+        let hosts =
+            Hosts::new(platform::lend(fake.clone()), None).unwrap_or_else(|e| panic!("{e}"));
+        hosts.read_config();
         assert_eq!(
             hosts.all().iter().map(|h| &h.alias).collect::<Vec<_>>(),
             ["nas", "bastion"]
@@ -613,32 +656,108 @@ mod tests {
             .open(ssh.join("config"))
             .and_then(|f| f.set_modified(later))
             .unwrap_or_else(|e| panic!("{e}"));
+        hosts.read_config();
         assert_eq!(
             hosts.all().iter().map(|h| &h.alias).collect::<Vec<_>>(),
             ["prod-db", "nas", "other"]
         );
     }
 
+    /// The interface calls these on its own thread, and the home directory
+    /// may be on a network that hangs.
     #[test]
-    fn settings_read_from_the_plugin_file_with_defaults() {
+    fn what_the_interface_asks_waits_for_no_file() {
+        use ext::{Connector as _, Provider as _};
+        use types::Location;
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        let hosts = Hosts::new(fake.clone());
+        let config = fake.home_dir().join(".ssh").join("config");
+        std::fs::create_dir_all(fake.home_dir().join(".ssh")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&config, "Host nas\n").unwrap_or_else(|e| panic!("{e}"));
+        let hosts = Hosts::new(platform::lend(fake), None).map_or_else(|e| panic!("{e}"), Arc::new);
+        let pool = crate::connection::Pool::new(Arc::clone(&hosts), None);
+        let connector = crate::connection::SshConnector::new(Arc::clone(&pool));
+        let provider = crate::provider::SshProvider::new(pool);
+        ext::runtime::block_on(hosts.fresh());
+
+        // Another file, and a reader that does not come back from it.
+        std::fs::write(&config, "Host another\n").unwrap_or_else(|e| panic!("{e}"));
+        let later = SystemTime::now() + Duration::from_secs(2);
+        std::fs::File::options()
+            .write(true)
+            .open(&config)
+            .and_then(|file| file.set_modified(later))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let reading = lock(&hosts.reading);
+        let jumps = || {
+            let schema = connector.schema();
+            match schema.field(field::JUMP).map(|f| f.kind.clone()) {
+                Some(ext::FieldKind::Choice { options, .. }) => options,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(jumps(), ["", "nas"]);
+        connector.update(vec![rick("box", &[("host", "192.0.2.1")])]);
+        assert_eq!(jumps(), ["", "box", "nas"]);
+        let nas = Location::new(crate::PROVIDER_ID, "/nas/x");
+        assert!(provider.source_properties(&nas).preview_cap.is_some());
+
+        // The dialogue asked for the file, so a later one knows it.
+        drop(reading);
+        let start = std::time::Instant::now();
+        while jumps() != ["", "box", "another"] {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", jumps());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Rick's settings, which know those of one plugin.
+    #[derive(Default)]
+    struct Holds(Mutex<BTreeMap<String, Value>>);
+
+    impl SettingsStore for Holds {
+        fn get(&self, ext: types::ExtId, key: &str) -> Option<Value> {
+            assert_eq!(ext, crate::ID);
+            lock(&self.0).get(key).cloned()
+        }
+        fn set(&self, _: types::ExtId, key: &str, value: Value) -> Result<(), Error> {
+            lock(&self.0).insert(key.to_owned(), value);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn settings_are_ricks_with_defaults() {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let config = fake.home_dir().join(".ssh").join("config");
+        std::fs::create_dir_all(fake.home_dir().join(".ssh")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(config, "Host hidden\n").unwrap_or_else(|e| panic!("{e}"));
+        let store = Arc::new(Holds::default());
+        let hosts =
+            Hosts::new(platform::lend(fake), Some(store.clone())).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(hosts.settings(), Settings::default());
-        std::fs::create_dir_all(fake.config_dir()).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(
-            fake.config_dir().join("ssh.toml"),
-            "read_openssh_config = false\nidle_timeout_minutes = 3\npreview_size_cap_mib = 1\n",
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        let set = |key, value| {
+            let set = store.set(crate::ID, key, value);
+            set.unwrap_or_else(|e| panic!("{e}"));
+        };
+        set(setting::READ_OPENSSH_CONFIG, Value::Check(false));
+        set(setting::IDLE_TIMEOUT_MINUTES, Value::Integer(3));
+        set(setting::PREVIEW_CAP_MIB, Value::Integer(1));
         let settings = hosts.settings();
         assert!(!settings.read_openssh_config);
         assert_eq!(settings.idle_timeout, Duration::from_mins(3));
         assert_eq!(settings.preview_cap, 1024 * 1024);
-        std::fs::write(fake.home_dir().join(".ssh").join("config"), "Host hidden\n").ok();
-        assert!(
-            hosts.config_hosts().is_empty(),
-            "the configuration is not read when the setting says so"
-        );
-        assert_eq!(Settings::parse("not toml ["), Settings::default());
+        hosts.read_config();
+        assert_eq!(lock(&hosts.config).hosts, [], "the file is not read then");
+        set(setting::READ_OPENSSH_CONFIG, Value::Check(true));
+        hosts.read_config();
+        assert_eq!(hosts.config_hosts().len(), 1);
+        // One that was read before the setting was turned off is not listed.
+        set(setting::READ_OPENSSH_CONFIG, Value::Check(false));
+        assert_eq!(hosts.config_hosts(), []);
+        // Values of another kind and numbers below nothing.
+        set(setting::IDLE_TIMEOUT_MINUTES, Value::Integer(-1));
+        set(setting::PREVIEW_CAP_MIB, Value::Text("1".into()));
+        set(setting::READ_OPENSSH_CONFIG, Value::Integer(0));
+        assert_eq!(hosts.settings(), Settings::default());
     }
 }

@@ -19,7 +19,8 @@ use backhand::{
     BackhandError, FilesystemCompressor, FilesystemReader, InnerNode, Node, SquashfsFileReader,
     SuperBlock,
 };
-use ext::platform::{Platform, fs as pfs};
+use ext::Host;
+use sys::fs as pfs;
 use types::Error;
 
 use crate::archive::{self, Format, Index, Item, ItemKind};
@@ -185,7 +186,7 @@ pub enum Ran {
 /// [`InstallError::AppImageArchitecture`] for one built for another
 /// machine, and the I/O error from reading the file, setting the bit or
 /// starting the file.
-pub fn run(platform: &dyn Platform, libraries: &Libraries, path: &Path) -> Result<Ran, Error> {
+pub fn run(host: &dyn Host, libraries: &Libraries, path: &Path) -> Result<Ran, Error> {
     let header = elf::read_file(path)
         .map_err(Error::from_io)?
         .ok_or_else(|| err(InstallError::NotAProgram))?;
@@ -206,7 +207,7 @@ pub fn run(platform: &dyn Platform, libraries: &Libraries, path: &Path) -> Resul
         return Ok(Ran::NeedsFuse2);
     }
     let dir = path.parent().unwrap_or(path);
-    platform.run_detached(path, &[], dir)?;
+    host.run_detached(path, &[], dir)?;
     Ok(Ran::Started)
 }
 

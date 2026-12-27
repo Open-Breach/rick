@@ -252,13 +252,13 @@ impl Console for Session {
         let uri = lock(&self.screen).cwd()?.to_owned();
         let rest = uri.strip_prefix("file://")?;
         let path = rest.find('/').map(|i| &rest[i..])?;
-        ext::platform::paths::from_uri(&format!("file://{path}"), "file")
+        sys::paths::from_uri(&format!("file://{path}"), "file")
     }
 
     fn foreground_job(&self) -> Option<bool> {
         if lock(&self.exit).is_some() {
             return None;
         }
-        ext::platform::process::foreground_job(self.shell?)
+        sys::process::foreground_job(self.shell?)
     }
 }

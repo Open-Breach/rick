@@ -17,8 +17,8 @@ use std::time::SystemTime;
 use types::Error;
 
 use super::percent_encode;
+use crate::TrashedItem;
 use crate::time::{iso8601, parse_iso8601};
-use crate::traits::TrashedItem;
 
 struct TrashDir {
     root: PathBuf,

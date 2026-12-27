@@ -31,12 +31,14 @@
 // The attribute says nothing to the other platforms' linkers.
 #![windows_subsystem = "windows"]
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use anyhow::Context as _;
 use platform::{Activation as _, ConfigDir as _, SingleInstance as _};
@@ -226,8 +228,9 @@ fn exit_with(status: i32, text: Option<String>) -> anyhow::Result<ExitCode> {
     Ok(u8::try_from(status).map_or(ExitCode::FAILURE, ExitCode::from))
 }
 
-// Start-up is one straight line: the launch's own arguments, the handover
-// or the endpoint, the plugins, the app, the window.
+// The launch's own arguments, the handover or the endpoint, then the plugins
+// and the application: on a thread beside the window, or before it where a
+// plugin has a say in the command line.
 #[allow(clippy::too_many_lines)]
 fn run() -> anyhow::Result<ExitCode> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -292,7 +295,7 @@ fn run() -> anyhow::Result<ExitCode> {
     // enabled; the app reports the file itself.
     let settings = app::settings::load(&config_dir.join(app::SETTINGS_FILE)).unwrap_or_default();
     let exe = std::env::current_exe().context("the binary's own path")?;
-    let host = Host::load(&Options {
+    let options = Options {
         dirs: Options::dirs(&exe, &config_dir),
         disabled: settings.plugins.disabled,
         compiled_in: built_ins
@@ -302,128 +305,71 @@ fn run() -> anyhow::Result<ExitCode> {
         platform: Some(platform.clone()),
         prompts: Some(Arc::clone(&prompts)),
         settings: Some(Arc::clone(&ext_settings) as Arc<dyn ext::SettingsStore>),
-    });
-    let rows: Vec<app::Plugin> = host.plugins().iter().map(row).collect();
-    let build = build(&exe, &rows);
-    if launch.version {
-        writeln!(
-            std::io::stdout().lock(),
-            "{}",
-            ui_egui::about::details(&build, &rows)
-        )
-        .context("writing the version")?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if launch.list_plugins {
-        write!(std::io::stdout().lock(), "{}", table(host.plugins()))
-            .context("writing the plugins table")?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let mut extensions = built_ins;
-    extensions.extend(host.extensions());
-    // The loaded libraries stay mapped for the process lifetime: every
-    // contribution the app holds points into them.
-    Box::leak(Box::new(host));
-
-    // The command line, with the plugins' commands known. The help needs
-    // no window; a command line the parser refuses ends here with its
-    // message. The first folder of a plain `rick <folder>…` is the start
-    // location: a tab in the restored session's focused window, or the
-    // one tab when there is no session to restore; the rest is applied
-    // once the app is up, as a second launch's would be.
-    let specs: Vec<ext::CommandSpec> = extensions
-        .iter()
-        .flat_map(|e| e.manifest().commands.iter().copied())
-        .collect();
-    let parsed = match cli::parse(&for_instance, &cwd, &specs) {
-        Ok(parsed) => parsed,
-        Err(cli::Usage(text)) => return exit_with(instance::USAGE, Some(text)),
     };
-    let (start, parsed) = match parsed {
-        cli::Parsed::Help(text) | cli::Parsed::Version(text) => {
-            return exit_with(0, Some(text));
-        }
-        cli::Parsed::Open {
-            mut targets,
-            new_window: false,
-        } => {
-            // A `rick://` URL is resolved once the app is up, like the
-            // rest; a plain first folder is the start location.
-            let start = match targets.first() {
-                Some(cli::Target::Path(_)) => match targets.remove(0) {
-                    cli::Target::Path(path) => Some(path),
-                    cli::Target::Url(_) => None,
-                },
-                _ => None,
-            };
-            (
-                start,
-                cli::Parsed::Open {
-                    targets,
-                    new_window: false,
-                },
-            )
-        }
-        other => (None, other),
-    };
-    if let Some(start) = &start {
-        tracing::info!(start = %start.display(), "starting");
-    } else {
-        tracing::info!("starting");
-    }
-
     let ui = Arc::new(ui_egui::EguiHost::new());
-    let mut app = app::App::with_services(
-        app::Config {
-            platform,
-            ui: ui.clone(),
-            extensions,
-            config_dir: launch.config_dir.clone(),
-            start: start.as_deref().map(instance::location),
-        },
+    let parts = Parts {
+        platform: Arc::clone(&platform),
+        ui: Arc::clone(&ui),
+        built_ins,
         prompts,
         ext_settings,
-        // Every plugin is loaded by now, or refused.
-        Vec::new(),
-    );
-    app.set_plugins(rows);
-    // The plugin registry of this build, with the key compiled into it:
-    // only the binary turns it on.
-    app.use_build_registry();
-    // The cache is the platform's own for a Rick on the platform's config
-    // directory, and stays inside the config directory `--config-dir`
-    // names, so that such a Rick shares nothing with the user's own.
-    if launch.config_dir.is_none() {
-        app.set_cache_dir(platform::cache_dir());
-    }
-    // A Rick a package manager installed says so in a file beside it,
-    // and then takes its separate plugins from that package manager.
-    app.set_packaging(app::plugins::Packaging::beside(&exe));
-    // The rest of the command line before the first frame; a new tab
-    // reports nothing the UI would miss (its listing arrives through the
-    // app's polling like the start location's), and a plugin command's
-    // reply has nobody to print it, so it is logged.
-    let activated_by_bus = parsed == cli::Parsed::Service;
-    let show_in_folder_is_set_up = app
-        .model()
-        .settings
-        .integration
-        .record(platform::integration::Item::ShowInFolder)
-        .is_some_and(|record| record.state == model::ItemState::SetUp);
-    let mut events = Vec::new();
-    let reply = instance::apply(&mut app, &mut events, parsed, &cwd, None);
-    if reply.status != 0 {
-        return exit_with(reply.status, reply.text);
-    }
-    if let Some(text) = reply.text {
-        writeln!(std::io::stdout().lock(), "{text}").context("writing the reply")?;
-    }
-    // Everything a command line prints is printed: the window does not
-    // end with the terminal it was started from.
-    platform::process::leave_console();
-    if !events.is_empty() {
-        tracing::debug!(count = events.len(), "events of the start-up tabs dropped");
-    }
+        exe,
+        config_dir: launch.config_dir.clone(),
+        cwd,
+    };
+    let alone = if launch.version || launch.list_plugins {
+        None
+    } else {
+        cli::parse_without_plugins(&for_instance, &parts.cwd)
+    };
+    let activated_by_bus = alone == Some(cli::Parsed::Service);
+    let coming = if let Some(parsed) = alone {
+        // The plugins load and the application is made on a thread of its
+        // own, while this one makes the window (specs/plugin-boundary.md
+        // §9). The host restricts where libraries are looked for before it
+        // loads the first; that must not wait for the thread, since the
+        // window loads libraries too, the graphics driver say.
+        if let Err(error) = platform::loader::restrict_search() {
+            tracing::warn!(%error, "the search for libraries is not restricted");
+        }
+        Coming::start(move || parts.application(Host::load(&options), parsed))?
+    } else {
+        // What a plugin may have a say in waits for the plugins, and what
+        // needs no window ends here.
+        let host = Host::load(&options);
+        if launch.version {
+            let rows = rows(&host);
+            let details = ui_egui::about::details(&build(&parts.exe, &rows), &rows);
+            writeln!(std::io::stdout().lock(), "{details}").context("writing the version")?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        if launch.list_plugins {
+            write!(std::io::stdout().lock(), "{}", table(host.plugins()))
+                .context("writing the plugins table")?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        // The command line, with the plugins' commands known. The help
+        // needs no window; a command line the parser refuses ends here
+        // with its message.
+        let specs: Vec<ext::CommandSpec> = parts
+            .built_ins
+            .iter()
+            .cloned()
+            .chain(host.extensions())
+            .flat_map(|e| e.manifest().commands.iter().copied())
+            .collect();
+        let parsed = match cli::parse(&for_instance, &parts.cwd, &specs) {
+            Ok(cli::Parsed::Help(text) | cli::Parsed::Version(text)) => {
+                return exit_with(0, Some(text));
+            }
+            Ok(parsed) => parsed,
+            Err(cli::Usage(text)) => return exit_with(instance::USAGE, Some(text)),
+        };
+        match parts.application(host, parsed)? {
+            Prepared::Exit(code) => return Ok(code),
+            ready @ Prepared::Ready(_) => Coming::Here(ready),
+        }
+    };
 
     // The endpoint, served for as long as the window is open: a second
     // launch's command line runs on the UI thread between two frames.
@@ -439,6 +385,10 @@ fn run() -> anyhow::Result<ExitCode> {
         let externals = externals.clone();
         Arc::new(move || serve_bus(&bus, &externals))
     };
+    let show_in_folder_is_set_up = settings
+        .integration
+        .record(platform::integration::Item::ShowInFolder)
+        .is_some_and(|record| record.state == model::ItemState::SetUp);
     if listener.is_some() && (activated_by_bus || show_in_folder_is_set_up) {
         take_name();
     }
@@ -455,8 +405,29 @@ fn run() -> anyhow::Result<ExitCode> {
             launch.config_dir.clone(),
         )
     });
-    let result = ui_egui::run("Rick", build, app, ui, Some(receiver), relaunch)
-        .context("the window could not be opened");
+    // Why there was no application for the window, or how the launch ends
+    // without one.
+    let ended = Cell::new(None);
+    let result = ui_egui::run(
+        "Rick",
+        &*platform,
+        settings.window.frame,
+        || match coming.wait() {
+            Ok(Prepared::Ready(ready)) => Some(*ready),
+            Ok(Prepared::Exit(code)) => {
+                ended.set(Some(Ok(code)));
+                None
+            }
+            Err(error) => {
+                ended.set(Some(Err(error)));
+                None
+            }
+        },
+        ui,
+        Some(receiver),
+        relaunch,
+    )
+    .context("the window could not be opened");
     let serving = serving
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -469,7 +440,173 @@ fn run() -> anyhow::Result<ExitCode> {
             endpoint.unbind();
         }
     }
-    result.map(|()| ExitCode::SUCCESS)
+    ended
+        .take()
+        .unwrap_or_else(|| result.map(|()| ExitCode::SUCCESS))
+}
+
+/// The application the window waits for.
+enum Coming {
+    /// Made already.
+    Here(Prepared),
+    /// Being made on a thread.
+    Started(Thread),
+}
+
+/// The thread that makes the application. Dropped without a
+/// [`wait`](Coming::wait), because no window came up, it is waited for as
+/// well: the process must not end in the middle of a library's own start.
+struct Thread(Option<JoinHandle<anyhow::Result<Prepared>>>);
+
+impl Coming {
+    /// Has `make` make the application on a thread of its own.
+    fn start(
+        make: impl FnOnce() -> anyhow::Result<Prepared> + Send + 'static,
+    ) -> anyhow::Result<Self> {
+        let thread = std::thread::Builder::new()
+            .name("start".to_owned())
+            .spawn(make)
+            .context("the thread that makes the application")?;
+        Ok(Self::Started(Thread(Some(thread))))
+    }
+
+    /// The application, once it is made.
+    fn wait(self) -> anyhow::Result<Prepared> {
+        match self {
+            Self::Here(prepared) => Ok(prepared),
+            // A panic was reported where it happened, like any other.
+            Self::Started(mut thread) => thread
+                .0
+                .take()
+                .and_then(|thread| thread.join().ok())
+                .context("the application could not be made")?,
+        }
+    }
+}
+
+impl Drop for Thread {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            // Whatever came of it, no window shows it.
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What the application is made of besides the plugins and the command
+/// line.
+struct Parts {
+    platform: Arc<platform::Native>,
+    ui: Arc<ui_egui::EguiHost>,
+    built_ins: Vec<Arc<dyn ext::Extension>>,
+    prompts: Arc<ext::Prompts>,
+    ext_settings: Arc<app::ExtSettings>,
+    exe: PathBuf,
+    /// `--config-dir`.
+    config_dir: Option<PathBuf>,
+    cwd: PathBuf,
+}
+
+/// What came of [`Parts::application`].
+enum Prepared {
+    /// The application, with the build's details for the About dialog.
+    Ready(Box<(ui_egui::about::Build, app::App)>),
+    /// The command line asked for something that ends the launch.
+    Exit(ExitCode),
+}
+
+impl Parts {
+    /// The application with the plugins of `host`, after what `parsed`, the
+    /// command line, asks of it.
+    fn application(self, host: Host, parsed: cli::Parsed) -> anyhow::Result<Prepared> {
+        let rows = rows(&host);
+        let build = build(&self.exe, &rows);
+        let mut extensions = self.built_ins;
+        extensions.extend(host.extensions());
+        // The loaded libraries stay mapped for the process lifetime: every
+        // contribution the app holds points into them.
+        Box::leak(Box::new(host));
+
+        // The first folder of a plain `rick <folder>…` is the start location:
+        // a tab in the restored session's focused window, or the one tab when
+        // there is no session to restore; the rest is applied once the app is
+        // up, as a second launch's would be.
+        let (start, parsed) = match parsed {
+            cli::Parsed::Open {
+                mut targets,
+                new_window: false,
+            } => {
+                // A `rick://` URL is resolved once the app is up, like the
+                // rest; a plain first folder is the start location.
+                let start = match targets.first() {
+                    Some(cli::Target::Path(_)) => match targets.remove(0) {
+                        cli::Target::Path(path) => Some(path),
+                        cli::Target::Url(_) => None,
+                    },
+                    _ => None,
+                };
+                (
+                    start,
+                    cli::Parsed::Open {
+                        targets,
+                        new_window: false,
+                    },
+                )
+            }
+            other => (None, other),
+        };
+        if let Some(start) = &start {
+            tracing::info!(start = %start.display(), "starting");
+        } else {
+            tracing::info!("starting");
+        }
+
+        let mut app = app::App::with_services(
+            app::Config {
+                platform: self.platform,
+                ui: self.ui,
+                extensions,
+                config_dir: self.config_dir.clone(),
+                start: start.as_deref().map(instance::location),
+            },
+            self.prompts,
+            self.ext_settings,
+            // Every plugin is loaded by now, or refused.
+            Vec::new(),
+        );
+        app.set_plugins(rows);
+        // The plugin registry of this build, with the key compiled into it:
+        // only the binary turns it on.
+        app.use_build_registry();
+        // The cache is the platform's own for a Rick on the platform's config
+        // directory, and stays inside the config directory `--config-dir`
+        // names, so that such a Rick shares nothing with the user's own.
+        if self.config_dir.is_none() {
+            app.set_cache_dir(platform::cache_dir());
+        }
+        // A Rick a package manager installed says so in a file beside it,
+        // and then takes its separate plugins from that package manager.
+        app.set_packaging(app::plugins::Packaging::beside(&self.exe));
+        // The rest of the command line before the first frame; a new tab
+        // reports nothing the UI would miss (its listing arrives through the
+        // app's polling like the start location's), and a plugin command's
+        // reply has nobody to print it, so it is logged.
+        let mut events = Vec::new();
+        let reply = instance::apply(&mut app, &mut events, parsed, &self.cwd, None);
+        if reply.status != 0 {
+            return exit_with(reply.status, reply.text).map(Prepared::Exit);
+        }
+        if let Some(text) = reply.text {
+            writeln!(std::io::stdout().lock(), "{text}").context("writing the reply")?;
+        }
+        // Everything a command line prints is printed: the window does not
+        // end with the terminal it was started from.
+        platform::process::leave_console();
+        if !events.is_empty() {
+            tracing::debug!(count = events.len(), "events of the start-up tabs dropped");
+        }
+        Ok(Prepared::Ready(Box::new((build, app))))
+    }
 }
 
 /// The task that serves the single-instance endpoint, while this process
@@ -583,6 +720,11 @@ fn relauncher(
             }
         });
     })
+}
+
+/// The plugins as the Extensions screen lists them.
+fn rows(host: &Host) -> Vec<app::Plugin> {
+    host.plugins().iter().map(row).collect()
 }
 
 /// A plugin as the Extensions screen lists it.

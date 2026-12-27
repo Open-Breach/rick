@@ -24,9 +24,9 @@ use std::time::Duration;
 use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, t};
 use types::{CancelToken, Error};
 
-use crate::auth::ServiceAccount;
+use crate::auth::{ServiceAccount, path_to_show};
 use crate::client::{GcsClient, GcsError};
-use crate::connection::field;
+use crate::connection::{field, waiting};
 
 /// What the test checks, in order.
 pub(crate) fn labels() -> [String; 3] {
@@ -107,11 +107,12 @@ pub(crate) async fn run(
         let seconds = i64::try_from(limit.as_secs()).unwrap_or(0);
         t!("gcs-test-timeout", seconds = seconds)
     };
-    let client =
-        |account| GcsClient::new(form.get(field::PROJECT), form.get(field::ENDPOINT), account);
+    let project = form.get(field::PROJECT).to_owned();
+    let endpoint = form.get(field::ENDPOINT).to_owned();
 
     // Check 1: any answer to a request without a token.
-    let anonymous = match client(None) {
+    let (to, at) = (project.clone(), endpoint.clone());
+    let anonymous = match waiting(move || GcsClient::new(&to, &at, None)).await {
         Ok(client) => client,
         Err(error) => return result([Failed, NotRun, NotRun], said(&error)),
     };
@@ -123,8 +124,11 @@ pub(crate) async fn run(
     };
 
     // Check 2: the key reads and the service takes it.
-    let account = key.and_then(|key| key.map(|key| account_of(&key)).transpose());
-    let signed = match account.and_then(client) {
+    let signed = waiting(move || {
+        let account = key?.map(|key| account_of(&key)).transpose()?;
+        GcsClient::new(&project, &endpoint, account)
+    });
+    let signed = match signed.await {
         Ok(signed) => signed,
         Err(error) => return result([Passed, Failed, NotRun], said(&error)),
     };
@@ -152,7 +156,7 @@ pub(crate) async fn run(
 }
 
 /// The service account of a key as the field holds it: the JSON itself,
-/// or the path of the file holding it.
+/// or the path of the file holding it, which is read here and now.
 pub(crate) fn account_of(key: &str) -> Result<ServiceAccount, Error> {
     let trimmed = key.trim();
     if trimmed.starts_with('{') {
@@ -160,7 +164,12 @@ pub(crate) fn account_of(key: &str) -> Result<ServiceAccount, Error> {
     }
     let json = std::fs::read_to_string(trimmed).map_err(|e| Error::Extension {
         ext: crate::ID,
-        source: t!("gcs-test-key-file", path = trimmed, error = e.to_string()).into(),
+        source: t!(
+            "gcs-test-key-file",
+            path = path_to_show(trimmed),
+            error = e.to_string()
+        )
+        .into(),
     })?;
     ServiceAccount::parse(&json)
 }

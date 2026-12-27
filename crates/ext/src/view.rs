@@ -34,7 +34,7 @@
 use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use types::Location;
@@ -76,7 +76,17 @@ pub struct Compare {
     pub left: String,
     /// What the right side is.
     pub right: String,
-    result: Mutex<Option<Result<Arc<Diff>, String>>>,
+    result: Mutex<Found>,
+}
+
+/// The result of a comparison: the difference, or why there is none.
+type Compared = Result<Arc<Diff>, String>;
+
+#[derive(Default)]
+struct Found {
+    result: Option<Compared>,
+    /// Who waits for it.
+    tell: Option<Box<dyn FnOnce(Compared) + Send>>,
 }
 
 impl fmt::Debug for Compare {
@@ -102,24 +112,68 @@ impl Compare {
             title: title.into(),
             left: left.into(),
             right: right.into(),
-            result: Mutex::new(None),
+            result: Mutex::default(),
         })
     }
 
     /// Stores the result; the UI shows it on its next frame.
     pub fn finish(&self, result: Result<Diff, types::Error>) {
-        *self.result.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(result.map(Arc::new).map_err(|e| e.to_string()));
+        self.finish_as(result.map_err(|e| e.to_string()));
+    }
+
+    /// [`finish`](Self::finish) for a comparison made elsewhere, whose
+    /// error is in words already.
+    pub fn finish_as(&self, result: Result<Diff, String>) {
+        let result = result.map(Arc::new);
+        let tell = {
+            let mut found = self.found();
+            found.result = Some(result.clone());
+            found.tell.take()
+        };
+        if let Some(tell) = tell {
+            tell(result);
+        }
+    }
+
+    /// Has `tell` called with the result: now when it is there, and
+    /// otherwise by [`finish`](Self::finish), before that returns. For a
+    /// comparison shown elsewhere; the last one counts.
+    ///
+    /// ```
+    /// use std::sync::mpsc;
+    ///
+    /// use ext::{Compare, Diff};
+    ///
+    /// let (tell, told) = mpsc::channel();
+    /// let compare = Compare::pending("a and b", "a", "b");
+    /// compare.on_finish(move |result| tell.send(result).unwrap());
+    /// assert!(told.try_recv().is_err());
+    /// compare.finish(Ok(Diff::Binary { identical: true }));
+    /// assert_eq!(*told.try_recv().unwrap().unwrap(), Diff::Binary { identical: true });
+    /// ```
+    pub fn on_finish(&self, tell: impl FnOnce(Result<Arc<Diff>, String>) + Send + 'static) {
+        let result = {
+            let mut found = self.found();
+            if found.result.is_none() {
+                found.tell = Some(Box::new(tell));
+                return;
+            }
+            found.result.clone()
+        };
+        if let Some(result) = result {
+            tell(result);
+        }
+    }
+
+    fn found(&self) -> MutexGuard<'_, Found> {
+        self.result.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The result, once the job has finished: the diff, or why there is
     /// none.
     #[must_use]
     pub fn result(&self) -> Option<Result<Arc<Diff>, String>> {
-        self.result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.found().result.clone()
     }
 }
 

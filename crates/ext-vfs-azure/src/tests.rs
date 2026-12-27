@@ -151,7 +151,7 @@ fn the_schema_and_the_extension_register() {
         Err(types::Error::Unsupported(_))
     ));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let mut registry = Registry::with_platform(fake);
+    let mut registry = Registry::with_host(platform::lend(fake));
     registry.load(&ext).unwrap_or_else(|e| panic!("{e}"));
     let provider = &registry.providers()[0];
     assert_eq!(provider.id(), PROVIDER_ID);
@@ -174,7 +174,7 @@ fn the_schema_and_the_extension_register() {
 fn capabilities_say_what_each_place_offers() {
     english();
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = AzureProvider::new(Arc::new(AzureConnections::new(fake)));
+    let provider = AzureProvider::new(Arc::new(AzureConnections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     let creating = Capabilities::CREATE_DIR | Capabilities::CREATE_FILE;
 
@@ -230,7 +230,7 @@ fn a_container_name_is_checked_against_the_naming_rules() {
     // The provider answers for the place a folder would be made at: a
     // container at an account, nothing below one.
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let provider = AzureProvider::new(Arc::new(AzureConnections::new(fake)));
+    let provider = AzureProvider::new(Arc::new(AzureConnections::new(platform::lend(fake))));
     let at = |p: &str| Location::new(PROVIDER_ID, p);
     assert_eq!(provider.name_problem(&at("/work/New folder")), characters);
     assert_eq!(provider.name_problem(&at("/work/photos")), None);
@@ -402,7 +402,7 @@ fn recording_server(
 fn provider_at(endpoint: &str) -> AzureProvider {
     use platform::Secrets as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake.clone()));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
     let mut conn = ext::Connection {
         name: "test".into(),
         ..ext::Connection::default()
@@ -548,7 +548,7 @@ fn a_folder_and_a_file_with_a_space_are_put_two_levels_deep() {
 fn the_root_lists_the_accounts_without_a_request() {
     use futures::StreamExt as _;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake)));
     let provider = AzureProvider::new(Arc::clone(&conns));
     conns.update(vec![ext::Connection {
         name: "work".into(),
@@ -591,7 +591,7 @@ fn store_provider() -> Option<(AzureProvider, Arc<AzureConnections>)> {
         return None;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake.clone()));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
     let provider = AzureProvider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -777,7 +777,7 @@ fn against_a_store_list_upload_download_move_across_containers_and_delete_round_
         return;
     };
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = Arc::new(AzureConnections::new(fake.clone()));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
     let provider = AzureProvider::new(Arc::clone(&conns));
     let mut conn = ext::Connection {
         name: "test".into(),
@@ -1260,7 +1260,7 @@ fn the_connector_tests_with_the_typed_key_or_the_keychain_s() {
         )
     });
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let conns = AzureConnections::new(fake.clone());
+    let conns = AzureConnections::new(platform::lend(fake.clone()));
     fake.store_secret(&ext::secret_key(PROVIDER_ID, "saved", "key"), DEV_KEY)
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(conns.checks().len(), 3);
@@ -1314,4 +1314,60 @@ fn against_a_store_the_connection_test_is_good_and_a_wrong_key_is_not() {
     assert_eq!(lines[0].0, ext::CheckOutcome::Passed, "{lines:?}");
     // The emulator answers a wrong key with `AuthorizationFailure`.
     assert_ne!(lines[1].0, ext::CheckOutcome::Passed, "{lines:?}");
+}
+
+/// The interface keeps whether a connection is open until it is told of a
+/// change, and it is told once for each, when it may ask at once.
+#[test]
+fn a_connection_that_opens_or_closes_is_told_of_once() {
+    use std::sync::Mutex;
+
+    use ext::Connector as _;
+    use platform::Secrets as _;
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let conns = Arc::new(AzureConnections::new(platform::lend(fake.clone())));
+    let connection = |account: &str| {
+        let settings = [("account", account)];
+        let settings = settings.map(|(key, text)| (key.to_owned(), text.to_owned()));
+        ext::Connection {
+            name: "work".into(),
+            settings: settings.into(),
+        }
+    };
+    let key = ext::secret_key(PROVIDER_ID, "work", "key");
+    fake.store_secret(&key, "c2VjcmV0")
+        .unwrap_or_else(|e| panic!("{e}"));
+    // What it answers when it says that it changed.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (tell, asked) = (Arc::clone(&told), Arc::downgrade(&conns));
+    conns.on_change(Arc::new(move || {
+        let open = asked
+            .upgrade()
+            .is_some_and(|conns| conns.is_connected("work"));
+        tell.lock().unwrap_or_else(|e| panic!("{e}")).push(open);
+    }));
+    let said = || std::mem::take(&mut *told.lock().unwrap_or_else(|e| panic!("{e}")));
+    let open = || {
+        let client = runtime::block_on(conns.client("work"));
+        client.map_or_else(|e| panic!("{e}"), drop);
+    };
+
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && !conns.is_connected("work"));
+    // Opened by whoever needs it first, a listing for one.
+    open();
+    open();
+    assert_eq!(said(), [true]);
+    conns.update(vec![connection("one")]);
+    assert!(said().is_empty() && conns.is_connected("work"));
+    conns.disconnect("work");
+    conns.disconnect("work");
+    assert_eq!(said(), [false]);
+    // One that is another now is closed, and one that is gone.
+    open();
+    conns.update(vec![connection("two")]);
+    assert_eq!(said(), [true, false]);
+    open();
+    conns.update(Vec::new());
+    assert_eq!(said(), [true, false]);
 }

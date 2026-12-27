@@ -11,7 +11,14 @@ repository.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
 # ICO and CUR with their BMP and PNG entries; ICNS with its PNG and
@@ -22,6 +29,7 @@ icns = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+sys = { workspace = true }
 runtime = { workspace = true }
 vfs-local = { workspace = true }
 platform = { workspace = true }

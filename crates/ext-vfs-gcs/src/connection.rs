@@ -2,10 +2,11 @@
 //! client per project, built on first use.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ext::Host;
 use ext::Text;
-use ext::platform::Platform;
 use ext::{
     Connection, ConnectionForm, ConnectionReaction, ConnectionSchema, ConnectionTest,
     ConnectionTestForm, Connector, Field, async_trait, secret_key,
@@ -13,7 +14,7 @@ use ext::{
 use types::{CancelToken, Error, ProviderId};
 
 use crate::PROVIDER_ID;
-use crate::auth::ServiceAccount;
+use crate::auth::{ServiceAccount, path_to_show};
 use crate::client::{GcsClient, message};
 
 /// The field keys of the *Add connection…* dialogue and `rick.toml`.
@@ -50,18 +51,36 @@ pub fn schema() -> ConnectionSchema {
 struct Conn {
     settings: Connection,
     client: tokio::sync::Mutex<Option<Arc<GcsClient>>>,
+    /// Whether there is a client, for those who cannot wait for the lock.
+    /// It changes with that held.
+    open: AtomicBool,
 }
+
+/// Whoever follows the connections.
+type Tell = Arc<dyn Fn() + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `work` where it may wait: the plugin has one thread for everything
+/// else, and to read a secret, a file or the system's certificates takes as
+/// long as it takes.
+pub(crate) async fn waiting<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    ext::runtime::blocking(work)
+        .await
+        .unwrap_or_else(|lost| Err(Error::Io(std::io::Error::other(lost))))
+}
+
 /// The connector: the connections the application handed over and their
 /// clients.
 pub struct GcsConnections {
-    platform: Arc<dyn Platform>,
+    host: Arc<dyn Host>,
     schema: ConnectionSchema,
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
+    tell: Mutex<Option<Tell>>,
 }
 
 impl std::fmt::Debug for GcsConnections {
@@ -76,11 +95,21 @@ impl GcsConnections {
     /// No connections yet; the application hands them over through
     /// [`Connector::update`].
     #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
+    pub fn new(host: Arc<dyn Host>) -> Self {
         Self {
-            platform,
+            host,
             schema: schema(),
             conns: Mutex::new(BTreeMap::new()),
+            tell: Mutex::new(None),
+        }
+    }
+
+    /// Says that a connection was opened or closed. No lock is held here:
+    /// whoever hears of it may ask at once.
+    fn changed(&self) {
+        let tell = lock(&self.tell).clone();
+        if let Some(tell) = tell {
+            tell();
         }
     }
 
@@ -105,38 +134,37 @@ impl GcsConnections {
         let settings = &conn.settings;
         let project = settings
             .get(field::PROJECT)
-            .ok_or_else(|| message(ext::t!("gcs-no-project", name = name)))?;
-        let platform = Arc::clone(&self.platform);
+            .ok_or_else(|| message(ext::t!("gcs-no-project", name = name)))?
+            .to_owned();
+        let endpoint = settings.get(field::ENDPOINT).unwrap_or_default().to_owned();
+        let host = Arc::clone(&self.host);
         let key = secret_key(PROVIDER_ID, name, field::KEY);
-        let secret = ext::runtime::handle()
-            .spawn_blocking(move || -> Result<Option<String>, Error> {
-                let Some(secret) = platform.get_secret(&key)? else {
-                    return Ok(None);
-                };
-                let trimmed = secret.trim();
-                if trimmed.starts_with('{') {
-                    Ok(Some(trimmed.to_owned()))
-                } else {
-                    std::fs::read_to_string(trimmed).map(Some).map_err(|e| {
-                        message(ext::t!(
-                            "gcs-key-file",
-                            path = trimmed,
-                            error = e.to_string()
-                        ))
+        let client = waiting(move || {
+            let account = match host.get_secret(&key)? {
+                None => None,
+                Some(secret) => {
+                    let trimmed = secret.trim();
+                    Some(if trimmed.starts_with('{') {
+                        ServiceAccount::parse(trimmed)?
+                    } else {
+                        let json = std::fs::read_to_string(trimmed).map_err(|e| {
+                            message(ext::t!(
+                                "gcs-key-file",
+                                path = path_to_show(trimmed),
+                                error = e.to_string()
+                            ))
+                        })?;
+                        ServiceAccount::parse(&json)?
                     })
                 }
-            })
-            .await
-            .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))?;
-        let account = secret
-            .map(|json| ServiceAccount::parse(&json))
-            .transpose()?;
-        let client = Arc::new(GcsClient::new(
-            project,
-            settings.get(field::ENDPOINT).unwrap_or_default(),
-            account,
-        )?);
+            };
+            GcsClient::new(&project, &endpoint, account)
+        });
+        let client = Arc::new(client.await?);
         *slot = Some(Arc::clone(&client));
+        conn.open.store(true, Ordering::Release);
+        drop(slot);
+        self.changed();
         Ok(client)
     }
 }
@@ -165,9 +193,18 @@ impl Connector for GcsConnections {
                 Arc::new(Conn {
                     settings: connection.clone(),
                     client: tokio::sync::Mutex::new(None),
+                    open: AtomicBool::new(false),
                 })
             });
             conns.insert(connection.name, conn);
+        }
+        let closed = old.iter().any(|(name, conn)| {
+            let kept = conns.get(name).is_some_and(|now| Arc::ptr_eq(now, conn));
+            !kept && conn.open.load(Ordering::Acquire)
+        });
+        drop(conns);
+        if closed {
+            self.changed();
         }
     }
 
@@ -179,16 +216,25 @@ impl Connector for GcsConnections {
     }
 
     fn disconnect(&self, name: &str) {
-        if let Ok(conn) = self.conn(name)
-            && let Ok(mut slot) = conn.client.try_lock()
-        {
-            *slot = None;
+        let closed = self.conn(name).is_ok_and(|conn| {
+            let slot = conn.client.try_lock();
+            slot.is_ok_and(|mut slot| {
+                conn.open.store(false, Ordering::Release);
+                slot.take().is_some()
+            })
+        });
+        if closed {
+            self.changed();
         }
     }
 
     fn is_connected(&self, name: &str) -> bool {
         self.conn(name)
-            .is_ok_and(|conn| conn.client.try_lock().is_ok_and(|slot| slot.is_some()))
+            .is_ok_and(|conn| conn.open.load(Ordering::Acquire))
+    }
+
+    fn on_change(&self, tell: Tell) {
+        *lock(&self.tell) = Some(tell);
     }
 
     /// What there is to say about the form: what the key field takes, and
@@ -216,12 +262,9 @@ impl Connector for GcsConnections {
         let key = match (typed.is_empty(), form.name) {
             (false, _) => Ok(Some(typed.to_owned())),
             (true, Some(name)) => {
-                let platform = Arc::clone(&self.platform);
+                let host = Arc::clone(&self.host);
                 let key = secret_key(PROVIDER_ID, name, field::KEY);
-                ext::runtime::handle()
-                    .spawn_blocking(move || platform.get_secret(&key))
-                    .await
-                    .unwrap_or_else(|join| Err(Error::Io(std::io::Error::other(join))))
+                waiting(move || host.get_secret(&key)).await
             }
             (true, None) => Ok(None),
         };

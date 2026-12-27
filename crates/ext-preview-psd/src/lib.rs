@@ -43,8 +43,8 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Block, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame,
     Icon, Image, InfoSection, Inline, Manifest, Platforms, Points, PreviewControl, PreviewDoc,
-    Previewer, Provider, Registry, RenderRequest, Style, Text, TextBlock, TextLayer, Transport,
-    Version, async_trait, t,
+    Previewer, Provider, Registry, RenderRequest, Style, Text, TextBlock, TextLayer, Version,
+    async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -119,7 +119,13 @@ impl Extension for PsdPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(PsdPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(PsdPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Previews Photoshop files.
 #[derive(Debug, Default)]
@@ -236,7 +242,7 @@ impl PsdDoc {
                 blocks.push(Block::Image(Image {
                     alt: t!("preview-psd-thumbnail"),
                     source: String::new(),
-                    data: Some(Arc::clone(&small.jpeg)),
+                    data: Some(Arc::clone(&small.jpeg).into()),
                 }));
             }
             Arc::new(Document { blocks })
@@ -492,10 +498,6 @@ impl PreviewDoc for PsdDoc {
 
     fn set_control(&mut self, _id: ControlId, _value: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("no such control"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

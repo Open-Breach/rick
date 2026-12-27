@@ -17,6 +17,8 @@ which needs the GStreamer development files to build; without the feature,
 without the runtime, or without the plug-in a file needs, the preview
 shows the metadata and says what is missing. It is a plugin (`cdylib`,
 loaded from `plugins/preview-media/`) and an `rlib` for the binary's
-opt-in `preview-media` feature. It depends on `ext` and `types` only;
-`rick` (behind the feature) and `tests` link it, and the plugin host loads
-it.
+opt-in `preview-media` feature. The plugin ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the
+feature `boundary`, and with `gstreamer` where it is asked for that. It may
+depend on `ext` and `types`, and with `boundary` on `plugin-sdk`; `rick`
+(behind the feature) and `tests` link it, and the plugin host loads it.

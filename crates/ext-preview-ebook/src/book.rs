@@ -3,9 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
-use std::sync::Arc;
 
-use ext::{Block, Document, Inline, Style, t};
+use ext::{Block, Buffer, Document, Inline, Style, t};
 use ext_preview_markup::{IMAGE_LIMIT, IMAGES_LIMIT, WINDOW, document, html};
 use types::CancelToken;
 use zip::result::ZipError;
@@ -42,7 +41,7 @@ pub(crate) struct Page {
 #[derive(Default)]
 struct Pictures {
     /// By their files, so that one shown often is read once.
-    read: HashMap<String, Option<Arc<[u8]>>>,
+    read: HashMap<String, Option<Buffer>>,
     bytes: usize,
     /// Those beyond the limits.
     left_out: HashSet<String>,
@@ -61,7 +60,7 @@ pub(crate) struct Book {
     files: Vec<File>,
     pub chapters: Vec<Chapter>,
     /// The picture of the cover, as the book holds it.
-    pub cover: Option<Arc<[u8]>>,
+    pub cover: Option<Buffer>,
     /// Whether the text or the pictures, or some of them, are encrypted.
     pub protected: bool,
 }
@@ -287,7 +286,7 @@ impl Book {
             blocks.push(Block::Image(ext::Image {
                 alt: String::new(),
                 source: String::new(),
-                data: Some(Arc::clone(cover)),
+                data: Some(cover.clone()),
             }));
         }
         Page {

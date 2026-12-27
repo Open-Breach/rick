@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phase 1 (§13) is being built since 2026-12-25; it changes nothing at the library boundary. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand, and nothing else here is built. Numbers marked *proposed* are open.
+Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 to 3 (§13) are built: every plugin that ships as a library of its own is behind the C interface. The previewers for text, code, pictures and PDF, the local file system and the core actions are part of the binary and stay so. The old loader is still there, and the releases and the registry work as before; both wait for phases 4 and 5. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for them. Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 
@@ -15,14 +15,14 @@ Out of scope: a WASM host, plugins in a process of their own, permissions that a
 ## 2. Where it stands
 
 - A plugin shares `types`, `runtime` and `ext` with the binary as Rust dynamic libraries. Rust has no stable binary layout, so the host refuses a plugin whose `rick`, `toolchain` or `api_version` is not its own. In practice a build of a plugin loads in one build of Rick.
-- `API_VERSION` does not cover all of the contract. `ext` re-exports the whole of `platform`, and on 2026-12-02 the method `watch_accent` of a platform trait was replaced (`32175d8`) while the API version stayed at 25. The check on `rick` is what protects a release today.
+- `API_VERSION` does not cover all of the contract. Until 2026-12-25 `ext` re-exported the whole of `platform`, and on 2026-12-02 the method `watch_accent` of a platform trait was replaced (`32175d8`) while the API version stayed at 25. The check on `rick` is what protects a release today.
 - The contract holds types that exist only inside one Rust build: ids and labels as `&'static str`, closures (`Form.preview`, `Selector.matches`, `Continuation`), borrowed returns (`text_layer`, `columns`), trait objects, and types of `tokio`, `futures` and `smallvec`.
 - On 2026-11-18 a C ABI was put aside, because it rewrites the `ext` boundary and every plugin while the API still moves. Since then versions 23 to 26 only added to the contract, as 22 had three days earlier. Version 27, the first part of phase 1, replaced two methods, and what follows of phase 1 changes more; the traits settle when it is done. §4 answers the first objection: the traits stay.
 - Release 0.6.2 carries 36 plugin packages, about 276 MB.
 
 What is not general enough:
 
-- **Rick knows plugins by name.** Until 2026-12-25 it chose a plugin's icon, a provider's section and the archive job's icon that way. It gave their actions their icons and their places in the menus by id or group name as well. What is left: `shell.rs` hands a rename of several entries to `rename.bulk`, `app/src/lib.rs` starts `terminal.console` and `installer.run` itself, and `app/src/thumbnails.rs` names `preview-office`.
+- **Rick knows plugins by name.** Until 2026-12-25 it chose a plugin's icon, a provider's section and the archive job's icon that way. It gave their actions their icons and their places in the menus by id or group name as well. It also handed a rename of several entries, the console of a script, the start of an AppImage and Enter in the Trash to four actions it knew by id; each declares that role now. What is left: `app/src/integration.rs` runs the installer's command `install-rick`, and `app/src/thumbnails.rs` names `preview-office`, whose thumbnails are drawn one at a time.
 - **Three form models.** Until 2026-12-25 `SettingKind`, `ConnectionFieldKind` and `FieldKind` described the same fields three times. Since then there is `FieldKind` alone.
 - **Contributions that are no extension point.** Virtual locations and connectors are counted as `provider`; settings and commands are counted as nothing.
 
@@ -54,7 +54,7 @@ A plugin has its own copy of the standard library, of `tokio` where it uses it, 
 
 - **Jobs** belong to the host. Starting one is a call that returns its id at once, so the pane is booked before the action returns. The SDK reports progress, pause and the result.
 - **Cancel and pause are pushed into the plugin**, which checks a flag in its own memory. A check never crosses.
-- **Threads.** The plugin's `tokio` runtime has one thread and starts on first use, so a plugin that is never asked to do anything asynchronous has none. Blocking work goes to the host's pool.
+- **Threads.** The plugin's `tokio` runtime has one thread and starts on first use, so a plugin that is never asked to do anything asynchronous has none. Blocking work goes to the host's pool. That one thread carries everything a remote plugin has under way, so what looks harmless counts as well: opening a key file, reading the system's certificates, signing.
 - **Translations** are looked up by the host, `t!` included, so the chosen language and the user's own files hold for every plugin.
 - **Logging and notices** (`tracing`, `ext::attention`) are forwarded; records below the host's log level are dropped before they cross.
 
@@ -87,12 +87,15 @@ The host offers two more, because they are called too often or too early for a n
 | Decorations | Badges, tints and cells for a batch of entries |
 | Action context, availability | One context for all actions of a plugin, and one answer for each of them |
 | Frame, document state | Pixels or text of a page, and what else changed with it |
-| Playback, terminal screen, table rows, archive rows, document nodes | What the preview, a console and a media file show |
+| Terminal screen, table rows, archive rows, document nodes | What the preview and a console show |
 | Rows of a form's preview | One per selected entry, on every key |
+| Hunks and rows of a comparison | The differences of two texts, the entries of two folders |
 | Buffer | Bytes of a file, pixels, pictures: memory with an owner |
 | Error, progress, change of a folder | As in `types` |
 
-Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for the plugins that have not moved. The others come with the first plugin that needs them.
+Phase 2 defined those the gate of §10 measures; the others came with the first plugin that needed them, in phase 3. Protocol 2 came with the icon, markup, archive, 3D and media previews: table rows, archive rows, document nodes, the toggles and pointer gestures of a document, its playback as an object of its own whose few numbers are plain arguments, the message about a missing library, and at registration the config folder and the settings. The actions brought the rows of a form's preview, a comparison with its hunks and rows, forms, undo and redo, the rest of an action after its form, the user's terminal, and the questions of a job about names that are taken: each is an item of the job's call, answered by a call of its own. The search plugins brought search indexes, and that a translation file is with Rick before the plugin goes on registering: a connector that finds nothing to connect to says so while the plugin still registers. The remaining plugins brought the rest: a provider's writes, transfers and watches; connectors with their dialogue, their test and their state; questions to the user; commands; a decorator's panel, timelines and *changed*; an action that leads to a location, to rows to select or to a text that comes later; buttons and the choice of a part in a document, and its own picture for the Icons view.
+
+What the SDK does not carry it refuses when the plugin registers it, with its name. What cannot be known at registration, the question of a job about something that failed, ends the job instead of looking like an answer of the user. A preview that draws with the GPU itself (`Frame::External`) cannot cross and is answered *unsupported*.
 
 **How a structure grows:**
 
@@ -106,7 +109,7 @@ Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for th
 **What may cross:**
 
 - Only integers, floating point numbers, pointers with a length and function pointers. No Rust type, no C++ type, no string that ends at a zero byte. All platforms of Rick are 64-bit and little-endian, and the contract says so.
-- **Text is UTF-8, a path is bytes**, and the two are different types. On Unix a path is the raw bytes, on Windows WTF-8. The adapters convert it themselves: Rust does not promise the encoding `OsStr` uses inside from one version to the next.
+- **Text is UTF-8, a path is bytes**, and the two are different types. On Unix a path is the raw bytes, on Windows WTF-8. That is what `OsStr` uses inside with every compiler so far, so the adapters hand its bytes on; Rust does not promise it, and should it change, the side built with that compiler converts.
 - The I/O kinds of an error have Rick's own numbers, since Rust's have none. They must survive, because Rick acts on them: *not found* means that a name is free, *unsupported* that Rick does the work itself.
 - The ids of local files are part of the contract, too. A search plugin builds them itself, and selection and badges match by them.
 - The receiver checks what Rust checked before: lengths, UTF-8, the size of a frame against its width and height, numbers of an enumeration.
@@ -127,8 +130,10 @@ Phase 2 defines those the gate of §10 measures; `plugin-probe` stands in for th
 
 - Bytes of a file are asked for with a maximum and never sent ahead, so nothing is downloaded that nobody reads.
 - A batch of entries holds at most 1,024. A stream starts with credit for one; the credit for the next is given when the pane has taken the last one, not when it has arrived. Only the items of a stream use credit, so progress, *changed* and the last event are always sent. A watch without credit keeps no queue: it sends one *list again* when it has credit.
-- Finishing a written file and giving up on it are two different calls. `release` without the first gives up.
-- A dropped stream or future cancels its call. A cancelled job shows as cancelled when the plugin's last event arrives, or after 10 seconds without it (*proposed*); later events of that call are ignored, and handles and buffers in them given back.
+- Finishing a written file and giving up on it are two different calls. `release` without the first gives up. A write hands over at most 1 MiB, and the next one waits until it was taken.
+- What a provider can do depends on the protocol as well: Rick asks a plugin of an older one for nothing its protocol lacks, and offers the user only what is left.
+- An error crosses with its kind and its text, and without the number the system gave it.
+- A dropped stream or future cancels its call. A copy or transfer that was cancelled before it began is not asked for. A cancelled `open` of a preview waits for the plugin's last event, since the work takes memory until then. Once it is open, the document hears of a cancel through a call of its own (`document.cancel`), also while a page is drawn. A cancelled job shows as cancelled when the plugin's last event arrives, or after 10 seconds without it (*proposed*); later events of that call are ignored, and handles and buffers in them given back.
 
 ## 6. Calls and how they change
 
@@ -144,7 +149,7 @@ The protocol has one version, a whole number that starts at 1 and goes up by one
 - **A new argument** has a new key. Its absence means what the call meant before it existed. A handle or a buffer is sent in a new argument or field only to a side whose protocol has it, since a receiver cannot give back what it does not know.
 - **A new call** has a new name. A side that does not know it answers *unknown call*, and the adapter does what the trait's default does today.
 - **A new structure, or a field at the end of one** (§5).
-- **A new variant** of an enumeration is sent only to a side whose protocol has it. Every enumeration also names what an unknown variant is read as: an unknown field of a form as a line of text, unknown content of a preview as the text `render` gives. Where no reading is harmless, as for what an action answers, that is written down and the variant is refused.
+- **A new variant** of an enumeration is sent only to a side whose protocol has it. Every enumeration also names what an unknown variant is read as: an unknown field of a form as a line of text, unknown content of a preview as the text `render` gives. Where no reading is harmless, as for what an action answers, that is written down and the variant is refused; where one can be missing, as an action's place in the menu, it is passed over.
 - A name or key is never used again, never changes its type or meaning, and nothing is removed within a generation. An argument a call has had from the start goes on being sent, also beside one that says more. A receiver that misses one that is not marked optional answers with an error before it does anything, and never assumes a value.
 
 Each side tells the other the protocol it speaks when the plugin is loaded, so both can hold to these rules.
@@ -152,9 +157,10 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 **What is asked often is kept by the host.** A call is expected to be cheap (§10), but the UI asks many things on every frame. The host adapter therefore keeps the answers:
 
 - Ids, columns, scopes, titles, shortcuts and labels come once, at registration. A label may depend on the language and on nothing else.
-- The state of a connection, the availability of a search index and the info panel's section are kept until the plugin says *changed*. An answer is not kept when *changed* arrived while it was being asked for; it is asked for again.
-- Whether a decorator applies to a location is asked when the folder is listed, and kept until it is listed again or the decorator says *changed*.
-- The answers to opening a document, to setting a control and to drawing a frame each say which of the document's facts changed: sections, status, controls, content, text. Only those are asked for again. A document whose content the pane lays out itself never draws a frame.
+- The state of a connection, the availability of a search index and the info panel's section are kept until the plugin says *changed*. An answer is not kept when *changed* arrived while it was being asked for; it is asked for again. The section is dropped as well when Rick tells the decorator to forget a folder.
+- Whether a decorator applies to a location is asked when the folder is listed, and kept until it is listed again or the decorator says *changed*. (Protocol 1 asks each time; it is one small call per frame.)
+- Whether its actions apply is asked when a context menu, the application menu or the command list opens, and again when what it is about changes under it: the selection and its rows, the folder, or that of the other pane. It is not asked in every frame, since the question brings the whole selection. Here it is the menu that keeps the answers, not the adapter, which does not know when one opens. An answer that changes for another reason shows when the menu is opened again. (The menu of a row of the side panel has no selection and asks each time.)
+- The answers to opening a document, to setting a control, to choosing a part and to drawing a frame or the picture for the Icons view each say which of the document's facts changed: sections, status, controls, content, text. Only those come along with the answer; after a call that failed Rick asks for them. A document whose content the pane lays out itself never draws a frame.
 - A terminal's screen is asked for with the number of the last one, and *unchanged* is an answer.
 
 **The check in CI.** The structures with their size and the position of every field, and the names, keys, types and variants of the calls, are written to a committed file. A test fails when a line of it changes or goes; adding a line without raising the protocol version fails too.
@@ -168,7 +174,7 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 - For a plugin of the new kind, **`protocol` and `protocol_min`** take the place of `rick`, `toolchain` and `api_version` as what decides: the protocol the plugin was built with and the oldest it can work with. `rick` and `toolchain` stay as information. The old kind keeps today's check until phase 5.
 - **Unknown keys are ignored**, so an older Rick reads the manifest of a newer plugin and can say what is wrong with it. Rick does so since 2026-12-25. Rick 0.6.2 and older refuse a file with an unknown key and show only the plugin's name and that it was built for another Rick.
 - **`icon`** — a name from the icon set, as `places.toml` stores one. Without it the plugin gets the puzzle piece.
-- *(done)* **Contributions** are one list (§12, decision 8), each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu and default shortcut; providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
+- *(done)* **Contributions** are one list (§12, decision 8), each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu, default shortcut and what Rick hands over to it (a rename of several entries, a script's console, the start of a program, a restore from the Trash); providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
 - The markers, the connection titles and the other triggers of `specs/plugin-distribution.md` §5 stay. `permissions` comes with the trust check of `specs/system-integration.md` §9.
 - *(done)* Labels are translation keys, and the plugin's translation files lie beside the manifest, so a label is right before the code is loaded.
 - `cargo xtask bundle` writes the file from the extension as today; nobody maintains it by hand.
@@ -180,18 +186,18 @@ In `ext` itself:
 - *(done)* **A source's properties** are one structure a provider answers for a location: the preview limit, *Always preview*, and what comes later. It replaces the two `remote_preview_…` methods.
 - *(done)* A provider's section comes from its manifest entry, and the two lists in `vfs-rick` go.
 
-**What the boundary needs from the traits.** Found by going through the contract and its callers on 2026-12-25. Each is done before the first plugin that needs it moves (§13):
+**What the boundary needs from the traits.** Found by going through the contract and its callers on 2026-12-25. Each was done before the first plugin that needs it moved (§13):
 
-- `Decorator::decorate` runs on the UI thread and gets every entry of the folder, again after each change. The host hands the entries over in pieces and looks at its time budget in between, and a decorator that does not look at them says so and gets none; ZFS is one.
-- `Action::availability` gets a way to be asked once for all actions of a plugin. Today each is asked on every frame a menu is open, with the whole selection.
-- `Frame::Rgba` and the pictures of a document get a pixel type that can own foreign memory. With `Arc<[u8]>` every video frame is copied once more.
-- `Grid::cells` is asked for the visible rows and not for each cell.
-- `HeaderIcon::Glyph` takes an icon's name. Git's clone dialogue passes the code point of the icon font, which ties the plugin to one version of that font.
-- `Error::Unsupported` holds a text that may be owned, since one that arrives from a plugin is not `'static`.
-- `Connector`, `SearchIndex` and `Decorator`, for its panel, get a way to say *changed*. Today the UI asks them again and again, and the ZFS panel, for one, never says that its job has ended.
-- `PreviewDoc::transport` gives the playback as an object of its own that can be used while a frame is drawn, and not as a borrow of the document.
-- The terminal, SSH and 3D preview plugins read their settings through `SettingsStore` and not from the file.
-- Places that wait inside an immediate call stop doing so: Git's log, blame and add, and the clipboard read of its clone; SVN's log, which asks the server, and its add before a commit; Git and SVN looking for the work tree in `applies_to`; the installer reading the volumes and removing an orphaned folder; SSH reading its files in `schema`, `update` and `source_properties`; Compress collecting its sources; Rename reading the folder on every key.
+- *(done)* `Decorator::decorate` runs on the UI thread and gets every entry of the folder, again after each change. The host hands the entries over in pieces and looks at its time budget in between, and a decorator that does not look at them says so and gets none; ZFS is one.
+- *(done)* `Action::availability` gets a way to be asked once for all actions of a plugin, and a menu keeps the answers while it is open (§6).
+- *(done)* `Frame::Rgba` and the pictures of a document get a pixel type that can own foreign memory. With `Arc<[u8]>` every video frame is copied once more.
+- *(done)* `Grid::cells` is asked for the visible rows and not for each cell.
+- *(done)* `HeaderIcon::Glyph` takes an icon's name. Git's clone dialogue passes the code point of the icon font, which ties the plugin to one version of that font.
+- *(settled)* `Error::Unsupported` keeps its fixed text. One that arrives from a plugin is kept for the life of the process like an id, up to 4,096 different ones of 256 bytes, so the type did not have to change.
+- *(done)* `Connector`, `SearchIndex` and `Decorator`, for its panel, get a way to say *changed*. Before, the UI asked them again and again, and the ZFS panel, for one, never said that its job had ended.
+- *(done)* `PreviewDoc::transport` gives the playback as an object of its own that can be used while a frame is drawn, and not as a borrow of the document.
+- *(done)* The terminal, SSH and 3D preview plugins read their settings through `SettingsStore` and not from the file.
+- *(done)* Places that wait inside an immediate call stop doing so: Git's log, blame and add, and the clipboard read of its clone; SVN's log, which asks the server, and its add before a commit; Git and SVN looking for the work tree in `applies_to`; the installer reading the volumes and removing an orphaned folder; SSH reading its files in `schema`, `update` and `source_properties`; ZFS asking `zfs` for its file systems and snapshots; Compress collecting its sources; Rename reading the folder on every key.
 
 ## 8. Compatibility
 
@@ -201,20 +207,18 @@ In `ext` itself:
 - **Plugins of others** (§12, decision 5) are allowed: anyone may build one, and it falls under the trust on first use of `specs/system-integration.md` §9, which is specified and not built. It is built in phase 4, before the SDK is published (§12, decision 7); until then a plugin in the user's folder loads without a question. That the boundary may still change until phase 5 is done is said in the SDK's documentation and in the plugin's row in the Extensions dialogue. The SDK is not published to crates.io before that.
 - **The registry.** A build fits when its platform is this platform and its protocol range fits, in place of the comparison of `app_version`. The index needs both numbers; it is specified in `Open-Breach/trebuchet`, `docs/spec.md`, and changes there. Every Rick released before phase 4 goes on reading `app_version`, as one exact release. The builds made for those releases stay in the index as they are, for as long as they are served. A build of the new kind names an `app_version` only where that release can load it.
 - **Versions.** A plugin has its own version and is published when it changed. A release of Rick publishes no plugin that did not change. The packages of a deb or rpm depend on a range of `rick` in place of exactly one version.
-- **Helpers.** `rick-zfs` is shipped with Rick and called by `ext-zfs`, so it is part of the contract between the two: its command line only grows, too. The same holds for any later helper.
+- **Helpers.** `rick-zfs` is shipped with Rick and called by `ext-zfs`, so it is part of the contract between the two: its command line only grows, too. It is written down in `crates/ext-zfs/rick-zfs.txt`, and tests on both sides hold the code to it. The same holds for any later helper.
 - What a plugin still needs a rebuild for: using something new, a fix of its own, another platform, and a real break once its grace is over.
 
 ## 9. Services and loading
 
-**Host services.** A plugin gets a short list and not `platform`. From what the plugins use today: the trash, secrets, the config and home folders, the volumes, running a program detached and as administrator, the terminal, and reading the clipboard. Prompts, name conflicts, settings, jobs, logging, translations, notifications and notices in the Extensions dialogue are there as today. A service the host lacks answers *not supported*. What is pure computation or a plain file system call — `platform::paths`, `platform::fs`, `platform::process`, the 7-Zip binding, the SSH agent's socket — moves to where the SDK can link it, without the desktop's libraries behind it.
+**Host services** *(done)*. A plugin gets a short list, `ext::Host`, and not `platform`. From what the plugins use today: the trash, secrets, the config and home folders, the volumes, running a program detached and as administrator, the terminal, and reading the clipboard. Prompts, name conflicts, settings, jobs, logging, translations, notifications and notices in the Extensions dialogue are there as today. A service the host lacks answers *not supported*. What is pure computation or a plain file system call — paths, the file system, helper processes, the 7-Zip binding, the SSH agent's socket — is the crate `sys`, which the SDK can link without the desktop's libraries behind it. `platform` re-exports it for the kernel, answers the services (`platform::lend`) and so lies above `ext`.
 
-**Loading.**
+**Loading** *(done)*. Every enabled plugin is loaded at the start, on a thread of its own beside the one that makes the window. That thread loads the plugins and then makes the application, with all of them registered; the window stays hidden until its first frame, which waits for the thread. So the window waits for the plugins only where they take longer than it does itself, and nothing in Rick ever sees a plugin missing that is about to come. A command line that a plugin may have a say in loads the plugins first and only then makes the window, if it comes to one: `--help`, `--version`, `--list-plugins`, a bare word (it may be a plugin's command), a `rick://` URL, and what the parser refuses.
 
-1. *At start* Rick reads the manifests and has every action, shortcut, setting, location and file type. No library is opened for the first frame.
-2. *After the first frame* the libraries are loaded in the background, those the open tabs need first.
-3. *On first use* a plugin is loaded at once if the background has not come to it: an action is run, a file it claims is selected, its location is opened, its command is called.
+The draft proposed to open no library before the first frame, to load them after it, and at once on first use. That is not done, because the measurement does not ask for it: on Linux x64 with the default set of 18 plugins and a software renderer (2026-12-27, the median of 25 starts), window and application were up after 73 ms with everything one after the other and after 67 ms side by side; without any plugin it was 66 and 61 ms. What would be left to win there is about 6 ms, and the price is that badges, menu entries, previews, suggestions and the questions Rick asks at its start would have to do without the plugins for some frames. What is not measured: the same start on macOS and Windows, where loading the default set takes 25 to 34 ms and 11 ms, and about 270 ms at the first start after its files were written (bench run of 2026-12-27).
 
-Whether step 2 and 3 are worth it is decided by the measurement of phase 2: where loading everything up front costs a few milliseconds, Rick goes on doing that. Two parts are built either way:
+Two parts are there either way:
 
 - **The registry takes contributions after the start.** Badges, columns and menu entries of a plugin that arrives late appear without a restart. This is also what lets *Install* take effect at once, where the id was not loaded in this run; replacing a loaded plugin still needs a restart. It replaces the restart of `specs/plugin-distribution.md` §1, §7 and §8 for a first install and comes when this draft is accepted; until then *Install* waits for a restart as those sections say.
 - **A tab waits for its plugin.** Today a restored tab whose provider is missing is sent to Home. A tab whose provider is declared by an enabled plugin shows its loading state until the plugin is there, and falls back to Home, with the note it has today, only when the plugin fails. While it waits, the session keeps the tab's own location.
@@ -257,9 +261,10 @@ If they do not hold, the work stops there, phase 1 is kept, and the boundary sta
 
 - **A native plugin can still take Rick down.** A crash in a plugin is a crash of the process. The boundary does not change that, nor what a plugin may touch.
 - **A plugin gets larger**, since it carries what it shared before. The three kernel libraries and the shared standard library go in exchange, once the last plugin has moved.
-- **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs.
-- **Unsafe code** is allowed in `platform` and, for the loader, in `plugins-native`; the host adapter there uses the wrappers of `plugin-abi`. The C interface needs it in `plugin-abi` and in the thin layer of the SDK too (§12, decision 4); `specs/engineering.md` follows when this draft is accepted.
+- **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs. A plugin that links another one (the e-book preview the markup preview, *Compress* the archives) is built in a run of its own before it, since the library would otherwise have two entry points. A moved plugin names every feature of its libraries that it needs: those the rest of the workspace turns on no longer reach it.
+- **Unsafe code** is allowed in `platform`, in `sys`, which was cut out of it, and, for the loader, in `plugins-native`; the host adapter there uses the wrappers of `plugin-abi`. The C interface needs it in `plugin-abi` and in the thin layer of the SDK too (§12, decision 4). `specs/engineering.md` says so.
 - **Two copies of one library.** `pdfium-render` guards pdfium with a lock of its own. The binary (PDF) and the Office plugin each carry a copy, so two locks guard one loaded pdfium. That is so today and stays so; it needs a lock the host lends, or one user of pdfium.
+- **macOS ends a process with too many libraries.** It has 512 keys for data of a thread, and each library that has such data takes one. That is far above what Rick loads, and a run of the tests that loaded every plugin in every test reached it.
 - **An action that asks a question runs twice**, once to ask and once with the answer. That is so today; the SDK's documentation has to say it, since a plugin author elsewhere will not expect it.
 - **WASM and a plugin in its own process** cannot follow a pointer into Rick's memory. The names, arguments and rules stay the same for them, but the values would have to be copied over, which needs an encoding after all. Nothing is built for them now.
 
@@ -282,7 +287,7 @@ One issue each, in this order.
 
 1. **The contract cleaned up** (issue 391) (§7 without the protocol numbers and *What the boundary needs from the traits*; the services and late registration of §9). Useful by itself; the boundary stays the one of today.
 2. **The boundary proven** (issue 392) (§4 to §6, §10, and for the new kind the protocol numbers of §7 and the load check of §8) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
-3. **The plugins moved** (issue 393), a few at a time, both loaders side by side, each after the changes of §7 it needs.
+3. *(done)* **The plugins moved** (issue 393), a few at a time, both loaders side by side, each after the changes of §7 it needs.
 4. **Releases and the registry** (issue 394) (the rest of §8): plugins with versions of their own, old packages tested against every new Rick, and the question before a third-party plugin loads (`specs/system-integration.md` §9).
 5. **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
 

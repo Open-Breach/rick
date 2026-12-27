@@ -35,8 +35,8 @@ const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
 /// How many keys one listing page asks for.
 const PAGE: &str = "1000";
 
-/// Installs ring as the process's rustls crypto provider, once; a second
-/// plugin doing the same is told it is done already and that is fine.
+/// Installs ring as the crypto provider of the rustls linked here, once;
+/// where another did the same, that it is done already is fine.
 pub(crate) fn install_crypto() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
@@ -658,7 +658,9 @@ impl S3Client {
 
     /// Writes a whole object at once.
     pub(crate) async fn put(&self, bucket: &str, key: &str, body: Bytes) -> Result<(), Error> {
-        let hash = hex_sha256(&body);
+        // Megabytes take a while, and the plugin has one thread for all else.
+        let hashed = body.clone();
+        let hash = ext::runtime::compute::run(move || hex_sha256(&hashed)).await;
         let length = body.len().to_string();
         self.send(
             Req::new(Method::PUT, Some(bucket), Some(key))

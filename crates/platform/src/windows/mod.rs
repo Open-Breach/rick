@@ -57,16 +57,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, Interface, PCWSTR, PWSTR, w};
 
+use crate::ImageFormat;
 use crate::Native;
-use crate::fs::windows::{filetime, io_error, wide};
 use crate::traits::{
     Activation, Application, Chrome, ConfigDir, ControlsSide, DesktopBackground, DragSource,
-    DropTarget, Elevate, ElevatedOutput, ImageFormat, IncomingFiles, Monitor, Mount, OpenWith,
-    Point, Properties, PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder,
-    StandardFolders, Terminal, Trash, TrashedItem, Volume, VolumeKind, Volumes, WindowChrome,
-    WindowRef,
+    DropTarget, Elevate, IncomingFiles, Monitor, Mount, OpenWith, Point, Properties,
+    PropertiesOutcome, RecentItem, RecentlyUsed, StandardFolder, StandardFolders, Terminal, Trash,
+    Volume, VolumeKind, Volumes, WindowChrome, WindowRef,
 };
 use crate::{AskShare, ShareAddress};
+use crate::{ElevatedOutput, TrashedItem};
+use sys::fs::windows::{filetime, io_error, wide};
 
 /// `System.Recycle.DeletedFrom`: the folder a recycled item came from.
 const PKEY_RECYCLE_DELETED_FROM: PROPERTYKEY = PROPERTYKEY {

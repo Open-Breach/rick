@@ -214,7 +214,7 @@ pub struct ActionCtx {
     pub pane: PaneId,
     pub location: Location,
     pub selection: Vec<Entry>,
-    pub invoked_from: Invocation,          // ContextMenu | Palette | Shortcut | Menu
+    pub invoked_from: Invocation,          // ContextMenu | Palette | Shortcut | Menu | Script
 }
 
 pub enum ActionOutcome { Done, Started(JobId), Undoable(Box<dyn UndoCommand>) }
@@ -261,7 +261,7 @@ pub trait PreviewDoc: Send {
     fn controls(&self) -> Vec<PreviewControl>;
     /// A toolbar control was used; the next `render` reflects it.
     fn set_control(&mut self, id: ControlId, value: ControlValue) -> Result<(), Error>;
-    fn transport(&mut self) -> Option<&mut dyn Transport>;  // media only: play/pause/seek
+    fn transport(&self) -> Option<Arc<dyn Transport>>;      // media only: play/pause/seek; works while a frame is drawn
 }
 
 pub struct InfoSection { pub id: &'static str, pub title: &'static str, pub icon: Icon, pub rows: Vec<(String, String)> }
@@ -293,6 +293,7 @@ pub trait SearchIndex: Send + Sync + 'static {
     fn id(&self) -> ExtId;
     fn availability(&self) -> Availability;                 // platform backend present?
     fn scope(&self) -> SearchScope;                         // Everywhere | Under(Location)
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>); // called when the index comes or goes
     fn query(&self, q: &Query, cancel: CancelToken) -> BoxStream<'static, Result<Vec<SearchHit>, Error>>;
 }
 

@@ -57,6 +57,16 @@ pub fn local(path: &std::path::Path) -> types::Location {
 /// test's).
 #[must_use]
 pub fn alone(name: &str) -> bool {
+    alone_with(name, &[])
+}
+
+/// [`alone`], with these variables in the environment of the second process.
+///
+/// # Panics
+///
+/// As [`alone`] does.
+#[must_use]
+pub fn alone_with(name: &str, variables: &[(&str, &std::path::Path)]) -> bool {
     /// Names the test of the second process, in its environment.
     const MARK: &str = "RICK_TEST_ALONE";
     if std::env::var(MARK).is_ok_and(|test| test == name) {
@@ -66,6 +76,7 @@ pub fn alone(name: &str) -> bool {
     let output = std::process::Command::new(&exe)
         .args([name, "--exact", "--include-ignored", "--nocapture"])
         .env(MARK, name)
+        .envs(variables.iter().copied())
         .output()
         .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
     let stdout = String::from_utf8_lossy(&output.stdout);

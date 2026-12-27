@@ -34,7 +34,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
-    RenderRequest, Text, TextLayer, Transport, Version, async_trait, t,
+    RenderRequest, Text, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -124,7 +124,13 @@ impl Extension for FontPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(FontPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(FontPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Previews fonts.
 #[derive(Debug, Default)]
@@ -286,7 +292,8 @@ impl PreviewDoc for FontDoc {
                 .data
                 .iter()
                 .flat_map(|alpha| [red, green, blue, *alpha])
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         })
     }
 
@@ -312,7 +319,8 @@ impl PreviewDoc for FontDoc {
                         u8::MAX,
                     ]
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         })
     }
 
@@ -391,10 +399,6 @@ impl PreviewDoc for FontDoc {
 
     fn set_control(&mut self, _: ControlId, _: ControlValue) -> Result<(), Error> {
         Err(Error::Unsupported("no such control"))
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

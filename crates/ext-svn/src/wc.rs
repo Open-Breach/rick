@@ -5,12 +5,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use ext::Color;
-use ext::platform::process::no_window;
 use ext::t;
+use sys::process::no_window;
 use types::Error;
+
+use crate::copies::{Copies, Listener, lock};
 
 /// What Subversion says about one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,24 +307,30 @@ impl Snapshot {
 }
 
 /// Working copies under the directories seen so far, and their snapshots.
-#[derive(Default)]
 pub struct WorkingCopies {
-    roots: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
+    folders: Copies,
     snapshots: Mutex<HashMap<PathBuf, Arc<Snapshot>>>,
+    listener: Arc<Listener>,
+}
+
+impl Default for WorkingCopies {
+    fn default() -> Self {
+        let listener = Arc::<Listener>::default();
+        Self {
+            folders: Copies::new(find_working_copy, Arc::clone(&listener)),
+            snapshots: Mutex::default(),
+            listener,
+        }
+    }
 }
 
 impl std::fmt::Debug for WorkingCopies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkingCopies")
-            .field("roots", &lock(&self.roots).len())
+            .field("roots", &self.folders.len())
             .field("snapshots", &lock(&self.snapshots).len())
-            .finish()
+            .finish_non_exhaustive()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Plain maps; a panic elsewhere leaves them usable.
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The working copy holding `dir`: the nearest ancestor with a `.svn`
@@ -340,15 +348,29 @@ pub fn find_working_copy(dir: &Path) -> Option<PathBuf> {
 }
 
 impl WorkingCopies {
-    /// The working copy holding `dir`, cached.
+    /// Has `tell` called when a working copy other than the one said was
+    /// found, and when a status was read or dropped.
+    pub fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        self.listener.listens(tell);
+    }
+
+    /// The working copy holding `dir`, as far as it is known: a folder not
+    /// asked about before is looked up in the background, and `on_change`
+    /// tells when that finds another one than is said here.
     #[must_use]
     pub fn working_copy(&self, dir: &Path) -> Option<PathBuf> {
-        if let Some(known) = lock(&self.roots).get(dir) {
-            return known.clone();
-        }
-        let found = find_working_copy(dir);
-        lock(&self.roots).insert(dir.to_path_buf(), found.clone());
-        found
+        self.folders.of(dir)
+    }
+
+    /// The working copy holding `dir` once a look has settled that.
+    #[allow(clippy::option_option)]
+    pub(crate) fn settled(&self, dir: &Path) -> Option<Option<PathBuf>> {
+        self.folders.settled(dir)
+    }
+
+    /// The working copy holding `dir`, looked up now unless it is known.
+    pub(crate) fn look(&self, dir: &Path) -> Option<PathBuf> {
+        self.folders.look(dir)
     }
 
     /// The cached snapshot of `root`, if any.
@@ -365,6 +387,7 @@ impl WorkingCopies {
     pub fn refresh(&self, root: &Path) -> Result<Arc<Snapshot>, SvnError> {
         let snapshot = Arc::new(Snapshot::read(root)?);
         lock(&self.snapshots).insert(root.to_path_buf(), Arc::clone(&snapshot));
+        self.listener.changed();
         Ok(snapshot)
     }
 
@@ -372,7 +395,14 @@ impl WorkingCopies {
     /// holding it, and which working copy directories at or below it
     /// belong to.
     pub fn invalidate(&self, path: &Path) {
-        lock(&self.snapshots).retain(|root, _| !(path.starts_with(root) || root.starts_with(path)));
-        lock(&self.roots).retain(|dir, _| !dir.starts_with(path));
+        self.folders.forget(path);
+        let mut snapshots = lock(&self.snapshots);
+        let before = snapshots.len();
+        snapshots.retain(|root, _| !(path.starts_with(root) || root.starts_with(path)));
+        let dropped = snapshots.len() < before;
+        drop(snapshots);
+        if dropped {
+            self.listener.changed();
+        }
     }
 }

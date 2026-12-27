@@ -4,9 +4,8 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
-use std::sync::Arc;
 
-use ext::{Block, Document, Image, Style, t};
+use ext::{Block, Buffer, Document, Image, Style, t};
 use ext_preview_markup::{IMAGE_LIMIT, IMAGES_LIMIT, WINDOW, document, html, percent_decode};
 use mail_parser::{
     Address, AddressList, Charset, DateTime, Encoding, HeaderForm, HeaderName, Headers, Mailbox,
@@ -583,7 +582,7 @@ fn named_in_html(bytes: &[u8]) -> Option<String> {
 }
 
 /// The bytes of a picture, if it is one the pane can show.
-fn picture(bytes: Vec<u8>) -> Option<Arc<[u8]>> {
+fn picture(bytes: Vec<u8>) -> Option<Buffer> {
     let size = image::ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?
@@ -600,7 +599,7 @@ struct Reader<'m> {
     /// The parts HTML can name, by their id and by their address.
     named: HashMap<&'m str, PartId>,
     /// The pictures read, and which part each of them is.
-    pictures: Vec<Arc<[u8]>>,
+    pictures: Vec<Buffer>,
     read: HashMap<PartId, Option<usize>>,
     bytes: usize,
     /// How much more text is shown.

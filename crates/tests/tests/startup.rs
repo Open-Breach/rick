@@ -82,7 +82,7 @@ fn in_the_default_set(stem: &str) -> bool {
 
 /// Lays `plugins` out as an install has it: the plugins of the default set
 /// that are for this platform. Returns their ids, sorted.
-fn install_the_default_set(plugins: &Path) -> Vec<String> {
+pub(crate) fn install_the_default_set(plugins: &Path) -> Vec<String> {
     let mut ids = Vec::new();
     for stem in crate::plugins::plugin_stems() {
         if !in_the_default_set(&stem) {
@@ -134,12 +134,25 @@ impl std::fmt::Display for Start {
 }
 
 /// One start with the plugins in `plugins`, showing `folder`, in a process
-/// of its own (`src/bin/start-with-plugins.rs`). What it leaves behind goes
-/// into `temp`. Every plugin of `ids` must
-/// be loaded in it, and no other be there.
+/// of its own (`src/bin/start-with-plugins.rs`).
 fn start(plugins: &Path, folder: &Path, temp: &Path, ids: &[String]) -> Start {
+    let ([load, app, frames], _) = run(plugins, folder, temp, ids, None);
+    Start { load, app, frames }
+}
+
+/// Runs `start-with-plugins` in `mode`, and gives its three times and what
+/// it printed about being idle. What it leaves behind goes into `temp`.
+/// Every plugin of `ids` must be loaded in it, and no other be there.
+pub(crate) fn run(
+    plugins: &Path,
+    folder: &Path,
+    temp: &Path,
+    ids: &[String],
+    mode: Option<&str>,
+) -> ([Duration; 3], Option<(u64, Duration)>) {
     let output = Command::new(env!("CARGO_BIN_EXE_start-with-plugins"))
         .args([plugins, folder])
+        .args(mode)
         .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, temp)))
         .output()
         .unwrap_or_else(|e| panic!("start-with-plugins: {e}"));
@@ -150,21 +163,26 @@ fn start(plugins: &Path, folder: &Path, temp: &Path, ids: &[String]) -> Start {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    let mut lines = stdout.lines();
-    let times: Vec<Duration> = lines
-        .next()
-        .unwrap_or_default()
-        .split(' ')
-        .filter_map(|time| time.parse().ok().map(Duration::from_micros))
-        .collect();
-    let [load, app, frames] = times[..] else {
+    let mut lines = stdout.lines().peekable();
+    let numbers = |line: &str| -> Vec<u64> {
+        let numbers = line.split(' ').map(str::parse);
+        numbers.collect::<Result<_, _>>().unwrap_or_default()
+    };
+    let times = numbers(lines.next().unwrap_or_default());
+    let [a, b, c] = times[..] else {
         panic!("no three times in:\n{stdout}");
     };
+    let idle = lines.next_if(|line| line.starts_with("idle ")).map(|line| {
+        match numbers(&line["idle ".len()..])[..] {
+            [memory, cpu] => (memory, Duration::from_micros(cpu)),
+            _ => panic!("{line}"),
+        }
+    });
     let mut plugins: Vec<&str> = lines.collect();
     plugins.sort_unstable();
     let expected: Vec<String> = ids.iter().map(|id| format!("{id} loaded")).collect();
     assert_eq!(plugins, expected);
-    Start { load, app, frames }
+    ([a, b, c].map(Duration::from_micros), idle)
 }
 
 /// What `startup-plugins` measures is a start with the whole default set:

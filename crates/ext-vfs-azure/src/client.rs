@@ -38,8 +38,8 @@ const QUERY: &AsciiSet = &NON_ALPHANUMERIC
 /// How many blobs one listing page asks for.
 const PAGE: &str = "5000";
 
-/// Installs ring as the process's rustls crypto provider, once; a second
-/// plugin doing the same is told it is done already and that is fine.
+/// Installs ring as the crypto provider of the rustls linked here, once;
+/// where another did the same, that it is done already is fine.
 pub(crate) fn install_crypto() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

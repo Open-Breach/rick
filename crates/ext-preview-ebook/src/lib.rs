@@ -41,7 +41,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait, t,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 
@@ -119,7 +119,13 @@ impl Extension for EbookPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(EbookPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(EbookPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Whether a file that starts with `bytes` is a zip, and whether that says
 /// it is an EPUB: its first entry is `mimetype`, unpacked.
@@ -437,10 +443,6 @@ impl PreviewDoc for EbookDoc {
         self.cut = page.cut;
         self.left_out = page.left_out;
         Ok(())
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

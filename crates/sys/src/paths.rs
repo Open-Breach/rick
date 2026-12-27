@@ -76,7 +76,8 @@ pub fn from_uri(uri: &str, scheme: &str) -> Option<PathBuf> {
 
 /// Percent-decodes `text` byte by byte; `None` for a `%` that no two hex
 /// digits follow.
-pub(crate) fn percent_decode(text: &str) -> Option<Vec<u8>> {
+#[must_use]
+pub fn percent_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -95,7 +96,8 @@ pub(crate) fn percent_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Percent-encodes everything but the unreserved characters and `/`.
-pub(crate) fn percent_encode(bytes: &[u8]) -> String {
+#[must_use]
+pub fn percent_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {

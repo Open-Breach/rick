@@ -9,14 +9,14 @@
 //! `known_hosts`.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use ext::platform::Platform;
 use ext::{Connection, ConnectionSchema, Connector, Prompts, Text, async_trait, secret_key, t};
 use futures::future::BoxFuture;
 use russh::client::{self, KeyboardInteractiveAuthResponse, Msg};
@@ -54,8 +54,34 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the host-key check decided when it refused, for the error.
 type Refusal = Arc<Mutex<Option<String>>>;
 
+/// Whoever follows the connections.
+type Tell = Arc<dyn Fn() + Send + Sync>;
+
+/// Says that a connection was opened or closed.
+#[derive(Default)]
+struct Changes(Mutex<Option<Tell>>);
+
+impl Changes {
+    /// To be called with no lock held: whoever hears of it may ask at once.
+    fn tell(&self) {
+        let tell = lock(&self.0).clone();
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+/// Whether a session is open: set once it is authenticated and cleared when
+/// it ends, by whichever side.
+#[derive(Default)]
+struct Session {
+    open: AtomicBool,
+    changes: Arc<Changes>,
+}
+
 /// The russh client handler: checks the server's host key against
-/// `known_hosts` and asks the user about an unknown or a changed one.
+/// `known_hosts` and asks the user about an unknown or a changed one. It is
+/// dropped with the task of its session.
 struct Handler {
     /// The host as the dialogues and errors name it: the alias, and the
     /// hop it is when it is one.
@@ -65,12 +91,34 @@ struct Handler {
     known_hosts: PathBuf,
     prompts: Option<Arc<Prompts>>,
     refusal: Refusal,
+    session: Arc<Session>,
+}
+
+/// The session ended. One that Rick closed itself is told of already.
+impl Drop for Handler {
+    fn drop(&mut self) {
+        if self.session.open.swap(false, Ordering::AcqRel) {
+            self.session.changes.tell();
+        }
+    }
 }
 
 impl Handler {
     fn refuse(&self, reason: String) {
         warn!(host = %self.label, %reason, "connection refused");
         *lock(&self.refusal) = Some(reason);
+    }
+
+    /// What `work` does with `known_hosts` and `key`, on the blocking pool.
+    async fn known_hosts<T: Send + 'static>(
+        &self,
+        key: &PublicKey,
+        work: fn(&Path, &str, u16, &PublicKey) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let (path, host) = (self.known_hosts.clone(), self.host.clone());
+        let (port, key) = (self.port, key.clone());
+        let done = ext::runtime::blocking(move || work(&path, &host, port, &key)).await;
+        done.unwrap_or_else(|lost| Err(io::Error::other(lost)))
     }
 
     /// The host-key decision: a known key passes; an unknown one asks
@@ -80,7 +128,7 @@ impl Handler {
     /// trusted silently: without a `Prompts` queue an unknown key is
     /// refused too.
     async fn verify(&self, key: &PublicKey) -> bool {
-        let verdict = match known_hosts::check(&self.known_hosts, &self.host, self.port, key) {
+        let verdict = match self.known_hosts(key, known_hosts::check).await {
             Ok(verdict) => verdict,
             Err(error) => {
                 self.refuse(t!(
@@ -149,9 +197,7 @@ impl Handler {
             .await;
         match choice {
             Some(0) => {
-                if let Err(error) =
-                    known_hosts::append(&self.known_hosts, &self.host, self.port, key)
-                {
+                if let Err(error) = self.known_hosts(key, known_hosts::append).await {
                     warn!(%error, "host key not saved");
                 } else {
                     info!(host = %self.label, %fingerprint, "host key saved");
@@ -236,9 +282,7 @@ impl Handler {
                     self.refuse(t!("ssh-changed-key-not-accepted", host = where_));
                     return false;
                 }
-                if let Err(error) =
-                    known_hosts::replace(&self.known_hosts, &self.host, self.port, key)
-                {
+                if let Err(error) = self.known_hosts(key, known_hosts::replace).await {
                     warn!(%error, "host key not replaced");
                 } else {
                     warn!(host = %self.label, %fingerprint, "saved host key replaced");
@@ -272,6 +316,7 @@ impl client::Handler for Handler {
 pub struct Live {
     alias: String,
     handle: client::Handle<Handler>,
+    session: Arc<Session>,
     /// Channels open on it right now.
     channels: AtomicUsize,
     /// The server refused a channel: this connection takes no more.
@@ -296,7 +341,7 @@ impl Live {
     /// Whether the session is still open.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        !self.handle.is_closed()
+        self.session.open.load(Ordering::Acquire) && !self.handle.is_closed()
     }
 
     /// Channels open right now.
@@ -340,6 +385,7 @@ impl Live {
 
     /// Tells the server goodbye and closes the session.
     async fn close(&self) {
+        self.session.open.store(false, Ordering::Release);
         let _ = self
             .handle
             .disconnect(russh::Disconnect::ByApplication, "", "English")
@@ -472,10 +518,11 @@ impl Output {
 /// its default directory once known.
 #[derive(Default)]
 struct Slot {
-    /// The connections, oldest first; the lock is held while one opens,
-    /// so a second operation waits for the first's connection instead of
-    /// asking the user twice.
-    live: tokio::sync::Mutex<Vec<Arc<Live>>>,
+    /// Held while a connection opens, so a second operation waits for the
+    /// first's connection instead of asking the user twice.
+    opening: tokio::sync::Mutex<()>,
+    /// The connections, oldest first.
+    live: Mutex<Vec<Arc<Live>>>,
     profile: Mutex<Option<Profile>>,
     default_dir: Mutex<Option<Vec<u8>>>,
 }
@@ -486,6 +533,7 @@ pub struct Pool {
     hosts: Arc<Hosts>,
     prompts: Option<Arc<Prompts>>,
     slots: Mutex<BTreeMap<String, Arc<Slot>>>,
+    changes: Arc<Changes>,
 }
 
 impl std::fmt::Debug for Pool {
@@ -493,7 +541,7 @@ impl std::fmt::Debug for Pool {
         f.debug_struct("Pool")
             .field("hosts", &lock(&self.slots).keys().collect::<Vec<_>>())
             .field("prompts", &self.prompts.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -513,6 +561,7 @@ impl Pool {
             hosts,
             prompts,
             slots: Mutex::new(BTreeMap::new()),
+            changes: Arc::default(),
         });
         let weak = Arc::downgrade(&pool);
         ext::runtime::handle().spawn(sweep(weak));
@@ -523,12 +572,6 @@ impl Pool {
     #[must_use]
     pub fn hosts(&self) -> &Arc<Hosts> {
         &self.hosts
-    }
-
-    /// The platform: the keychain, the home directory.
-    #[must_use]
-    pub fn platform(&self) -> &Arc<dyn Platform> {
-        self.hosts.platform()
     }
 
     /// The queue the pool asks the user through, when it has one.
@@ -547,7 +590,8 @@ impl Pool {
         let Some(slot) = lock(&self.slots).get(alias).cloned() else {
             return Vec::new();
         };
-        slot.live.try_lock().map_or_default(|l| l.clone())
+        let lives = lock(&slot.live);
+        lives.clone()
     }
 
     /// Whether `alias` has an open connection.
@@ -562,12 +606,18 @@ impl Pool {
         let Some(slot) = lock(&self.slots).remove(alias) else {
             return;
         };
+        let open = lock(&slot.live).iter().any(|live| live.is_open());
         ext::runtime::handle().spawn(async move {
-            let lives = std::mem::take(&mut *slot.live.lock().await);
+            // The one that opens right now, too.
+            let _opening = slot.opening.lock().await;
+            let lives = std::mem::take(&mut *lock(&slot.live));
             for live in lives {
                 live.close().await;
             }
         });
+        if open {
+            self.changes.tell();
+        }
     }
 
     /// Closes the connections of every host not in `keep`, after the host
@@ -583,6 +633,34 @@ impl Pool {
         }
     }
 
+    /// Closes the connections that have had no channel for `timeout`, and
+    /// forgets those that ended.
+    pub(crate) async fn close_idle(&self, timeout: Duration) {
+        let slots: Vec<Arc<Slot>> = lock(&self.slots).values().cloned().collect();
+        for slot in slots {
+            // One that opens may run through another.
+            let Ok(opening) = slot.opening.try_lock() else {
+                continue;
+            };
+            let mut closing = Vec::new();
+            lock(&slot.live).retain(|live| {
+                let idle = live.idle_for().is_some_and(|idle| idle >= timeout) || !live.is_open();
+                if idle {
+                    closing.push(Arc::clone(live));
+                }
+                !idle
+            });
+            drop(opening);
+            if closing.iter().any(|live| live.is_open()) {
+                self.changes.tell();
+            }
+            for live in closing {
+                debug!(alias = %live.alias, via = ?live.via, "idle connection closed");
+                live.close().await;
+            }
+        }
+    }
+
     /// A connection to `alias` with room for a channel, opened when there
     /// is none.
     ///
@@ -591,7 +669,8 @@ impl Pool {
     /// `Error::NotFound` for an alias no source lists; the connection or
     /// authentication error otherwise, naming the hop it happened at.
     pub async fn live(&self, alias: &str) -> Result<Arc<Live>, Error> {
-        let host = self.hosts.get(alias).ok_or(Error::NotFound)?;
+        let hosts = self.hosts.fresh().await;
+        let host = hosts.get(alias).ok_or(Error::NotFound)?;
         self.live_for(&host, Vec::new()).await
     }
 
@@ -608,13 +687,18 @@ impl Pool {
                 )));
             }
             let slot = self.slot(&host.alias);
-            let mut lives = slot.live.lock().await;
-            lives.retain(|l| l.is_open());
-            if let Some(live) = lives.iter().find(|l| l.has_room()) {
-                return Ok(Arc::clone(live));
+            let opening = slot.opening.lock().await;
+            {
+                let mut lives = lock(&slot.live);
+                lives.retain(|l| l.is_open());
+                if let Some(live) = lives.iter().find(|l| l.has_room()) {
+                    return Ok(Arc::clone(live));
+                }
             }
             let live = Arc::new(self.connect(&host, chain).await?);
-            lives.push(Arc::clone(&live));
+            lock(&slot.live).push(Arc::clone(&live));
+            drop(opening);
+            self.changes.tell();
             Ok(live)
         })
     }
@@ -634,6 +718,10 @@ impl Pool {
         let span = tracing::info_span!("ssh connect", host = %host.alias, address = %host.host, port = host.port);
         let _enter = span.enter();
         let refusal: Refusal = Arc::default();
+        let session = Arc::new(Session {
+            open: AtomicBool::new(false),
+            changes: Arc::clone(&self.changes),
+        });
         let handler = Handler {
             label: label.clone(),
             host: host.host.clone(),
@@ -641,6 +729,7 @@ impl Pool {
             known_hosts: self.hosts.known_hosts_path(),
             prompts: self.prompts.clone(),
             refusal: Arc::clone(&refusal),
+            session: Arc::clone(&session),
         };
         let config = Arc::new(client::Config {
             inactivity_timeout: None,
@@ -710,9 +799,11 @@ impl Pool {
             return Err(error);
         }
         info!("connected");
+        session.open.store(true, Ordering::Release);
         Ok(Live {
             alias: host.alias.clone(),
             handle,
+            session,
             channels: AtomicUsize::new(0),
             full: AtomicBool::new(false),
             last_used: Mutex::new(Instant::now()),
@@ -722,10 +813,9 @@ impl Pool {
 
     /// A secret of the host from the keychain, on the blocking pool.
     async fn secret(&self, alias: &str, field: &'static str) -> Option<String> {
-        let platform = Arc::clone(self.platform());
+        let services = Arc::clone(self.hosts.services());
         let key = secret_key(PROVIDER_ID, alias, field);
-        ext::runtime::handle()
-            .spawn_blocking(move || platform.get_secret(&key))
+        ext::runtime::blocking(move || services.get_secret(&key))
             .await
             .ok()
             .and_then(Result::ok)
@@ -735,11 +825,9 @@ impl Pool {
 
     /// Stores a secret of the host in the keychain, on the blocking pool.
     async fn remember(&self, alias: &str, field: &'static str, secret: String) {
-        let platform = Arc::clone(self.platform());
+        let services = Arc::clone(self.hosts.services());
         let key = secret_key(PROVIDER_ID, alias, field);
-        let stored = ext::runtime::handle()
-            .spawn_blocking(move || platform.store_secret(&key, &secret))
-            .await;
+        let stored = ext::runtime::blocking(move || services.store_secret(&key, &secret)).await;
         match stored {
             Ok(Ok(())) => debug!(alias, field, "secret remembered"),
             Ok(Err(error)) => warn!(%error, "secret not stored in the keychain"),
@@ -798,7 +886,7 @@ impl Pool {
             Some(IdentityAgent::Socket(path)) => Some(path.clone()),
             None => None,
         };
-        let stream = match ext::platform::agent::connect(endpoint.as_deref()).await {
+        let stream = match sys::agent::connect(endpoint.as_deref()).await {
             Ok(stream) => stream,
             Err(error) => {
                 debug!(%error, "no agent");
@@ -857,7 +945,7 @@ impl Pool {
                 files.push(path);
             }
         }
-        for file in files.iter().filter(|f| f.is_file()) {
+        for file in &files {
             let Some(key) = self.load_key(host, file).await else {
                 continue;
             };
@@ -883,15 +971,16 @@ impl Pool {
         Ok(false)
     }
 
-    /// Reads a private key, asking for its passphrase when it is
-    /// encrypted: the keychain's first, then the user's, remembered when
-    /// asked to.
-    async fn load_key(&self, host: &Host, file: &std::path::Path) -> Option<PrivateKey> {
+    /// Reads a private key, if `file` is one, asking for its passphrase when
+    /// it is encrypted: the keychain's first, then the user's, remembered
+    /// when asked to.
+    async fn load_key(&self, host: &Host, file: &Path) -> Option<PrivateKey> {
         let path = file.to_path_buf();
-        let plain = ext::runtime::handle()
-            .spawn_blocking(move || russh::keys::load_secret_key(&path, None))
-            .await
-            .ok()?;
+        let plain = ext::runtime::blocking(move || {
+            let there = path.is_file();
+            there.then(|| russh::keys::load_secret_key(&path, None))
+        });
+        let plain = plain.await.ok()??;
         match plain {
             Ok(key) => return Some(key),
             Err(russh::keys::Error::KeyIsEncrypted) => {}
@@ -918,11 +1007,9 @@ impl Pool {
             let path = file.to_path_buf();
             let (secret, remember) = candidate;
             let attempt = secret.clone();
-            let loaded = ext::runtime::handle()
-                .spawn_blocking(move || russh::keys::load_secret_key(&path, Some(&attempt)))
-                .await
-                .ok()?;
-            match loaded {
+            let loaded =
+                ext::runtime::blocking(move || russh::keys::load_secret_key(&path, Some(&attempt)));
+            match loaded.await.ok()? {
                 Ok(key) => {
                     if remember {
                         self.remember(&host.alias, field::PASSPHRASE, secret).await;
@@ -1178,7 +1265,8 @@ impl Pool {
         if let Some(dir) = lock(&slot.default_dir).clone() {
             return Ok(dir);
         }
-        let host = self.hosts.get(alias).ok_or(Error::NotFound)?;
+        let hosts = self.hosts.fresh().await;
+        let host = hosts.get(alias).ok_or(Error::NotFound)?;
         let configured = host
             .default_dir
             .as_deref()
@@ -1207,8 +1295,8 @@ impl Pool {
     }
 }
 
-/// Closes the connections that have had no channel for longer than the
-/// idle timeout, every so often, for as long as the pool lives.
+/// Closes the idle connections every so often, for as long as the pool
+/// lives.
 async fn sweep(pool: Weak<Pool>) {
     loop {
         tokio::time::sleep(SWEEP_EVERY).await;
@@ -1216,25 +1304,7 @@ async fn sweep(pool: Weak<Pool>) {
             return;
         };
         let timeout = pool.hosts.settings().idle_timeout;
-        let slots: Vec<Arc<Slot>> = lock(&pool.slots).values().cloned().collect();
-        for slot in slots {
-            let Ok(mut lives) = slot.live.try_lock() else {
-                continue;
-            };
-            let mut closing = Vec::new();
-            lives.retain(|live| {
-                let idle = live.idle_for().is_some_and(|idle| idle >= timeout) || !live.is_open();
-                if idle {
-                    closing.push(Arc::clone(live));
-                }
-                !idle
-            });
-            drop(lives);
-            for live in closing {
-                debug!(alias = %live.alias, via = ?live.via, "idle connection closed");
-                live.close().await;
-            }
-        }
+        pool.close_idle(timeout).await;
     }
 }
 
@@ -1266,7 +1336,10 @@ impl Connector for SshConnector {
         PROVIDER_ID
     }
 
+    /// The jump hosts are those last read, and the next dialogue has them
+    /// as the configuration is now.
     fn schema(&self) -> ConnectionSchema {
+        self.pool.hosts().read_config_soon();
         let mut schema = self.pool.hosts().schema();
         schema.fields.push(ext::Field::secret(
             field::PASSPHRASE,
@@ -1316,5 +1389,9 @@ impl Connector for SshConnector {
 
     fn is_connected(&self, name: &str) -> bool {
         self.pool.is_connected(name)
+    }
+
+    fn on_change(&self, tell: Tell) {
+        *lock(&self.pool.changes.0) = Some(tell);
     }
 }
