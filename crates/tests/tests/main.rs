@@ -58,6 +58,7 @@ mod integration_dialog;
 mod integration_linux;
 mod integration_settings;
 mod jobs;
+mod kept;
 mod late;
 mod launching;
 mod list_input;
