@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ext::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, JobRunner, Shortcut,
-    Text, UiHost,
+    Text, TextLater, UiHost,
 };
 use types::{Entry, Error, Progress};
 
@@ -75,17 +75,50 @@ fn spawn_svn(
     root: PathBuf,
     args: Vec<String>,
 ) -> ActionOutcome {
+    spawn_after(shared, jobs, name, root, None, args)
+}
+
+/// The same with `first` run before `args`, where there is any.
+fn spawn_after(
+    shared: &Shared,
+    jobs: &JobRunner,
+    name: String,
+    root: PathBuf,
+    first: Option<Vec<String>>,
+    args: Vec<String>,
+) -> ActionOutcome {
     let copies = Arc::clone(&shared.copies);
     let handle = jobs.spawn_named(name.clone(), move |job| async move {
         job.progress.report(Progress::Message(name));
         let result = {
             let root = root.clone();
-            ext::blocking(move || svn(&root, &args).map_err(to_error)).await
+            ext::blocking(move || {
+                if let Some(first) = first {
+                    svn(&root, &first).map_err(to_error)?;
+                }
+                svn(&root, &args).map_err(to_error)
+            })
+            .await
         };
         copies.invalidate(&root);
         result.map(|_| ())
     });
     ActionOutcome::Started(handle.id)
+}
+
+/// Runs `read` in the background and has what it says shown as a text
+/// titled `title`.
+fn show_later(
+    title: String,
+    read: impl FnOnce() -> Result<String, SvnError> + Send + 'static,
+) -> ActionOutcome {
+    let (arrives, later) = TextLater::channel();
+    ext::runtime::handle().spawn(async move {
+        let text = ext::blocking(move || read().map_err(to_error)).await;
+        // Nobody waits any more when Rick is closing.
+        let _ = arrives.send(text.map(|text| (title, text)));
+    });
+    ActionOutcome::Text(later)
 }
 
 fn strings(parts: &[&str]) -> Vec<String> {
@@ -191,6 +224,7 @@ impl_action!(Commit,
         }
         let paths = rela_paths(&root, &ctx.selection);
         let mut args = strings(&["commit", "-m", &message]);
+        let mut first = None;
         if !paths.is_empty() {
             // What was selected but never added is added first, then only
             // the selection is committed.
@@ -198,12 +232,12 @@ impl_action!(Commit,
             if !new.is_empty() {
                 let mut add = strings(&["add", "--parents", "--"]);
                 add.extend(new);
-                svn(&root, &add).map_err(to_error)?;
+                first = Some(add);
             }
             args.push("--".to_owned());
             args.extend(paths);
         }
-        Ok(spawn_svn(shared, jobs, t!("svn-commit"), root, args))
+        Ok(spawn_after(shared, jobs, t!("svn-commit"), root, first, args))
     }
 );
 
@@ -226,22 +260,22 @@ impl_action!(Revert,
 
 impl_action!(Log,
     availability: inside,
-    run: |_shared, _jobs, ui, root, ctx| {
+    run: |_shared, _jobs, _ui, root, ctx| {
         let mut args = strings(&["log", "-l", "100"]);
         let paths = rela_paths(&root, &ctx.selection);
         if !paths.is_empty() {
             args.push("--".to_owned());
             args.extend(paths);
         }
-        let log = svn(&root, &args).map_err(to_error)?;
-        let log = log.trim();
-        let log = if log.is_empty() || log.chars().all(|c| c == '-') {
-            t!("svn-no-commits")
-        } else {
-            log.to_owned()
-        };
-        ui.show(&t!("svn-svn-log"), &log);
-        Ok(ActionOutcome::Done)
+        Ok(show_later(t!("svn-svn-log"), move || {
+            let log = svn(&root, &args)?;
+            let log = log.trim();
+            Ok(if log.is_empty() || log.chars().all(|c| c == '-') {
+                t!("svn-no-commits")
+            } else {
+                log.to_owned()
+            })
+        }))
     }
 );
 
