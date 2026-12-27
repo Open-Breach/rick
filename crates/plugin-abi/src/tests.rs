@@ -31,6 +31,8 @@ use crate::raw::{
     size_field,
 };
 
+mod changes;
+
 const WAIT: Duration = Duration::from_secs(10);
 
 /// A side that keeps what it was told and runs what it is asked to.
@@ -1156,7 +1158,7 @@ impl Provider for Shelf {
         _: &Location,
         _: ext::WriteOptions,
     ) -> Result<ext::WriteHandle, Error> {
-        unreachable!("a proxy does not ask")
+        unreachable!("this shelf is only read")
     }
     async fn create_dir(&self, _: &Location) -> Result<Entry, Error> {
         unreachable!()
@@ -1299,8 +1301,7 @@ fn a_provider_answers_across_as_it_does_at_home() {
     let root = shelf_at("/");
     assert_eq!(
         proxy.capabilities(&root),
-        Capabilities::SEEK | Capabilities::REMOTE,
-        "what cannot cross yet is not offered"
+        Capabilities::SEEK | Capabilities::WRITE | Capabilities::REMOTE
     );
     let why = |what| proxy.unavailable_reason(&root, what);
     assert_eq!(why(Capabilities::WRITE).as_deref(), Some("it is a shelf"));

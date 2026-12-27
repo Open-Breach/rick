@@ -14,7 +14,7 @@ use crate::Result;
 
 /// The plugins that have moved behind the C interface: the bundle takes
 /// their libraries from here. Built by their feature `boundary`.
-pub const MOVED: [&str; 19] = [
+pub const MOVED: [&str; 21] = [
     "ext-action-compare",
     "ext-action-compress",
     "ext-action-rename",
@@ -34,6 +34,8 @@ pub const MOVED: [&str; 19] = [
     "ext-search-walk",
     "ext-search-windows",
     "ext-svn",
+    "ext-vfs-archive",
+    "ext-vfs-trash",
 ];
 
 /// The probe, which is built the same way and never shipped.
@@ -48,6 +50,10 @@ const SHARED: [&str; 3] = ["types", "runtime", "ext"];
 /// as cargo takes one for the whole workspace, they get their own, each
 /// written `<crate>/<feature>`.
 ///
+/// A plugin that links another one is built in a run of its own, before it:
+/// cargo gives a crate the features of all it builds together, and with the
+/// entry points of both there would be two of one name in the library.
+///
 /// # Errors
 ///
 /// When the build fails, or a library links what it should have a copy of.
@@ -57,12 +63,63 @@ pub fn build(
     features: Option<&str>,
     release: bool,
 ) -> Result<Vec<PathBuf>> {
-    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     let target = std::path::absolute(workspace.join("target").join("boundary"))?;
+    for round in rounds(workspace, crates)? {
+        run(workspace, &target, &round, features, release)?;
+    }
+    let dir = target.join(if release { "release" } else { "debug" });
+    crates
+        .iter()
+        .map(|name| {
+            let file = format!("{DLL_PREFIX}{}{DLL_SUFFIX}", name.replace('-', "_"));
+            let library = dir.join(file);
+            stands_alone(&library)?;
+            Ok(library)
+        })
+        .collect()
+}
+
+/// `crates` as they are built together: none in one run with another that
+/// links it, and that other first. Its build leaves a library of the one it
+/// links as well, without the entry point, where that one's own goes after.
+fn rounds<'a>(workspace: &Path, crates: &[&'a str]) -> Result<Vec<Vec<&'a str>>> {
+    let mut left = Vec::new();
+    for name in crates {
+        let manifest = workspace.join("crates").join(name).join("Cargo.toml");
+        let manifest: toml::Table = toml::from_str(&std::fs::read_to_string(manifest)?)?;
+        let links = manifest.get("dependencies").and_then(toml::Value::as_table);
+        left.push((*name, links.cloned().unwrap_or_default()));
+    }
+    let mut rounds = Vec::new();
+    while !left.is_empty() {
+        let linked = |name: &str| left.iter().any(|(_, links)| links.contains_key(name));
+        let round: Vec<_> = left
+            .iter()
+            .map(|one| one.0)
+            .filter(|n| !linked(n))
+            .collect();
+        if round.is_empty() {
+            return Err("plugins that link each other".into());
+        }
+        left.retain(|(name, _)| !round.contains(name));
+        rounds.push(round);
+    }
+    Ok(rounds)
+}
+
+/// One run of cargo, which builds `crates` into the folder `target`.
+fn run(
+    workspace: &Path,
+    target: &Path,
+    crates: &[&str],
+    features: Option<&str>,
+    release: bool,
+) -> Result<()> {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command
         .current_dir(workspace)
         .args(["build", "--lib", "--target-dir"])
-        .arg(&target);
+        .arg(target);
     if release {
         command.arg("--release");
     }
@@ -80,21 +137,17 @@ pub fn build(
     // says what holds anyway. An encoded list would win over it.
     command
         .env("RUSTFLAGS", "-C rpath=no")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        // Has cargo put a hash in the name of these libraries too, as it
+        // does for every other. Without one, what a run built of a crate
+        // with some features takes the place of what another built with
+        // others, and cargo does not see that it is no longer there.
+        .env("__CARGO_DEFAULT_LIB_METADATA", "boundary");
     let status = command.status()?;
     if !status.success() {
         return Err(format!("the plugins behind the C interface were not built: {status}").into());
     }
-    let dir = target.join(if release { "release" } else { "debug" });
-    crates
-        .iter()
-        .map(|name| {
-            let file = format!("{DLL_PREFIX}{}{DLL_SUFFIX}", name.replace('-', "_"));
-            let library = dir.join(file);
-            stands_alone(&library)?;
-            Ok(library)
-        })
-        .collect()
+    Ok(())
 }
 
 /// Those of `features` that are a feature of one of `crates`; cargo refuses
@@ -125,12 +178,15 @@ fn stands_alone(library: &Path) -> Result<()> {
 /// in, `…/libstd-<hash>.rlib(…)`.
 fn shared_in(bytes: &[u8]) -> Option<String> {
     let kernel = SHARED.map(|name| format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"));
-    let std = format!("{DLL_PREFIX}std-");
     let shared = |name: &str| {
-        let hash = name.strip_prefix(&std);
-        let hash = hash.and_then(|rest| rest.strip_suffix(DLL_SUFFIX));
+        // As the standard library is named, and the kernel's in this build.
+        let hashed = name.strip_prefix(DLL_PREFIX);
+        let hashed = hashed.and_then(|rest| rest.strip_suffix(DLL_SUFFIX)?.split_once('-'));
         kernel.iter().any(|kernel| kernel == name)
-            || hash.is_some_and(|hash| hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            || hashed.is_some_and(|(name, hash)| {
+                (name == "std" || SHARED.contains(&name))
+                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            })
     };
     let names = bytes.split(|b| matches!(b, 0 | b'/'));
     names
@@ -153,6 +209,19 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_that_links_another_is_built_before_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let rounds = rounds(&root, &MOVED).unwrap_or_else(|e| panic!("{e}"));
+        let round = |name| rounds.iter().position(|round| round.contains(&name));
+        assert!(round("ext-preview-ebook") < round("ext-preview-markup"));
+        assert!(round("ext-action-compress") < round("ext-vfs-archive"));
+        assert!(rounds.iter().all(|round| !round.is_empty()));
+        let mut all = rounds.concat();
+        all.sort_unstable();
+        assert_eq!(all, MOVED);
+    }
+
+    #[test]
     fn a_library_that_links_a_shared_one_is_found() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let file = dir.path().join("plugin");
@@ -164,6 +233,7 @@ mod tests {
         assert!(links(format!("\0{}\0", name("ext"))));
         assert!(links(format!("\0@rpath/{}\0", name("types"))));
         assert!(links(format!("\0{}\0", name("std-0123456789abcdef"))));
+        assert!(links(format!("\0{}\0", name("ext-0123456789abcdef"))));
         assert!(links(format!(
             "\0@rpath/{}\0",
             name("std-0123456789abcdef")

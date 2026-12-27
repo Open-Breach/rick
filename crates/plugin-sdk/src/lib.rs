@@ -40,15 +40,15 @@
 //! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
 //!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
 //!   knows Rick's folder and the user's, lists the volumes, starts a program,
-//!   reads and stores secrets, opens the user's terminal and reads the text
-//!   on the user's clipboard, which may take a while. The other services
-//!   answer *not supported*;
+//!   reads and stores secrets, looks after the trash, opens the user's
+//!   terminal and reads the text on the user's clipboard, which may take a
+//!   while. The other services answer *not supported*;
 //! - a question asked through [`Registry::prompts`](ext::Registry::prompts)
 //!   is shown by Rick. One that cannot be asked is answered as dismissed.
 //!
-//! The protocol carries previewers, actions, decorators, providers that are
-//! read, views, search indexes, commands, connectors with their kinds of
-//! connection, and the plugin's own settings. An extension that registers
+//! The protocol carries previewers, actions, decorators, providers, views,
+//! search indexes, commands, connectors with their kinds of connection, and
+//! the plugin's own settings. An extension that registers
 //! anything else is refused when it loads, and the message says what it was.
 //! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
 //! names that are taken, and it may lead to a job, a step that can be

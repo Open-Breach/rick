@@ -14,6 +14,8 @@ Its locations are the `rick` provider's, `rick:trash` and `rick:trash/<name>`,
 which `vfs-rick` routes to it. Nothing watches the trash: `watch` is
 `Unsupported`; the application re-lists the view after every operation and
 the kernel polls a trashed folder browsed below it.
-It is a plugin (`plugins/vfs-trash/`) that depends on `ext` and `types`
-only; `rick` (behind `vfs-trash`) and `tests` link it, and the plugin host
-loads it.
+It is a plugin (`plugins/vfs-trash/`) that ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the feature
+`boundary`. It may depend on `ext` and `types`, and with `boundary` on
+`plugin-sdk`; `rick` (behind `vfs-trash`) and `tests` link it, and the plugin
+host loads it.

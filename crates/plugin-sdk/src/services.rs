@@ -1,18 +1,19 @@
 //! What Rick lends the plugin while it registers: its folder and the
 //! user's, the settings, the volumes, starting a program, the user's
-//! terminal, clipboard and keychain, and the questions to the user.
+//! terminal, clipboard, keychain and trash, and the questions to the user.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::host::Volume;
-use ext::{Host, Prompts, Registry, SettingsStore, Value};
-use plugin_abi::args::{Args, missing};
+use ext::{Host, Prompts, Registry, SettingsStore, TrashedItem, Value};
+use plugin_abi::args::{Args, Fault, Pack, missing};
 use plugin_abi::connection::Asked;
 use plugin_abi::contract::{
-    DESKTOP_CLIPBOARD_TEXT, DESKTOP_GET_SECRET, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED,
-    DESKTOP_STORE_SECRET, DESKTOP_VOLUMES, PROMPTS_ASK, SETTINGS_GET, SETTINGS_SET,
+    Call, DESKTOP_CLIPBOARD_TEXT, DESKTOP_DELETE_TRASHED, DESKTOP_EMPTY_TRASH, DESKTOP_GET_SECRET,
+    DESKTOP_LIST_TRASH, DESKTOP_OPEN_TERMINAL, DESKTOP_RESTORE_TRASHED, DESKTOP_RUN_DETACHED,
+    DESKTOP_STORE_SECRET, DESKTOP_TRASH, DESKTOP_VOLUMES, PROMPTS_ASK, SETTINGS_GET, SETTINGS_SET,
 };
 use plugin_abi::link::Remote;
 use types::{Answer, Error, ExtId, Question, VPath};
@@ -92,6 +93,18 @@ impl Rick {
     fn keychain(&self) -> Result<&Remote, Error> {
         let desktop = self.desktop.as_ref();
         desktop.ok_or(Error::Unsupported("no keychain here"))
+    }
+
+    /// Asks for something of the trash.
+    fn trash_call<'a, T>(
+        &self,
+        call: &'static Call,
+        fill: impl FnOnce(&mut Pack<'a>),
+        read: impl FnOnce(Args<'_>) -> Result<T, Fault>,
+    ) -> Result<T, Error> {
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.ok_or(Error::Unsupported("no trash here"))?;
+        Ok(desktop.call(call, fill, read)?)
     }
 }
 
@@ -189,6 +202,45 @@ impl Host for Rick {
             |answer| Ok(answer.text("text").map(str::to_owned)),
         );
         Ok(text?)
+    }
+
+    fn trash(&self, path: &Path) -> Result<TrashedItem, Error> {
+        self.trash_call(
+            &DESKTOP_TRASH,
+            |args| args.path("path", VPath::from_os_str(path.as_os_str())),
+            |mut answer| answer.record("item")?.trashed(),
+        )
+    }
+
+    fn list_trash(&self) -> Result<Vec<TrashedItem>, Error> {
+        self.trash_call(
+            &DESKTOP_LIST_TRASH,
+            |_| {},
+            |mut answer| {
+                let items = answer.records("items").into_iter();
+                items.map(|item| item.trashed()).collect()
+            },
+        )
+    }
+
+    fn restore_trashed(&self, item: &TrashedItem) -> Result<(), Error> {
+        self.trash_call(
+            &DESKTOP_RESTORE_TRASHED,
+            |args| args.record("item", |pack| pack.trashed(item)),
+            |_| Ok(()),
+        )
+    }
+
+    fn delete_trashed(&self, item: &TrashedItem) -> Result<(), Error> {
+        self.trash_call(
+            &DESKTOP_DELETE_TRASHED,
+            |args| args.record("item", |pack| pack.trashed(item)),
+            |_| Ok(()),
+        )
+    }
+
+    fn empty_trash(&self) -> Result<(), Error> {
+        self.trash_call(&DESKTOP_EMPTY_TRASH, |_| {}, |_| Ok(()))
     }
 }
 

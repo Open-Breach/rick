@@ -621,6 +621,23 @@ protocol 2
   enumeration query-kind 1 name
   enumeration query-kind 2 content
   enumeration query-kind 3 both
+  enumeration remove-mode: an unknown one is refused
+  enumeration remove-mode 1 trash
+  enumeration remove-mode 2 permanent
+  enumeration link-kind: an unknown one is refused
+  enumeration link-kind 1 symbolic
+  enumeration link-kind 2 hard
+  enumeration link-kind 3 junction
+  enumeration link-kind 4 shortcut
+  enumeration transfer-mode: an unknown one is refused
+  enumeration transfer-mode 1 move
+  enumeration transfer-mode 2 copy
+  enumeration fs-change: an unknown one reads as rescan
+  enumeration fs-change 1 created
+  enumeration fs-change 2 removed
+  enumeration fs-change 3 modified
+  enumeration fs-change 4 renamed
+  enumeration fs-change 5 rescan
   enumeration outcome 4 undoable
   enumeration outcome 5 compare
   enumeration outcome 6 later
@@ -821,6 +838,9 @@ protocol 2
   record check has label: text
   record check has outcome: text of check-outcome
   record check has detail: text, optional
+  record trashed-item has original: path
+  record trashed-item has trashed: path
+  record trashed-item has deleted_at: time
   call host.texts answers at once
   call host.texts takes language: text
   call host.texts takes source: text
@@ -866,12 +886,61 @@ protocol 2
   call desktop.run_detached takes dir: path
   call desktop.clipboard_text answers when it is done, from a worker
   call desktop.clipboard_text gives text: text, optional, secret
+  call desktop.trash answers when it is done, from a worker
+  call desktop.trash takes path: path
+  call desktop.trash gives item: record trashed-item
+  call desktop.list_trash answers when it is done, from a worker
+  call desktop.list_trash gives items: list of record trashed-item
+  call desktop.restore_trashed answers when it is done, from a worker
+  call desktop.restore_trashed takes item: record trashed-item
+  call desktop.delete_trashed answers when it is done, from a worker
+  call desktop.delete_trashed takes item: record trashed-item
+  call desktop.empty_trash answers when it is done, from a worker
   call ui.form answers at once
   call ui.form takes form: record form
   call ui.form gives values: list of record value, optional
   call form.preview answers at once
   call form.preview takes values: list of record value
   call form.preview gives rows: structures RickPreviewRow
+  call provider.name_problem answers at once
+  call provider.name_problem takes at: location
+  call provider.name_problem gives text: text, optional
+  call provider.open_write is started
+  call provider.open_write takes at: location
+  call provider.open_write takes overwrite: bool, must-be-understood
+  call provider.open_write ends with writer: handle
+  call writer.write is started
+  call writer.write takes bytes: buffer
+  call writer.flush is started
+  call writer.finish is started
+  call provider.create_dir is started
+  call provider.create_dir takes at: location
+  call provider.create_dir ends with entry: structures RickEntry
+  call provider.rename is started
+  call provider.rename takes from: location
+  call provider.rename takes to: location
+  call provider.rename ends with entry: structures RickEntry
+  call provider.remove is started
+  call provider.remove takes at: location
+  call provider.remove takes mode: text of remove-mode, must-be-understood
+  call provider.link is started
+  call provider.link takes target: location
+  call provider.link takes at: location
+  call provider.link takes kind: text of link-kind, must-be-understood
+  call provider.link ends with entry: structures RickEntry
+  call provider.copy is started
+  call provider.copy takes from: location
+  call provider.copy takes to: location
+  call provider.copy takes overwrite: bool, must-be-understood
+  call provider.transfer is started
+  call provider.transfer takes items: list of location
+  call provider.transfer takes to: location
+  call provider.transfer takes mode: text of transfer-mode, must-be-understood
+  call provider.watch is started, and its items wait for credit
+  call provider.watch takes at: location
+  call provider.watch sends change: text of fs-change
+  call provider.watch sends id: structures RickEntryId, optional
+  call provider.watch sends entry: structures RickEntry, optional
   call plugin.register takes config_dir: path, optional
   call plugin.register takes home_dir: path, optional
   call plugin.register takes settings: handle, optional

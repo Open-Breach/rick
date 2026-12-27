@@ -320,7 +320,6 @@ fn a_folder_of_a_plugin_lists_and_reads_as_it_does_without_the_interface() {
     let registry = registry(&host, "probe");
     let there = &registry.providers()[0];
     assert_eq!(there.id(), Folders.id());
-    // What the interface has no call for yet is not promised.
     assert_eq!(there.capabilities(&at("/")), Capabilities::SEEK);
 
     let list = |provider: &dyn Provider, path: &str| {

@@ -7,8 +7,9 @@ use ext::Host;
 use platform::paths::to_path;
 use plugin_abi::args::{Args, Fault, Pack, bad, missing};
 use plugin_abi::contract::{
-    Call, DESKTOP_CLIPBOARD_TEXT, DESKTOP_GET_SECRET, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED,
-    DESKTOP_STORE_SECRET, DESKTOP_VOLUMES,
+    Call, DESKTOP_CLIPBOARD_TEXT, DESKTOP_DELETE_TRASHED, DESKTOP_EMPTY_TRASH, DESKTOP_GET_SECRET,
+    DESKTOP_LIST_TRASH, DESKTOP_OPEN_TERMINAL, DESKTOP_RESTORE_TRASHED, DESKTOP_RUN_DETACHED,
+    DESKTOP_STORE_SECRET, DESKTOP_TRASH, DESKTOP_VOLUMES,
 };
 use plugin_abi::link::Object;
 
@@ -18,7 +19,7 @@ impl Object for Desktop {
     fn call(
         &self,
         call: &'static Call,
-        args: Args<'_>,
+        mut args: Args<'_>,
         answer: &mut Pack<'_>,
     ) -> Result<(), Fault> {
         if call.name == DESKTOP_CLIPBOARD_TEXT.name {
@@ -47,6 +48,26 @@ impl Object for Desktop {
         if call.name == DESKTOP_STORE_SECRET.name {
             let (key, secret) = (args.some_text("key")?, args.some_text("secret")?);
             return Ok(self.0.store_secret(key, secret)?);
+        }
+        if call.name == DESKTOP_TRASH.name {
+            let path = args.system_path("path").ok_or_else(|| bad("no path"))?;
+            let item = self.0.trash(&path)?;
+            answer.record("item", |pack| pack.trashed(&item));
+            return Ok(());
+        }
+        if call.name == DESKTOP_LIST_TRASH.name {
+            let items = self.0.list_trash()?;
+            answer.records("items", &items, Pack::trashed);
+            return Ok(());
+        }
+        if call.name == DESKTOP_RESTORE_TRASHED.name {
+            return Ok(self.0.restore_trashed(&args.record("item")?.trashed()?)?);
+        }
+        if call.name == DESKTOP_DELETE_TRASHED.name {
+            return Ok(self.0.delete_trashed(&args.record("item")?.trashed()?)?);
+        }
+        if call.name == DESKTOP_EMPTY_TRASH.name {
+            return Ok(self.0.empty_trash()?);
         }
         let dir = args.path("dir").ok_or_else(|| bad("no folder"))?;
         if call.name == DESKTOP_RUN_DETACHED.name {

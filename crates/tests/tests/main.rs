@@ -28,6 +28,7 @@ mod boundary_commands;
 mod boundary_costs;
 mod boundary_installer;
 mod boundary_previews;
+mod boundary_providers;
 mod check_plugins;
 mod chrome;
 mod clipboard_chords;

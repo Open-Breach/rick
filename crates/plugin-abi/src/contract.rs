@@ -10,8 +10,8 @@
 
 use crate::raw::{
     RickActionCtx, RickAvailability, RickBlock, RickBytes, RickComparedRow, RickDecoration,
-    RickEntry, RickFrame, RickHunk, RickListedEntry, RickPreviewRow, RickProgress, RickScreen,
-    RickTableRow, Shape, Structure as _,
+    RickEntry, RickEntryId, RickFrame, RickHunk, RickListedEntry, RickPreviewRow, RickProgress,
+    RickScreen, RickTableRow, Shape, Structure as _,
 };
 
 /// The protocol this side speaks. It goes up by one with every addition.
@@ -455,6 +455,50 @@ numbers! {
         2 CONTENT = 2 "content",
         /// Either.
         2 BOTH = 3 "both",
+    }
+
+    /// What becomes of an entry that is removed. Refused when unknown: one
+    /// is for good.
+    REMOVE_MODE remove_mode = "remove-mode", unknown Unknown::Refused, {
+        /// It goes to the trash.
+        2 TRASH = 1 "trash",
+        /// It is gone for good.
+        2 PERMANENT = 2 "permanent",
+    }
+
+    /// Which kind of link is made.
+    LINK_KIND link_kind = "link-kind", unknown Unknown::Refused, {
+        /// A symbolic link.
+        2 SYMBOLIC = 1 "symbolic",
+        /// A hard link.
+        2 HARD = 2 "hard",
+        /// A junction of NTFS.
+        2 JUNCTION = 3 "junction",
+        /// A shortcut of Windows.
+        2 SHORTCUT = 4 "shortcut",
+    }
+
+    /// Whether entries are gone from where they were.
+    TRANSFER_MODE transfer_mode = "transfer-mode", unknown Unknown::Refused, {
+        /// They are.
+        2 MOVE = 1 "move",
+        /// They are there twice.
+        2 COPY = 2 "copy",
+    }
+
+    /// What happened in a folder that is watched. An unknown one is a reason
+    /// to list it again.
+    FS_CHANGE fs_change = "fs-change", unknown Unknown::Reads("rescan"), {
+        /// An entry is new.
+        2 CREATED = 1 "created",
+        /// An entry is gone.
+        2 REMOVED = 2 "removed",
+        /// An entry is another now.
+        2 MODIFIED = 3 "modified",
+        /// An entry has a new name.
+        2 RENAMED = 4 "renamed",
+        /// Too much to say what: the folder is to be listed again.
+        2 RESCAN = 5 "rescan",
     }
 
     /// How much of a file a previewer reads.
@@ -1418,6 +1462,12 @@ records! {
         need("outcome", Type::Name(&CHECK_OUTCOME)).from(2),
         may("detail", Type::Text).from(2),
     ];
+    /// Something in the trash: where it was, and where it lies now.
+    TRASHED_ITEM = "trashed-item" [
+        need("original", Type::Path).from(2),
+        need("trashed", Type::Path).from(2),
+        need("deleted_at", Type::Time).from(2),
+    ];
 }
 
 macro_rules! calls {
@@ -1588,6 +1638,47 @@ calls! {
         gives: &[may("text", Type::Text).secret().from(2)],
         ..IMMEDIATE
     };
+    /// Moves an entry of this machine to the trash.
+    DESKTOP_TRASH = Call {
+        name: "desktop.trash",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("path", Type::Path).from(2)],
+        gives: &[need("item", Type::Record(&TRASHED_ITEM)).from(2)],
+        ..IMMEDIATE
+    };
+    /// What is in the trash and can be put back.
+    DESKTOP_LIST_TRASH = Call {
+        name: "desktop.list_trash",
+        kind: Kind::Blocking,
+        since: 2,
+        gives: &[need("items", Type::List(&Type::Record(&TRASHED_ITEM))).from(2)],
+        ..IMMEDIATE
+    };
+    /// Puts something from the trash back where it was. What is there now
+    /// is not replaced.
+    DESKTOP_RESTORE_TRASHED = Call {
+        name: "desktop.restore_trashed",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("item", Type::Record(&TRASHED_ITEM)).from(2)],
+        ..IMMEDIATE
+    };
+    /// Deletes something in the trash for good.
+    DESKTOP_DELETE_TRASHED = Call {
+        name: "desktop.delete_trashed",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("item", Type::Record(&TRASHED_ITEM)).from(2)],
+        ..IMMEDIATE
+    };
+    /// Deletes everything in the trash for good.
+    DESKTOP_EMPTY_TRASH = Call {
+        name: "desktop.empty_trash",
+        kind: Kind::Blocking,
+        since: 2,
+        ..IMMEDIATE
+    };
 
     // A list of jobs, which the host lends with an action or a listing.
 
@@ -1719,6 +1810,131 @@ calls! {
         name: "reader.read",
         takes: &[need("max", Type::Uint)],
         ends: &[need("bytes", Type::Buffer)],
+        ..STARTED
+    };
+
+    // What changes something at a provider.
+
+    /// What is wrong with the name of a folder that would be made at a
+    /// location; nothing when it can be made.
+    PROVIDER_NAME_PROBLEM = Call {
+        name: "provider.name_problem",
+        since: 2,
+        takes: &[need("at", Type::Location).from(2)],
+        gives: &[may("text", Type::Text).from(2)],
+        ..IMMEDIATE
+    };
+    /// Opens a file for writing, from its start. The `writer` has made the
+    /// file once [`WRITER_FINISH`] has ended; one that is given back before
+    /// gives it up, and nothing is left of it.
+    PROVIDER_OPEN_WRITE = Call {
+        name: "provider.open_write",
+        since: 2,
+        takes: &[
+            need("at", Type::Location).from(2),
+            need("overwrite", Type::Bool).must().from(2),
+        ],
+        ends: &[need("writer", Type::Handle).from(2)],
+        ..STARTED
+    };
+    /// Writes all of these bytes after the ones before. It ends when there
+    /// is room for more. After an error, and after a write that was
+    /// cancelled, nothing more can be written and nothing finished.
+    WRITER_WRITE = Call {
+        name: "writer.write",
+        since: 2,
+        takes: &[need("bytes", Type::Buffer).from(2)],
+        ..STARTED
+    };
+    /// Brings what was written so far to where it goes.
+    WRITER_FLUSH = Call {
+        name: "writer.flush",
+        since: 2,
+        ..STARTED
+    };
+    /// Finishes the file. How this ends is whether the file is there.
+    WRITER_FINISH = Call {
+        name: "writer.finish",
+        since: 2,
+        ..STARTED
+    };
+    /// Makes a folder.
+    PROVIDER_CREATE_DIR = Call {
+        name: "provider.create_dir",
+        since: 2,
+        takes: &[need("at", Type::Location).from(2)],
+        ends: &[need("entry", ENTRIES).from(2)],
+        ..STARTED
+    };
+    /// Gives an entry another name or place. Nothing is replaced.
+    PROVIDER_RENAME = Call {
+        name: "provider.rename",
+        since: 2,
+        takes: &[need("from", Type::Location).from(2), need("to", Type::Location).from(2)],
+        ends: &[need("entry", ENTRIES).from(2)],
+        ..STARTED
+    };
+    /// Removes an entry.
+    PROVIDER_REMOVE = Call {
+        name: "provider.remove",
+        since: 2,
+        takes: &[
+            need("at", Type::Location).from(2),
+            need("mode", Type::Name(&REMOVE_MODE)).must().from(2),
+        ],
+        ..STARTED
+    };
+    /// Makes a link at a location that leads to `target`.
+    PROVIDER_LINK = Call {
+        name: "provider.link",
+        since: 2,
+        takes: &[
+            need("target", Type::Location).from(2),
+            need("at", Type::Location).from(2),
+            need("kind", Type::Name(&LINK_KIND)).must().from(2),
+        ],
+        ends: &[need("entry", ENTRIES).from(2)],
+        ..STARTED
+    };
+    /// Copies a file within the provider and says how far it is. It cleans
+    /// up after itself when it is cancelled, and ends then.
+    PROVIDER_COPY = Call {
+        name: "provider.copy",
+        since: 2,
+        takes: &[
+            need("from", Type::Location).from(2),
+            need("to", Type::Location).from(2),
+            need("overwrite", Type::Bool).must().from(2),
+        ],
+        ..STARTED
+    };
+    /// Brings entries into the folder `to` on the provider's side, as
+    /// [`PROVIDER_COPY`] does one. *Unsupported* before anything was done
+    /// means that Rick is to do it itself.
+    PROVIDER_TRANSFER = Call {
+        name: "provider.transfer",
+        since: 2,
+        takes: &[
+            need("items", Type::List(&Type::Location)).from(2),
+            need("to", Type::Location).from(2),
+            need("mode", Type::Name(&TRANSFER_MODE)).must().from(2),
+        ],
+        ..STARTED
+    };
+    /// Says what happens in a folder, until it is cancelled. What happens
+    /// while no item may be sent is not kept: one *rescan* stands for all
+    /// of it. An `entry` is as it is now, `id` the one that is gone or had
+    /// the old name.
+    PROVIDER_WATCH = Call {
+        name: "provider.watch",
+        since: 2,
+        stream: true,
+        takes: &[need("at", Type::Location).from(2)],
+        items: &[
+            need("change", Type::Name(&FS_CHANGE)).from(2),
+            may("id", Type::Structures(&RickEntryId::SHAPE)).from(2),
+            may("entry", ENTRIES).from(2),
+        ],
         ..STARTED
     };
 

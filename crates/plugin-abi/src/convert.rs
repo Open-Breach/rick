@@ -11,8 +11,9 @@ use std::io::ErrorKind;
 use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
     ActionCtx, ActionRole, Availability, Badge, Buffer, CellValue, CheckOutcome, Color, ColumnId,
-    ConnectionSection, Decoration, Depth, Frame, Gesture, HunkKind, Icon, Invocation, JobKind,
-    Level, MenuPlace, PaneId, Platforms, Points, QueryKind, Reads, RowStatus, TextBlock, TextSpan,
+    ConnectionSection, Decoration, Depth, Frame, FsChange, Gesture, HunkKind, Icon, Invocation,
+    JobKind, Level, LinkKind, MenuPlace, PaneId, Platforms, Points, QueryKind, Reads, RemoveMode,
+    RowStatus, TextBlock, TextSpan, TransferMode,
 };
 use types::{Attrs, Entry, EntryId, EntryKind, Error, ExtId, Mime, Progress, ProviderId, VPath};
 
@@ -20,9 +21,9 @@ use crate::args::{
     Args, Fault, Owned, Pack, bad, location, missing, raw_location, time_of, time_parts,
 };
 use crate::contract::{
-    AVAILABILITY, CELL, ENTRY_KIND, Enumeration, FRAME, INVOCATION, IO, PROGRESS, TERM_COLOR,
-    availability, cell, decoration_given, entry_given, entry_kind, error, frame, invocation, io,
-    progress, progress_given, screen_flags, span_style, term_color,
+    AVAILABILITY, CELL, ENTRY_KIND, Enumeration, FRAME, FS_CHANGE, INVOCATION, IO, PROGRESS,
+    TERM_COLOR, availability, cell, decoration_given, entry_given, entry_kind, error, frame,
+    invocation, io, progress, progress_given, screen_flags, span_style, term_color,
 };
 use crate::link::Link;
 use crate::raw::{
@@ -255,6 +256,64 @@ impl Args<'_> {
         entry
             .map(|[entry]| entry)
             .map_err(|_| bad(format!("`{name}` is not one entry")))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Changes
+
+impl Pack<'_> {
+    /// What happened in a folder, as an item of a
+    /// [`PROVIDER_WATCH`](crate::contract::PROVIDER_WATCH).
+    pub fn change(&mut self, change: FsChange) {
+        let (kind, id, entry) = match change {
+            FsChange::Created(entry) => ("created", None, Some(entry)),
+            FsChange::Removed(id) => ("removed", Some(id), None),
+            FsChange::Modified(entry) => ("modified", None, Some(entry)),
+            FsChange::Renamed { from, to } => ("renamed", Some(from), Some(to)),
+            FsChange::Rescan => ("rescan", None, None),
+        };
+        self.name("change", kind);
+        if let Some(id) = id {
+            self.structures("id", [id], |_, id| raw_id(id));
+        }
+        if let Some(entry) = entry {
+            self.own_entries("entry", vec![entry]);
+        }
+    }
+}
+
+impl Args<'_> {
+    /// What happened in a folder. What cannot be read says that something
+    /// did: the folder is to be listed again.
+    #[must_use]
+    pub fn change(&self) -> FsChange {
+        let read = || {
+            let change = match self.name("change", &FS_CHANGE)? {
+                "created" => FsChange::Created(self.entry("entry")?),
+                "removed" => FsChange::Removed(self.id("id")?),
+                "modified" => FsChange::Modified(self.entry("entry")?),
+                "renamed" => FsChange::Renamed {
+                    from: self.id("id")?,
+                    to: self.entry("entry")?,
+                },
+                _ => FsChange::Rescan,
+            };
+            Ok::<_, Fault>(change)
+        };
+        read().unwrap_or(FsChange::Rescan)
+    }
+
+    /// One id, sent as an array of it.
+    fn id(&self, name: &str) -> Result<EntryId, Fault> {
+        let array = self.array::<RickEntryId>(name)?;
+        if array.len != 1 {
+            return Err(bad(format!("`{name}` is not one id")));
+        }
+        // SAFETY: an array of ids with one element, lent while these
+        // arguments are, and what it points to with it.
+        let id = unsafe { Providers::new(self.link()).entry_id(array.element(0)) };
+        id.ok_or_else(|| bad(format!("`{name}` cannot be read")))
     }
 }
 
@@ -923,6 +982,11 @@ named! {
     Depth = DEPTH depth { One ONE, Unlimited UNLIMITED, }
     QueryKind = QUERY_KIND query_kind { Name NAME, Content CONTENT, Both BOTH, }
     Reads = READS reads { Whole WHOLE, Prefix PREFIX, }
+    RemoveMode = REMOVE_MODE remove_mode { Trash TRASH, Permanent PERMANENT, }
+    LinkKind = LINK_KIND link_kind {
+        Symbolic SYMBOLIC, Hard HARD, Junction JUNCTION, Shortcut SHORTCUT,
+    }
+    TransferMode = TRANSFER_MODE transfer_mode { Move MOVE, Copy COPY, }
     Icon = ICON icon {
         Info INFO, Camera CAMERA, Branch BRANCH, Film FILM, Tag TAG,
         PrettyPrint PRETTY_PRINT, TextCase TEXT_CASE, LineNumbers LINE_NUMBERS,

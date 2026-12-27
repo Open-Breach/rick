@@ -93,6 +93,7 @@ pub mod link;
 pub mod provider;
 pub mod raw;
 pub mod search;
+pub mod trash;
 
 #[cfg(test)]
 mod tests;
