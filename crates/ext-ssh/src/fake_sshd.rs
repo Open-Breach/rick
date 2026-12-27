@@ -47,6 +47,9 @@ pub struct Options {
     /// After how many bytes of output a command is killed, as a system that
     /// is short of memory does it.
     pub killed_after: Option<usize>,
+    /// How many seconds a command waits before it begins, as on a host with
+    /// much to do, if it starts with these bytes.
+    pub late: Option<(&'static str, u32)>,
 }
 
 impl Default for Options {
@@ -59,6 +62,7 @@ impl Default for Options {
             forwarding: true,
             keyboard_interactive: false,
             killed_after: None,
+            late: None,
         }
     }
 }
@@ -224,7 +228,12 @@ impl Conn {
     /// channel; the exit status, EOF and close follow when it ends.
     fn spawn(&mut self, channel: ChannelId, command: Option<Vec<u8>>, session: &Session) {
         let mut process = tokio::process::Command::new("sh");
-        if let Some(command) = command {
+        if let Some(mut command) = command {
+            if let Some((start, seconds)) = self.options.late
+                && command.starts_with(start.as_bytes())
+            {
+                command.splice(..0, format!("sleep {seconds}; ").into_bytes());
+            }
             process.arg("-c");
             process.arg(argument(&command));
         }

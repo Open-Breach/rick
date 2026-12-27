@@ -1650,3 +1650,41 @@ fn a_listing_that_was_killed_says_so() {
         assert!(!error.is_unreachable(), "{error:?}");
     });
 }
+
+/// An upload that is given up leaves nothing on the host, also when its
+/// command had not begun there yet.
+#[test]
+fn an_upload_given_up_before_it_began_leaves_nothing() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let options = Options {
+            home: home.path().to_owned(),
+            late: Some(("cat >", 1)),
+            ..Options::default()
+        };
+        let sshd = FakeSshd::start(options, 53).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let host = World::host("box", sshd.port, &[]);
+        world.connector.update(vec![host]);
+        let path = home.path().join("file");
+        let file = location("box", path.as_os_str().as_encoded_bytes());
+        let writer = world.provider.open_write(&file, WriteOptions::default());
+        drop(writer.await.unwrap_or_else(|e| panic!("{e}")));
+        // It has begun by then, whatever else the machine does.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let left = || {
+            let left = std::fs::read_dir(home.path()).unwrap_or_else(|e| panic!("{e}"));
+            left.flatten().map(|e| e.file_name()).collect::<Vec<_>>()
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !left().is_empty() {
+            assert!(std::time::Instant::now() < until, "{:?}", left());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+}

@@ -41,6 +41,8 @@ const BELOW: Capabilities = Capabilities::REMOTE
 const BUFFER: usize = 1 << 20;
 /// How often a native transfer's target is measured for progress.
 const POLL_PROGRESS: Duration = Duration::from_millis(500);
+/// How long the command of an upload that was given up has to end.
+const GIVEN_UP: Duration = Duration::from_secs(60);
 /// The exit status of a command that a signal ended; a shell that says so of
 /// one it ran adds the number of the signal.
 const KILLED: u32 = 128;
@@ -263,7 +265,8 @@ struct ChannelWriter {
     alias: String,
     temporary: Vec<u8>,
     target: Vec<u8>,
-    _token: Token,
+    /// Counts the channel until the command on it has ended.
+    token: Option<Token>,
 }
 
 impl AsyncWrite for ChannelWriter {
@@ -411,17 +414,20 @@ impl Drop for ChannelWriter {
         let alias = self.alias.clone();
         let temporary = self.temporary.clone();
         let channel = self.channel.take();
+        let token = self.token.take();
         ext::runtime::handle().spawn(async move {
-            if let Some(channel) = channel {
+            if let Some(mut channel) = channel {
                 let _ = channel.eof().await;
+                // Only when the command has ended: on a host with much to do
+                // it may not have made the file yet, and would after this.
+                let ended = async { while channel.wait().await.is_some() {} };
+                if tokio::time::timeout(GIVEN_UP, ended).await.is_err() {
+                    debug!(alias, "an upload that was given up does not end");
+                }
                 let _ = channel.close().await;
             }
-            let _ = pool
-                .run(
-                    &alias,
-                    Command::new("rm").raw(" -f --").arg(&temporary).as_bytes(),
-                )
-                .await;
+            drop(token);
+            discard(&pool, &alias, &temporary).await;
         });
     }
 }
@@ -910,7 +916,7 @@ impl Provider for SshProvider {
             alias,
             temporary,
             target: path,
-            _token: token,
+            token: Some(token),
         }))
     }
 
