@@ -30,6 +30,9 @@ pub struct RowEdit {
     pub focus: bool,
     /// Until this frame time the row shakes red: the name was refused.
     pub shake_until: Option<f64>,
+    /// Take the keyboard on the next frame and leave the text cursor alone:
+    /// the field has moved to another row.
+    moved: bool,
 }
 
 impl RowEdit {
@@ -43,6 +46,7 @@ impl RowEdit {
             text,
             focus: true,
             shake_until: None,
+            moved: false,
         }
     }
 
@@ -60,6 +64,22 @@ impl RowEdit {
     #[must_use]
     pub fn is_shaking(&self, now: f64) -> bool {
         self.shake_until.is_some_and(|until| until > now)
+    }
+
+    /// Goes on in the row with the id `to` if it was in the one with `from`,
+    /// with the keyboard and the text cursor where they are.
+    pub(crate) fn follow(&mut self, ctx: &egui::Context, from: EntryId, to: EntryId) {
+        if from == to || self.kind != EditKind::Rename(from) {
+            return;
+        }
+        let before = edit_id(self.kind);
+        self.kind = EditKind::Rename(to);
+        let id = edit_id(self.kind);
+        if let Some(state) = egui::TextEdit::load_state(ctx, before) {
+            state.store(ctx, id);
+        }
+        // Only the window that draws the field can give it the keyboard.
+        self.moved = true;
     }
 
     fn refuse(&mut self, now: f64) {
@@ -116,6 +136,9 @@ pub fn editor(
     };
     let rect = rect.translate(vec2(dx, 0.0));
     let id = edit_id(edit.kind);
+    if std::mem::take(&mut edit.moved) {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
     let mut text_edit = egui::TextEdit::singleline(&mut edit.text)
         .id(id)
         .desired_width(rect.width())
@@ -212,5 +235,49 @@ mod tests {
         assert!(!well_formed("a/b"));
         assert!(!well_formed(""));
         assert!(!well_formed(".."));
+    }
+
+    /// The events of the application are taken in the first window's part of
+    /// a frame, and each window has a keyboard focus of its own.
+    #[test]
+    fn a_field_in_another_window_keeps_the_keyboard_as_its_row_changes() {
+        fn frame(ctx: &egui::Context, edit: &mut RowEdit, to: Option<EntryId>, text: &str) {
+            let events = [text].into_iter().filter(|text| !text.is_empty());
+            let events: Vec<_> = events.map(|t| egui::Event::Text(t.to_owned())).collect();
+            egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+                let input = egui::RawInput {
+                    viewport_id: viewport.ids.this,
+                    viewports: [(viewport.ids.this, egui::ViewportInfo::default())]
+                        .into_iter()
+                        .collect(),
+                    events: events.clone(),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+                output.textures_delta.clear();
+            });
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if let (EditKind::Rename(from), Some(to)) = (edit.kind, to) {
+                    edit.follow(ui.ctx(), from, to);
+                }
+                let id = egui::ViewportId::from_hash_of("another window");
+                let builder = egui::ViewportBuilder::default();
+                ui.ctx().show_viewport_immediate(id, builder, |ui, _| {
+                    let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(200.0, 24.0));
+                    let outcome = editor(ui, edit, rect, true, &|_| false);
+                    assert_eq!(outcome, EditOutcome::Editing);
+                });
+            });
+            output.textures_delta.clear();
+        }
+        let id = |key| EntryId::new(types::ProviderId::intern("test"), key);
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut edit = RowEdit::new(EditKind::Rename(id(1)), "notes.txt");
+        frame(&ctx, &mut edit, None, "");
+        frame(&ctx, &mut edit, None, "mi");
+        frame(&ctx, &mut edit, Some(id(2)), "");
+        frame(&ctx, &mut edit, None, "ne");
+        assert_eq!(edit.text, "mine.txt");
     }
 }

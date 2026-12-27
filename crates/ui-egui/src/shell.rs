@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app::{App, Command, Event, RegistryCommand};
 use egui::{ViewportBuilder, ViewportCommand, ViewportId};
 use egui_dock::{DockArea, TabViewer};
-use ext::{ActionCtx, ActionId, ActionRole, Invocation, Level};
+use ext::{ActionCtx, ActionId, ActionRole, FsChange, Invocation, Level};
 use model::placement::{self, Area, Screen};
 use model::{
     Column, Density, DockTarget, Geometry, IconSize, JobState, PaneId, PanelSide, SelectionChange,
@@ -148,6 +148,19 @@ pub struct TabUi {
 }
 
 impl TabUi {
+    /// The row with the id `from` has the id `to` now: another file has
+    /// taken the place of the one it was, or has got its second name.
+    fn follow(&mut self, ctx: &egui::Context, from: EntryId, to: EntryId) {
+        for id in [&mut self.cursor, &mut self.anchor].into_iter().flatten() {
+            if *id == from {
+                *id = to;
+            }
+        }
+        if let Some(edit) = &mut self.edit {
+            edit.follow(ctx, from, to);
+        }
+    }
+
     /// The breadcrumbs of `location`, computed when it is not the one
     /// cached.
     pub fn crumbs_of(&mut self, location: &Location) -> &[paths::Crumb] {
@@ -2082,11 +2095,23 @@ impl RickUi {
         }
     }
 
+    /// The tab whose list has changed goes on in the row that another one
+    /// has become. No other tab: the old id can be right in another folder.
+    fn follow(&mut self, pane: PaneId, change: &FsChange) {
+        if let FsChange::Renamed { from, to } = change
+            && let Some((tab, _)) = self.app.model().active_tab(pane)
+            && let Some(tab_ui) = self.tabs.get_mut(&tab)
+        {
+            tab_ui.follow(&self.ctx, *from, to.id);
+        }
+    }
+
     fn absorb(&mut self, events: Vec<Event>) {
         // A failed job and its notice come in one batch.
         self.failed_in = None;
         for event in events {
             match event {
+                Event::Changed { pane, change } => self.follow(pane, &change),
                 Event::Thumbnail { id, size, frame } => {
                     self.thumbnails.arrived(&self.ctx, id, size, frame);
                 }
