@@ -121,15 +121,20 @@ pub(crate) fn shipped_on(stem: &str, platform: Option<Arc<Fake>>) -> Option<Arc<
     host.extensions().pop()
 }
 
-/// A host with all of them, from a folder of their own.
+/// A host with the probe, from a folder of its own.
 pub(crate) fn host() -> (tempfile::TempDir, Host) {
+    host_of(PROBE_STEM)
+}
+
+/// A host with the plugin of the crate `stem` alone. A library stays loaded,
+/// and macOS ends a process that loads some five hundred, so a test does not
+/// load all of them for the one it is about.
+fn host_of(stem: &str) -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    install_moved(dir.path());
-    install_library(dir.path(), library(PROBE_STEM));
+    install_library(dir.path(), library(stem));
     let host = load(dir.path());
-    for plugin in host.plugins() {
-        assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
-    }
+    let status = &host.plugins()[0].status;
+    assert_eq!(*status, PluginStatus::Loaded, "{stem}");
     (dir, host)
 }
 
@@ -277,7 +282,7 @@ fn shows_what_it_shows_without(host: &Host) {
 
 #[test]
 fn the_hex_view_behind_the_interface_shows_what_it_shows_without() {
-    let (_dir, host) = host();
+    let (_dir, host) = host_of("ext_preview_hex");
     shows_what_it_shows_without(&host);
 }
 
