@@ -128,14 +128,19 @@ impl Previewer for MailPreviewer {
     }
 
     /// By the name and the headers at the start: many files have a line with
-    /// a colon first.
+    /// a colon first. One too large to be read as a whole is left to those
+    /// who show its start.
     fn score(&self, entry: &Entry, sniff: &[u8]) -> u8 {
         let named = entry
             .name
             .rsplit_once('.')
             .is_some_and(|(_, ext)| PREVIEWS.iter().any(|known| ext.eq_ignore_ascii_case(known)));
-        // Asked by the name alone, there is no content.
-        if entry.kind == EntryKind::File && named && (sniff.is_empty() || message::is_mail(sniff)) {
+        let size = entry.size;
+        let fits = size.is_none_or(|size| size <= MAX_BYTES as u64);
+        // Asked by the name alone, there is no content, and neither is there
+        // in an empty file.
+        let is_mail = (sniff.is_empty() && size != Some(0)) || message::is_mail(sniff);
+        if entry.kind == EntryKind::File && named && fits && is_mail {
             SCORE
         } else {
             0

@@ -701,6 +701,16 @@ fn a_message_is_known_by_its_name_and_its_headers() {
     assert_eq!(score("a.txt", full.as_bytes()), 0);
     assert_eq!(score("eml", full.as_bytes()), 0);
     assert_eq!(score("a.eml", b"Dear Ann,\n"), 0);
+    // One that is empty, and one too large to be read, are text.
+    let sized = |size: usize, sniff: &[u8]| {
+        let mut entry = entry("a.eml", EntryKind::File);
+        entry.size = Some(size as u64);
+        MailPreviewer.score(&entry, sniff)
+    };
+    assert_eq!(sized(0, b""), 0);
+    assert_eq!(sized(MAX_BYTES, full.as_bytes()), SCORE);
+    assert_eq!(sized(MAX_BYTES + 1, full.as_bytes()), 0);
+    assert_eq!(sized(MAX_BYTES + 1, b""), 0);
     let folder = MailPreviewer.score(&entry("a.eml", EntryKind::Dir), b"");
     assert_eq!(folder, 0);
 }
