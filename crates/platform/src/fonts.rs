@@ -111,6 +111,7 @@ fn read(family: &str, path: &Path, index: u32) -> Option<FontFile> {
         family: family.to_owned(),
         bytes,
         index,
+        hinted: cfg!(not(target_os = "macos")),
     })
 }
 

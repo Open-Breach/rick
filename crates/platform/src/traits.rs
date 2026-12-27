@@ -977,6 +977,9 @@ pub struct FontFile {
     pub bytes: Vec<u8>,
     /// The face in a collection; 0 for a single-face file.
     pub index: u32,
+    /// Whether the system fits this font's glyphs to the pixels ("hinting").
+    /// macOS never does and draws the outlines as they are.
+    pub hinted: bool,
 }
 
 /// The fonts the desktop sets its own windows in.

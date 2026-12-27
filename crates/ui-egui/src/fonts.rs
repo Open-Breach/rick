@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use egui::epaint::text::VariationCoords;
+use egui::epaint::text::{FontTweak, VariationCoords};
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
 use platform::{FontFile, Fonts};
 
@@ -134,8 +134,21 @@ fn data_of(file: &FontFile) -> Option<FontData> {
     ab_glyph::FontRef::try_from_slice_and_index(&file.bytes, file.index).ok()?;
     Some(FontData {
         index: file.index,
+        tweak: tweak_of(file),
         ..FontData::from_owned(file.bytes.clone())
     })
+}
+
+/// How egui draws the font: without hinting where the system has none. It
+/// would not look like the system's own text there, and it is slow: for a
+/// font without instructions of its own, as San Francisco is, the whole
+/// file is looked through again at every change of the size, which was most
+/// of a start on macOS.
+pub(crate) fn tweak_of(file: &FontFile) -> FontTweak {
+    FontTweak {
+        hinting: (!file.hinted).then_some(false),
+        ..FontTweak::default()
+    }
 }
 
 /// The medium weight of the system's UI font: its own file, or the UI font
@@ -298,6 +311,7 @@ mod tests {
             family: "Test".to_owned(),
             bytes: bytes.to_vec(),
             index: 0,
+            hinted: true,
         }
     }
 
@@ -426,6 +440,29 @@ mod tests {
         };
         let fonts = definitions(&system);
         assert_eq!(medium_of(&fonts), fonts.families[&FontFamily::Proportional]);
+    }
+
+    /// Where the system hints nothing, neither weight is hinted; the icons
+    /// and the bundled fonts, which no system names, stay as they are.
+    #[test]
+    fn a_font_the_system_does_not_hint_is_not_hinted() {
+        let bytes = with_weight_axis(egui_phosphor::Variant::Fill.font_bytes());
+        let hinting = |hinted: bool| {
+            let font = FontFile {
+                hinted,
+                ..file(&bytes)
+            };
+            let fonts = definitions(&Fonts {
+                ui: Some(font.clone()),
+                medium: None,
+                mono: Some(font),
+            });
+            [SYSTEM_UI, MEDIUM, SYSTEM_MONO, PHOSPHOR, "Hack"]
+                .map(|name| fonts.font_data[name].tweak.hinting)
+        };
+        assert_eq!(hinting(true), [None; 5]);
+        let off = Some(false);
+        assert_eq!(hinting(false), [off, off, off, None, None]);
     }
 
     /// A variable font has every weight in one file.

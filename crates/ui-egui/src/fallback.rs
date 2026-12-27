@@ -303,6 +303,7 @@ fn less(missing: &str, file: &FontFile) -> String {
 fn data_of(file: FontFile) -> FontData {
     let mut data = FontData {
         index: file.index,
+        tweak: crate::fonts::tweak_of(&file),
         ..FontData::from_static(file.bytes.leak())
     };
     let weight = data
@@ -497,6 +498,7 @@ mod tests {
             family: "Test".to_owned(),
             bytes,
             index: 0,
+            hinted: true,
         };
         assert_eq!(less("日本", &file(font("日", false))), "本");
         assert_eq!(less("日本", &file(font("日", true))), "日本");
