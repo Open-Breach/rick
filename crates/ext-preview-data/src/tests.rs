@@ -385,6 +385,84 @@ fn a_view_that_never_ends_stops_when_it_is_cancelled() {
 }
 
 #[test]
+fn columns_worked_out_from_long_texts_stop_when_it_is_cancelled() {
+    let columns = |count: usize, column: &dyn Fn(usize) -> String| {
+        let columns: Vec<_> = (0..count)
+            .map(|index| format!("c{index} AS ({})", column(index)))
+            .collect();
+        columns.join(", ")
+    };
+    for (long, columns) in [
+        // Each letter of one text is looked for in all of the other.
+        (
+            13_000,
+            columns(40, &|index| format!("trim(a, substr(b, {index}))")),
+        ),
+        (
+            300_000,
+            columns(40, &|index| format!("instr(a, substr(b, {index}))")),
+        ),
+        // Many, of which each passes over the text once.
+        (1_000_000, columns(1900, &|_| "length(upper(a))".to_owned())),
+    ] {
+        // Added by hand, since making the row works them out as well.
+        let made = bytes(&format!(
+            "CREATE TABLE t(a, b);
+             INSERT INTO t VALUES (printf('%.*c', {long}, 'x'), printf('%.*c', {long}, 'y') || 'x');
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET sql = 'CREATE TABLE t(a, b, {columns})';"
+        ));
+        let cancel = CancelToken::new();
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                cancel.cancel();
+            });
+            let _ = DataDoc::whole(made, false, &cancel);
+        });
+        let taken = started.elapsed();
+        assert!(taken < Duration::from_secs(5), "{long}: {taken:?}");
+    }
+}
+
+#[test]
+fn a_table_may_have_any_name() {
+    for name in ["shown", "SHOWN", "json_each", "pragma_table_info", "main"] {
+        let mut doc = whole(&bytes(&format!(
+            "CREATE TABLE {name}(a); INSERT INTO {name} VALUES (1);
+             CREATE VIEW v AS SELECT a + 1 AS b FROM main.{name};"
+        )));
+        assert_eq!(shown(&doc), [["a"], ["1"]], "{name}");
+        pick(&mut doc, 1, &CancelToken::new()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&doc), [["b"], ["2"]], "{name}");
+    }
+}
+
+#[test]
+fn a_view_can_carry_long_values_along() {
+    let mut doc = whole(&bytes(
+        "CREATE TABLE photos(id INTEGER PRIMARY KEY, title, photo);
+         INSERT INTO photos VALUES (1, 'b', zeroblob(3000000)), (2, 'a', x'00');
+         CREATE VIEW sorted AS SELECT * FROM photos ORDER BY title;
+         CREATE VIEW first AS SELECT * FROM photos ORDER BY title DESC LIMIT 1;
+         CREATE VIEW each AS SELECT DISTINCT * FROM photos;
+         CREATE VIEW huge AS SELECT zeroblob(3000000) || zeroblob(17000000) AS z;",
+    ));
+    let big = ["1", "b", "2.9 MiB"];
+    for (index, rows) in [(1, [["2", "a", "1 B"], big].to_vec()), (2, [big].to_vec())] {
+        pick(&mut doc, index, &CancelToken::new()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&doc)[1..], rows);
+    }
+    pick(&mut doc, 3, &CancelToken::new()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(doc.table.rows(), 2);
+    assert_eq!(
+        reason(pick(&mut doc, 4, &CancelToken::new())),
+        "this is too large to preview (one of its values is too long)"
+    );
+}
+
+#[test]
 fn a_hostile_schema_costs_no_more_than_an_error() {
     let nested: String = (1..40)
         .map(|level| {

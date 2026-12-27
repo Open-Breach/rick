@@ -144,7 +144,7 @@ wuff = "0.2.10"
 # The database previewer (issue 405): SQLite compiled in, with only the parts
 # the plugin calls; Parquet without Arrow and without its codecs, since the
 # plugin unpacks the pages itself, within limits, with the codecs above.
-rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "hooks", "limits", "serialize"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "functions", "hooks", "limits", "serialize"] }
 parquet = { version = "60.2.0", default-features = false }
 # The subdirectory search plugin's parallel walker (issue 22).
 ignore = "0.4"

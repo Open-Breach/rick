@@ -16,6 +16,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 use types::CancelToken;
 
 use crate::error::DataError;
+use crate::functions;
 use crate::table::{MAX_CELL, MAX_MEMORY, MAX_ROWS, Table, format_size};
 
 /// What a database starts with.
@@ -30,8 +31,21 @@ const MAX_NAMES: usize = 4 * 1024 * 1024;
 /// held in memory, all previews together.
 const MAX_HEAP: usize = 512 * 1024 * 1024;
 
+/// The longest value and row a view may put together. It can carry a photo
+/// along that only its size is shown of. Nothing longer than [`MAX_CELL`] is
+/// needed for a table, which opens by itself.
+const MAX_VIEW: usize = 16 * 1024 * 1024;
+
+/// How many bytes one row may pass over in all, before the token is looked
+/// at: the steps of the query that are not of reading its columns, each with
+/// the longest value. What needs more steps may have shorter values.
+const MAX_ROW: usize = 2 * 1024 * 1024 * 1024;
+
+/// The steps of reading one column of a table, at most.
+const COLUMN_STEPS: usize = 24;
+
 /// How many steps of a query run between two looks at the token. A step can
-/// be a search through a long text, so there are few.
+/// be a pass over a long text, so there are few.
 const STEPS: i32 = 100;
 
 /// How often a database is read again that looks damaged, and how long
@@ -110,12 +124,10 @@ impl Database {
 
     /// The first rows of the table or view at `index`.
     pub(crate) fn rows(&mut self, index: usize, cancel: &CancelToken) -> Result<Table, DataError> {
-        let name = self
-            .parts
-            .get(index)
-            .map(|part| part.name.clone())
-            .unwrap_or_default();
-        self.run(cancel, |connection| rows(connection, &name, cancel))
+        let Some(part) = self.parts.get(index).cloned() else {
+            return Ok(Table::default());
+        };
+        self.run(cancel, |connection| rows(connection, &part, cancel))
     }
 
     /// Runs `work` on a connection that stops when `cancel` fires.
@@ -124,23 +136,17 @@ impl Database {
         cancel: &CancelToken,
         work: impl Fn(&Connection) -> Result<T, DataError>,
     ) -> Result<T, DataError> {
-        let token = cancel.clone();
         let uri = match &mut self.source {
             Source::Memory(connection) => {
-                connection
-                    .progress_handler(STEPS, Some(move || token.is_cancelled()))
-                    .map_err(failed)?;
+                watch(connection, cancel).map_err(failed)?;
                 return work(connection);
             }
             Source::File(uri) => &*uri,
         };
         let mut tries = 0;
         loop {
-            let token = token.clone();
             let mut connection = connect(uri)?;
-            connection
-                .progress_handler(STEPS, Some(move || token.is_cancelled()))
-                .map_err(failed)?;
+            watch(&mut connection, cancel).map_err(failed)?;
             match work(&connection) {
                 Err(DataError::Damaged(_) | DataError::NoDatabase)
                     if tries < AGAIN && !cancel.is_cancelled() =>
@@ -188,16 +194,30 @@ fn connect(uri: &str) -> Result<Connection, DataError> {
     Ok(connection)
 }
 
+/// Lets nothing on `connection` go on for long once `cancel` fires, and sets
+/// its limit of lengths back, which [`rows`] changes.
+fn watch(connection: &mut Connection, cancel: &CancelToken) -> rusqlite::Result<()> {
+    let token = cancel.clone();
+    connection.progress_handler(STEPS, Some(move || token.is_cancelled()))?;
+    set_length(connection, MAX_CELL)?;
+    let helper = Connection::open_in_memory()?;
+    limit(&helper)?;
+    set_length(&helper, MAX_VIEW)?;
+    functions::replace(connection, helper, cancel)
+}
+
+/// Limits the length of a value, and of a row put together.
+fn set_length(connection: &Connection, most: usize) -> rusqlite::Result<()> {
+    let most = i32::try_from(most).unwrap_or(i32::MAX);
+    connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, most)?;
+    Ok(())
+}
+
 /// What a database from anywhere may do and take.
 fn limit(connection: &Connection) -> rusqlite::Result<()> {
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     for (what, most) in [
-        // Of a value, and of a row put together.
-        (
-            Limit::SQLITE_LIMIT_LENGTH,
-            i32::try_from(MAX_CELL).unwrap_or(i32::MAX),
-        ),
         (Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 1000),
         (Limit::SQLITE_LIMIT_VDBE_OP, 1_000_000),
         (Limit::SQLITE_LIMIT_ATTACHED, 0),
@@ -261,9 +281,23 @@ fn header(connection: &Connection, name: &str, count: usize) -> Result<Vec<Strin
     Ok(header)
 }
 
-/// The first rows of the table or view `name`.
-fn rows(connection: &Connection, name: &str, cancel: &CancelToken) -> Result<Table, DataError> {
-    let table = format!("\"{}\"", name.replace('"', "\"\""));
+/// How many steps `query` consists of.
+fn steps(connection: &Connection, query: &str) -> rusqlite::Result<usize> {
+    let mut statement = connection.prepare(&format!("EXPLAIN {query}"))?;
+    let mut rows = statement.query([])?;
+    let mut steps = 0;
+    while rows.next()?.is_some() {
+        steps += 1;
+    }
+    Ok(steps)
+}
+
+/// The first rows of the table or view `part`.
+fn rows(connection: &Connection, part: &Part, cancel: &CancelToken) -> Result<Table, DataError> {
+    let name = &part.name;
+    // With `main` before it, it is not taken for `shown` below, whatever
+    // its name.
+    let table = format!("main.\"{}\"", name.replace('"', "\"\""));
     let count = connection
         .prepare(&format!("SELECT * FROM {table}"))
         .map_err(failed)?
@@ -284,12 +318,15 @@ fn rows(connection: &Connection, name: &str, cancel: &CancelToken) -> Result<Tab
              THEN CAST(octet_length(c{index}) AS BLOB) ELSE c{index} END ELSE c{index} END"
         )
     });
-    let mut statement = connection
-        .prepare(&format!(
-            "WITH shown({names}) AS (SELECT * FROM {table}) SELECT {cells} FROM shown LIMIT {}",
-            MAX_ROWS + 1
-        ))
-        .map_err(failed)?;
+    let query = format!(
+        "WITH shown({names}) AS (SELECT * FROM {table}) SELECT {cells} FROM shown LIMIT {}",
+        MAX_ROWS + 1
+    );
+    let steps = steps(connection, &query).map_err(failed)?;
+    let long = MAX_ROW / steps.saturating_sub(count * COLUMN_STEPS).max(1);
+    let most = if part.stored { MAX_CELL } else { MAX_VIEW };
+    let mut statement = connection.prepare(&query).map_err(failed)?;
+    set_length(connection, long.min(most)).map_err(failed)?;
     let mut table = Table::new(header);
     let mut rows = statement.query([]).map_err(failed)?;
     let mut memory = 0;

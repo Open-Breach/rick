@@ -30,6 +30,7 @@
 
 mod columnar;
 mod error;
+mod functions;
 mod pages;
 mod records;
 mod sqlite;
