@@ -9,7 +9,8 @@
 //! `known_hosts`.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -108,6 +109,18 @@ impl Handler {
         *lock(&self.refusal) = Some(reason);
     }
 
+    /// What `work` does with `known_hosts` and `key`, on the blocking pool.
+    async fn known_hosts<T: Send + 'static>(
+        &self,
+        key: &PublicKey,
+        work: fn(&Path, &str, u16, &PublicKey) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let (path, host) = (self.known_hosts.clone(), self.host.clone());
+        let (port, key) = (self.port, key.clone());
+        let done = ext::runtime::blocking(move || work(&path, &host, port, &key)).await;
+        done.unwrap_or_else(|lost| Err(io::Error::other(lost)))
+    }
+
     /// The host-key decision: a known key passes; an unknown one asks
     /// *Trust and save*, *Trust once* or *Cancel*; a changed one shows the
     /// warning with *Cancel* as its default and replaces the entry only
@@ -115,7 +128,7 @@ impl Handler {
     /// trusted silently: without a `Prompts` queue an unknown key is
     /// refused too.
     async fn verify(&self, key: &PublicKey) -> bool {
-        let verdict = match known_hosts::check(&self.known_hosts, &self.host, self.port, key) {
+        let verdict = match self.known_hosts(key, known_hosts::check).await {
             Ok(verdict) => verdict,
             Err(error) => {
                 self.refuse(t!(
@@ -184,9 +197,7 @@ impl Handler {
             .await;
         match choice {
             Some(0) => {
-                if let Err(error) =
-                    known_hosts::append(&self.known_hosts, &self.host, self.port, key)
-                {
+                if let Err(error) = self.known_hosts(key, known_hosts::append).await {
                     warn!(%error, "host key not saved");
                 } else {
                     info!(host = %self.label, %fingerprint, "host key saved");
@@ -271,9 +282,7 @@ impl Handler {
                     self.refuse(t!("ssh-changed-key-not-accepted", host = where_));
                     return false;
                 }
-                if let Err(error) =
-                    known_hosts::replace(&self.known_hosts, &self.host, self.port, key)
-                {
+                if let Err(error) = self.known_hosts(key, known_hosts::replace).await {
                     warn!(%error, "host key not replaced");
                 } else {
                     warn!(host = %self.label, %fingerprint, "saved host key replaced");
@@ -806,8 +815,7 @@ impl Pool {
     async fn secret(&self, alias: &str, field: &'static str) -> Option<String> {
         let services = Arc::clone(self.hosts.services());
         let key = secret_key(PROVIDER_ID, alias, field);
-        ext::runtime::handle()
-            .spawn_blocking(move || services.get_secret(&key))
+        ext::runtime::blocking(move || services.get_secret(&key))
             .await
             .ok()
             .and_then(Result::ok)
@@ -819,9 +827,7 @@ impl Pool {
     async fn remember(&self, alias: &str, field: &'static str, secret: String) {
         let services = Arc::clone(self.hosts.services());
         let key = secret_key(PROVIDER_ID, alias, field);
-        let stored = ext::runtime::handle()
-            .spawn_blocking(move || services.store_secret(&key, &secret))
-            .await;
+        let stored = ext::runtime::blocking(move || services.store_secret(&key, &secret)).await;
         match stored {
             Ok(Ok(())) => debug!(alias, field, "secret remembered"),
             Ok(Err(error)) => warn!(%error, "secret not stored in the keychain"),
@@ -939,7 +945,7 @@ impl Pool {
                 files.push(path);
             }
         }
-        for file in files.iter().filter(|f| f.is_file()) {
+        for file in &files {
             let Some(key) = self.load_key(host, file).await else {
                 continue;
             };
@@ -965,15 +971,16 @@ impl Pool {
         Ok(false)
     }
 
-    /// Reads a private key, asking for its passphrase when it is
-    /// encrypted: the keychain's first, then the user's, remembered when
-    /// asked to.
-    async fn load_key(&self, host: &Host, file: &std::path::Path) -> Option<PrivateKey> {
+    /// Reads a private key, if `file` is one, asking for its passphrase when
+    /// it is encrypted: the keychain's first, then the user's, remembered
+    /// when asked to.
+    async fn load_key(&self, host: &Host, file: &Path) -> Option<PrivateKey> {
         let path = file.to_path_buf();
-        let plain = ext::runtime::handle()
-            .spawn_blocking(move || russh::keys::load_secret_key(&path, None))
-            .await
-            .ok()?;
+        let plain = ext::runtime::blocking(move || {
+            let there = path.is_file();
+            there.then(|| russh::keys::load_secret_key(&path, None))
+        });
+        let plain = plain.await.ok()??;
         match plain {
             Ok(key) => return Some(key),
             Err(russh::keys::Error::KeyIsEncrypted) => {}
@@ -1000,11 +1007,9 @@ impl Pool {
             let path = file.to_path_buf();
             let (secret, remember) = candidate;
             let attempt = secret.clone();
-            let loaded = ext::runtime::handle()
-                .spawn_blocking(move || russh::keys::load_secret_key(&path, Some(&attempt)))
-                .await
-                .ok()?;
-            match loaded {
+            let loaded =
+                ext::runtime::blocking(move || russh::keys::load_secret_key(&path, Some(&attempt)));
+            match loaded.await.ok()? {
                 Ok(key) => {
                     if remember {
                         self.remember(&host.alias, field::PASSPHRASE, secret).await;
