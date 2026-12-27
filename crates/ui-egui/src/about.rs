@@ -333,7 +333,7 @@ fn status_word(status: &PluginStatus) -> String {
         PluginStatus::Loaded => "loaded".to_owned(),
         PluginStatus::Disabled => "disabled".to_owned(),
         PluginStatus::Refused(reason) => format!("refused: {reason}"), // i18n: ok
-        PluginStatus::Untrusted => "not allowed".to_owned(),
+        PluginStatus::Untrusted => "not allowed".to_owned(),           // i18n: ok
         PluginStatus::Installed => "installed".to_owned(),
     }
 }
