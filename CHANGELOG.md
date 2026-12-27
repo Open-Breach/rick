@@ -116,6 +116,11 @@ the pull request that brought the change.
   date in *File info*. The footer says that it is the embedded picture and
   gives both sizes. The Icons view shows them too, and only the parts
   needed are read. A plugin of its own, under *Extensions* (#441).
+- **Saved e-mails in the preview**: an EML file shows subject, sender,
+  recipients and date, then the message with the pictures it holds, then
+  its attachments with type and size. Nothing is loaded from the web,
+  tracking pictures included. The source is one toggle away. A plugin of
+  its own, under *Extensions* (#PR).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
