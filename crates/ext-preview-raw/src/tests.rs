@@ -743,6 +743,17 @@ fn a_huge_picture_is_refused() {
         let refused = refused("a.nef", file.finish(first));
         assert!(refused.contains(message), "{refused}");
     }
+    // A progressive one takes far more memory, whatever its size on screen.
+    let wide = |progressive| nef_of(&empty_scans((8000, 5000), progressive, 1));
+    let message = "is too large to show (8000 × 5000 pixels)";
+    assert!(refused("a.nef", wide(true)).contains(message));
+    assert_eq!(
+        open("a.nef", wide(false)).status()[1],
+        "preview 8000 × 5000"
+    );
+    let mut small = open("a.nef", nef_of(&empty_scans((800, 500), true, 1)));
+    assert!(small.thumbnail(req(80, 80)).is_ok());
+
     // Passes over the picture cost time without costing bytes.
     let decode = |bytes: &[u8]| jpeg::decode(bytes, (16, 16), &CancelToken::new());
     let one = jpeg((16, 16), 0);
@@ -753,6 +764,7 @@ fn a_huge_picture_is_refused() {
     // The larger the picture, the fewer of them.
     assert!(decode(&empty_scans((4000, 4000), false, 3)).is_some());
     assert!(decode(&empty_scans((11_000, 11_000), false, 9)).is_none());
+    assert!(decode(&empty_scans((8000, 5000), true, 1)).is_none());
 }
 
 /// A JPEG of one colour that says it has this size, and whose scans have no

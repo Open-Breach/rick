@@ -11,10 +11,6 @@ use crate::source::Source;
 /// 50 MiB.
 const MAX_JPEG: u64 = 128 * 1024 * 1024;
 
-/// A picture of more pixels than this is not decoded: 512 MiB as RGBA, the
-/// limit of the image previewer.
-pub(crate) const MAX_PIXELS: u64 = 512 * 1024 * 1024 / 4;
-
 /// An embedded JPEG.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Picture {
@@ -66,11 +62,11 @@ impl Found {
             self.broken = true;
             return Ok(());
         }
-        let Some(size) = jpeg::size(source, at)? else {
+        let Some(jpeg::Head { size, most }) = jpeg::head(source, at)? else {
             return Ok(());
         };
         let picture = Picture { at, len, size };
-        if picture.pixels() > MAX_PIXELS || len > MAX_JPEG {
+        if picture.pixels() > most || len > MAX_JPEG {
             self.too_large = Some(size);
             return Ok(());
         }

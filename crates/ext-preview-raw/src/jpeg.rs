@@ -5,10 +5,19 @@ use std::io::{Cursor, Read};
 
 use image::RgbaImage;
 use image::imageops;
-use jpeg_decoder::{Decoder, PixelFormat};
+use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
 use types::{CancelToken, Error};
 
 use crate::source::Source;
+
+/// A picture of more pixels than this is not decoded: 512 MiB as RGBA, the
+/// limit of the image previewer.
+const MAX_PIXELS: u64 = 512 * 1024 * 1024 / 4;
+
+/// The same for a progressive JPEG, of which the decoder holds six bytes a
+/// pixel more, however small the picture is wanted: 192 MiB. Cameras write
+/// none, as far as was seen.
+const MAX_PROGRESSIVE: u64 = 32 * 1024 * 1024;
 
 /// How many segments may come before the size of the picture.
 const MAX_SEGMENTS: usize = 64;
@@ -21,10 +30,27 @@ const MAX_SCANS: usize = 64;
 /// of a hundred million pixels, less than a second.
 const MAX_WORK: u64 = 1_000_000_000;
 
-/// Width and height of the JPEG at `at`, or `None` where there is none that
-/// can be shown: the raw data of the sensor is packed as a JPEG too, a
-/// lossless one or one of more than eight bits.
-pub(crate) fn size(source: &mut Source, mut at: u64) -> Result<Option<(u32, u32)>, Error> {
+/// The most pixels a JPEG of this kind may have to be decoded.
+fn most(progressive: bool) -> u64 {
+    if progressive {
+        MAX_PROGRESSIVE
+    } else {
+        MAX_PIXELS
+    }
+}
+
+/// What the header of a JPEG says.
+pub(crate) struct Head {
+    /// Width and height.
+    pub(crate) size: (u32, u32),
+    /// The most pixels one of its kind may have.
+    pub(crate) most: u64,
+}
+
+/// The header of the JPEG at `at`, or `None` where there is none that can be
+/// shown: the raw data of the sensor is packed as a JPEG too, a lossless one
+/// or one of more than eight bits.
+pub(crate) fn head(source: &mut Source, mut at: u64) -> Result<Option<Head>, Error> {
     if source.header(at, 2)?.as_deref() != Some(&[0xff, 0xd8]) {
         return Ok(None);
     }
@@ -36,7 +62,7 @@ pub(crate) fn size(source: &mut Source, mut at: u64) -> Result<Option<(u32, u32)
         match head[..] {
             // A filling byte before the marker.
             [0xff, 0xff, ..] => at += 1,
-            [0xff, 0xc0..=0xc2, ..] => {
+            [0xff, kind @ 0xc0..=0xc2, ..] => {
                 let Some(frame) = source.header(at + 4, 6)? else {
                     return Ok(None);
                 };
@@ -48,7 +74,10 @@ pub(crate) fn size(source: &mut Source, mut at: u64) -> Result<Option<(u32, u32)
                     u32::from(u16::from_be_bytes([h1, h0])),
                 );
                 let shown = bits == 8 && matches!(colours, 1 | 3) && width > 0 && height > 0;
-                return Ok(shown.then_some((width, height)));
+                return Ok(shown.then_some(Head {
+                    size: (width, height),
+                    most: most(kind == 0xc2),
+                }));
             }
             // Tables and notes, which say how long they are. Anything else
             // is another kind of JPEG, or none.
@@ -99,7 +128,8 @@ pub(crate) fn decode(
     let info = decoder.info()?;
     // What was measured is what is decoded.
     let pixels = u64::from(info.width) * u64::from(info.height);
-    if pixels * scans as u64 > MAX_WORK || pixels > crate::found::MAX_PIXELS {
+    let most = most(info.coding_process == CodingProcess::DctProgressive);
+    if pixels * scans as u64 > MAX_WORK || pixels > most {
         return None;
     }
     let side = |side: u32| u16::try_from(side.max(1)).unwrap_or(u16::MAX);
