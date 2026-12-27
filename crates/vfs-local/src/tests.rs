@@ -33,6 +33,51 @@ async fn collect(provider: &LocalProvider, dir: &Path, opts: ListOptions) -> Vec
     all
 }
 
+/// Every name of a file (hard links) is an entry, in one folder or in
+/// several listed as one, and none takes over the id of one that is gone:
+/// what was selected would be another name then.
+#[test]
+fn each_name_of_a_file_is_an_entry_of_its_own() {
+    if platform::fs::HAS_WINDOWS_LINKS {
+        // Windows does not say of a listed file that it has other names.
+        return;
+    }
+    let (provider, _) = provider();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let at = |name: &str| dir.path().join(name);
+    fs::create_dir(at("sub")).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(at("a"), b"hello").unwrap_or_else(|e| panic!("{e}"));
+    for name in ["b", "sub/a"] {
+        fs::hard_link(at("a"), at(name)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let opts = ListOptions {
+        depth: Depth::Unlimited,
+        ..ListOptions::default()
+    };
+    let ids = async || {
+        let listed = collect(&provider, dir.path(), opts).await;
+        let files = listed.iter().filter(|e| e.kind == EntryKind::File);
+        files.map(|e| e.id).collect::<Vec<_>>()
+    };
+
+    runtime::block_on(async {
+        let listed = ids().await;
+        let [a, b, below] = listed[..] else {
+            panic!("{listed:?}");
+        };
+        assert!(a != b && b != below && below != a, "{listed:?}");
+        let file = provider.stat(&loc(&at("a"))).await;
+        let file = file.unwrap_or_else(|e| panic!("{e}")).id;
+        assert!(listed.iter().all(|id| id.key >> 64 == file.key >> 64));
+
+        fs::remove_file(at("a")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ids().await, [b, below]);
+        fs::remove_file(at("b")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ids().await, [file]);
+        assert!(!listed.contains(&file));
+    });
+}
+
 #[test]
 fn listing_reports_kinds_sizes_and_hidden_filtering() {
     let (provider, _) = provider();

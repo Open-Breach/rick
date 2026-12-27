@@ -73,17 +73,20 @@ pub(crate) fn path_of(loc: &Location) -> Result<PathBuf, Error> {
 }
 
 /// Builds the entry for `raw`, listed in `dir` whose location path is
-/// `dir_vpath`. Symbolic links are read to fill their target.
+/// `dir_vpath`: with an id of its own if the file has other names. Symbolic
+/// links are read to fill their target.
 pub(crate) fn entry_from_raw(dir: &Path, dir_vpath: &VPath, raw: RawEntry) -> Entry {
+    let path = dir_vpath.join(raw.name.as_encoded_bytes());
+    let id = raw.id_at(path.as_bytes());
     let RawEntry {
         name,
-        id,
         kind,
         size,
         created,
         modified,
         accessed,
         attrs,
+        ..
     } = raw;
     let kind = match kind {
         RawKind::File => EntryKind::File,
@@ -100,7 +103,7 @@ pub(crate) fn entry_from_raw(dir: &Path, dir_vpath: &VPath, raw: RawEntry) -> En
     };
     Entry {
         id: EntryId::new(PROVIDER_ID, id),
-        path: dir_vpath.join(name.as_encoded_bytes()),
+        path,
         name: name.to_string_lossy().into_owned(),
         kind,
         size,
@@ -123,10 +126,13 @@ pub fn entry_at(path: &Path, vpath: &VPath) -> io::Result<Entry> {
     Ok(entry_of(path, vpath, platform::fs::stat(path)?))
 }
 
-/// The entry for `raw`, which is at `path`.
+/// The entry for `raw`, which is at `path`, with the id of its file: what
+/// works on two paths tells by it whether they are one file.
 fn entry_of(path: &Path, vpath: &VPath, raw: RawEntry) -> Entry {
     let parent = path.parent().unwrap_or(path);
+    let id = EntryId::new(PROVIDER_ID, raw.id);
     let mut entry = entry_from_raw(parent, &VPath::new(), raw);
+    entry.id = id;
     entry.path = vpath.clone();
     entry
 }

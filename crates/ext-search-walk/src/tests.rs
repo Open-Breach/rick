@@ -54,6 +54,26 @@ fn collect(q: &Query) -> (Option<Duration>, Vec<SearchHit>) {
     })
 }
 
+/// Two names of one file (hard links) are two hits: a list keeps one entry
+/// for each id.
+#[test]
+fn each_name_of_a_file_is_a_hit_of_its_own() {
+    if sys::fs::HAS_WINDOWS_LINKS {
+        // Windows does not say that a file has other names.
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let at = |name: &str| dir.path().join(name);
+    fs::write(at("foo.txt"), b"x").unwrap_or_else(|e| panic!("{e}"));
+    fs::create_dir(at("sub")).unwrap_or_else(|e| panic!("{e}"));
+    fs::hard_link(at("foo.txt"), at("sub/foo.txt")).unwrap_or_else(|e| panic!("{e}"));
+    let (_, found) = collect(&query(dir.path(), "foo"));
+    let [one, other] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_ne!(one.entry.id, other.entry.id);
+}
+
 #[test]
 fn matches_stream_with_their_full_path_and_the_ignore_list_holds() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));

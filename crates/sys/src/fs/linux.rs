@@ -99,6 +99,7 @@ fn stat_one(dirfd: BorrowedFd<'_>, dev: u64, name: &CStr, dkind: RawKind, ino: u
             attrs: unix::attrs(&os_name, 0o777, dkind, Attrs::empty()),
             name: os_name,
             id: id(dev, ino),
+            linked: false,
             kind: dkind,
             size: None,
             created: None,
@@ -117,6 +118,7 @@ fn from_statx(name: OsString, dev: u64, stx: &Statx) -> RawEntry {
         attrs: unix::attrs(&name, mode, kind, Attrs::empty()),
         name,
         id: id(dev, stx.stx_ino),
+        linked: kind != RawKind::Dir && stx.stx_nlink > 1,
         kind,
         size: has(StatxFlags::SIZE).then_some(stx.stx_size),
         created: has(StatxFlags::BTIME)

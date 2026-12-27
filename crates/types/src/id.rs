@@ -58,7 +58,8 @@ impl fmt::Display for ExtId {
 /// The local provider packs `(device, inode)` into `key`; other providers
 /// choose their own 128-bit key. An `EntryId` is never derived from a path
 /// string, so renames and moves keep selection, history and decorations
-/// intact.
+/// intact. The one exception is a file with several names (hard links):
+/// the local provider makes the key of each from the file and its path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryId {
     /// The provider that owns the entry.

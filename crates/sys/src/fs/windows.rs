@@ -213,6 +213,7 @@ fn entry_from(info: &FILE_ID_BOTH_DIR_INFO, name: OsString, serial: u32) -> RawE
     let attrs = attrs(&name, attributes, kind);
     RawEntry {
         id: (u128::from(serial) << 64) | u128::from(info.FileId.cast_unsigned()),
+        linked: false,
         kind,
         size: (kind == RawKind::File).then(|| u64::try_from(info.EndOfFile).unwrap_or(0)),
         created: filetime(info.CreationTime),
@@ -445,6 +446,7 @@ pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     let time = |value: u64| filetime(i64::try_from(value).unwrap_or(0));
     Ok(RawEntry {
         id: (u128::from(serial) << 64) | u128::from(file_id),
+        linked: false,
         kind,
         size: (kind == RawKind::File).then_some(meta.len()),
         created: time(meta.creation_time()),

@@ -59,16 +59,19 @@ pub fn hit_for(path: &Path, query: &Query) -> Option<SearchHit> {
 ///
 /// The I/O error from examining the path.
 pub fn entry_at(path: &Path) -> std::io::Result<Entry> {
+    let vpath = sys::paths::from_path(path);
+    let raw = sys::fs::stat(path)?;
+    let id = raw.id_at(vpath.as_bytes());
     let RawEntry {
         name,
-        id,
         kind,
         size,
         created,
         modified,
         accessed,
         attrs,
-    } = sys::fs::stat(path)?;
+        ..
+    } = raw;
     let kind = match kind {
         RawKind::File => EntryKind::File,
         RawKind::Dir => EntryKind::Dir,
@@ -82,7 +85,7 @@ pub fn entry_at(path: &Path) -> std::io::Result<Entry> {
     Ok(Entry {
         id: EntryId::new(PROVIDER_ID, id),
         name: name.to_string_lossy().into_owned(),
-        path: sys::paths::from_path(path),
+        path: vpath,
         kind,
         size,
         created,
