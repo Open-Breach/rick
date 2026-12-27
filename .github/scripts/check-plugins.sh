@@ -72,6 +72,7 @@ separate=(
   "preview-3d|[^|]*|previewer"
   "preview-psd|[^|]*|previewer"
   "preview-data|[^|]*|previewer"
+  "preview-raw|[^|]*|previewer"
 )
 # The media previewer is in the default set on Linux, where GStreamer is
 # the system's, and separate where the runtime travels with it.

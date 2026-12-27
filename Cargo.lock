@@ -2644,6 +2644,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-preview-raw"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "image",
+ "jpeg-decoder",
+ "kamadak-exif",
+ "platform",
+ "runtime",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "types",
+ "vfs-local",
+]
+
+[[package]]
 name = "ext-preview-sheet"
 version = "0.6.2"
 dependencies = [
@@ -7612,6 +7630,7 @@ dependencies = [
  "ext-preview-office",
  "ext-preview-pdf",
  "ext-preview-psd",
+ "ext-preview-raw",
  "ext-preview-sheet",
  "ext-preview-text",
  "ext-search-baloo",
@@ -8816,6 +8835,7 @@ dependencies = [
  "ext-preview-office",
  "ext-preview-pdf",
  "ext-preview-psd",
+ "ext-preview-raw",
  "ext-preview-sheet",
  "ext-preview-text",
  "ext-search-baloo",

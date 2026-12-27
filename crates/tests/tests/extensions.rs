@@ -619,6 +619,7 @@ fn every_plugin_declares_the_icon_and_the_section_it_had() {
         "ext-preview-ebook" => icons::named("BOOK"),
         "ext-preview-data" => icons::named("HARD_DRIVES"),
         "ext-preview-3d" => icons::CUBE,
+        "ext-preview-raw" => icons::CAMERA,
         "ext-action-terminal" => icons::TERMINAL,
         "ext-ssh" => icons::NETWORK,
         "ext-preview-archive" | "ext-vfs-archive" | "ext-action-compress" => icons::ARCHIVE,
