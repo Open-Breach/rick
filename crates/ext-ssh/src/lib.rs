@@ -221,7 +221,8 @@ impl Extension for SshExtension {
                 "the SSH plugin needs the services the host lends",
             ))?
             .clone();
-        let hosts = Arc::new(Hosts::new(services)?);
+        let hosts = Arc::new(Hosts::new(services, reg.settings_store().cloned())?);
+        hosts.read_config_soon();
         let pool = Arc::new(Pool::new(Arc::clone(&hosts), reg.prompts().cloned()));
         reg.provider(Arc::new(SshProvider::new(Arc::clone(&pool))) as Arc<dyn Provider>);
         reg.connector(Arc::new(SshConnector::new(Arc::clone(&pool))) as Arc<dyn Connector>);

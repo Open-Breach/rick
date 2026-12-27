@@ -93,7 +93,7 @@ fn a_host_offers_folders_files_and_downloads_and_no_search_beneath() {
     ext::i18n::add_bundled("en", include_str!("../../locales/en.ftl"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let pool = Pool::new(
-        Arc::new(Hosts::new(platform::lend(fake)).unwrap_or_else(|e| panic!("{e}"))),
+        Arc::new(Hosts::new(platform::lend(fake), None).unwrap_or_else(|e| panic!("{e}"))),
         None,
     );
     let provider = SshProvider::new(pool);
@@ -134,7 +134,7 @@ fn a_host_that_refuses_the_connection_is_a_lost_connection() {
     // come to listen on it, as it can on a port that was bound and let go.
     let port = 1;
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-    let hosts = Arc::new(Hosts::new(platform::lend(fake)).unwrap_or_else(|e| panic!("{e}")));
+    let hosts = Arc::new(Hosts::new(platform::lend(fake), None).unwrap_or_else(|e| panic!("{e}")));
     let pool = Pool::new(Arc::clone(&hosts), None);
     let provider = SshProvider::new(Arc::clone(&pool));
     let connector = SshConnector::new(Arc::clone(&pool));
@@ -170,7 +170,7 @@ fn the_root_lists_the_hosts_without_connecting() {
     std::fs::create_dir_all(&ssh).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(ssh.join("config"), "Host nas\n  HostName 192.0.2.1\n")
         .unwrap_or_else(|e| panic!("{e}"));
-    let hosts = Arc::new(Hosts::new(platform::lend(fake)).unwrap_or_else(|e| panic!("{e}")));
+    let hosts = Arc::new(Hosts::new(platform::lend(fake), None).unwrap_or_else(|e| panic!("{e}")));
     let pool = Pool::new(Arc::clone(&hosts), None);
     let provider = SshProvider::new(Arc::clone(&pool));
     let connector = SshConnector::new(Arc::clone(&pool));

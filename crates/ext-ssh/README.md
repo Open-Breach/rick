@@ -9,8 +9,8 @@ host a row of that section that opens its default directory; the "SSH"
 action group, *Open console here* (a PTY `shell` channel on the existing
 connection in the console pane, through the kernel's terminal emulator) and
 *Open in external terminal* (`ssh <alias>` through `Host::open_terminal`);
-and three settings in `ssh.toml`. Every operation is a command on an `exec`
-channel through `russh`, never SFTP: the host is probed once and a command
+and three settings, which Rick keeps in `ssh.toml`. Every operation is a
+command on an `exec` channel through `russh`, never SFTP: the host is probed once and a command
 profile chosen (`gnu`, `bsd`, `busybox`), listings stream NUL-separated
 records so names with spaces, newlines and bytes that are no UTF-8 survive,
 reads are `cat` (`tail -c +N` from an offset, `SEEK`), writes go through a

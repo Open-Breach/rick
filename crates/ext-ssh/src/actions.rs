@@ -133,6 +133,7 @@ impl Action for OpenTerminal {
         _ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let (alias, remote) = target(&ctx).ok_or(Error::Unsupported("not an SSH location"))?;
+        // The host is that of a row or a folder on show.
         let host = self
             .pool
             .hosts()

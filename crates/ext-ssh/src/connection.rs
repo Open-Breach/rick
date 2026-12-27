@@ -584,7 +584,8 @@ impl Pool {
     /// `Error::NotFound` for an alias no source lists; the connection or
     /// authentication error otherwise, naming the hop it happened at.
     pub async fn live(&self, alias: &str) -> Result<Arc<Live>, Error> {
-        let host = self.hosts.get(alias).ok_or(Error::NotFound)?;
+        let hosts = self.hosts.fresh().await;
+        let host = hosts.get(alias).ok_or(Error::NotFound)?;
         self.live_for(&host, Vec::new()).await
     }
 
@@ -1171,7 +1172,8 @@ impl Pool {
         if let Some(dir) = lock(&slot.default_dir).clone() {
             return Ok(dir);
         }
-        let host = self.hosts.get(alias).ok_or(Error::NotFound)?;
+        let hosts = self.hosts.fresh().await;
+        let host = hosts.get(alias).ok_or(Error::NotFound)?;
         let configured = host
             .default_dir
             .as_deref()
@@ -1259,7 +1261,10 @@ impl Connector for SshConnector {
         PROVIDER_ID
     }
 
+    /// The jump hosts are those last read, and the next dialogue has them
+    /// as the configuration is now.
     fn schema(&self) -> ConnectionSchema {
+        self.pool.hosts().read_config_soon();
         let mut schema = self.pool.hosts().schema();
         schema.fields.push(ext::Field::secret(
             field::PASSPHRASE,
