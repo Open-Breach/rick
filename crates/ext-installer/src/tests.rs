@@ -352,10 +352,8 @@ impl Harness {
             },
             outcome => outcome,
         };
-        self.settle();
         let mut results = Vec::new();
-        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        while let Ok(event) = events.try_recv() {
+        for event in self.reported() {
             match event {
                 JobEvent::Finished { result, .. } => results.push(result),
                 JobEvent::Progress {
@@ -386,6 +384,32 @@ impl Harness {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !self.jobs.running().is_empty() {
             assert!(Instant::now() < deadline, "jobs did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// What the jobs reported once all have ended. A job leaves the running
+    /// list a moment before its result is published, so each one that
+    /// started is followed to its result.
+    fn reported(&self) -> Vec<JobEvent> {
+        self.settle();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut reported = Vec::new();
+        let mut open = 0;
+        loop {
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    JobEvent::Started { .. } => open += 1,
+                    JobEvent::Finished { .. } => open -= 1,
+                    JobEvent::Progress { .. } => {}
+                }
+                reported.push(event);
+            }
+            if open == 0 {
+                return reported;
+            }
+            assert!(Instant::now() < deadline, "a job gave no result");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -2574,10 +2598,8 @@ fn install_rick_result(h: &Harness, args: &[&str]) -> Result<(), Error> {
         matches!(outcome, CliOutcome::Outcome(ActionOutcome::Started(_))),
         "one job, no form: {outcome:?}"
     );
-    h.settle();
-    let mut events = h.events.lock().unwrap_or_else(PoisonError::into_inner);
     let mut ended = Ok(());
-    while let Ok(event) = events.try_recv() {
+    for event in h.reported() {
         if let JobEvent::Finished { result, .. } = event {
             ended = result;
         }
