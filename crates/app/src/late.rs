@@ -345,9 +345,9 @@ impl App {
             .filter(|(_, job)| job.scored.as_ref().is_some_and(|s| s.outscored_by(new)))
             .map(|(pane, _)| *pane)
             .collect();
-        let previewers = self.registry.previewers();
+        let (previewers, mounts) = (self.registry.previewers(), &self.mounts);
         self.thumbnails
-            .again(|entry| thumbnails::alone(previewers, entry));
+            .again(|entry| thumbnails::drawn_by(previewers, mounts, entry));
         self.start_thumbnails();
         for pane in panes {
             self.restart_preview(pane);

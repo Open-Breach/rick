@@ -10,7 +10,7 @@ use types::CancelToken;
 
 use crate::error::NotebookError;
 use crate::read::{ASIDE, Attachments, Cell, Data, Kind, Notebook, Output, Text};
-use crate::{math, spans, terminal};
+use crate::{math, terminal};
 
 /// How much of what a cell printed is shown, in bytes and in lines.
 const PRINTED: usize = 64 * 1024;
@@ -257,7 +257,7 @@ impl<'c> Writer<'c> {
         if has(&["<table"]) && (nameless || !has(WIDGET))
             || nameless && !active && !data.interactive
         {
-            page = html::render(&spans::filled(markup, PARTS));
+            page = html::render(markup);
         }
         let table = page
             .blocks
