@@ -322,7 +322,15 @@ fn without_the_library_the_document_says_how_to_install_it() {
     let previewer = HeicPreviewer::new(Arc::new(library));
     let mut doc = runtime::block_on(previewer.open(&loc, provider, CancelToken::new()))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert!(matches!(doc.content(), Some(Content::MissingLibrary(m)) if *m == missing));
+    let Some(Content::MissingLibrary(shown)) = doc.content() else {
+        panic!("no missing library");
+    };
+    // The file is tried again, and why it does not load can be another reason
+    // by then: other tests load the library of this machine in between.
+    let mut shown = MissingLibrary::clone(&shown);
+    assert!(shown.detail.contains("libheif.so.1"), "{}", shown.detail);
+    shown.detail.clone_from(&missing.detail);
+    assert_eq!(shown, missing);
     assert_eq!(doc.status(), ["HEIC", "1023 B", "libheif not found"]);
     let rows = &doc.sections()[0].rows;
     assert!(rows.contains(&("Name".to_owned(), "photo.heic".to_owned())));
