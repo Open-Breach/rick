@@ -44,6 +44,7 @@ mod load;
 mod manifest;
 
 use std::path::Path;
+use std::sync::Arc;
 
 pub use host::{Host, Options, PLUGINS_DIR, Plugin, PluginStatus, Source};
 pub use load::{LoadError, Loaded, crate_stem, load_library};
@@ -91,13 +92,13 @@ pub struct Inspected {
 ///
 /// [`LoadError`] when the library is not a plugin of this build.
 pub fn inspect(path: &Path) -> Result<Inspected, LoadError> {
-    let loaded = match boundary::load(path, boundary::Services::default()) {
-        Err(LoadError::NoEntryPoint(..)) => load_library(
-            path,
-            std::sync::Arc::new(platform::Native::new()),
-            None,
-            None,
-        ),
+    let native: Arc<dyn platform::Platform> = Arc::new(platform::Native::new());
+    let services = boundary::Services {
+        host: Some(platform::lend(Arc::clone(&native))),
+        settings: None,
+    };
+    let loaded = match boundary::load(path, services) {
+        Err(LoadError::NoEntryPoint(..)) => load_library(path, native, None, None),
         behind => behind,
     }?;
     let stem = crate_stem(path);

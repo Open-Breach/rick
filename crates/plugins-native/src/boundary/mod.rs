@@ -164,7 +164,8 @@ fn all_kept(texts: &[&str]) -> &'static [&'static str] {
 #[derive(Default)]
 pub struct Services {
     /// Knows the folder of `rick.toml` and of the plugins' own files, and
-    /// opens the user's terminal.
+    /// the user's, lists the volumes, starts a program and opens the user's
+    /// terminal.
     pub host: Option<Arc<dyn Host>>,
     /// The values of the settings.
     pub settings: Option<Arc<dyn SettingsStore>>,
