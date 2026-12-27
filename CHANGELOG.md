@@ -105,6 +105,12 @@ the pull request that brought the change.
   colour mode, depth, resolution and the names of the layers. A file
   saved without *Maximize Compatibility* says so and shows its small
   thumbnail. A plugin of its own, under *Extensions* (#439).
+- **Databases in the preview**: a SQLite database shows its tables and
+  views, picked in the toolbar, and a Parquet file its rows, each the first
+  10,000. The file is only read: it is not locked, and nothing is written
+  beside it. *File info* has the schema, the compression and the writer of
+  a Parquet file, and *Copy* takes the shown rows as a table. A plugin of
+  its own, under *Extensions* (#PR).
 - Pictures and icons that are transparent somewhere show over a
   checkerboard (#422).
 
