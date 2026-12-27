@@ -59,24 +59,17 @@ pub fn page(
     language: Option<&str>,
     cancel: &CancelToken,
 ) -> Result<Page, NotebookError> {
-    let mut writer = Writer {
-        blocks: Vec::new(),
-        text: WINDOW,
-        parts: ALL_PARTS,
-        pictures: PICTURES,
-        bytes: IMAGES_LIMIT,
-        left_out: 0,
-    };
+    let mut writer = Writer::new(cancel);
     let mut cells = 0;
     for cell in &notebook.cells {
-        if cancel.is_cancelled() {
-            return Err(NotebookError::Cancelled);
-        }
         if writer.is_full() {
             break;
         }
         writer.cell(cell, language);
         cells += 1;
+    }
+    if cancel.is_cancelled() {
+        return Err(NotebookError::Cancelled);
     }
     if notebook.count == 0 {
         writer.note(t!("preview-notebook-empty"));
@@ -97,7 +90,8 @@ pub fn page(
 }
 
 /// Collects the blocks, within what a preview may show.
-struct Writer {
+struct Writer<'c> {
+    cancel: &'c CancelToken,
     blocks: Vec<Block>,
     /// How many bytes of text may still come.
     text: usize,
@@ -113,9 +107,22 @@ fn line(text: String, style: Style) -> Block {
     Block::Paragraph(vec![Inline::Text { text, style }])
 }
 
-impl Writer {
+impl<'c> Writer<'c> {
+    fn new(cancel: &'c CancelToken) -> Self {
+        Self {
+            cancel,
+            blocks: Vec::new(),
+            text: WINDOW,
+            parts: ALL_PARTS,
+            pictures: PICTURES,
+            bytes: IMAGES_LIMIT,
+            left_out: 0,
+        }
+    }
+
+    /// Whether nothing more is to come.
     fn is_full(&self) -> bool {
-        self.text == 0 || self.parts == 0
+        self.text == 0 || self.parts == 0 || self.cancel.is_cancelled()
     }
 
     /// Adds a block that is one part.
@@ -404,4 +411,26 @@ fn keep<T>(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Selecting the next file stops the work on this one within a cell too.
+    #[test]
+    fn a_cancelled_notebook_does_not_lay_out_the_rest_of_a_cell() {
+        let mut cell = Cell::default();
+        cell.outputs.resize_with(100, Output::default);
+        for output in &mut cell.outputs {
+            output.data.html.text = "<table><tr><td>a".to_owned();
+        }
+        let cancel = CancelToken::new();
+        let mut writer = Writer::new(&cancel);
+        writer.results(&cell);
+        assert_eq!(writer.parts, ALL_PARTS - 100 * 4);
+        cancel.cancel();
+        writer.results(&cell);
+        assert_eq!(writer.parts, ALL_PARTS - 100 * 4);
+    }
 }
