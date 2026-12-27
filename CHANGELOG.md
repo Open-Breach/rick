@@ -248,7 +248,7 @@ the pull request that brought the change.
 ### Fixed
 
 - A file that a program saves by replacing it is listed once and stays
-  selected. The list had one more row of it after every save (#NNN).
+  selected. The list had one more row of it after every save (#459).
 - On Linux and macOS a folder and a search show each name of a file that has
   several (hard links). Rick showed one of them in place of all (#456).
 - On Linux a folder that holds several mounts, such as `/`, shows each of
