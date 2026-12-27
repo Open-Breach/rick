@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The plugins of a bundle on Linux: id, name, points.
-const PLUGINS: [(&str, &str, &str); 32] = [
+const PLUGINS: [(&str, &str, &str); 33] = [
     ("action-compare", "Compare", "action"),
     ("action-compress", "Compress and extract", "action"),
     ("action-rename", "Bulk rename", "action"),
@@ -25,6 +25,7 @@ const PLUGINS: [(&str, &str, &str); 32] = [
     ("preview-data", "Database preview", "previewer"),
     ("preview-ebook", "E-book preview", "previewer"),
     ("preview-font", "Font preview", "previewer"),
+    ("preview-heic", "HEIC preview", "previewer"),
     ("preview-hex", "Hex preview", "previewer"),
     ("preview-icons", "Icon preview", "previewer"),
     ("preview-mail", "E-mail preview", "previewer"),

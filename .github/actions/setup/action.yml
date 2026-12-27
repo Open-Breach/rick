@@ -27,8 +27,9 @@ inputs:
       RICK_REQUIRE_WINDOWS_SEARCH set and, on macOS, RICK_SEARCH_FIXTURE
       naming a directory under the home the platform index covers (the
       Windows index is too busy with its first crawl to take a fixture
-      within the job). "none"
-      installs nothing. The GStreamer and LibreOffice parts are Linux only;
+      within the job); and libheif with its HEVC decoder on every runner,
+      with RICK_REQUIRE_LIBHEIF set (issue 399). "none" installs nothing.
+      The GStreamer and LibreOffice parts are Linux only;
       macOS and Windows skip those tests with a note. On Windows "test" also
       sets RICK_REQUIRE_WGPU, since the dx12 software adapter (WARP) is part
       of the system; the 3D previewer's tests skip with a note on a macOS
@@ -96,6 +97,28 @@ runs:
         echo "RICK_REQUIRE_GSTREAMER=1" >> "$GITHUB_ENV"
         echo "RICK_REQUIRE_LIBREOFFICE=1" >> "$GITHUB_ENV"
         echo "RICK_REQUIRE_WGPU=1" >> "$GITHUB_ENV"
+    # Issue 399: libheif with its HEVC decoder, by the command the HEIC
+    # previewer's card gives on each platform; MSYS2 is on the Windows
+    # runners already, where that card has it looked for.
+    - name: libheif (linux)
+      if: runner.os == 'Linux' && inputs.system == 'test'
+      shell: bash
+      run: |
+        sudo apt-get install -y --no-install-recommends libheif-plugin-libde265
+        echo "RICK_REQUIRE_LIBHEIF=1" >> "$GITHUB_ENV"
+    - name: libheif (macos)
+      if: runner.os == 'macOS' && inputs.system == 'test'
+      shell: bash
+      run: |
+        brew install libheif
+        echo "RICK_REQUIRE_LIBHEIF=1" >> "$GITHUB_ENV"
+    - name: libheif (windows)
+      if: runner.os == 'Windows' && inputs.system == 'test'
+      shell: pwsh
+      run: |
+        C:\msys64\usr\bin\bash -lc 'pacman -Sy --noconfirm mingw-w64-ucrt-x86_64-libheif'
+        if (-not (Test-Path C:\msys64\ucrt64\bin\libheif.dll)) { exit 1 }
+        echo "RICK_REQUIRE_LIBHEIF=1" >> $env:GITHUB_ENV
     - name: subversion and the linux indexers
       if: runner.os == 'Linux' && inputs.system == 'test'
       shell: bash

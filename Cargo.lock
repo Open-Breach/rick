@@ -2520,6 +2520,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-preview-heic"
+version = "0.6.2"
+dependencies = [
+ "ext",
+ "image",
+ "kamadak-exif",
+ "platform",
+ "plugin-sdk",
+ "runtime",
+ "sys",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "types",
+ "vfs-local",
+]
+
+[[package]]
 name = "ext-preview-hex"
 version = "0.6.2"
 dependencies = [
@@ -7724,6 +7742,7 @@ dependencies = [
  "ext-preview-data",
  "ext-preview-ebook",
  "ext-preview-font",
+ "ext-preview-heic",
  "ext-preview-hex",
  "ext-preview-icons",
  "ext-preview-image",
@@ -8949,6 +8968,7 @@ dependencies = [
  "ext-preview-data",
  "ext-preview-ebook",
  "ext-preview-font",
+ "ext-preview-heic",
  "ext-preview-hex",
  "ext-preview-icons",
  "ext-preview-image",

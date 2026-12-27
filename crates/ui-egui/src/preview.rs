@@ -91,10 +91,11 @@ pub const KIND_IMAGE: &str = "image";
 
 /// The previewers whose pictures show over the checkerboard where they are
 /// transparent.
-const PICTURES: [ExtId; 3] = [
+const PICTURES: [ExtId; 4] = [
     ExtId("preview-image"),
     ExtId("preview-icons"),
     ExtId("preview-psd"),
+    ExtId("preview-heic"),
 ];
 /// Content kind of a paged document, for the pinned section setting.
 pub const KIND_PAGES: &str = "pages";
