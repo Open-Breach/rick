@@ -4750,6 +4750,8 @@ fn screenshots_of_a_plugin_update() {
             source: Origin::Registry,
             version: "0.5.0".to_owned(),
             sha256: "00".repeat(32),
+            // The Rick before wrote no such field.
+            folder_sha256: String::new(),
             url: None,
         };
         Record::note(&per_user, &user.path, noted).unwrap_or_else(|e| panic!("{e}"));
