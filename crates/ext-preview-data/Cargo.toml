@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-data"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for databases: the tables of SQLite databases and Parquet files, one at a time, their first rows as a table."
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-3d"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for 3D models: STL, OBJ, 3MF and STEP models rendered through wgpu as a shaded solid over a ground grid, orbited, zoomed and reset by the pointer."
 edition.workspace = true
 license.workspace = true

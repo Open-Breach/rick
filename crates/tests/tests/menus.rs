@@ -343,6 +343,7 @@ impl Stranger {
             platforms: ext::Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         };

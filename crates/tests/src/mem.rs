@@ -665,6 +665,7 @@ impl MemExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

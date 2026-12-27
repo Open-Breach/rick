@@ -462,6 +462,11 @@ pub struct Plugins {
     /// Ids of the plugins never to suggest: what *Don't suggest again*
     /// writes and *Suggest again* takes back.
     pub no_suggest: Vec<String>,
+    /// The plugins of the per-user plugins folder the user allowed, by
+    /// their ids, each with the SHA-256 of its folder: one whose folder has
+    /// another is asked about again (specs/system-integration.md §9).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowed: BTreeMap<String, String>,
 }
 
 impl Default for Plugins {
@@ -470,6 +475,7 @@ impl Default for Plugins {
             disabled: Vec::new(),
             suggest: true,
             no_suggest: Vec::new(),
+            allowed: BTreeMap::new(),
         }
     }
 }
@@ -1055,6 +1061,14 @@ pub enum SettingsChange {
         /// `false` adds it to `[plugins] disabled`, `true` removes it.
         enabled: bool,
     },
+    /// Allow the plugin of the per-user plugins folder as it is now
+    /// (`[plugins.allowed]`); takes effect on the next start.
+    PluginAllowed {
+        /// The plugin id.
+        id: String,
+        /// The SHA-256 of its folder.
+        folder_sha256: String,
+    },
     /// *Suggest plugins*: whether Rick suggests a plugin that is not there
     /// (`[plugins] suggest`).
     SuggestPlugins(bool),
@@ -1166,6 +1180,9 @@ impl Settings {
                 if !enabled {
                     self.plugins.disabled.push(id);
                 }
+            }
+            SettingsChange::PluginAllowed { id, folder_sha256 } => {
+                self.plugins.allowed.insert(id, folder_sha256);
             }
             SettingsChange::SuggestPlugins(v) => self.plugins.suggest = v,
             SettingsChange::NoSuggest { id, silenced } => {
@@ -1291,6 +1308,20 @@ mod tests {
             });
         }
         assert_eq!(changed.plugins.no_suggest, ["git"]);
+        // A plugin that is allowed is pinned under its id, one hash each.
+        for hash in ["aa", "bb"] {
+            let mut allowed = changed.clone();
+            allowed.apply(SettingsChange::PluginAllowed {
+                id: "probe".to_owned(),
+                folder_sha256: hash.to_owned(),
+            });
+            let text = toml::to_string(&allowed).unwrap_or_default();
+            assert!(
+                text.contains(&format!("[plugins.allowed]\nprobe = \"{hash}\"\n")),
+                "{text}"
+            );
+            assert_eq!(toml::from_str::<Settings>(&text).ok(), Some(allowed));
+        }
         changed.apply(SettingsChange::SuggestPlugins(false));
         let text = toml::to_string(&changed).unwrap_or_default();
         assert!(

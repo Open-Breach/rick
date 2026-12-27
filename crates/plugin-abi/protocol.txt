@@ -722,6 +722,7 @@ protocol 2
   flags compared-given 4 modified
   record manifest has commands: list of record command-spec, optional
   record manifest has connections: list of record connection-kind, optional
+  record manifest has permissions: list of text, optional
   record command-spec has name: text
   record command-spec has help: text
   record contribution has setting: record field, optional

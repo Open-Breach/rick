@@ -1,6 +1,6 @@
 [package]
 name = "ext-search-spotlight"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Spotlight search connector: the macOS metadata index queried through mdfind, feeding the title-row search box on macOS."
 edition.workspace = true
 license.workspace = true

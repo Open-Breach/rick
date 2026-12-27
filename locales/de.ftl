@@ -171,6 +171,8 @@ extensions-needs-attention = Braucht Aufmerksamkeit
 extensions-refused = Rick hat dieses Plugin nicht geladen: { $reason }.
 extensions-refused-for-rick = Für Rick { $version } gebaut
 extensions-refused-unknown-rick = Für ein unbekanntes Rick gebaut
+extensions-refused-older-rick = Für ein älteres Rick gebaut
+extensions-refused-newer-rick = Braucht ein neueres Rick
 extensions-refused-shadowed = verdrängt vom Plugin mit derselben ID unter { $path }
 extensions-refused-compiled-in = in diesem Rick fest eingebaut
 extensions-refused-platform = für { $platforms } gebaut, nicht für { $current }
@@ -181,13 +183,17 @@ extensions-refused-library-missing = Bibliothek fehlt: { $file }
 extensions-refused-not-loaded = die Bibliothek ließ sich nicht laden: { $error }
 extensions-refused-no-reason = kein Grund angegeben
 extensions-refused-no-manifest = keine plugin.toml vorhanden
+extensions-untrusted = Du hast dieses Plugin nicht zugelassen, oder seine Dateien haben sich seither geändert. Rick lädt es nicht.
+extensions-allow = Zulassen…
 extensions-missing-library = { $name } wurde nicht gefunden, deshalb kann dieses Plugin seine Dateien nicht anzeigen. Wähle eine davon im Vorschaubereich, um zu sehen, wie es installiert wird.
 extensions-contributes = Trägt bei
+extensions-uses = Verwendet
 extensions-status = Status
 extensions-location = Ort
 extensions-config = Konfiguration
 extensions-status-loaded = Geladen
 extensions-status-disabled = Deaktiviert
+extensions-status-untrusted = Noch nicht zugelassen; nicht geladen
 extensions-status-installed = Installiert; wird beim nächsten Start geladen
 extensions-status-removed = Entfernt; fehlt beim nächsten Start
 extensions-copy = { $what } kopieren
@@ -248,8 +254,8 @@ extensions-update-all = Alle aktualisieren
 extensions-update-available = Aktualisierung verfügbar
 extensions-update-version = Version { $version } ist verfügbar.
 extensions-updates-toast = { $count ->
-    [one] 1 Plugin braucht seinen Build für Rick { $version }
-   *[other] { $count } Plugins brauchen ihren Build für Rick { $version }
+    [one] Für 1 Plugin gibt es eine Aktualisierung
+   *[other] Für { $count } Plugins gibt es Aktualisierungen
 }
 about-version = Version { $version }
 column-name = Name
@@ -1587,3 +1593,23 @@ below-gio-status = gio konnte keine Verbindung herstellen ({ $status })
 below-not-ricks = { $what } ist schon da und stammt nicht von Rick
 below-helper-failed = das Hilfsprogramm für Administratorrechte ist fehlgeschlagen ({ $status }): { $what }
 below-exited = { $what } ist fehlgeschlagen ({ $status })
+
+# Bevor ein fremdes Plugin geladen wird (specs/system-integration.md §9).
+plugin-trust-title = Plugin { $name } zulassen?
+plugin-trust-changed = Das ist nicht das Plugin, das du zugelassen oder installiert hast: Seine Dateien haben sich geändert.
+plugin-trust-text = Es liegt in deinem Plugin-Ordner und stammt nicht aus der Plugin-Liste. Ein Plugin läuft als Teil von Rick und kann alles, was du kannst. Lass es nur zu, wenn du weißt, woher es kommt.
+plugin-trust-listed = Es wurde aus der Plugin-Liste installiert, aber Rick weiß nicht, ob sein Ordner noch so ist, wie er installiert wurde. Ein Plugin läuft als Teil von Rick und kann alles, was du kannst. Lass es nur zu, wenn du weißt, was damit geschehen ist, oder entferne es und installiere es neu.
+plugin-trust-version = Version: { $version }
+plugin-trust-file = Datei: { $file }
+plugin-trust-hash = SHA-256: { $hash }
+plugin-trust-uses = Verwendet: { $uses }
+plugin-trust-remove = Entfernen
+plugin-trust-allow = Zulassen
+plugin-trust-not-now = Nicht jetzt
+plugin-interface-note = Die Plugin-Schnittstelle kann sich noch ändern: Für ein späteres Rick muss dieses Plugin vielleicht neu gebaut werden.
+plugin-permissions-note = Angabe des Plugins – Rick kann das bei nativen Plugins nicht erzwingen.
+plugin-permission-none = keine Angabe
+plugin-permission-network = Netzwerk
+plugin-permission-filesystem = Dateien
+plugin-permission-credentials = Passwörter und Schlüssel
+plugin-permission-programs = andere Programme

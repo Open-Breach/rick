@@ -1,6 +1,6 @@
 [package]
 name = "ext-vfs-gcs"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Google Cloud Storage provider: projects as locations, buckets as top-level folders and object name prefixes as folders below them, with Rewrite on the service for moves and copies inside a project."
 edition.workspace = true
 license.workspace = true

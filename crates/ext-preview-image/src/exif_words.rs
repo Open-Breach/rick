@@ -1,7 +1,7 @@
 //! The words of the EXIF rows. `kamadak-exif` writes the value of a tag and
 //! its unit in English; a value of the standard, such as `manual exposure`,
-//! gets a message of the previewer's translation files. The RAW previewer
-//! has this file too, with messages of its own.
+//! gets a message of the previewer's translation files. The RAW and
+//! the HEIC previewer have this file too, with messages of their own.
 
 use exif::{Context, Field, Tag, Value};
 use ext::t;

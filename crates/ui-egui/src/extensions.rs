@@ -196,6 +196,9 @@ fn attention(app: &App, plugin: &Plugin) -> Option<String> {
             reason = plugin_text::refusal(reason)
         ));
     }
+    if plugin.status == PluginStatus::Untrusted && enabled(app, plugin) {
+        return Some(t!("extensions-untrusted"));
+    }
     app.missing_library(&plugin.id)
         .map(|library| t!("extensions-missing-library", name = library))
         .or_else(|| ext::attention::of(&plugin.id))
@@ -210,9 +213,13 @@ fn enabled(app: &App, plugin: &Plugin) -> bool {
 /// installed or removed in this session, or its switch no longer says what
 /// the host did at start.
 fn waits_for_restart(app: &App, plugin: &Plugin) -> bool {
-    plugin.removed
-        || plugin.status == PluginStatus::Installed
-        || enabled(app, plugin) == (plugin.status == PluginStatus::Disabled)
+    match plugin.status {
+        _ if plugin.removed => true,
+        PluginStatus::Installed => true,
+        // It is not loaded by the next start either.
+        PluginStatus::Untrusted => false,
+        _ => enabled(app, plugin) == (plugin.status == PluginStatus::Disabled),
+    }
 }
 
 /// What the plugin fills its points with: the points in the order of the
@@ -265,6 +272,7 @@ fn status(plugin: &Plugin) -> String {
         PluginStatus::Loaded => t!("extensions-status-loaded"),
         PluginStatus::Disabled => t!("extensions-status-disabled"),
         PluginStatus::Refused(reason) => plugin_text::refusal(reason),
+        PluginStatus::Untrusted => t!("extensions-status-untrusted"),
         PluginStatus::Installed => t!("extensions-status-installed"),
     }
 }
@@ -282,6 +290,8 @@ enum Ask {
     Restart,
     Choose(PathBuf),
     Toggle(String, bool),
+    /// *Allow…* on a plugin that is not allowed yet.
+    Trust(PathBuf),
     Copy(String),
     Settings(String),
     OpenFolder(PathBuf),
@@ -469,6 +479,9 @@ impl ExtensionsDialog {
             }
             Some(Ask::Restart) => requests.push(Request::Restart),
             Some(Ask::Choose(path)) => self.chosen = Some(path),
+            Some(Ask::Trust(path)) => {
+                requests.push(Request::Command(Command::AskAboutPlugin(path)));
+            }
             Some(Ask::Toggle(id, enabled)) => {
                 requests.push(Request::Command(Command::Settings(
                     SettingsChange::Plugin { id, enabled },
@@ -1610,10 +1623,11 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
 }
 
 /// The card over the info card. A plugin with an update gets the update's:
-/// the host's reason alone, *Built for Rick 0.5.0*, with
+/// the host's reason alone, *Built for an older Rick*, with
 /// **Update** — or, for a plugin that is loaded, the version that is
 /// there to have. Any other plugin that needs attention gets the
-/// attention card.
+/// attention card, and one that waits to be allowed gets it over its
+/// update's.
 fn update_or_attention(
     ui: &mut egui::Ui,
     app: &App,
@@ -1621,10 +1635,21 @@ fn update_or_attention(
     update: Option<&Update>,
     asked: &mut Option<Ask>,
 ) {
-    let Some(update) = update else {
-        if let Some(text) = attention(app, plugin) {
-            attention_card(ui, &t!("extensions-needs-attention"), &text, None);
+    let untrusted = plugin.status == PluginStatus::Untrusted;
+    if (update.is_none() || untrusted)
+        && let Some(text) = attention(app, plugin)
+    {
+        let title = t!("extensions-needs-attention");
+        let allow = t!("extensions-allow");
+        let button = untrusted.then_some((icons::FAILED, allow.as_str(), true));
+        if attention_card(ui, &title, &text, button) {
+            *asked = Some(Ask::Trust(plugin.path.clone()));
         }
+        if update.is_some() {
+            ui.add_space(8.0);
+        }
+    }
+    let Some(update) = update else {
         return;
     };
     let (title, text) = match &plugin.status {
@@ -1645,20 +1670,26 @@ fn update_or_attention(
     } else {
         t!("extensions-update")
     };
-    if attention_card(ui, &title, &text, Some((&label, !update.updating))) {
+    if attention_card(
+        ui,
+        &title,
+        &text,
+        Some((icons::INSTALL, &label, !update.updating)),
+    ) {
         *asked = Some(Ask::InstallAvailable(update.id.clone()));
     }
 }
 
 /// The attention card: `bg/card` with an amber border, never an amber
 /// fill, the dot, `title` and the reason, and under them the card's
-/// button when it has one, with whether it takes a click. Returns
+/// button when it has one: its icon, its label and whether it takes a
+/// click. Returns
 /// whether the button was clicked.
 fn attention_card(
     ui: &mut egui::Ui,
     title: &str,
     text: &str,
-    button: Option<(&str, bool)>,
+    button: Option<(&str, &str, bool)>,
 ) -> bool {
     let scheme = theme::scheme(ui);
     let mut clicked = false;
@@ -1693,16 +1724,11 @@ fn attention_card(
                 .wrap()
                 .selectable(false),
             );
-            if let Some((label, enabled)) = button {
+            if let Some((icon, label, enabled)) = button {
                 ui.add_space(2.0);
-                let update = widgets::button_of(
-                    ui,
-                    Some(icons::INSTALL),
-                    label,
-                    ButtonKind::Primary,
-                    enabled,
-                );
-                clicked = update.clicked() && enabled;
+                let button =
+                    widgets::button_of(ui, Some(icon), label, ButtonKind::Primary, enabled);
+                clicked = button.clicked() && enabled;
             }
         });
     clicked
@@ -1753,12 +1779,18 @@ impl InfoRow {
     }
 }
 
-/// The info card: *Contributes*, *Status*, *Location* and, for a plugin
-/// with settings, *Config* — the two paths monospace, every row with a
-/// copy button.
+/// The info card: *Contributes*, *Uses*, *Status*, *Location* and, for a
+/// plugin with settings, *Config* — the two paths monospace, every row with
+/// a copy button — and under it that *Uses* is only what the plugin says,
+/// and for a plugin that did not come from the registry that its interface
+/// to Rick may still change (specs/plugin-boundary.md §8).
 fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) {
     let mut rows = vec![
         InfoRow::text(t!("extensions-contributes"), contributes(app, plugin)),
+        InfoRow::text(
+            t!("extensions-uses"),
+            app::trust::permission_names(&plugin.permissions),
+        ),
         InfoRow::text(t!("extensions-status"), status(plugin)),
         InfoRow::path(
             t!("extensions-location"),
@@ -1774,6 +1806,18 @@ fn info_card(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<A
         ));
     }
     info_rows(ui, &rows, asked);
+    let record = app.installed().get(&plugin.path);
+    let listed = record.is_some_and(|entry| entry.source == app::plugins::Origin::Registry);
+    let mut notes = vec![t!("plugin-permissions-note")];
+    if !plugin.built_in && !listed {
+        notes.push(t!("plugin-interface-note"));
+    }
+    for note in notes {
+        let note = egui::RichText::new(note)
+            .size(TEXT_SECONDARY)
+            .color(theme::scheme(ui).text_secondary);
+        ui.add(egui::Label::new(note).wrap().selectable(false));
+    }
 }
 
 /// An info card of `rows`: the label, the value and a copy button each,

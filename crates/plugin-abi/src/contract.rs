@@ -1164,6 +1164,7 @@ records! {
         need("markers", TEXTS),
         may("commands", Type::List(&Type::Record(&COMMAND_SPEC))).from(2),
         may("connections", Type::List(&Type::Record(&CONNECTION_KIND))).from(2),
+        may("permissions", TEXTS).from(2),
     ];
     /// A subcommand of the command line, with its line in the help.
     COMMAND_SPEC = "command-spec" [

@@ -81,6 +81,7 @@ impl SpotlightExtension {
                 platforms: Platforms::MACOS,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },

@@ -5,7 +5,9 @@
 puts an `ext::Extension` as it is behind the calls of `plugin-abi`, with its
 jobs, logging, translations and panics carried over to Rick. Such a plugin
 has its own copy of the standard library, `types`, `runtime` and `ext`, so a
-library built once keeps working in later releases of Rick. The crate may
+library built once keeps working in later releases of Rick. Until phase 5 of
+that specification is done the interface may still change, and a plugin may
+then have to be built again. The crate may
 depend on `types`, `ext` and `plugin-abi`; plugins depend on it, and nothing
 of Rick itself does. `unsafe` is in one module, `entry`, each block with a
 `// SAFETY:` comment.

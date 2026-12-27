@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-archive"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for archives and disk images: lists zip, tar family, 7z, RAR and ISO contents natively and the disk images through the 7-Zip library, without extracting or mounting."
 edition.workspace = true
 license.workspace = true

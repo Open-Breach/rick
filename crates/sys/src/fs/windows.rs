@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString, c_void};
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -20,13 +20,14 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
     FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, GetCompressedFileSizeW,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, INVALID_FILE_SIZE,
-    LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS, MoveFileExW, OPEN_EXISTING,
-    PROGRESS_CANCEL, PROGRESS_CONTINUE, SetFileAttributesW,
+    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+    FileIdInfo, GetCompressedFileSizeW, GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW, INVALID_FILE_SIZE, LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    MOVE_FILE_FLAGS, MoveFileExW, OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    SetFileAttributesW,
 };
 use windows::core::PCWSTR;
 
@@ -385,10 +386,9 @@ pub(super) fn identity(path: &Path) -> io::Result<u128> {
     Ok((u128::from(serial) << 64) | u128::from(file_id))
 }
 
-/// Volume serial and the low 64 bits of the file id, as the directory
-/// reader reports them, through a handle opened with `flags`, which say
-/// whether a link is followed.
-fn file_id(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<(u32, u64)> {
+/// A handle for reading what the system knows of `path`, opened with
+/// `flags`, which say whether a link is followed.
+fn opened(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<OwnedHandle> {
     let wide = verbatim(path)?;
     // SAFETY: `wide` is NUL-terminated and outlives the call; flags are plain.
     let raw = unsafe {
@@ -404,10 +404,36 @@ fn file_id(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<(u32, u6
     }
     .map_err(io_error)?;
     // SAFETY: `raw` is a valid handle we own and nobody else closes.
-    let _handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw.0) })
+}
+
+/// `ChangeTime` of what `path` leads to, in nanoseconds since 1970.
+pub(super) fn change_time(path: &Path) -> io::Result<i128> {
+    let handle = opened(path, FILE_FLAG_BACKUP_SEMANTICS)?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: `handle` stays open for the call, and `info` is exactly
+    // `size_of::<FILE_BASIC_INFO>()` bytes.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(handle.as_raw_handle()),
+            FileBasicInfo,
+            (&raw mut info).cast::<c_void>(),
+            u32::try_from(std::mem::size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX),
+        )
+        .map_err(io_error)?;
+    }
+    Ok((i128::from(info.ChangeTime) - i128::from(EPOCH_DIFFERENCE)) * 100)
+}
+
+/// Volume serial and the low 64 bits of the file id, as the directory
+/// reader reports them, through a handle opened with `flags`, which say
+/// whether a link is followed.
+fn file_id(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<(u32, u64)> {
+    let handle = opened(path, flags)?;
+    let raw = HANDLE(handle.as_raw_handle());
     let mut serial = 0u32;
     let mut info = FILE_ID_INFO::default();
-    // SAFETY: `raw` stays open for the scope of `_handle`; both out-pointers
+    // SAFETY: `raw` stays open for the scope of `handle`; both out-pointers
     // are valid and `info` is exactly `size_of::<FILE_ID_INFO>()` bytes.
     unsafe {
         GetVolumeInformationByHandleW(raw, None, Some(&raw mut serial), None, None, None)

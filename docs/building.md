@@ -51,7 +51,7 @@ In that fresh container the workflow also runs `.github/scripts/linux-smoke.sh`,
 - every plugin of the package loads, and no other plugin is in it;
 - pdfium, from beside the binary, opens a PDF and renders a page;
 - the media previewer plays two videos through the system's GStreamer, one in Motion JPEG and one in H.264;
-- where the build is also the archive, each of its plugin packages is unpacked into the per-user folder and loads from there.
+- where the build is also the archive, each of its plugin packages, and the registry's for the plugins that did not change, is unpacked into the per-user folder, waits there to be allowed, and loads from there once `.github/scripts/allow-plugins.sh` has allowed it.
 
 Last, Trebuchet's test installs the `rick-plugin-<id>` packages of the same build on top of the `rick` package, one alone and the rest through `rick-plugins`, and runs the script a third time: every plugin of the platform, the default set and the fifteen separate ones, then loads from beside the binary, with nothing in the per-user folder.
 
@@ -68,13 +68,13 @@ The call names the release tag, so Trebuchet's workflow attests the Linux files 
 
 A package names every package it depends on, per distribution, in the workflow's call. Among them is a decoder for H.264, so that an MP4 plays with the package alone: `gstreamer1.0-libav` on Debian and Ubuntu, and on Fedora `gstreamer1-plugin-openh264` with `gstreamer1-plugins-bad-free`, whose parser that decoder needs. Fedora's plug-in is in Fedora's own repositories; the codec library it loads comes from Cisco's OpenH264 repository, which Fedora has switched on by default. Where someone has switched it off, Fedora installs a stand-in for the library and Rick says the plug-in for H.264 is missing. The packaging tools' own search for the libraries a binary links is off: Rick's binaries link the kernel libraries and the standard library that sit beside them, and that search does not get past them.
 
-The fifteen separate plugins of Linux are packages of their own, from the same build: `rick-plugin-git`, `-svn`, `-zfs`, `-ssh`, `-vfs-s3`, `-vfs-azure`, `-vfs-gcs`, `-preview-psd`, `-preview-data`, `-preview-raw`, `-preview-heic`, `-preview-mail`, `-preview-notebook`, `-preview-office` and `-preview-3d`, and `rick-plugins`, which depends on all of them. The call names them (`plugins` and `plugins-dir`; Trebuchet's `docs/linux-packages.md`, *Plugins as packages*), and `linux-package.sh` leaves each plugin's folder, taken out of the bundle, in `target/release/plugin-packages/<id>/`. A plugin package installs that folder to `/usr/lib/rick/plugins/<id>/` and depends on the `rick` package of exactly its own version, since a plugin loads only in the build it was made with: `apt install rick-plugin-git` brings the matching `rick`, an upgrade moves the two together, and the package manager refuses a plugin of another version. This is how a Rick from a deb or an rpm gets its separate plugins; the Extensions dialogue shows it the command and downloads nothing (specs/plugin-distribution.md §7, *A packaged Rick*).
+The fifteen separate plugins of Linux are packages of their own, from the same build: `rick-plugin-git`, `-svn`, `-zfs`, `-ssh`, `-vfs-s3`, `-vfs-azure`, `-vfs-gcs`, `-preview-psd`, `-preview-data`, `-preview-raw`, `-preview-heic`, `-preview-mail`, `-preview-notebook`, `-preview-office` and `-preview-3d`, and `rick-plugins`, which depends on all of them. The call names them (`plugins` and `plugins-dir`; Trebuchet's `docs/linux-packages.md`, *Plugins as packages*), and `linux-package.sh` leaves each plugin's folder, taken out of the bundle, in `target/release/plugin-packages/<id>/`. A plugin package installs that folder to `/usr/lib/rick/plugins/<id>/` and depends on the `rick` package of exactly its own version. The plugin itself no longer needs that: a dependency on a range of `rick` takes its place once Trebuchet's workflow can write one. Until then `apt install rick-plugin-git` brings the matching `rick` and an upgrade moves the two together. This is how a Rick from a deb or an rpm gets its separate plugins; the Extensions dialogue shows it the command and downloads nothing (specs/plugin-distribution.md §7, *A packaged Rick*).
 
 After a published release the workflow tells Trebuchet's publisher, which puts the packages into the apt and dnf repositories on `get.openbreach.dev`.
 
 ## The separate plugins and their packages
 
-Sixteen plugins are not in the archives: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, the notebook, mail, RAW, HEIC, database, Photoshop, Office and 3D previewers and, on macOS and Windows, the media previewer with its GStreamer runtime. That is fifteen on each platform. A release publishes each as a package of its own, `<id>-<version>-<platform>.rkp` (`git-0.6.0-linux-x64.rkp`), and one `plugins-<platform>.json` per platform that lists them for the plugin registry (specs/plugin-distribution.md §4). A package is a zip archive of the plugin's folder; *Install from file…* in the Extensions dialogue unpacks it into the per-user plugins folder, and the plugin loads at the next start. A package fits the Rick release it was built with and no other.
+Sixteen plugins are not in the archives: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, the notebook, mail, RAW, HEIC, database, Photoshop, Office and 3D previewers and, on macOS and Windows, the media previewer with its GStreamer runtime. That is fifteen on each platform. A release publishes each that changed as a package of its own, `<id>-<version>-<platform>.rkp` with the plugin's own version (`git-0.7.0-linux-x64.rkp`), and one `plugins-<platform>.json` per platform that lists them for the plugin registry (specs/plugin-distribution.md §4). A package is a zip archive of the plugin's folder; *Install from file…* in the Extensions dialogue unpacks it into the per-user plugins folder, Rick asks whether it may load it, and the plugin loads at the next start. A package fits every Rick that speaks its protocol (specs/plugin-boundary.md §8).
 
 To make them from a bundle:
 
@@ -82,6 +82,14 @@ To make them from a bundle:
 cargo xtask bundle --release
 cargo xtask package --release
 ls target/release/packages/
+```
+
+`package --published <index>` leaves out what the registry has already: the release workflow gives it `https://get.openbreach.dev/registry/index.json` as it was when the release began. A plugin that changed therefore needs a new version in its `Cargo.toml`; `.github/scripts/plugin-versions.sh` stops tier 2 and a release where one has not. The smoke tests take the packages a release leaves out from the registry (`.github/scripts/published-plugins.sh`).
+
+`.github/kept-plugins.txt` names the plugins of earlier releases every new Rick has to load and use. After the first release with a new protocol, name it there; the file says how. To run the check:
+
+```bash
+RICK_KEPT_PLUGINS="$(.github/scripts/kept-plugins.sh)" cargo test -p tests --test main -- kept::
 ```
 
 Which plugins are separate is said by each plugin's crate, under `[package.metadata.rick]` in its `Cargo.toml`. The same bundle gives the same bytes. A development build needs none of this: the bundle has every plugin.

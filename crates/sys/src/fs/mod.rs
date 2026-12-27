@@ -149,6 +149,21 @@ pub fn stat(path: &Path) -> io::Result<RawEntry> {
     imp::stat(path)
 }
 
+/// When the system last changed anything about the file `path` leads to,
+/// its content, its name or its attributes, in nanoseconds since 1970.
+/// Unlike the time of the last write a program cannot set it back, so a
+/// file whose time is the same was not written to, but for two changes too
+/// close together for the clock of the file system: a few milliseconds, two
+/// seconds on FAT. Where the file system keeps no such time it is not
+/// positive.
+///
+/// # Errors
+///
+/// The I/O error from examining the file.
+pub fn change_time(path: &Path) -> io::Result<i128> {
+    imp::change_time(path)
+}
+
 /// Whether two paths lead to one and the same file or folder, links
 /// followed: the same device and inode on Unix, the same volume and file
 /// id on Windows. Two names of one file (hard links) are the same file. A
@@ -1321,6 +1336,32 @@ mod tests {
         assert_eq!(names, ["a", "b", "folder", "other"]);
         assert_eq!(content.as_deref(), Some(&b"new"[..]));
         assert_eq!(are_locked, [true, true]);
+    }
+
+    /// A write is noticed when the time of the last write was set back.
+    #[test]
+    fn a_change_shows_whatever_the_times_say() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("file");
+        fs::write(&path, "old").unwrap_or_else(|e| panic!("{e}"));
+        let changed = || change_time(&path).unwrap_or_else(|e| panic!("{e}"));
+        let written = || fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        let (first, time) = (changed(), written());
+        assert_eq!(changed(), first);
+        // On the clock every program reads, on every system.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map_or(0, |now| i128::try_from(now.as_nanos()).unwrap_or(0));
+        assert!((now - first).abs() < 60_000_000_000, "{first} at {now}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut file = fs::File::create(&path).unwrap_or_else(|e| panic!("{e}"));
+        file.write_all(b"new").unwrap_or_else(|e| panic!("{e}"));
+        file.set_modified(time.unwrap_or_else(|| panic!("no time")))
+            .unwrap_or_else(|e| panic!("{e}"));
+        drop(file);
+        assert_eq!(written(), time);
+        assert!(changed() > first);
+        assert!(change_time(&dir.path().join("gone")).is_err());
     }
 
     #[test]
