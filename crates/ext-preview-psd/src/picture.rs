@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::PsdError;
 use crate::file::Header;
+use crate::profile;
 use crate::source::Input;
 
 /// The longest side of a picture given; the largest one a pane asks for.
@@ -276,8 +277,8 @@ impl Merged {
         }
     }
 
-    /// The colour on the screen. A file's own colour profile is not looked
-    /// at, as in the image previewer.
+    /// The colour on the screen. A file's own colour profile is not applied,
+    /// as in the image previewer.
     fn rgb(&self, [a, b, c, d]: [f32; 4]) -> [u8; 3] {
         match self.colours {
             // 32 bits are amounts of light, not steps to the eye.
@@ -516,11 +517,7 @@ fn encoded(value: f32) -> u8 {
         (0..=u16::MAX)
             .map(|step| {
                 let light = f32::from(step) / f32::from(u16::MAX);
-                byte(if light <= 0.003_130_8 {
-                    light * 12.92
-                } else {
-                    1.055 * light.powf(1.0 / 2.4) - 0.055
-                })
+                byte(profile::encoded(light))
             })
             .collect()
     });

@@ -12,6 +12,7 @@ use image::{ImageFormat, ImageReader, RgbaImage};
 use crate::error::PsdError;
 use crate::layers::{self, Layers};
 use crate::picture::{Colours, Merged};
+use crate::profile;
 use crate::source::Input;
 
 /// The first four bytes.
@@ -22,6 +23,9 @@ const MAX_RESOURCES: usize = 10_000;
 
 /// The largest thumbnail read; Photoshop's are 160 pixels wide.
 const MAX_THUMBNAIL: u64 = 4 * 1024 * 1024;
+
+/// The largest colour profile looked at; most have a few KiB.
+const MAX_PROFILE: u64 = 4 * 1024 * 1024;
 
 /// The longest side of a file there is, that of a PSB.
 const MAX_SIDE: u32 = 300_000;
@@ -163,6 +167,8 @@ pub(crate) struct Resources {
     pub clear: Option<u8>,
     /// Some channel is a spot colour, an ink of its own.
     pub spots: bool,
+    /// The colours look different with the colour profile of the file.
+    pub profile: bool,
     /// They could not be read to their end.
     pub damaged: bool,
 }
@@ -218,7 +224,7 @@ fn parts(
     let size = input.u32()?;
     let end = input.end_of(size.into(), len)?;
     // The picture after them may be whole all the same.
-    match read_resources(input, end, resources) {
+    match read_resources(input, end, header, resources) {
         Err(PsdError::Damaged) => resources.damaged = true,
         read => read?,
     }
@@ -266,7 +272,12 @@ fn parts(
 
 /// Reads the image resources up to `end`: a signature, a number, a name and
 /// the data, each padded to an even length.
-fn read_resources(input: &mut Input, end: u64, into: &mut Resources) -> Result<(), PsdError> {
+fn read_resources(
+    input: &mut Input,
+    end: u64,
+    header: &Header,
+    into: &mut Resources,
+) -> Result<(), PsdError> {
     for _ in 0..MAX_RESOURCES {
         if input.at() + 12 > end {
             break;
@@ -283,7 +294,7 @@ fn read_resources(input: &mut Input, end: u64, into: &mut Resources) -> Result<(
         let size = u64::from(input.u32()?);
         let data_end = input.end_of(size, end)?;
         if &signature == b"8BIM" {
-            read_resource(input, number, data_end, into)?;
+            read_resource(input, number, data_end, header, into)?;
         }
         input.seek((data_end + size % 2).min(end))?;
     }
@@ -294,6 +305,7 @@ fn read_resource(
     input: &mut Input,
     number: u16,
     end: u64,
+    header: &Header,
     into: &mut Resources,
 ) -> Result<(), PsdError> {
     let size = end - input.at();
@@ -317,6 +329,14 @@ fn read_resource(
                 let jpeg = input.bytes(size as usize - 28)?;
                 into.thumbnail = Some(Thumbnail { jpeg: jpeg.into() });
             }
+        }
+        // The modes that are left say already that their colours differ, or
+        // have none that depend on a profile.
+        1039 if matches!(header.mode, Mode::Grey | Mode::Indexed | Mode::Rgb) => {
+            #[allow(clippy::cast_possible_truncation)] // at most `MAX_PROFILE`
+            let profile = input.bytes(size.min(MAX_PROFILE) as usize)?;
+            let linear = header.bits == 32;
+            into.profile = !profile::is_usual(&profile, header.mode == Mode::Grey, linear);
         }
         1047 if size >= 2 => into.clear = u8::try_from(input.u16()?).ok(),
         1057 if size >= 9 => {

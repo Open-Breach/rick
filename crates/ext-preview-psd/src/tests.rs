@@ -590,6 +590,100 @@ fn a_damaged_resource_does_not_hide_the_picture() {
     }
 }
 
+/// The curve of a colour profile that is a power, times 256.
+fn power(gamma: u16) -> Vec<u8> {
+    let mut curve = b"curv\0\0\0\0\0\0\0\x01".to_vec();
+    curve.extend(gamma.to_be_bytes());
+    curve
+}
+
+/// A colour profile with these primaries, each times 10,000, and the curve
+/// for every colour and for grey.
+fn profile(primaries: [[i32; 3]; 3], curve: &[u8]) -> Vec<u8> {
+    let xyz = primaries.map(|colour| {
+        let mut data = b"XYZ \0\0\0\0".to_vec();
+        data.extend(colour.map(|v| (v * 65536 / 10_000).to_be_bytes()).concat());
+        data
+    });
+    let names = [
+        b"rXYZ", b"gXYZ", b"bXYZ", b"rTRC", b"gTRC", b"bTRC", b"kTRC",
+    ];
+    let data = xyz
+        .into_iter()
+        .chain(std::iter::repeat_n(curve.to_vec(), 4));
+    let tags: Vec<_> = names.into_iter().zip(data).collect();
+    let mut list = vec![0; 128];
+    let mut all = Vec::new();
+    let count = u32::try_from(tags.len()).unwrap_or(0);
+    list.extend(count.to_be_bytes());
+    for (name, data) in tags {
+        list.extend(name);
+        for number in [132 + 12 * count as usize + all.len(), data.len()] {
+            list.extend(u32::try_from(number).unwrap_or(0).to_be_bytes());
+        }
+        all.extend(data);
+    }
+    list.extend(all);
+    list
+}
+
+#[test]
+fn a_colour_profile_that_would_change_the_picture_is_named() {
+    let srgb = [[4361, 2225, 139], [3851, 7169, 971], [1431, 606, 7141]];
+    let wide = [[5151, 2412, -11], [2920, 6922, 419], [1571, 666, 7841]];
+    let mut formula = b"para\0\0\0\0\0\x03\0\0".to_vec();
+    for number in [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045] {
+        #[allow(clippy::cast_possible_truncation)]
+        let number = (number * 65536.0_f64).round() as i32;
+        formula.extend(number.to_be_bytes());
+    }
+    let mut table = b"curv\0\0\0\0\0\0\0\x05".to_vec();
+    table.extend(
+        [0, 3341, 14027, 34308, 65535_u16]
+            .map(u16::to_be_bytes)
+            .concat(),
+    );
+    let gamma = power(563);
+    let noted = |mode: u16, bits: u16, profile: &[u8]| {
+        let channels = [1, 0, 1, 3, 4, 0, 0, 0, 0, 3][usize::from(mode)];
+        let channels = vec![vec![0; usize::from(bits / 8)]; channels];
+        let mut sample = Sample::new(mode, bits, (1, 1), channels);
+        if mode == 1 {
+            sample.channels = vec![vec![0; usize::from(bits / 8)]];
+        }
+        if mode == 2 {
+            sample.table = vec![0; 768];
+        }
+        sample.resources.push((1039, profile.to_vec()));
+        let note = "colour profile not applied".to_owned();
+        open(sample.bytes()).status().contains(&note)
+    };
+    for bits in [8, 16] {
+        for curve in [&formula, &table, &gamma] {
+            assert!(!noted(RGB, bits, &profile(srgb, curve)));
+            assert!(noted(RGB, bits, &profile(wide, curve)));
+            assert!(!noted(1, bits, &profile(wide, curve)));
+        }
+        // Darker steps, as of dots that spread in print, and none.
+        for curve in [power(1 << 8), power(460), b"curv\0\0\0\0\0\0\0\0".to_vec()] {
+            assert!(noted(RGB, bits, &profile(srgb, &curve)));
+            assert!(noted(1, bits, &profile(srgb, &curve)));
+        }
+    }
+    assert!(noted(2, 8, &profile(wide, &gamma)));
+    // 32 bits are amounts of light.
+    assert!(!noted(RGB, 32, &profile(srgb, &power(1 << 8))));
+    assert!(noted(RGB, 32, &profile(srgb, &gamma)));
+    // The colours of these are converted simply in any case, or their own.
+    assert!(!noted(4, 8, &profile(wide, &gamma)));
+    assert!(!noted(9, 8, &profile(wide, &gamma)));
+    // One that is cut off anywhere is not known to change nothing.
+    let whole = profile(srgb, &formula);
+    for len in 0..whole.len() - formula.len() {
+        assert!(noted(RGB, 8, &whole[..len]), "{len}");
+    }
+}
+
 /// Opens and draws a file that may be anything. It gives a picture of the
 /// size it says or an error, and does not panic: `guarded` would hide that
 /// behind the message for a damaged file, so the parts are called without

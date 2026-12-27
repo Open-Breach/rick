@@ -16,7 +16,8 @@
 //!
 //! What is not as in Photoshop is said in the footer: CMYK is converted
 //! simply, a duotone is shown in greys, and spot colours are left out. The
-//! colour profile of a file is not looked at, as in the image previewer.
+//! colour profile of a file is not applied, as in the image previewer; where
+//! the colours would look different with it, the footer says that too.
 //!
 //! This crate is a plugin: it builds as a `cdylib` the host loads from
 //! `plugins/preview-psd/` through the entry point [`ext::plugin!`] declares,
@@ -32,6 +33,7 @@ mod file;
 pub mod fixtures;
 mod layers;
 mod picture;
+mod profile;
 mod source;
 
 use std::panic::AssertUnwindSafe;
@@ -296,6 +298,9 @@ impl PsdDoc {
         }
         if self.psd.resources.spots {
             notes.push(t!("preview-psd-no-spots"));
+        }
+        if self.psd.resources.profile {
+            notes.push(t!("preview-psd-no-profile"));
         }
         if self.psd.resources.unmerged.is_some() {
             notes.push(t!("preview-psd-maybe-blank"));
