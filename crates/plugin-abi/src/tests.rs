@@ -1454,10 +1454,10 @@ fn a_command_may_answer_without_an_outcome() {
     let keys = contract::COMMAND_RUN.gives;
     let text = across(
         keys,
-        |answer| answer.text("text", ""),
+        |answer| answer.text("says", ""),
         |answer| {
             Ok((
-                answer.text("text").map(str::to_owned),
+                answer.text("says").map(str::to_owned),
                 answer.some_text("outcome").is_err(),
             ))
         },
@@ -1468,7 +1468,7 @@ fn a_command_may_answer_without_an_outcome() {
         |answer| answer.name("outcome", "navigate"),
         |answer| {
             Ok((
-                answer.text("text").is_none(),
+                answer.text("says").is_none(),
                 answer.location("navigate").is_err(),
             ))
         },

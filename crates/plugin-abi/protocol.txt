@@ -869,7 +869,7 @@ protocol 2
   call command.run gives later: handle, optional
   call command.run gives navigate: location, optional
   call command.run gives select: record select, optional
-  call command.run gives text: text, optional
+  call command.run gives says: text, optional
   call undo.undo answers at once
   call undo.undo takes jobs: handle
   call undo.redo answers at once

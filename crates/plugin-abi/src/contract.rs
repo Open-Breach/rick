@@ -1044,10 +1044,10 @@ const OUTCOMES_AGAIN: [Key; OUTCOMES.len()] = {
     keys
 };
 
-/// The same for a command: either its `text` for the caller's terminal is
-/// there, or what the outcome says.
+/// The same for a command: either what it `says` on the caller's terminal
+/// is there, or an outcome.
 const COMMAND_OUTCOMES: [Key; OUTCOMES.len() + 1] = {
-    let mut keys = [may("text", Type::Text).from(2); OUTCOMES.len() + 1];
+    let mut keys = [may("says", Type::Text).from(2); OUTCOMES.len() + 1];
     let mut at = 0;
     while at < OUTCOMES.len() {
         keys[at] = OUTCOMES[at].from(2);

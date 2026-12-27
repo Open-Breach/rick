@@ -40,7 +40,7 @@ impl CliCommand for Remote {
                     args.object("jobs", Arc::new(Jobs(jobs.clone())));
                     args.lent("ui", ui);
                 },
-                |answer| match answer.text("text") {
+                |answer| match answer.text("says") {
                     Some(text) => Ok(CliOutcome::Text(text.to_owned())),
                     None => outcome(answer).map(CliOutcome::Outcome),
                 },

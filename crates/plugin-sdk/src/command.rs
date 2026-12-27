@@ -35,7 +35,7 @@ impl Object for Command {
         let led_to = self.0.run(ctx, &jobs, &ui)?;
         ui.over()?;
         match led_to {
-            CliOutcome::Text(text) => answer.text("text", text),
+            CliOutcome::Text(text) => answer.text("says", text),
             CliOutcome::Outcome(led_to) => outcome(&link, led_to, answer)?,
         }
         Ok(())
