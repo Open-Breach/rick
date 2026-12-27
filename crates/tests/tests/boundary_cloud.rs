@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ext::{
@@ -31,9 +31,6 @@ const NAME: &str = "acme";
 /// The key of Azure's emulator, which it publishes.
 const AZURE_KEY: &str =
     "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
-/// The key of a service account, made for tests; its token comes from
-/// wherever the JSON says.
-const GCS_KEY: &str = include_str!("../../ext-vfs-gcs/fixtures/test-key.pem");
 
 /// One of the three.
 #[derive(Clone, Copy)]
@@ -935,12 +932,15 @@ fn pipe(path: &Path) {
     );
 }
 
-/// Writes `text` into the pipe at `path` once somebody reads it and the
-/// closure it gives was called: `true` to the receiver when they do.
+/// Writes `text` into the pipe at `path`, but only when the sender says so.
+/// The receiver hears of the first who opens the pipe to read it.
 #[cfg(unix)]
-fn slow_file(path: &Path, text: String) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
-    let (reads, is_read) = mpsc::channel();
-    let (go_on, wait) = mpsc::channel::<()>();
+fn slow_file(
+    path: &Path,
+    text: String,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reads, is_read) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
     let path = path.to_owned();
     std::thread::spawn(move || {
         let file = std::fs::File::create(&path);
@@ -965,10 +965,11 @@ fn still_answers(store: &Store) {
 }
 
 /// The JSON of a service account whose token comes from `endpoint`.
+#[cfg(unix)]
 fn account_json(endpoint: &str) -> String {
     serde_json::json!({
         "client_email": "rick@test",
-        "private_key": GCS_KEY,
+        "private_key": include_str!("../../ext-vfs-gcs/fixtures/test-key.pem"),
         "token_uri": format!("{endpoint}/token"),
     })
     .to_string()
@@ -1011,6 +1012,7 @@ fn a_key_file_that_takes_its_time_holds_nothing_up() {
 }
 
 /// The certificates of the test's own authority.
+#[cfg(target_os = "linux")]
 const AUTHORITY: &str = include_str!("../fixtures/tls/ca.pem");
 
 /// The system's certificates are read for each connection, on Linux from
