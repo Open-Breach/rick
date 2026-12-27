@@ -192,6 +192,8 @@ the pull request that brought the change.
 
 ### Fixed
 
+- A setting or a place in the side panel changed right before Rick exits is
+  saved. It could be lost when Rick ended before it was written (#438).
 - The preview of an HTML or Markdown file no longer hangs or closes Rick
   on a file with thousands of nested elements, line breaks or stray text in
   a table, and shows text that follows an unclosed list or a video (#437).
