@@ -108,6 +108,8 @@ impl Fixture {
         sys::fs::symlink(Path::new("docs/report.txt"), &b.join("link"))
             .unwrap_or_else(|e| panic!("{e}"));
         let datasets = Arc::new(Datasets::new(zfs.clone()));
+        // Read, as they are soon after a start; `decorator` has it before.
+        let _ = datasets.filesystems();
         Self { dir, zfs, datasets }
     }
 

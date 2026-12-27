@@ -72,7 +72,8 @@ pub fn items(shared: &Shared, locations: &[Location]) -> Result<Vec<Item>, Error
                     "a whole snapshot is not restored over its dataset",
                 ));
             }
-            let fs = shared.datasets.named(&dataset).ok_or(Error::NotFound)?;
+            let datasets = shared.datasets.known().ok_or(Error::NotFound)?;
+            let fs = datasets.named(&dataset).ok_or(Error::NotFound)?;
             let from = crate::datasets::Datasets::snapshot_dir(fs, &snapshot).join(&rel);
             let to = live_path(&shared.datasets, loc).ok_or(Error::NotFound)?;
             Ok(Item {
