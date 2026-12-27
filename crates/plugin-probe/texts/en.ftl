@@ -20,3 +20,4 @@ probe-door-unknown = Unknown house
 probe-door-trust = Trust it
 probe-door-away = Go away
 probe-door-token = Token for { $name }
+probe-part = Part

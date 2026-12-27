@@ -14,7 +14,7 @@ use crate::Result;
 
 /// The plugins that have moved behind the C interface: the bundle takes
 /// their libraries from here. Built by their feature `boundary`.
-pub const MOVED: [&str; 21] = [
+pub const MOVED: [&str; 24] = [
     "ext-action-compare",
     "ext-action-compress",
     "ext-action-rename",
@@ -23,11 +23,14 @@ pub const MOVED: [&str; 21] = [
     "ext-installer",
     "ext-preview-3d",
     "ext-preview-archive",
+    "ext-preview-ebook",
+    "ext-preview-font",
     "ext-preview-hex",
     "ext-preview-icons",
     "ext-preview-markup",
     "ext-preview-media",
     "ext-preview-office",
+    "ext-preview-sheet",
     "ext-search-baloo",
     "ext-search-spotlight",
     "ext-search-tracker",
@@ -211,12 +214,18 @@ mod tests {
     #[test]
     fn a_plugin_that_links_another_is_built_before_it() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let rounds = rounds(&root, &MOVED).unwrap_or_else(|e| panic!("{e}"));
-        let round = |name| rounds.iter().position(|round| round.contains(&name));
-        assert!(round("ext-preview-ebook") < round("ext-preview-markup"));
+        let rounds =
+            |crates: &[&'static str]| rounds(&root, crates).unwrap_or_else(|e| panic!("{e}"));
+        let [hex, markup, ebook] = ["ext-preview-hex", "ext-preview-markup", "ext-preview-ebook"];
+        assert_eq!(
+            rounds(&[hex, markup, ebook]),
+            [vec![hex, ebook], vec![markup]]
+        );
+        assert_eq!(rounds(&[markup, hex]), [[markup, hex]]);
+        let all = rounds(&MOVED);
+        let round = |name| all.iter().position(|round| round.contains(&name));
         assert!(round("ext-action-compress") < round("ext-vfs-archive"));
-        assert!(rounds.iter().all(|round| !round.is_empty()));
-        let mut all = rounds.concat();
+        let mut all = all.concat();
         all.sort_unstable();
         assert_eq!(all, MOVED);
     }

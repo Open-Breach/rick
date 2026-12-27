@@ -53,8 +53,8 @@
 //! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
 //! names that are taken, and it may lead to a job, a step that can be
 //! undone, a comparison, a terminal, another location, rows to select, or a
-//! form or a text that is shown later, and so may a command. Of a
-//! document's controls the toggles and the pointer gestures are carried.
+//! form or a text that is shown later, and so may a command. A document has
+//! all of its controls, and its own picture for the Icons view.
 
 #![deny(unsafe_code)]
 

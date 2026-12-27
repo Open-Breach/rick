@@ -27,6 +27,7 @@ mod boundary;
 mod boundary_commands;
 mod boundary_costs;
 mod boundary_installer;
+mod boundary_parts;
 mod boundary_previews;
 mod boundary_providers;
 mod check_plugins;

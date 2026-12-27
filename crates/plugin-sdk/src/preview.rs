@@ -1,6 +1,7 @@
 //! The plugin's previewers and their documents.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ext::{
@@ -9,8 +10,9 @@ use ext::{
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    Call, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE,
-    PLAYBACK_STEP, PREVIEWER_OPEN, PREVIEWER_SCORE,
+    Call, DOCUMENT_CHOOSE, DOCUMENT_FACTS, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL,
+    DOCUMENT_THUMBNAIL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE, PLAYBACK_STEP, PREVIEWER_OPEN,
+    PREVIEWER_SCORE,
 };
 use plugin_abi::link::{Object, Started};
 use plugin_abi::provider::Proxy;
@@ -54,14 +56,17 @@ impl Object for Preview {
         started.answer_to_the_end(open, |end, doc| {
             let mut told = Told::default();
             end.record("facts", |facts| told.tell(&*doc, facts));
-            end.object("document", Arc::new(Document(Mutex::new((doc, told)))));
+            end.object(
+                "document",
+                Arc::new(Document(Arc::new(Mutex::new((doc, told))))),
+            );
         });
         Ok(())
     }
 }
 
-/// An open document. Rick draws one page at a time.
-struct Document(Mutex<(Box<dyn PreviewDoc>, Told)>);
+/// An open document. Rick does one thing with it at a time.
+struct Document(Arc<Mutex<(Box<dyn PreviewDoc>, Told)>>);
 
 impl Object for Document {
     fn call(
@@ -73,7 +78,13 @@ impl Object for Document {
         if call.name == DOCUMENT_SET_CONTROL.name {
             return self.set_control(&args, answer);
         }
-        if call.name != DOCUMENT_RENDER.name {
+        if call.name == DOCUMENT_FACTS.name {
+            let (doc, told) = &mut *self.held();
+            answer.record("facts", |facts| told.tell(&**doc, facts));
+            return Ok(());
+        }
+        let thumbnail = call.name == DOCUMENT_THUMBNAIL.name;
+        if call.name != DOCUMENT_RENDER.name && !thumbnail {
             return Err(Fault::UnknownCall);
         }
         let number = |name| args.uint(name).unwrap_or(0);
@@ -87,24 +98,63 @@ impl Object for Document {
             dark: args.bool("dark"),
         };
         let page = usize::try_from(number("page")).map_err(|_| bad("no such page"))?;
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (doc, told) = &mut *held;
-        let frame = doc.render(page, request)?;
+        let (doc, told) = &mut *self.held();
+        let frame = if thumbnail {
+            doc.thumbnail(request)?
+        } else {
+            doc.render(page, request)?
+        };
         answer.frame("frame", frame);
         answer.record("facts", |facts| told.tell(&**doc, facts));
+        Ok(())
+    }
+
+    fn start(
+        &self,
+        call: &'static Call,
+        args: Args<'_>,
+        _: &mut Pack<'_>,
+        started: Started,
+    ) -> Result<(), Fault> {
+        if call.name != DOCUMENT_CHOOSE.name {
+            return Err(Fault::UnknownCall);
+        }
+        let id = self.held().1.known(args.some_text("id")?)?;
+        let index = args.uint("index").and_then(|n| usize::try_from(n).ok());
+        let value = ControlValue::Choice {
+            index: index.ok_or_else(|| bad("no such part"))?,
+            cancel: started.cancel().clone(),
+        };
+        let document = Self(Arc::clone(&self.0));
+        let set = async move {
+            let set = ext::blocking(move || {
+                let work = || document.held().0.set_control(id, value);
+                let done = catch_unwind(AssertUnwindSafe(work));
+                Ok(done.map(|set| set.map(|()| document)))
+            });
+            // A panic ends the call as one of the plugin's.
+            set.await?.unwrap_or_else(|panic| resume_unwind(panic))
+        };
+        // Not dropped when it is cancelled: the document sees the token, and
+        // Rick may use it again when the call has ended.
+        started.answer_to_the_end(set, |end, document: Self| {
+            let (doc, told) = &mut *document.held();
+            told.another_text();
+            end.record("facts", |facts| told.tell(&**doc, facts));
+        });
         Ok(())
     }
 }
 
 impl Document {
+    fn held(&self) -> MutexGuard<'_, (Box<dyn PreviewDoc>, Told)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn set_control(&self, args: &Args<'_>, answer: &mut Pack<'_>) -> Result<(), Fault> {
         let id = args.some_text("id")?;
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (doc, told) = &mut *held;
-        // Also one the document no longer lists: it may have been clicked
-        // while a frame was drawn. The document says whether it takes it.
-        let control = told.controls.iter().find(|control| control.0 == id);
-        let control = control.ok_or_else(|| bad("no such control"))?;
+        let (doc, told) = &mut *self.held();
+        let control = told.known(id)?;
         // Half of a double is what Rick had.
         #[allow(clippy::cast_possible_truncation)]
         let points = |name| args.float(name).unwrap_or(0.0) as f32;
@@ -118,7 +168,11 @@ impl Document {
         } else {
             ControlValue::Pressed
         };
-        doc.set_control(*control, value)?;
+        let moved = matches!(value, ControlValue::Delta { .. });
+        doc.set_control(control, value)?;
+        if !moved {
+            told.another_text();
+        }
         answer.record("facts", |facts| told.tell(&**doc, facts));
         Ok(())
     }
@@ -222,6 +276,21 @@ struct Facts {
 }
 
 impl Told {
+    /// The control `id`, also one the document no longer lists: it may have
+    /// been clicked while a frame was drawn. The document says whether it
+    /// takes it.
+    fn known(&self, id: &str) -> Result<ControlId, Fault> {
+        let control = self.controls.iter().find(|control| control.0 == id);
+        control.copied().ok_or_else(|| bad("no such control"))
+    }
+
+    /// The document may show another text, as long as the last.
+    fn another_text(&mut self) {
+        if let Some(text) = self.facts.as_mut().and_then(|facts| facts.text.as_mut()) {
+            *text = (usize::MAX, usize::MAX);
+        }
+    }
+
     fn tell(&mut self, doc: &dyn PreviewDoc, facts: &mut Pack<'_>) {
         let layer = doc.text_layer();
         let now = Facts {
@@ -261,40 +330,7 @@ impl Told {
             facts.texts("status", now.status.iter().cloned());
         }
         if was.is_none_or(|was| was.controls != now.controls) {
-            let known = &mut self.controls;
-            let carried = now.controls.iter().filter(|control| match control {
-                PreviewControl::Toggle { id, .. } | PreviewControl::Pointer { id, .. } => {
-                    if !known.contains(id) {
-                        known.push(*id);
-                    }
-                    true
-                }
-                other => {
-                    tracing::warn!(control = ?other, "not carried to Rick yet");
-                    false
-                }
-            });
-            facts.records("controls", carried, |record, control| match control {
-                PreviewControl::Toggle {
-                    id,
-                    icon,
-                    label,
-                    on,
-                } => {
-                    record.text("id", id.0);
-                    record.name("kind", "toggle");
-                    record.text("label", *label);
-                    record.named("icon", *icon);
-                    record.bool("on", *on);
-                }
-                PreviewControl::Pointer { id, gesture, label } => {
-                    record.text("id", id.0);
-                    record.name("kind", "pointer");
-                    record.text("label", *label);
-                    record.named("gesture", *gesture);
-                }
-                _ => {}
-            });
+            tell_controls(&mut self.controls, &now.controls, facts);
         }
         if was.is_none_or(|was| !same(was.content.as_ref(), now.content.as_ref())) {
             match now.content.clone() {
@@ -317,6 +353,71 @@ impl Told {
         }
         self.facts = Some(now);
     }
+}
+
+/// Tells Rick the controls a document has now, and notes in `known` which it
+/// has been told of.
+fn tell_controls(known: &mut Vec<ControlId>, controls: &[PreviewControl], facts: &mut Pack<'_>) {
+    let carried = controls.iter().filter(|control| match control {
+        PreviewControl::Toggle { id, .. }
+        | PreviewControl::Button { id, .. }
+        | PreviewControl::Pointer { id, .. }
+        | PreviewControl::Choice { id, .. } => {
+            if !known.contains(id) {
+                known.push(*id);
+            }
+            true
+        }
+        other => {
+            tracing::warn!(control = ?other, "not carried to Rick yet");
+            false
+        }
+    });
+    facts.records("controls", carried, |record, control| match control {
+        PreviewControl::Toggle {
+            id,
+            icon,
+            label,
+            on,
+        } => {
+            record.text("id", id.0);
+            record.name("kind", "toggle");
+            record.text("label", *label);
+            record.named("icon", *icon);
+            record.bool("on", *on);
+        }
+        PreviewControl::Button {
+            id,
+            icon,
+            label,
+            enabled,
+        } => {
+            record.text("id", id.0);
+            record.name("kind", "button");
+            record.text("label", *label);
+            record.named("icon", *icon);
+            record.bool("enabled", *enabled);
+        }
+        PreviewControl::Choice {
+            id,
+            label,
+            names,
+            current,
+        } => {
+            record.text("id", id.0);
+            record.name("kind", "choice");
+            record.text("label", label.0);
+            record.texts("names", names.iter().cloned());
+            record.uint("current", *current as u64);
+        }
+        PreviewControl::Pointer { id, gesture, label } => {
+            record.text("id", id.0);
+            record.name("kind", "pointer");
+            record.text("label", *label);
+            record.named("gesture", *gesture);
+        }
+        _ => {}
+    });
 }
 
 /// Whether it is the very same content, which the document has not made

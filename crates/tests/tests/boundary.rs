@@ -190,9 +190,9 @@ pub(crate) async fn preview(
 }
 
 /// Compares everything two documents of one file say, before a frame and
-/// after it.
+/// after it, also after the one of a page that cannot be drawn.
 pub(crate) fn says_the_same(there: &mut dyn PreviewDoc, here: &mut dyn PreviewDoc, name: &str) {
-    for page in [0, here.pages().map_or(0, |n| n.saturating_sub(1))] {
+    for page in [0, here.pages().map_or(0, |n| n.saturating_sub(1)), 0] {
         assert_eq!(there.pages(), here.pages(), "{name}");
         assert_eq!(there.sections(), here.sections(), "{name}");
         assert_eq!(there.status(), here.status(), "{name}");

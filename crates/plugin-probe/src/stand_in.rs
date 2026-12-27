@@ -57,6 +57,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.previewer(Arc::new(Films));
     reg.previewer(Arc::new(Broken));
     reg.previewer(Arc::new(Slow));
+    reg.previewer(Arc::new(crate::parts::Parts));
     reg.provider(Arc::new(Folders));
     reg.view("probe", Arc::new(Folders));
     reg.provider(Arc::new(crate::drawer::Drawer::default()));
@@ -755,7 +756,7 @@ impl Console for Grid {
     }
 }
 
-fn ends_with(entry: &Entry, extension: &str) -> u8 {
+pub(crate) fn ends_with(entry: &Entry, extension: &str) -> u8 {
     let found = std::path::Path::new(&entry.name).extension();
     if found.is_some_and(|e| e == extension) {
         255

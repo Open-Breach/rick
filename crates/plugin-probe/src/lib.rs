@@ -29,6 +29,7 @@ pub mod commands;
 pub mod connects;
 pub mod drawer;
 pub mod leads_to;
+pub mod parts;
 pub mod past;
 pub mod stand_in;
 
