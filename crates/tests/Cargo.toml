@@ -128,6 +128,8 @@ tracing-subscriber = { workspace = true }
 # The tests that write the same process-wide state take turns
 # (`#[serial]`); see `tests/main.rs`.
 serial_test = { workspace = true }
+# The TLS server the clouds' plugins are tried against.
+rustls = { workspace = true }
 # The packaging of `cargo xtask package`, run on real plugin libraries: the
 # packages it makes are installed and loaded (issue 250).
 xtask = { workspace = true }

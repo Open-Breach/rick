@@ -24,5 +24,8 @@ its name by the endpoint and fills the region and the addressing style
 where the user has not typed. Requests carry Signature Version 4 and travel
 over rustls with ring. The store is a remote-latency mount (`REMOTE`): no
 thumbnails, no watch, the kernel polls.
-It is a plugin (`plugins/vfs-s3/`) that depends on `ext` and `types` only;
-`rick` (behind `vfs-s3`) and `tests` link it, and the plugin host loads it.
+It is a plugin (`plugins/vfs-s3/`) that ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the feature
+`boundary`. It may depend on `ext` and `types`, and with `boundary` on
+`plugin-sdk`; `rick` (behind `vfs-s3`) and `tests` link it, and the plugin
+host loads it.
