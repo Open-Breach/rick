@@ -534,8 +534,8 @@ extensions-update-all = Update all
 extensions-update-available = Update available
 extensions-update-version = Version { $version } is available.
 extensions-updates-toast = { $count ->
-    [one] 1 plugin needs its build for Rick { $version }
-   *[other] { $count } plugins need their build for Rick { $version }
+    [one] 1 plugin has an update
+   *[other] { $count } plugins have an update
 }
 close = Close
 shell-restore = Restore

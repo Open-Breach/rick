@@ -2045,11 +2045,10 @@ impl RickUi {
         }
     }
 
-    /// *2 plugins need their build for Rick 0.6.0*, with **Update all**.
+    /// *2 plugins have an update*, with **Update all**.
     fn say_updates(&mut self, count: usize) {
-        let version = self.app.plugin_registry().rick.clone();
         self.toast_with(
-            t!("extensions-updates-toast", count = count, version = version),
+            t!("extensions-updates-toast", count = count),
             t!("extensions-update-all"),
             Request::Command(Command::UpdateAll),
         );

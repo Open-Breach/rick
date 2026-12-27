@@ -1097,9 +1097,9 @@ pub enum Event {
         /// The plugin's folder.
         path: PathBuf,
     },
-    /// The start found plugins that need the build for this Rick, for
-    /// the first time for this release (specs/plugin-distribution.md §7,
-    /// *Updates*): the UI says so in a toast with **Update all**.
+    /// The start or the background check found a plugin update that was
+    /// not said before (specs/plugin-distribution.md §7, *Updates*): the
+    /// UI says so in a toast with **Update all**.
     PluginUpdates {
         /// How many plugins have an update.
         count: usize,

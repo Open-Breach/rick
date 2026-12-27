@@ -871,10 +871,7 @@ fn the_first_start_that_finds_updates_says_so_with_update_all() {
     let (harness, _) = shell(&start(rows.clone()));
     assert_eq!(
         harness.state().toasts(),
-        [(
-            Level::Info,
-            "1 plugin needs its build for Rick 0.6.0".to_owned()
-        )]
+        [(Level::Info, "1 plugin has an update".to_owned())]
     );
     harness.get_by_label("Update all");
     drop(harness);
@@ -920,7 +917,7 @@ fn update_all_of_the_toast_installs_the_updates() {
             .state()
             .toasts()
             .iter()
-            .filter(|(_, text)| text.contains("needs its build"))
+            .filter(|(_, text)| text.contains("has an update"))
             .count(),
         0
     );

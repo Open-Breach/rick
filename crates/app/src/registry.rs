@@ -34,7 +34,7 @@
 //! downloads a package, holds it against the size and the SHA-256 the
 //! index names, unpacks it as *Install from file…* does and notes it in
 //! the record. [`App::updates`] lists the plugins the registry installed
-//! and has this Rick's build of; an update is the same install over the
+//! and has a newer version of; an update is the same install over the
 //! old folder. *Install from URL…* (`Command::InstallPluginFrom`)
 //! downloads a package from an address and checks nothing. A Rick a
 //! package manager installed ([`App::packaging`]) shows that package
@@ -52,7 +52,7 @@ use std::time::{Duration, SystemTime};
 
 use ext::{Points, t};
 use plugins_registry::{
-    CHECK_EVERY, Cache, Cached, Expected, Index, Offer, Source, download, due_after,
+    CHECK_EVERY, Cache, Cached, Expected, Host, Index, Offer, Source, download, due_after,
     is_pre_release, refresh,
 };
 use types::{CancelToken, JobId, Progress};
@@ -69,9 +69,9 @@ pub const CACHE_DIR: &str = "cache";
 /// unpacked.
 const DOWNLOADS_DIR: &str = "downloads";
 
-/// The file beside the cached plugin list that holds the version of the
-/// Rick whose updates were announced: the toast of the first start that
-/// finds any is shown once for a release of Rick, not at every start.
+/// The file beside the cached plugin list that holds the updates that were
+/// announced, one `<id> <version>` a line: each is said once, not at every
+/// start.
 const ANNOUNCED_FILE: &str = "updates-announced";
 
 /// The file beside the cached plugin list that holds the version of the
@@ -83,8 +83,7 @@ const RELEASE_FILE: &str = "release-announced";
 /// What the files of the cache say was announced before this run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Announced {
-    /// The release of Rick whose plugin updates were said
-    /// ([`ANNOUNCED_FILE`]).
+    /// The plugin updates that were said ([`ANNOUNCED_FILE`]).
     updates: Option<String>,
     /// The newest release of Rick that was said to be available
     /// ([`RELEASE_FILE`]).
@@ -225,8 +224,10 @@ pub struct PluginRegistry {
     /// or another key than this build's own; the dialogue's footer names
     /// it.
     pub custom: Option<String>,
-    /// The version of this Rick, which a build must have been made for.
+    /// The version of this Rick.
     pub rick: String,
+    /// The newest and the oldest protocol it speaks with a plugin.
+    pub protocols: Option<(u32, u32)>,
     /// The platform of this Rick, named as a build names its own.
     pub platform: String,
     /// A fetch is running.
@@ -238,6 +239,17 @@ pub struct PluginRegistry {
     pub fetched: Option<SystemTime>,
     /// Why the last read or fetch gave none; `None` after one that did.
     pub problem: Option<RegistryProblem>,
+}
+
+impl PluginRegistry {
+    /// This Rick, as a build has to fit it.
+    pub(crate) fn host(&self) -> Host<'_> {
+        Host {
+            platform: &self.platform,
+            rick: &self.rick,
+            protocols: self.protocols,
+        }
+    }
 }
 
 /// A plugin of the *Available* view: one the registry has a build of
@@ -271,8 +283,8 @@ pub struct Available {
 /// A plugin of the per-user plugins folder that the registry has the
 /// build for (specs/plugin-distribution.md §7, *Updates*): the record
 /// marks it as the registry's, the list has a build that fits this Rick,
-/// and the host refused the one on the disk — built for the Rick before —
-/// or the list's build is of a higher plugin version.
+/// and that build is of a higher plugin version or the host refused the
+/// one on the disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
     /// The extension id.
@@ -296,8 +308,8 @@ pub enum Offering {
     NotSetUp,
     /// This Rick's version has a pre-release part, and nothing fits it.
     PreRelease,
-    /// This Rick is older than the registry's oldest release: its plugins
-    /// are no longer published.
+    /// Nothing fits, and this Rick is older than the registry's oldest
+    /// release: its plugins are no longer published.
     TooOld,
     /// No plugin list yet: none was cached and none fetched. Why is in
     /// [`PluginRegistry::problem`], or it is the switch that is off.
@@ -337,9 +349,9 @@ pub(crate) struct RegistryRun {
     /// Stops the timer of the background check that is waiting, if one
     /// is: there is never more than one.
     timer: CancelToken,
-    /// The updates were said in this run of Rick, whatever the file of
-    /// the cache says by now.
-    said: bool,
+    /// The updates that were said in this run of Rick, as
+    /// [`ANNOUNCED_FILE`] has them.
+    said: BTreeSet<String>,
     /// The newest release of Rick the user was told of, in this run or
     /// in one before it.
     release_said: Option<String>,
@@ -360,6 +372,7 @@ impl RegistryRun {
                 host: source.host(),
                 custom: source.custom.then(|| source.url.clone()),
                 rick: plugins_registry::RICK.to_owned(),
+                protocols: None,
                 platform: plugins_registry::platform(),
                 checking: false,
                 index: None,
@@ -379,7 +392,7 @@ impl RegistryRun {
             },
             failed: None,
             timer: CancelToken::new(),
-            said: false,
+            said: BTreeSet::new(),
             release_said: None,
         }
     }
@@ -426,6 +439,13 @@ impl App {
     /// this build's: which builds fit, and what the requests call it.
     pub fn set_rick_version(&mut self, version: &str) {
         version.clone_into(&mut self.plugin_registry.view.rick);
+    }
+
+    /// Says which protocols this Rick speaks with a plugin, the newest and
+    /// the oldest; the binary has them from its plugin host. Without the
+    /// call only a build made for exactly this Rick fits.
+    pub fn set_plugin_protocols(&mut self, protocols: (u32, u32)) {
+        self.plugin_registry.view.protocols = Some(protocols);
     }
 
     /// Sets when the background check runs: `after_start` after the
@@ -491,8 +511,7 @@ impl App {
         let rick = self.plugin_registry.view.rick.clone();
         let tx = self.mailbox.clone();
         let handle = self.jobs.spawn(move |_job| async move {
-            // In the background: the release of Rick whose updates were
-            // said.
+            // In the background: what was said before.
             let announced = if background {
                 let folder = cache.dir().to_owned();
                 runtime::handle()
@@ -575,8 +594,8 @@ impl App {
 
     /// A job ended, with the answer of its fetch when it made one. The
     /// start and the background check set the timer of the next look,
-    /// and the first of them that finds updates says so, once for a
-    /// release of Rick. Whatever asked, a list that names a newer Rick
+    /// and either says so when it finds an update that was not said
+    /// before. Whatever asked, a list that names a newer Rick
     /// than this one says so, once for that release. `announced` is what
     /// was said before this run.
     pub(crate) fn registry_done(
@@ -624,17 +643,23 @@ impl App {
         if !matches!(command, RegistryCommand::Start | RegistryCommand::Daily) {
             return;
         }
-        let count = self.updates().len();
-        let rick = self.plugin_registry.view.rick.clone();
-        if count == 0
-            || self.plugin_registry.said
-            || announced.updates.as_deref() == Some(rick.as_str())
-        {
+        let updates: BTreeSet<String> = self
+            .updates()
+            .iter()
+            .map(|update| format!("{} {}", update.id, update.version))
+            .collect();
+        let before = announced.updates.unwrap_or_default();
+        let said = &mut self.plugin_registry.said;
+        said.extend(before.lines().map(str::to_owned));
+        if updates.is_subset(said) {
             return;
         }
-        self.plugin_registry.said = true;
+        let count = updates.len();
+        // What is no update any more need not be remembered.
+        *said = updates;
+        let text = said.iter().cloned().collect::<Vec<_>>().join("\n");
         events.push(Event::PluginUpdates { count });
-        self.remember(ANNOUNCED_FILE, rick);
+        self.remember(ANNOUNCED_FILE, text);
     }
 
     /// Notes in the cache, beside the plugin list, what was just said:
@@ -662,15 +687,15 @@ impl App {
 
     /// The plugins of the per-user plugins folder that have an update:
     /// the record marks them as the registry's, the plugin list has a
-    /// build that fits this Rick, and the host refused the one that is
-    /// there or the list's build is of a higher version. Empty without a
+    /// build that fits this Rick, and that build is of a higher version or
+    /// the host refused the one that is there. Empty without a
     /// plugin list, for a plugin updated in this session, and for a Rick
     /// a package manager installed.
     #[must_use]
     pub fn updates(&self) -> Vec<Update> {
         let run = &self.plugin_registry;
-        // A packaged Rick has no update of its own to offer: the package
-        // manager moves its plugins with it.
+        // A packaged Rick has no update of its own to offer: its plugins
+        // are the package manager's.
         if run.packaging.is_some() {
             return Vec::new();
         }
@@ -686,9 +711,7 @@ impl App {
                     .is_some_and(|noted| noted.source == Origin::Registry)
             })
             .filter_map(|row| {
-                let build = index
-                    .plugin(&row.id)?
-                    .fitting(&run.view.platform, &run.view.rick)?;
+                let build = index.plugin(&row.id)?.fitting(run.view.host())?;
                 let refused = matches!(row.status, crate::PluginStatus::Refused(_));
                 let newer = row.status != crate::PluginStatus::Installed
                     && is_newer(&build.version, &row.version);
@@ -726,7 +749,7 @@ impl App {
         let Some(index) = &run.view.index else {
             return Offering::Nothing;
         };
-        match index.offer(&run.view.platform, &run.view.rick) {
+        match index.offer(run.view.host()) {
             Offer::PreRelease => Offering::PreRelease,
             Offer::TooOld => Offering::TooOld,
             Offer::Plugins(offered) => Offering::Plugins(
@@ -793,7 +816,7 @@ impl App {
         let Some(plugin) = index.plugin(id) else {
             return;
         };
-        let Some(build) = plugin.fitting(&run.view.platform, &run.view.rick).cloned() else {
+        let Some(build) = plugin.fitting(run.view.host()).cloned() else {
             return;
         };
         let name = if plugin.name.is_empty() {

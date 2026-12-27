@@ -7917,11 +7917,6 @@ mod install {
     /// An index that offers Hello for [`RICK`] on this platform as the
     /// package `described`, served at [`PACKAGE`].
     fn index(server: &Server, described: &[u8]) -> serde_json::Value {
-        index_for(server, described, RICK)
-    }
-
-    /// [`index`] with the build made for the release `rick` of Rick.
-    fn index_for(server: &Server, described: &[u8], rick: &str) -> serde_json::Value {
         json!({
             "schema": 1,
             "generated": "2026-11-19T02:00:00Z",
@@ -7933,7 +7928,7 @@ mod install {
                 "meta": { "points": ["action"], "triggers": { "markers": [".hello"] } },
                 "builds": [{
                     "version": "1.2.0",
-                    "app_version": rick,
+                    "app_version": RICK,
                     "api_version": API_VERSION,
                     "platform": plugins_registry::platform(),
                     "url": server.url(PACKAGE),
@@ -8470,50 +8465,77 @@ mod install {
         assert_eq!(announced(&h.take_events()), Some(1));
     }
 
-    #[test]
-    fn the_updates_of_another_release_of_rick_are_said_again() {
-        let (server, signer) = (Server::start(), Signer::new(1));
-        let bytes = package("1.2.0");
-        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
-        let folder = installed_before(&fake, "1.1.0", "registry");
-        let refused = || PluginStatus::Refused("Built for Rick 0.5.0".to_owned());
+    /// [`index`] with the build behind the C interface, in `version`.
+    fn index_speaking(server: &Server, version: &str) -> serde_json::Value {
+        let mut index = index(server, &package(version));
+        let build = &mut index["apps"]["rick"]["plugins"][0]["builds"][0];
+        build["version"] = json!(version);
+        (build["protocol"], build["protocol_min"]) = (json!(2), json!(1));
+        index
+    }
 
-        server.publish(&signer, &index_for(&server, &bytes, "0.6.0"));
-        let mut h = start_with(
-            &fake,
-            &server,
-            &signer,
-            "0.6.0",
-            vec![row(&folder, "1.1.0", refused())],
-        );
+    /// The list is fetched again, as a day later.
+    fn a_day_later(h: &mut Harness) {
+        let after_start = crate::REGISTRY_AFTER_START;
+        h.app.set_registry_schedule(after_start, Duration::ZERO);
+        h.send(Command::Registry(RegistryCommand::Daily));
+        // The timer the check sets again is not due at once.
+        h.app
+            .set_registry_schedule(after_start, plugins_registry::CHECK_EVERY);
+        h.settle();
+    }
+
+    #[test]
+    fn an_update_of_rick_asks_no_plugin_for_its_build() {
+        let (server, signer) = (Server::start(), Signer::new(1));
+        server.publish(&signer, &index_speaking(&server, "1.2.0"));
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let folder = installed_before(&fake, "1.2.0", "registry");
+        let rows = vec![row(&folder, "1.2.0", PluginStatus::Loaded)];
+
+        // The release the plugin came with, and two that came later.
+        for rick in [RICK, "0.7.0", "1.0.0"] {
+            let mut h = start_with(&fake, &server, &signer, rick, rows.clone());
+            h.app.set_plugin_protocols((3, 1));
+            a_day_later(&mut h);
+            assert_eq!(h.app.updates(), [], "{rick}");
+            assert_eq!(announced(&h.take_events()), None, "{rick}");
+            assert_eq!(jobs(&h.app), [], "nothing is downloaded for {rick}");
+        }
+        assert!(folder.join("old.txt").exists(), "the plugin is untouched");
+    }
+
+    #[test]
+    fn a_newer_version_of_a_plugin_is_said_once() {
+        let (server, signer) = (Server::start(), Signer::new(1));
+        server.publish(&signer, &index_speaking(&server, "1.3.0"));
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let folder = installed_before(&fake, "1.2.0", "registry");
+        let start = || {
+            let rows = vec![row(&folder, "1.2.0", PluginStatus::Loaded)];
+            let mut h = start_with(&fake, &server, &signer, "0.7.0", rows);
+            h.app.set_plugin_protocols((2, 1));
+            a_day_later(&mut h);
+            h
+        };
+        let mut h = start();
+        let updates = h.app.updates();
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        assert_eq!(updates[0].version, "1.3.0");
+        assert!(!updates[0].refused);
         assert_eq!(announced(&h.take_events()), Some(1));
-        drop(h);
-        // Rick is updated again before the plugin was: the new release's
-        // builds are another occasion.
-        server.publish(&signer, &index_for(&server, &bytes, "0.6.1"));
-        let cached = fake
-            .config_dir()
-            .join(crate::CACHE_DIR)
-            .join(plugins_registry::CACHE_DIR)
-            .join(plugins_registry::INDEX_FILE);
-        fs::remove_file(cached).unwrap_or_else(|e| panic!("{e}"));
-        let mut h = start_with(
-            &fake,
-            &server,
-            &signer,
-            "0.6.1",
-            vec![row(&folder, "1.1.0", refused())],
-        );
-        assert_eq!(announced(&h.take_events()), Some(1));
-        drop(h);
-        let mut h = start_with(
-            &fake,
-            &server,
-            &signer,
-            "0.6.1",
-            vec![row(&folder, "1.1.0", refused())],
-        );
+        // Neither the next day nor the next start says it again.
+        a_day_later(&mut h);
         assert_eq!(announced(&h.take_events()), None);
+        drop(h);
+        let mut h = start();
+        assert_eq!(announced(&h.take_events()), None);
+        // The version after it is another update, in a Rick that stays open.
+        server.publish(&signer, &index_speaking(&server, "1.4.0"));
+        a_day_later(&mut h);
+        assert_eq!(announced(&h.take_events()), Some(1));
+        drop(h);
+        assert_eq!(announced(&start().take_events()), None);
     }
 
     #[test]

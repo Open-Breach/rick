@@ -1602,7 +1602,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
 }
 
 /// The card over the info card. A plugin with an update gets the update's:
-/// the host's reason as it stands, *Built for Rick 0.5.0*, with
+/// the host's reason as it stands, *Built for an older Rick*, with
 /// **Update** — or, for a plugin that is loaded, the version that is
 /// there to have. Any other plugin that needs attention gets the
 /// attention card.

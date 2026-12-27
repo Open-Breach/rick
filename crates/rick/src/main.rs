@@ -578,6 +578,7 @@ impl Parts {
         // The plugin registry of this build, with the key compiled into it:
         // only the binary turns it on.
         app.use_build_registry();
+        app.set_plugin_protocols(plugins_native::HOST_PROTOCOLS);
         // The cache is the platform's own for a Rick on the platform's config
         // directory, and stays inside the config directory `--config-dir`
         // names, so that such a Rick shares nothing with the user's own.

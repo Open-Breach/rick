@@ -213,8 +213,8 @@ extensions-update-all = Alle aktualisieren
 extensions-update-available = Aktualisierung verfügbar
 extensions-update-version = Version { $version } ist verfügbar.
 extensions-updates-toast = { $count ->
-    [one] 1 Plugin braucht seinen Build für Rick { $version }
-   *[other] { $count } Plugins brauchen ihren Build für Rick { $version }
+    [one] Für 1 Plugin gibt es eine Aktualisierung
+   *[other] Für { $count } Plugins gibt es Aktualisierungen
 }
 about-version = Version { $version }
 column-name = Name

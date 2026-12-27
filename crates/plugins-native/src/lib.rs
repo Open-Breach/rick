@@ -62,6 +62,13 @@ pub const HOST_TOOLCHAIN: &str = env!("RICK_TOOLCHAIN");
 /// must name the same one as its `rick` (specs/plugin-distribution.md §3).
 pub const HOST_RICK: &str = env!("CARGO_PKG_VERSION");
 
+/// The newest and the oldest protocol this host speaks with a plugin behind
+/// the C interface (specs/plugin-boundary.md §8).
+pub const HOST_PROTOCOLS: (u32, u32) = (
+    plugin_abi::contract::PROTOCOL,
+    plugin_abi::contract::PROTOCOL_MIN,
+);
+
 /// Loads the library at `path` once, with the platform the binary runs on,
 /// reads the manifest its entry point registers and returns the
 /// `plugin.toml` for it, with this build's version of Rick, its toolchain
