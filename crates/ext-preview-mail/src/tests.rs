@@ -339,6 +339,28 @@ fn a_message_without_a_text_says_so() {
     assert_eq!(text(both), "s\n\nthe text");
 }
 
+/// The text of a message whose HTML is `html`, without its headers.
+fn html(html: &str) -> String {
+    let text = text(format!(
+        "Subject: s\nContent-Type: text/html; charset=utf-8\n\n{html}"
+    ));
+    text.strip_prefix("s\n\n").unwrap_or(&text).to_owned()
+}
+
+#[test]
+fn a_head_ends_at_the_body_too() {
+    for page in [
+        "<HTML><HEAD><META content=\"x\"><title>t</title><style>p{}</style><BODY>Hello</BODY></HTML>",
+        "<head><title>t</title></head><body>Hello</body>",
+        "<head><title>t</title><p>Hello</p>",
+        "<head><title>t</title></head><body><head><body bgcolor=red>Hello",
+        "<!-- <head> --><head lang=en><body>Hello",
+    ] {
+        assert_eq!(html(page), "Hello", "{page}");
+    }
+    assert_eq!(html("<header>Hello</header><head>a</head><body>"), "Hello");
+}
+
 #[test]
 fn what_a_message_is_wrapped_in_is_told_and_not_checked() {
     let signed = "Subject: s\nContent-Type: multipart/signed; boundary=b; protocol=\"application/pgp-signature\"\n\n--b\n\nHello\n--b\nContent-Type: application/pgp-signature; name=signature.asc\n\nxx\n--b--\n";

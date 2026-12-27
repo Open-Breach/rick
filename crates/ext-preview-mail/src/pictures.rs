@@ -21,6 +21,9 @@ pub(crate) fn number(source: &str) -> Option<usize> {
 /// replaced by the number it gives; and how many pictures are on the web.
 /// One that will not show and has no words to stand for it is left without
 /// an address, so that the long one of a tracking picture does not.
+///
+/// The end tag of a head may be missing, and the reader leaves everything
+/// out up to it, so a head that goes on to the body is made none.
 pub(crate) fn rewrite(
     html: &str,
     cancel: &CancelToken,
@@ -28,6 +31,9 @@ pub(crate) fn rewrite(
 ) -> Result<(String, usize), MailError> {
     let mut out = String::with_capacity(html.len());
     let (mut copied, mut at, mut web) = (0, 0, 0);
+    // Where heads begin in `out` that did not end, the first `endless` of
+    // them before a body.
+    let (mut heads, mut endless) = (Vec::new(), 0);
     while let Some(open) = html[at..].find('<').map(|found| at + found) {
         let tag = &html[open..];
         if tag.starts_with("<!--") {
@@ -36,6 +42,13 @@ pub(crate) fn rewrite(
             continue;
         }
         at = open + 1;
+        if is_tag(tag, "head") {
+            heads.push(out.len() + open - copied);
+        } else if is_tag(tag, "/head") {
+            heads.truncate(endless);
+        } else if is_tag(tag, "body") {
+            endless = heads.len();
+        }
         if !is_tag(tag, "img") {
             continue;
         }
@@ -67,6 +80,9 @@ pub(crate) fn rewrite(
         copied = open + source.end;
     }
     out.push_str(&html[copied..]);
+    for head in heads {
+        out.replace_range(head + 1..head + 5, "html");
+    }
     Ok((out, web))
 }
 
@@ -190,6 +206,20 @@ mod tests {
             ),
         ] {
             assert_eq!(rewritten(html), (expected.to_owned(), web), "{html}");
+        }
+    }
+
+    #[test]
+    fn heads_without_an_end_are_none() {
+        for (html, expected) in [
+            (
+                "<img src=x><HEAD><a href=x><head/><Body>",
+                "<img src=\"\"><html><a href=x><html/><Body>",
+            ),
+            ("<head></head><body><head>", "<head></head><body><html>"),
+            ("<head></HEAD ><body>", "<head></HEAD ><body>"),
+        ] {
+            assert_eq!(rewritten(html).0, expected, "{html}");
         }
     }
 
