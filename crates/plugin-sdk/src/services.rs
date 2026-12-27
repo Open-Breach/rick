@@ -1,6 +1,6 @@
 //! What Rick lends the plugin while it registers: its folder and the
 //! user's, the settings, the volumes, starting a program, the user's
-//! terminal and keychain, and the questions to the user.
+//! terminal, clipboard and keychain, and the questions to the user.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ use ext::{Host, Prompts, Registry, SettingsStore, Value};
 use plugin_abi::args::{Args, missing};
 use plugin_abi::connection::Asked;
 use plugin_abi::contract::{
-    DESKTOP_GET_SECRET, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED, DESKTOP_STORE_SECRET,
-    DESKTOP_VOLUMES, PROMPTS_ASK, SETTINGS_GET, SETTINGS_SET,
+    DESKTOP_CLIPBOARD_TEXT, DESKTOP_GET_SECRET, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED,
+    DESKTOP_STORE_SECRET, DESKTOP_VOLUMES, PROMPTS_ASK, SETTINGS_GET, SETTINGS_SET,
 };
 use plugin_abi::link::Remote;
 use types::{Answer, Error, ExtId, Question, VPath};
@@ -178,6 +178,17 @@ impl Host for Rick {
             |_| Ok(()),
         );
         Ok(stored?)
+    }
+
+    fn clipboard_text(&self) -> Result<Option<String>, Error> {
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.ok_or(Error::Unsupported("no clipboard here"))?;
+        let text = desktop.call(
+            &DESKTOP_CLIPBOARD_TEXT,
+            |_| {},
+            |answer| Ok(answer.text("text").map(str::to_owned)),
+        );
+        Ok(text?)
     }
 }
 

@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 use ext::view::{Cell, CellStyle, Screen, TermColor};
 use ext::{
     ActionCtx, Availability, Badge, Buffer, Capabilities, CellValue, Color, ColumnId, Decoration,
-    Filter, Frame, Invocation, ListOptions, PaneId, Provider, Query, QueryKind, SearchHit,
-    TextBlock, TextSpan,
+    Filter, Frame, Invocation, ListOptions, PaneId, PanelSection, Provider, Query, QueryKind,
+    SearchHit, TextBlock, TextSpan, TimePoint, Timeline,
 };
 use futures::StreamExt as _;
 use tokio::io::AsyncReadExt as _;
@@ -1648,6 +1648,69 @@ fn decorations_cross_whole() {
         |args| args.decorations("decorations"),
     );
     assert_eq!(read.unwrap(), all);
+}
+
+#[test]
+fn a_panel_and_a_timeline_cross_whole() {
+    let row = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let gives = contract::DECORATOR_PANEL.gives;
+    for rows in [
+        Vec::new(),
+        vec![row("Branch", "main"), row("", ""), row("Größe", "3 KB")],
+    ] {
+        let panel = PanelSection {
+            title: "Git".into(),
+            rows,
+        };
+        let sent = panel.clone();
+        let read = across(
+            gives,
+            |pack| pack.panel("panel", sent),
+            |mut args| args.panel("panel"),
+        );
+        assert_eq!(read.unwrap(), panel);
+    }
+    let without = across(gives, |_| {}, |mut args| args.panel("panel"));
+    assert!(without.is_err());
+
+    let gives = contract::DECORATOR_TIMELINE.gives;
+    let point = |time| TimePoint {
+        time,
+        label: "daily".into(),
+        source: "ZFS".into(),
+        location: at("/tank/.zfs/snapshot/daily"),
+    };
+    let timeline = Timeline {
+        live: at("/tank"),
+        points: vec![
+            point(SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 100)),
+            point(SystemTime::UNIX_EPOCH - Duration::from_millis(1500)),
+        ],
+    };
+    let sent = timeline.clone();
+    let read = across(
+        gives,
+        |pack| pack.timeline(sent),
+        |mut args| args.timeline(),
+    );
+    assert_eq!(read.unwrap(), Some(timeline));
+    let none = across(gives, |_| {}, |mut args| args.timeline());
+    assert_eq!(none.unwrap(), None);
+
+    // A state that does not say when it was is no answer.
+    let wrong = across(
+        gives,
+        |pack| {
+            pack.own_location("live", at("/tank"));
+            pack.records("points", [()], |record, ()| {
+                record.text("label", "daily");
+                record.text("source", "ZFS");
+                record.own_location("at", at("/tank"));
+            });
+        },
+        |mut args| args.timeline(),
+    );
+    assert!(wrong.is_err());
 }
 
 #[test]

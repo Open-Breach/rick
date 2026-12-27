@@ -175,12 +175,29 @@ impl Harness {
 
     fn run(&self, id: &'static str, ctx: ActionCtx) -> ActionOutcome {
         let action = self.action(id);
+        self.look_up(&ctx);
         assert_eq!(action.availability(&ctx), Availability::Enabled, "{id}");
-        let outcome = action
+        let mut outcome = action
             .run(ctx, &self.jobs, &self.ui)
             .unwrap_or_else(|e| panic!("{id}: {e}"));
+        // Shown once it is there, as the application does.
+        if let ActionOutcome::Text(later) = outcome {
+            let (title, text) = runtime::block_on(later.wait())
+                .unwrap_or_else(|e| panic!("{id}: {e}"))
+                .unwrap_or_else(|| panic!("{id}: no text came"));
+            self.ui.show(&title, &text);
+            outcome = ActionOutcome::Done;
+        }
         self.settle();
         outcome
+    }
+
+    /// Has the working copy of the context's folder looked up, which
+    /// happens in the background once it is asked about.
+    fn look_up(&self, ctx: &ActionCtx) {
+        if let Some(dir) = local_path(&ctx.location) {
+            working_copy(self.ext.copies(), &dir);
+        }
     }
 
     /// Waits for every job and fails on the first one that failed.
@@ -329,14 +346,25 @@ fn the_xml_readers_cover_every_status_without_svn() {
     }
 }
 
+/// The working copy holding `dir`, once the look for it is done.
+fn working_copy(copies: &WorkingCopies, dir: &Path) -> Option<PathBuf> {
+    let _ = copies.working_copy(dir);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while copies.settled(dir).is_none() {
+        assert!(Instant::now() < deadline, "not looked up");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    copies.working_copy(dir)
+}
+
 #[test]
 fn working_copies_are_found_and_cached_until_invalidated() {
     let Some((dir, work)) = repo() else {
         return;
     };
     let copies = WorkingCopies::default();
-    assert_eq!(copies.working_copy(&work.join("sub")), Some(work.clone()));
-    assert_eq!(copies.working_copy(dir.path()), None);
+    assert_eq!(working_copy(&copies, &work.join("sub")), Some(work.clone()));
+    assert_eq!(working_copy(&copies, dir.path()), None);
     assert!(copies.snapshot(&work).is_none());
     copies.refresh(&work).unwrap_or_else(|e| panic!("{e}"));
     assert!(copies.snapshot(&work).is_some());
@@ -370,6 +398,9 @@ fn the_decorator_answers_pending_first_then_publishes_and_then_from_cache() {
         .first()
         .cloned()
         .unwrap_or_else(|| panic!("decorator"));
+    for dir in [&work, &work.join("sub"), dir.path()] {
+        working_copy(h.ext.copies(), dir);
+    }
     assert!(decorator.applies_to(&loc(&work)));
     assert!(!decorator.applies_to(&loc(dir.path())));
     assert_eq!(decorator.columns().len(), 1);
@@ -473,6 +504,7 @@ fn a_folder_with_a_change_inside_rolls_it_up() {
         .cloned()
         .unwrap_or_else(|| panic!("decorator"));
     h.snapshot(&work);
+    working_copy(h.ext.copies(), &work);
     let ctx = DecorateCtx::new(loc(&work), CancelToken::new(), h.jobs.clone(), |_| {});
     let batch = entries(&[&work.join("tracked.txt"), &work.join("sub")]);
     let decorated = decorator.decorate(&batch, &ctx);
@@ -497,6 +529,8 @@ fn actions_are_hidden_outside_a_working_copy() {
         return;
     };
     let h = harness();
+    h.look_up(&ctx(dir.path(), &[]));
+    h.look_up(&ctx(&work, &[]));
     for action in h.registry.actions() {
         assert_eq!(action.group(), actions::GROUP);
         assert_eq!(

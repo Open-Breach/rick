@@ -36,6 +36,7 @@ fn read_until(path: &Path, done: impl Fn(&str) -> bool) -> String {
 #[derive(Default)]
 struct Scripted {
     prompt: Mutex<Option<String>>,
+    shown: Mutex<Vec<(String, String)>>,
 }
 
 impl UiHost for Scripted {
@@ -49,7 +50,10 @@ impl UiHost for Scripted {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-    fn show(&self, _title: &str, _text: &str) {}
+    fn show(&self, title: &str, text: &str) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.push((title.to_owned(), text.to_owned()));
+    }
     fn form(&self, form: ext::Form) -> Option<ext::Values> {
         Some(form.defaults())
     }
@@ -4648,10 +4652,33 @@ impl Extension for ConsoleOpener {
     }
 }
 
-/// An action that asks with a form nobody's job brings: the test does.
+/// An action that leads to something nobody's job brings: the test does.
 struct AsksLater {
     manifest: Manifest,
-    form: Mutex<Option<ext::FormLater>>,
+    leads_to: Mutex<Option<ext::ActionOutcome>>,
+}
+
+impl AsksLater {
+    fn new(leads_to: ext::ActionOutcome) -> Arc<Self> {
+        Arc::new(Self {
+            manifest: Manifest {
+                id: ExtId("later"),
+                name: "Later",
+                description: "",
+                icon: "",
+                version: Version::new(0, 1, 0),
+                api_version: API_VERSION,
+                requires: Capabilities::empty(),
+                points: Points::ACTION,
+                platforms: Platforms::ALL,
+                previews: &[],
+                markers: &[],
+                connections: &[],
+                commands: &[],
+            },
+            leads_to: Mutex::new(Some(leads_to)),
+        })
+    }
 }
 
 impl ext::Action for AsksLater {
@@ -4676,10 +4703,8 @@ impl ext::Action for AsksLater {
         _: &ext::JobRunner,
         _: &dyn UiHost,
     ) -> Result<ext::ActionOutcome, Error> {
-        let mut form = self.form.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(form
-            .take()
-            .map_or(ext::ActionOutcome::Done, ext::ActionOutcome::Later))
+        let mut leads_to = self.leads_to.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(leads_to.take().unwrap_or(ext::ActionOutcome::Done))
     }
 }
 
@@ -4700,24 +4725,7 @@ impl Extension for Later {
 #[test]
 fn a_form_that_comes_with_no_job_running_is_shown() {
     let (arrives, form) = ext::FormLater::channel();
-    let asks = Arc::new(AsksLater {
-        manifest: Manifest {
-            id: ExtId("later"),
-            name: "Later",
-            description: "",
-            icon: "",
-            version: Version::new(0, 1, 0),
-            api_version: API_VERSION,
-            requires: Capabilities::empty(),
-            points: Points::ACTION,
-            platforms: Platforms::ALL,
-            previews: &[],
-            markers: &[],
-            connections: &[],
-            commands: &[],
-        },
-        form: Mutex::new(Some(form)),
-    });
+    let asks = AsksLater::new(ext::ActionOutcome::Later(form));
     let mut h = harness_with(vec![Arc::new(Later(asks))]);
     h.settle();
     let pane = h.app.model().focused;
@@ -4734,6 +4742,53 @@ fn a_form_that_comes_with_no_job_running_is_shown() {
     h.settle();
     assert!(ran.load(Ordering::SeqCst), "the form was answered");
     assert!(!h.app.is_busy());
+}
+
+/// A text an action reads in the background is shown once it is there, a
+/// failure is said as one of the action itself, and nothing happens when
+/// neither comes.
+#[test]
+fn a_text_that_comes_later_is_shown_when_it_is_there() {
+    let failure = || Error::Unsupported("no log here");
+    for brings in [Some(Ok("a line")), Some(Err(failure())), None] {
+        let (arrives, later) = ext::TextLater::channel();
+        let asks = AsksLater::new(ext::ActionOutcome::Text(later));
+        let mut h = harness_with(vec![Arc::new(Later(asks))]);
+        h.settle();
+        h.take_events();
+        let pane = h.app.model().focused;
+        h.run(pane, "later.ask");
+        assert!(h.app.is_busy(), "a text is still to come");
+        let shown = |h: &Harness| {
+            let shown = h.ui.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            shown.clone()
+        };
+        assert_eq!(shown(&h).len(), 0);
+        let (mut texts, mut notices) = (Vec::new(), Vec::new());
+        match brings {
+            Some(Ok(text)) => {
+                texts.push(("Log".to_owned(), text.to_owned()));
+                assert!(arrives.send(Ok(("Log".into(), text.into()))).is_ok());
+            }
+            Some(Err(error)) => {
+                notices.push(format!("Ask later: {}", ops::said(&error)));
+                assert!(arrives.send(Err(error)).is_ok());
+            }
+            None => drop(arrives),
+        }
+        h.settle();
+        assert_eq!(shown(&h), texts);
+        let said: Vec<String> = h
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Notify { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, notices);
+        assert!(!h.app.is_busy());
+    }
 }
 
 /// Writes `bytes` to `name` in the harness's root and sets its execute
@@ -9899,5 +9954,257 @@ mod shares {
             matches!(e, Event::Notify { level: Level::Warning, text }
                 if text.contains("/dev/nvme0n1p3"))
         }));
+    }
+}
+
+/// What the decorators are handed, and what follows when one says that it
+/// changed.
+mod decorators {
+    use ext::{CellValue, ColumnDef, ColumnId, DecorateCtx, Decoration, Decorator, PanelSection};
+
+    use super::*;
+
+    /// A decorator that notes what it was handed.
+    struct Noting {
+        reads: bool,
+        applies: AtomicBool,
+        /// How long a call takes.
+        delay: Duration,
+        handed: Mutex<Vec<Vec<String>>>,
+        watches: Mutex<Vec<Location>>,
+        tell: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    }
+
+    impl Noting {
+        fn new(reads: bool, applies: bool, delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                reads,
+                applies: AtomicBool::new(applies),
+                delay,
+                handed: Mutex::default(),
+                watches: Mutex::default(),
+                tell: Mutex::default(),
+            })
+        }
+
+        fn take(&self) -> Vec<Vec<String>> {
+            std::mem::take(&mut *self.handed.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+
+        fn calls(&self) -> usize {
+            self.handed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        }
+
+        fn changed(&self) {
+            let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
+            tell.as_ref().unwrap_or_else(|| panic!("nobody listens"))();
+        }
+    }
+
+    impl Decorator for Noting {
+        fn id(&self) -> ExtId {
+            ExtId("noting")
+        }
+        fn applies_to(&self, _: &Location) -> bool {
+            self.applies.load(Ordering::SeqCst)
+        }
+        fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+            *self.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell);
+        }
+        fn columns(&self) -> &[ColumnDef] {
+            &[]
+        }
+        fn reads_entries(&self) -> bool {
+            self.reads
+        }
+        fn decorate(&self, entries: &[Entry], _: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
+            std::thread::sleep(self.delay);
+            self.handed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(entries.iter().map(|entry| entry.name.clone()).collect());
+            entries
+                .iter()
+                .map(|entry| {
+                    let text = CellValue::Text(entry.name.clone());
+                    let cells = std::iter::once((ColumnId("noting"), text)).collect();
+                    let decoration = Decoration {
+                        cells,
+                        ..Decoration::default()
+                    };
+                    (entry.id, decoration)
+                })
+                .collect()
+        }
+        fn panel(&self, _: &Entry) -> Option<PanelSection> {
+            None
+        }
+        fn invalidates_on(&self, _: &Location) -> Vec<Location> {
+            self.watches
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+        fn invalidate(&self, _: &Location) {}
+    }
+
+    struct Decorators {
+        manifest: Manifest,
+        decorators: Vec<Arc<Noting>>,
+    }
+
+    impl Extension for Decorators {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+        fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+            for decorator in &self.decorators {
+                reg.decorator(Arc::clone(decorator) as Arc<dyn Decorator>);
+            }
+            Ok(())
+        }
+    }
+
+    fn with(decorators: &[&Arc<Noting>]) -> Harness {
+        harness_with(vec![Arc::new(Decorators {
+            manifest: Manifest {
+                id: ExtId("noting"),
+                name: "Noting",
+                description: "",
+                icon: "",
+                version: Version::new(0, 1, 0),
+                api_version: API_VERSION,
+                requires: Capabilities::empty(),
+                points: Points::DECORATOR,
+                platforms: Platforms::ALL,
+                previews: &[],
+                markers: &[],
+                connections: &[],
+                commands: &[],
+            },
+            decorators: decorators.iter().map(|d| Arc::clone(d)).collect(),
+        })])
+    }
+
+    /// A folder of `count` files below the harness's.
+    fn big(h: &Harness, count: usize) -> Location {
+        let dir = h.root.path().join("big");
+        fs::create_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
+        for i in 0..count {
+            fs::write(dir.join(format!("{i:05}")), "").unwrap_or_else(|e| panic!("{e}"));
+        }
+        local(&dir)
+    }
+
+    /// Everything of a big folder is handed over again when it is refreshed,
+    /// one piece in a turn of the loop where a piece takes all its time.
+    #[test]
+    fn a_big_folder_is_handed_over_in_pieces_between_which_the_loop_returns() {
+        let reading = Noting::new(true, true, Duration::from_millis(10));
+        let mut h = with(&[&reading]);
+        let count = 3 * crate::decor::PIECE + 7;
+        let to = big(&h, count);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        assert_eq!(h.tab(pane).decorations.len(), count);
+        reading.take();
+
+        h.send(Command::Refresh(pane));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.app.is_busy() || reading.calls() == 0 {
+            let before = reading.calls();
+            h.app.poll(&mut h.events);
+            assert!(reading.calls() <= before + 1, "more than one in a turn");
+            assert!(Instant::now() < deadline, "did not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let handed = reading.take();
+        assert!(
+            handed
+                .iter()
+                .all(|piece| piece.len() <= crate::decor::PIECE),
+            "too big a piece"
+        );
+        let mut names: Vec<String> = handed.into_iter().flatten().collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "every entry had its turn");
+    }
+
+    /// After a change the whole folder has its turn again, and a second
+    /// change does not leave two walks over it.
+    #[test]
+    fn decorating_again_replaces_the_walk_that_is_under_way() {
+        let reading = Noting::new(true, true, Duration::ZERO);
+        let mut h = with(&[&reading]);
+        let count = 2 * crate::decor::PIECE + 1;
+        let to = big(&h, count);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        reading.take();
+        h.app.decorate_again(pane, &mut h.events);
+        h.app.decorate_again(pane, &mut h.events);
+        assert!(h.app.is_busy(), "the rest is still to come");
+        h.settle();
+        let sizes: Vec<usize> = reading.take().iter().map(Vec::len).collect();
+        let piece = crate::decor::PIECE;
+        assert_eq!(sizes, [piece, piece, piece, 1]);
+    }
+
+    /// One that does not look at the entries is called without any, once
+    /// where the other goes through the folder piece by piece.
+    #[test]
+    fn a_decorator_that_reads_no_entries_gets_none() {
+        let folder = Noting::new(false, true, Duration::ZERO);
+        let reading = Noting::new(true, true, Duration::ZERO);
+        let mut h = with(&[&folder, &reading]);
+        let to = big(&h, 2 * crate::decor::PIECE);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        assert!(folder.take().iter().all(Vec::is_empty));
+        reading.take();
+        h.app.decorate_again(pane, &mut h.events);
+        h.settle();
+        assert_eq!(folder.take(), [Vec::<String>::new()]);
+        assert_eq!(reading.calls(), 2);
+    }
+
+    /// A decorator that finds out late that it applies says so, and then
+    /// has what is listed; what it did before is not done again when it
+    /// says it once more, but a location it names only then is watched.
+    #[test]
+    fn a_decorator_that_comes_to_apply_is_handed_what_is_listed() {
+        let late = Noting::new(true, false, Duration::ZERO);
+        let mut h = with(&[&late]);
+        h.settle();
+        let pane = h.app.model().focused;
+        assert_eq!(late.calls(), 0);
+        late.applies.store(true, Ordering::SeqCst);
+        late.changed();
+        h.settle();
+        let mut handed = late.take();
+        assert_eq!(handed.len(), 1);
+        handed[0].sort();
+        assert_eq!(handed[0], ["a.txt", "b.txt", "c.txt", "sub"]);
+        assert_eq!(h.tab(pane).decorations.len(), 4);
+
+        let elsewhere = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        *late.watches.lock().unwrap_or_else(PoisonError::into_inner) =
+            vec![local(elsewhere.path())];
+        late.changed();
+        h.settle();
+        assert_eq!(late.calls(), 0, "it applied before");
+        fs::write(elsewhere.path().join("new"), "").unwrap_or_else(|e| panic!("{e}"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while late.calls() == 0 {
+            assert!(Instant::now() < deadline, "the location is not watched");
+            h.settle();
+        }
     }
 }

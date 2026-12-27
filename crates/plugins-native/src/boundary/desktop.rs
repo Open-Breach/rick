@@ -7,8 +7,8 @@ use ext::Host;
 use platform::paths::to_path;
 use plugin_abi::args::{Args, Fault, Pack, bad, missing};
 use plugin_abi::contract::{
-    Call, DESKTOP_GET_SECRET, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED, DESKTOP_STORE_SECRET,
-    DESKTOP_VOLUMES,
+    Call, DESKTOP_CLIPBOARD_TEXT, DESKTOP_GET_SECRET, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED,
+    DESKTOP_STORE_SECRET, DESKTOP_VOLUMES,
 };
 use plugin_abi::link::Object;
 
@@ -21,6 +21,12 @@ impl Object for Desktop {
         args: Args<'_>,
         answer: &mut Pack<'_>,
     ) -> Result<(), Fault> {
+        if call.name == DESKTOP_CLIPBOARD_TEXT.name {
+            if let Some(text) = self.0.clipboard_text()? {
+                answer.text("text", text);
+            }
+            return Ok(());
+        }
         if call.name == DESKTOP_VOLUMES.name {
             let volumes = self.0.volumes()?;
             answer.records("volumes", volumes, |record, volume| {

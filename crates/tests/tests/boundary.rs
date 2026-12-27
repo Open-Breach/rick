@@ -99,13 +99,22 @@ pub(crate) fn install_moved(plugins_dir: &Path) -> usize {
 /// The plugin of the crate `stem` as it ships; `None` when it is for other
 /// platforms. It stays loaded.
 pub(crate) fn shipped(stem: &str) -> Option<Arc<dyn Extension>> {
+    shipped_on(stem, None)
+}
+
+/// The same, on the desktop `platform`.
+pub(crate) fn shipped_on(stem: &str, platform: Option<Arc<Fake>>) -> Option<Arc<dyn Extension>> {
     let library = library(stem);
     if !for_here(library) {
         return None;
     }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     install_library(dir.path(), library);
-    let host: &'static Host = Box::leak(Box::new(load(dir.path())));
+    let host: &'static Host = Box::leak(Box::new(Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: platform.map(|fake| fake as Arc<dyn platform::Platform>),
+        ..Options::default()
+    })));
     let status = &host.plugins()[0].status;
     assert_eq!(*status, PluginStatus::Loaded, "{stem}");
     let _ = dir.keep();
@@ -685,6 +694,34 @@ fn a_plugin_opens_the_terminal_of_the_user() {
     assert_eq!(fake.terminals(), [(at.clone(), Some(ran)), (at, None)]);
 }
 
+/// The text comes once it was read, and what the plugin reads here is the
+/// user's clipboard.
+#[test]
+fn a_plugin_shows_a_text_it_reads_from_the_clipboard() {
+    let (dir, _) = host();
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: Some(fake.clone()),
+        ..Options::default()
+    });
+    let show = action(&registry(&host, "probe"), "probe.clipboard");
+    let shown = || {
+        let later = match show.run(ctx(1), &JobRunner::new(), &Fills::new(None)) {
+            Ok(ActionOutcome::Text(later)) => later,
+            other => panic!("{other:?}"),
+        };
+        runtime::block_on(async {
+            let arrived = tokio::time::timeout(Duration::from_secs(10), later.wait()).await;
+            arrived.unwrap_or_else(|_| panic!("nothing came"))
+        })
+    };
+    assert!(matches!(shown(), Ok(None)));
+    platform::Clipboard::set_text(&*fake, "a text").unwrap_or_else(|e| panic!("{e}"));
+    let there = shown().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(there, Some(("Clipboard".to_owned(), "a text".to_owned())));
+}
+
 /// One of its jobs panics, and the process keeps that the plugin failed.
 #[test]
 fn a_job_of_a_plugin_is_a_job_of_rick() {
@@ -841,6 +878,61 @@ fn a_plugin_decorates_at_once_and_later() {
     );
     there.invalidate(&at("/"));
     assert_eq!(decorate(&**there), decorate(&Badges));
+}
+
+/// Its panel is asked for when it is drawn, so an answer is kept until the
+/// plugin says that it is an old one.
+#[test]
+fn a_decorator_of_a_plugin_has_a_panel_and_earlier_states_of_a_folder() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let there = &registry.decorators()[1];
+    assert!(!there.reads_entries() && there.offers_timelines());
+    let badges = &registry.decorators()[0];
+    assert!(badges.reads_entries() && !badges.offers_timelines());
+    assert_eq!(badges.panel(&entry(1)), None);
+    assert_eq!(badges.timeline(&at("/n/3")), None);
+
+    let (tell, told) = std::sync::mpsc::channel();
+    there.on_change(Arc::new(move || {
+        let _ = tell.send(());
+    }));
+    // How often the plugin was asked for one, and how often it changed.
+    let panel = |entry: &Entry| {
+        let panel = there.panel(entry).unwrap_or_else(|| panic!("no panel"));
+        assert_eq!(panel.title, format!("Past of {}", entry.name));
+        let rows = panel.rows.into_iter();
+        rows.map(|(_, value)| value).collect::<Vec<_>>()
+    };
+    let folder = Entry {
+        kind: types::EntryKind::Dir,
+        ..entry(9)
+    };
+    assert_eq!(panel(&entry(1)), ["1", "0"]);
+    assert_eq!(panel(&entry(1)), ["1", "0"]);
+    // That it has none is kept as well.
+    assert_eq!(there.panel(&folder), None);
+    assert_eq!(there.panel(&folder), None);
+    assert_eq!(panel(&entry(2)), ["3", "0"]);
+    assert_eq!(panel(&entry(1)), ["1", "0"]);
+    // The same entry with something else in it is another question.
+    let grown = Entry {
+        size: Some(77),
+        ..entry(1)
+    };
+    assert_eq!(panel(&grown), ["4", "0"]);
+
+    let states = plugin_probe::past::states;
+    let changes = at("/changes");
+    assert_eq!(there.timeline(&changes), Some(states(&changes)));
+    assert_eq!(told.recv_timeout(Duration::from_secs(30)), Ok(()));
+    assert_eq!(panel(&entry(1)), ["5", "1"]);
+    assert_eq!(panel(&entry(1)), ["5", "1"]);
+    // Told to forget something, it may have another one too.
+    there.invalidate(&at("/n/3"));
+    assert_eq!(panel(&entry(1)), ["6", "1"]);
+
+    assert_eq!(there.timeline(&at("/none")), None);
 }
 
 /// What it finds, what it says of itself, and what becomes of a search
@@ -1414,6 +1506,19 @@ fn a_plugin_logs_to_rick_and_a_panic_in_it_is_reported_and_no_more() {
     assert_eq!(registry.decorators()[0].decorate(&[entry(1)], &bare), []);
     let said = ext::attention::of("probe").unwrap_or_default();
     assert!(said.contains("the probe panics in a decorator"), "{said}");
+    // Of one whose panel or timeline does there is none, and it goes on.
+    let past = &registry.decorators()[1];
+    let panics = Entry {
+        name: "panics".to_owned(),
+        ..entry(1)
+    };
+    assert_eq!(past.panel(&panics), None);
+    let said = ext::attention::of("probe").unwrap_or_default();
+    assert!(said.contains("the probe panics in a panel"), "{said}");
+    assert_eq!(past.timeline(&at("/panics")), None);
+    let said = ext::attention::of("probe").unwrap_or_default();
+    assert!(said.contains("the probe panics in a timeline"), "{said}");
+    assert!(past.panel(&entry(1)).is_some() && past.timeline(&at("/a")).is_some());
 
     let mut failures = vec![
         runtime::block_on(preview(&*registry.previewers()[2], &path)).err(),

@@ -40,8 +40,9 @@
 //! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
 //!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
 //!   knows Rick's folder and the user's, lists the volumes, starts a program,
-//!   reads and stores secrets and opens the user's terminal. The other
-//!   services answer *not supported*;
+//!   reads and stores secrets, opens the user's terminal and reads the text
+//!   on the user's clipboard, which may take a while. The other services
+//!   answer *not supported*;
 //! - a question asked through [`Registry::prompts`](ext::Registry::prompts)
 //!   is shown by Rick. One that cannot be asked is answered as dismissed.
 //!
@@ -51,8 +52,8 @@
 //! anything else is refused when it loads, and the message says what it was.
 //! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
 //! names that are taken, and it may lead to a job, a step that can be
-//! undone, a comparison, a terminal, another location, rows to select or a
-//! form that is shown later, and so may a command. Of a
+//! undone, a comparison, a terminal, another location, rows to select, or a
+//! form or a text that is shown later, and so may a command. Of a
 //! document's controls the toggles and the pointer gestures are carried.
 
 #![deny(unsafe_code)]

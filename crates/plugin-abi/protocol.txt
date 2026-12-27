@@ -626,6 +626,7 @@ protocol 2
   enumeration outcome 6 later
   enumeration outcome 7 navigate
   enumeration outcome 8 select
+  enumeration outcome 9 text
   enumeration control-kind: an unknown one is passed over
   enumeration control-kind 1 toggle
   enumeration control-kind 2 pointer
@@ -765,6 +766,14 @@ protocol 2
   record conflict-side has is_dir: bool
   record conflict-side has size: uint, optional
   record conflict-side has modified: time, optional
+  record decorator has timelines: bool, optional
+  record decorator has without_entries: bool, optional
+  record panel has title: text
+  record panel has rows: list of record row
+  record time-point has time: time
+  record time-point has label: text
+  record time-point has source: text
+  record time-point has at: location
   record search-index has object: handle
   record search-index has id: text
   record search-index has under: location, optional
@@ -855,6 +864,8 @@ protocol 2
   call desktop.run_detached takes program: path
   call desktop.run_detached takes args: list of path
   call desktop.run_detached takes dir: path
+  call desktop.clipboard_text answers when it is done, from a worker
+  call desktop.clipboard_text gives text: text, optional, secret
   call ui.form answers at once
   call ui.form takes form: record form
   call ui.form gives values: list of record value, optional
@@ -895,6 +906,7 @@ protocol 2
   call actions.run gives later: handle, optional
   call actions.run gives navigate: location, optional
   call actions.run gives select: record select, optional
+  call actions.run gives text: handle, optional
   call command.run answers at once
   call command.run takes args: list of text
   call command.run takes cwd: path
@@ -910,6 +922,7 @@ protocol 2
   call command.run gives later: handle, optional
   call command.run gives navigate: location, optional
   call command.run gives select: record select, optional
+  call command.run gives text: handle, optional
   call command.run gives says: text, optional
   call undo.undo answers at once
   call undo.undo takes jobs: handle
@@ -924,6 +937,9 @@ protocol 2
   call later.form ends with form: record form, optional
   call later.form ends with label: text, optional
   call later.form ends with rest: handle, optional
+  call later.text is started
+  call later.text ends with title: text, optional
+  call later.text ends with text: text, optional
   call rest.run answers at once
   call rest.run takes values: list of record value, optional
   call rest.run gives outcome: text of outcome
@@ -934,6 +950,7 @@ protocol 2
   call rest.run gives later: handle, optional
   call rest.run gives navigate: location, optional
   call rest.run gives select: record select, optional
+  call rest.run gives text: handle, optional
   call select.matches answers at once
   call select.matches takes entry: structures RickEntry
   call select.matches gives yes: bool
@@ -951,6 +968,13 @@ protocol 2
   call job.answer takes resolution: text of resolution
   call job.answer takes name: text, optional
   call job.answer takes all: bool
+  call decorator.panel answers at once
+  call decorator.panel takes entry: structures RickEntry
+  call decorator.panel gives panel: record panel, optional
+  call decorator.timeline answers when it is done, from a worker
+  call decorator.timeline takes at: location
+  call decorator.timeline gives live: location, optional
+  call decorator.timeline gives points: list of record time-point, optional
   call search.availability answers at once
   call search.availability gives availability: structures RickAvailability
   call search.query is started, and its items wait for credit

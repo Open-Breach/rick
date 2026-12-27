@@ -129,6 +129,10 @@ impl Decorator for ZfsDecorator {
         &[]
     }
 
+    fn reads_entries(&self) -> bool {
+        false
+    }
+
     fn decorate(&self, _entries: &[Entry], ctx: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
         if let Some((fs, rel)) = self.folder_of(&ctx.location) {
             self.refresh(fs, rel, ctx);

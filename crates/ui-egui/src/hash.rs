@@ -251,7 +251,7 @@ impl HashDialog {
         let verdict = verdict(&hashes, &expected);
         let mut asked = Asked::default();
         let modal = dialog::modal(ctx, egui::Id::new("hash"), WIDTH, |ui| {
-            let header = Header::new(HeaderIcon::Glyph(icons::HASH)).subtitle(subtitle(&hashes));
+            let header = Header::new(HeaderIcon::Glyph("HASH")).subtitle(subtitle(&hashes));
             if dialog::header(ui, &t!("hash-title"), Some(&header), true) {
                 asked.close = true;
             }

@@ -17,8 +17,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Field, Form, Header,
-    HeaderIcon, JobRunner, Level, PreviewRow, ProgressSink, Shortcut, Text, UiHost, Values, t,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, Continuation, Field,
+    Form, FormLater, Header, HeaderIcon, JobRunner, PreviewRow, ProgressSink, Shortcut, Text,
+    UiHost, Values, t,
 };
 use sys::process::no_window;
 use types::{CancelToken, EntryKind, Error, Location, Progress};
@@ -33,9 +34,8 @@ const BRANCH: &str = "branch";
 const DEPTH: &str = "depth";
 const SUBMODULES: &str = "submodules";
 
-/// The header's icon, Phosphor's *code*. The dialogue draws a header glyph
-/// as the text it is given, so this is the glyph itself, not its name.
-const CODE_ICON: &str = "\u{E1BC}";
+/// The header's icon, by its name in Rick's icon set.
+const CODE_ICON: &str = "CODE";
 
 /// How often the job looks at its cancel token while git says nothing.
 const POLL: Duration = Duration::from_millis(100);
@@ -559,15 +559,46 @@ fn target_of(ctx: &ActionCtx) -> Target {
 /// one folder selected.
 pub struct CloneRepository(pub Arc<Shared>);
 
-impl CloneRepository {
-    /// The clipboard's text when it is the absolute path of a local
-    /// repository: the one case the field's clipboard rule cannot tell,
-    /// since it needs a look at the disk. A Git URL is the rule's.
-    fn clipboard_repository(&self) -> Option<String> {
-        let text = self.0.host.as_ref()?.clipboard_text().ok().flatten()?;
-        let text = text.trim();
-        (absolute(text).is_some() && is_git_url(text)).then(|| text.to_owned())
+/// The clipboard's text when it is the absolute path of a local
+/// repository: the one case the field's clipboard rule cannot tell, since
+/// it needs a look at the disk. A Git URL is the rule's.
+fn clipboard_repository(host: &dyn ext::Host) -> Option<String> {
+    let text = host.clipboard_text().ok().flatten()?;
+    let text = text.trim();
+    (absolute(text).is_some() && is_git_url(text)).then(|| text.to_owned())
+}
+
+/// What the dialogue holds its button back for.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Refused(String);
+
+/// The rest of the action, with what the dialogue was confirmed with.
+fn confirmed(
+    shared: &Shared,
+    jobs: &JobRunner,
+    target: PathBuf,
+    values: &Values,
+) -> Result<ActionOutcome, Error> {
+    let url = values.text(URL).trim();
+    if url.is_empty() {
+        return Ok(ActionOutcome::Done);
     }
+    // The dialogue is not confirmed while this holds; what it looked at may
+    // be gone since.
+    let refuse = |why: String| {
+        Err(Error::Extension {
+            ext: crate::ID,
+            source: Box::new(Refused(why)),
+        })
+    };
+    if !is_git_url(url) {
+        return refuse(t!("git-clone-not-a-git-url"));
+    }
+    let Some(options) = Options::from_values(values) else {
+        return refuse(t!("git-clone-depth-not-a-number"));
+    };
+    Ok(spawn(shared, jobs, target, url.to_owned(), options))
 }
 
 impl Action for CloneRepository {
@@ -599,30 +630,29 @@ impl Action for CloneRepository {
         &self,
         ctx: ActionCtx,
         jobs: &JobRunner,
-        ui: &dyn UiHost,
+        _: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let Target::Folder(target) = target_of(&ctx) else {
             return Ok(ActionOutcome::Done);
         };
-        let Some(values) = ui.form(form(&target, self.clipboard_repository())) else {
-            return Ok(ActionOutcome::Done);
-        };
-        let url = values.text(URL).trim();
-        if url.is_empty() {
-            return Ok(ActionOutcome::Done);
-        }
-        // Enter confirms a form whatever its button says, so what the
-        // dialogue holds the button back for is looked at again here.
-        let refuse = |why: String| {
-            ui.notify(Level::Warning, &format!("{}: {why}", self.label()));
-            Ok(ActionOutcome::Done)
-        };
-        if !is_git_url(url) {
-            return refuse(t!("git-clone-not-a-git-url"));
-        }
-        let Some(options) = Options::from_values(&values) else {
-            return refuse(t!("git-clone-depth-not-a-number"));
-        };
-        Ok(spawn(&self.0, jobs, target, url.to_owned(), options))
+        let (arrives, later) = FormLater::channel();
+        let (shared, jobs) = (Arc::clone(&self.0), jobs.clone());
+        let label = self.label().to_string();
+        ext::runtime::handle().spawn(async move {
+            let host = shared.host.clone();
+            // Without an answer of the clipboard the field opens empty.
+            let repository = ext::runtime::blocking(move || clipboard_repository(&*host?))
+                .await
+                .ok()
+                .flatten();
+            let form = form(&target, repository);
+            let then = Continuation::new(label, move |values: Option<Values>| match values {
+                Some(values) => confirmed(&shared, &jobs, target, &values),
+                None => Ok(ActionOutcome::Done),
+            });
+            // Nobody waits any more when Rick is closing.
+            let _ = arrives.send((form, then));
+        });
+        Ok(ActionOutcome::Later(later))
     }
 }

@@ -492,6 +492,8 @@ numbers! {
         2 NAVIGATE = 7 "navigate",
         /// Rows of the pane are selected.
         2 SELECT = 8 "select",
+        /// A text to show once it was read.
+        2 TEXT = 9 "text",
     }
 
     /// The part of Rick's own menu an action is shown in.
@@ -1061,6 +1063,7 @@ const OUTCOMES: &[Key] = &[
     may("later", Type::Handle).from(2),
     may("navigate", Type::Location).from(2),
     may("select", Type::Record(&SELECT)).from(2),
+    may("text", Type::Handle).from(2),
 ];
 
 /// The same for the rest of an action, which came later.
@@ -1262,11 +1265,28 @@ records! {
         need("id", Type::Text),
         need("name", Type::Text),
     ];
-    /// A decorator.
+    /// A decorator. It says *changed* when it applies elsewhere, is
+    /// invalidated by something else or has another panel than before.
+    /// `timelines` says that it knows earlier states of folders, and
+    /// `without_entries` that it is handed none to decorate.
     DECORATOR = "decorator" [
         need("object", Type::Handle),
         need("id", Type::Text),
         need("columns", Type::List(&Type::Record(&COLUMN))),
+        may("timelines", Type::Bool).from(2),
+        may("without_entries", Type::Bool).from(2),
+    ];
+    /// A section of the info panel.
+    PANEL = "panel" [
+        need("title", Type::Text).from(2),
+        need("rows", Type::List(&Type::Record(&ROW))).from(2),
+    ];
+    /// An earlier state of a folder, which lies at `at`.
+    TIME_POINT = "time-point" [
+        need("time", Type::Time).from(2),
+        need("label", Type::Text).from(2),
+        need("source", Type::Text).from(2),
+        need("at", Type::Location).from(2),
     ];
     /// A search index: of the whole machine, or of what lies `under` a
     /// location, which every query's root must lie in. It says *changed* when
@@ -1557,6 +1577,15 @@ calls! {
             need("args", Type::List(&Type::Path)).from(2),
             need("dir", Type::Path).from(2),
         ],
+        ..IMMEDIATE
+    };
+    /// The text on the clipboard; none when it holds something else. The
+    /// program that owns it may take its time.
+    DESKTOP_CLIPBOARD_TEXT = Call {
+        name: "desktop.clipboard_text",
+        kind: Kind::Blocking,
+        since: 2,
+        gives: &[may("text", Type::Text).secret().from(2)],
         ..IMMEDIATE
     };
 
@@ -1898,6 +1927,14 @@ calls! {
         ],
         ..STARTED
     };
+    /// The text an action shows later, once it was read. Without one there
+    /// is nothing to show.
+    LATER_TEXT = Call {
+        name: "later.text",
+        since: 2,
+        ends: &[may("title", Type::Text).from(2), may("text", Type::Text).from(2)],
+        ..STARTED
+    };
     /// Runs the rest of an action, once, with the values of its form; with
     /// none when the user closed it.
     REST_RUN = Call {
@@ -1990,6 +2027,29 @@ calls! {
         name: "decorator.invalidated_by",
         takes: &[need("at", Type::Location)],
         gives: &[need("locations", Type::List(&Type::Location))],
+        ..IMMEDIATE
+    };
+    /// Its section of the info panel for an entry, if it has one. The answer
+    /// may be kept until the decorator says *changed* or is told to forget
+    /// something.
+    DECORATOR_PANEL = Call {
+        name: "decorator.panel",
+        since: 2,
+        takes: &[need("entry", ENTRIES).from(2)],
+        gives: &[may("panel", Type::Record(&PANEL)).from(2)],
+        ..IMMEDIATE
+    };
+    /// The earlier states of a folder it knows, and in `live` where the
+    /// folder is today; without it there are none.
+    DECORATOR_TIMELINE = Call {
+        name: "decorator.timeline",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("at", Type::Location).from(2)],
+        gives: &[
+            may("live", Type::Location).from(2),
+            may("points", Type::List(&Type::Record(&TIME_POINT))).from(2),
+        ],
         ..IMMEDIATE
     };
 
