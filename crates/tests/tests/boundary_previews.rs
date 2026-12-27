@@ -5,6 +5,7 @@
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ext::{
     Content, ControlValue, Extension, Frame, Gesture, PreviewControl, PreviewDoc, Previewer,
@@ -722,6 +723,59 @@ fn raw_photos_show_what_they_show_without_the_interface() {
     let cut = write(files.path(), "cut.nef", &photo[..photo.len() / 8]);
     assert!(compare(&both, &cut).is_none());
     assert_ne!(refused(&both, &cut), "");
+}
+
+/// A photo on a server that goes silent once it is open: whoever moves on is
+/// not kept waiting, and nothing more is read for them.
+#[test]
+fn a_photo_that_is_left_is_no_longer_read() {
+    use ext_preview_raw::fixtures::{Tiff, Value, jpeg};
+
+    const AT: u32 = 1 << 20;
+    // More of it than is read to see what the file has.
+    let mut picture = jpeg((640, 480), 8);
+    picture.resize(4 << 20, 0);
+    let mut file = Tiff::new(false, false);
+    let len = u32::try_from(picture.len()).unwrap_or(0);
+    let entries = [
+        (0x0201, Value::Long(vec![AT])),
+        (0x0202, Value::Long(vec![len])),
+    ];
+    let first = file.dir(&entries, 0);
+    let mut photo = file.finish(first);
+    photo.resize(AT as usize, 0);
+    photo.extend(picture);
+    let raw = ext_preview_raw::RawPreview::new();
+    let (_dir, _host, both) = both("ext_preview_raw", &raw, &Arc::default());
+    for registry in &both {
+        let cancel = CancelToken::new();
+        let server = tests::mem::MemProvider::new(types::ProviderId("mem"), Duration::ZERO);
+        server.file("/a.nef", &photo);
+        let server = Arc::new(server);
+        let at = types::Location::new(types::ProviderId("mem"), "/a.nef");
+        let open = registry.previewers()[0].open(&at, Arc::clone(&server) as _, cancel.clone());
+        let mut doc = runtime::block_on(open).unwrap_or_else(|e| panic!("{e}"));
+        server.hold_reads_at(0);
+        let drawing = std::thread::spawn(move || {
+            let first = doc.render(0, REQUEST).err();
+            (first, doc.render(0, REQUEST).err())
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!drawing.is_finished(), "{:?}", drawing.join());
+        cancel.cancel();
+        let until = Instant::now() + Duration::from_secs(20);
+        while !drawing.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = drawing.is_finished();
+        server.release_reads();
+        let drawn = drawing.join().unwrap_or_else(|_| panic!("a panic"));
+        assert!(stopped, "{drawn:?}");
+        assert!(
+            matches!(drawn, (Some(Error::Cancelled), Some(Error::Cancelled))),
+            "{drawn:?}"
+        );
+    }
 }
 
 /// A message with a picture, a link, a table and an attachment, and one that

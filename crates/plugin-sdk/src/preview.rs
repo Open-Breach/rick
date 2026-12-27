@@ -10,12 +10,13 @@ use ext::{
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    Call, DOCUMENT_CHOOSE, DOCUMENT_FACTS, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL,
+    Call, DOCUMENT_CANCEL, DOCUMENT_CHOOSE, DOCUMENT_FACTS, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL,
     DOCUMENT_THUMBNAIL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE, PLAYBACK_STEP, PREVIEWER_OPEN,
     PREVIEWER_SCORE,
 };
 use plugin_abi::link::{Object, Started};
 use plugin_abi::provider::Proxy;
+use types::CancelToken;
 
 pub(crate) struct Preview(pub(crate) Arc<dyn Previewer>);
 
@@ -49,6 +50,7 @@ impl Object for Preview {
         let rick = args.object("provider")?;
         let provider = Arc::new(Proxy::until(at.provider, rick, cancel.clone()));
         let previewer = Arc::clone(&self.0);
+        let kept = cancel.clone();
         let open = async move { previewer.open(&at, provider, cancel).await };
         // A cancelled one is not dropped: what it still does on another
         // thread takes the memory Rick counts it for. Only what it waits
@@ -58,7 +60,10 @@ impl Object for Preview {
             end.record("facts", |facts| told.tell(&*doc, facts));
             end.object(
                 "document",
-                Arc::new(Document(Arc::new(Mutex::new((doc, told))))),
+                Arc::new(Document {
+                    doc: Arc::new(Mutex::new((doc, told))),
+                    cancel: kept,
+                }),
             );
         });
         Ok(())
@@ -66,7 +71,11 @@ impl Object for Preview {
 }
 
 /// An open document. Rick does one thing with it at a time.
-struct Document(Arc<Mutex<(Box<dyn PreviewDoc>, Told)>>);
+struct Document {
+    doc: Arc<Mutex<(Box<dyn PreviewDoc>, Told)>>,
+    /// What it was opened with, and looks at for as long as it is there.
+    cancel: CancelToken,
+}
 
 impl Object for Document {
     fn call(
@@ -77,6 +86,11 @@ impl Object for Document {
     ) -> Result<(), Fault> {
         if call.name == DOCUMENT_SET_CONTROL.name {
             return self.set_control(&args, answer);
+        }
+        // Beside what the document is doing, which is to end.
+        if call.name == DOCUMENT_CANCEL.name {
+            self.cancel.cancel();
+            return Ok(());
         }
         if call.name == DOCUMENT_FACTS.name {
             let (doc, told) = &mut *self.held();
@@ -125,7 +139,10 @@ impl Object for Document {
             index: index.ok_or_else(|| bad("no such part"))?,
             cancel: started.cancel().clone(),
         };
-        let document = Self(Arc::clone(&self.0));
+        let document = Self {
+            doc: Arc::clone(&self.doc),
+            cancel: self.cancel.clone(),
+        };
         let set = async move {
             let set = ext::blocking(move || {
                 let work = || document.held().0.set_control(id, value);
@@ -148,7 +165,7 @@ impl Object for Document {
 
 impl Document {
     fn held(&self) -> MutexGuard<'_, (Box<dyn PreviewDoc>, Told)> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.doc.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn set_control(&self, args: &Args<'_>, answer: &mut Pack<'_>) -> Result<(), Fault> {

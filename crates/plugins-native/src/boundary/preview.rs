@@ -11,7 +11,7 @@ use ext::{
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
-    Call, DOCUMENT_CHOOSE, DOCUMENT_FACTS, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL,
+    Call, DOCUMENT_CANCEL, DOCUMENT_CHOOSE, DOCUMENT_FACTS, DOCUMENT_RENDER, DOCUMENT_SET_CONTROL,
     DOCUMENT_THUMBNAIL, GRID_CELLS, PLAYBACK_SET, PLAYBACK_STATE, PLAYBACK_STEP, PREVIEWER_OPEN,
     PREVIEWER_SCORE,
 };
@@ -89,7 +89,7 @@ impl Previewer for Remote {
             },
         );
         let (remote, facts) = opened.await?;
-        Ok(Box::new(Document { remote, facts }))
+        Ok(Box::new(Document::new(remote, facts, cancel)))
     }
 }
 
@@ -402,11 +402,46 @@ fn owned(texts: Vec<&str>) -> Vec<String> {
 
 /// An open document of a plugin.
 struct Document {
-    remote: link::Remote,
+    remote: Arc<link::Remote>,
     facts: Facts,
+    cancel: CancelToken,
+    /// Tells the plugin of a cancel while the document is there.
+    watch: tokio::task::AbortHandle,
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        self.watch.abort();
+    }
+}
+
+/// Tells the plugin that the preview was cancelled.
+fn call_off(document: &link::Remote) {
+    if let Err(fault) = document.call(&DOCUMENT_CANCEL, |_| {}, |_| Ok(())) {
+        tracing::debug!(%fault, "a document does not hear of a cancel");
+    }
 }
 
 impl Document {
+    fn new(remote: link::Remote, facts: Facts, cancel: CancelToken) -> Self {
+        let remote = Arc::new(remote);
+        let cancelled = cancel.cancelled();
+        // Without holding the document, which may be gone by then.
+        let document = Arc::downgrade(&remote);
+        let watch = ext::runtime::handle().spawn(async move {
+            cancelled.await;
+            if let Some(document) = document.upgrade() {
+                call_off(&document);
+            }
+        });
+        Self {
+            remote,
+            facts,
+            cancel,
+            watch: watch.abort_handle(),
+        }
+    }
+
     /// Has the plugin draw with `call`, which takes the size besides what
     /// `more` packs.
     fn draw(
@@ -415,6 +450,10 @@ impl Document {
         req: RenderRequest,
         more: impl FnOnce(&mut Pack<'_>),
     ) -> Result<Frame, Fault> {
+        // Who watches may not have come to it yet.
+        if self.cancel.is_cancelled() {
+            call_off(&self.remote);
+        }
         let facts = &mut self.facts;
         self.remote.call(
             call,

@@ -2045,6 +2045,14 @@ calls! {
         gives: &[need("facts", Type::Record(&FACTS)).from(2)],
         ..IMMEDIATE
     };
+    /// The preview was cancelled after it had opened. What the document reads
+    /// or draws, now or later, ends as it does with a cancelled opening. May
+    /// come while a page is drawn.
+    DOCUMENT_CANCEL = Call {
+        name: "document.cancel",
+        since: 2,
+        ..IMMEDIATE
+    };
     /// Shows another part of the document: the one at `index` of the `names`
     /// of the choice `id`. Reading it may take long; a call that is cancelled
     /// or fails leaves the document on the part it had.

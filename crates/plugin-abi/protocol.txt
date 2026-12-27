@@ -965,6 +965,7 @@ protocol 2
   call document.set_control gives facts: record facts
   call document.facts answers at once
   call document.facts gives facts: record facts
+  call document.cancel answers at once
   call document.choose is started
   call document.choose takes id: text
   call document.choose takes index: uint
