@@ -12,7 +12,7 @@ the pull request that brought the change.
 - Rick asks before it loads a plugin that did not come from its plugin
   list: one from a file, from an address or put into the plugins folder by
   hand. The question names the file, its SHA-256 and what the plugin says it
-  uses, and *Allow* holds until a file of the plugin changes.
+  uses, and *Allow* holds until a file of the plugin changes (#450).
 - An item that cannot be copied, moved or deleted for good no longer ends
   the whole operation. Rick names the item with its path and the reason
   and offers *Retry*, *Skip*, *Skip all* and *Cancel*; at the end it says
@@ -233,11 +233,11 @@ the pull request that brought the change.
   longer belongs to one version of Rick: those you installed go on working
   after the next updates, and only a plugin that itself has a new version is
   offered as an update under *Extensions*. The ones you have from 0.6.2 are
-  replaced once more, with *Update all*.
+  replaced once more, with *Update all* (#450).
 - Plugins have versions of their own, beginning with 0.7.0, and a release
   publishes only those that changed. `plugin.toml` says which protocols of
   the plugin interface a plugin speaks; one that does not fit is refused with
-  *Needs a newer Rick* or *Built for an older Rick*.
+  *Needs a newer Rick* or *Built for an older Rick* (#450).
 
 ### Fixed
 
