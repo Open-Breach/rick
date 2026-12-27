@@ -1,0 +1,35 @@
+# Temporary (issue 390): where the time of a start goes on macOS.
+name: start parts
+on:
+  push:
+    branches: [claude/amazing-brown-w0i9md]
+    paths: [.github/workflows/start-parts.yml, crates/tests/src/bin/start-loop.rs]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+jobs:
+  parts:
+    runs-on: macos-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with: { system: test, sevenzip: "false" }
+      - run: cargo build --release -p tests --bin start-loop
+      - name: measure
+        shell: bash
+        run: |
+          export DYLD_LIBRARY_PATH="$PWD/target/release:$PWD/target/release/deps:$(rustc --print sysroot)/lib"
+          mkdir folder && for i in $(seq 100); do echo x > "folder/file-$i.txt"; done
+          for i in 1 2 3; do ./target/release/start-loop folder 20; done
+          ./target/release/start-loop folder 300 &
+          sleep 2
+          sample "$!" 10 1 -mayDie -file sample.txt || true
+          wait
+          ls -la /System/Library/Fonts | head -60
+          echo "::group::sample"; cat sample.txt | head -4000; echo "::endgroup::"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: sample, path: sample.txt }
