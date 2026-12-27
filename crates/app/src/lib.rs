@@ -77,6 +77,7 @@
 
 mod command;
 mod config_file;
+mod decor;
 mod ext_settings;
 mod external;
 mod integration;
@@ -122,9 +123,9 @@ use std::time::Duration;
 use config_file::Save;
 use ext::{
     ActionCtx, ActionId, ActionOutcome, ActionRole, Availability, Capabilities, CliCtx, CliOutcome,
-    ConnectionSection, DecorateCtx, Decoration, Decorator, Depth, Extension, Filter, FormLater,
-    FormLaterState, FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer,
-    Prompts, Query, QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
+    ConnectionSection, Decoration, Decorator, Depth, Extension, Filter, FormLater, FormLaterState,
+    FsChange, Invocation, Level, ListOptions, Points, PreviewDoc, Previewer, Prompts, Query,
+    QueryKind, Reads, Registry, SearchIndex, SearchScope, UiHost, UndoCommand,
 };
 use futures::StreamExt;
 use model::{
@@ -269,6 +270,10 @@ enum Msg {
     },
     /// A search index says that its availability changed.
     SearchIndexes,
+    /// A decorator says that it changed.
+    Decorators,
+    /// The next piece of the entries that decorators are handed.
+    Decorate(decor::Walk),
     /// The wait before a lost connection is tried again is over.
     RetryLost {
         pane: PaneId,
@@ -844,6 +849,10 @@ struct Live {
     buffer: Option<Vec<Entry>>,
     /// The decorators that apply to the location.
     decorators: Vec<Arc<dyn Decorator>>,
+    /// The locations watched for them.
+    watched: Vec<Location>,
+    /// How often the whole folder was decorated again.
+    round: u64,
     /// A re-decoration is scheduled after the debounce.
     redecorate_scheduled: bool,
     /// The expanded folders' listings in flight.
@@ -949,6 +958,8 @@ pub struct App {
     /// How many forms are still to come from a job of an action
     /// ([`ActionOutcome::Later`]).
     forms_awaited: usize,
+    /// How many walks of decorators over entries wait in the mailbox.
+    walks: usize,
     /// The file names `Command::Reveal` selects in a pane once its folder
     /// is listed, with when it asked; a name that never shows is dropped
     /// after [`REVEAL_FOR`].
@@ -1269,6 +1280,7 @@ impl App {
         // box; a walk searches beneath a location, which the filter bar's
         // toggle asks about per location (`subtree_search`).
         follow_indexes(registry.search_indexes(), &mailbox);
+        decor::follow_decorators(registry.decorators(), &mailbox);
         model.search_indexes = available_indexes(&registry)
             .iter()
             .map(|index| index.id())
@@ -1368,6 +1380,7 @@ impl App {
             thumbnails: thumbnails::Queue::default(),
             pending,
             forms_awaited: 0,
+            walks: 0,
             reveal_pending: BTreeMap::new(),
             reveal_properties: None,
             console_links: BTreeMap::new(),
@@ -1952,6 +1965,7 @@ impl App {
             || !self.decor_jobs.running().is_empty()
             || self.properties_reading > 0
             || self.forms_awaited > 0
+            || self.walks > 0
     }
 
     /// The context an action gets for `pane`: its location and selection,
@@ -4886,9 +4900,13 @@ impl App {
             .filter(|d| d.applies_to(&key.location))
             .cloned()
             .collect();
+        let mut watched: Vec<Location> = Vec::new();
         for decorator in &decorators {
-            for watched in decorator.invalidates_on(&key.location) {
-                self.watch_invalidation(pane, generation, handle.cancel.clone(), &watched);
+            for location in decorator.invalidates_on(&key.location) {
+                if !watched.contains(&location) {
+                    self.watch_invalidation(pane, generation, handle.cancel.clone(), &location);
+                    watched.push(location);
+                }
             }
         }
         self.live.insert(
@@ -4900,6 +4918,8 @@ impl App {
                 complete: false,
                 buffer: reconcile.then(Vec::new),
                 decorators,
+                watched,
+                round: 0,
                 redecorate_scheduled: false,
                 children: BTreeMap::new(),
             },
@@ -5026,6 +5046,8 @@ impl App {
                 complete: false,
                 buffer: None,
                 decorators: Vec::new(),
+                watched: Vec::new(),
+                round: 0,
                 redecorate_scheduled: false,
                 children: BTreeMap::new(),
             },
@@ -5058,6 +5080,8 @@ impl App {
                     complete: true,
                     buffer: None,
                     decorators: Vec::new(),
+                    watched: Vec::new(),
+                    round: 0,
                     redecorate_scheduled: false,
                     children: BTreeMap::new(),
                 },
@@ -5122,6 +5146,8 @@ impl App {
                 complete: false,
                 buffer: None,
                 decorators: Vec::new(),
+                watched: Vec::new(),
+                round: 0,
                 redecorate_scheduled: false,
                 children: BTreeMap::new(),
             },
@@ -5331,39 +5357,6 @@ impl App {
         self.decorate_with(pane, &decorators, entries, events);
     }
 
-    /// Runs `decorators`, all of the pane's or those that have just come,
-    /// over `entries`.
-    fn decorate_with(
-        &mut self,
-        pane: PaneId,
-        decorators: &[Arc<dyn Decorator>],
-        entries: &[Entry],
-        events: &mut Vec<Event>,
-    ) {
-        let Some(live) = self.live.get(&pane) else {
-            return;
-        };
-        let generation = live.generation;
-        let mut items = Vec::new();
-        for decorator in decorators {
-            let tx = self.mailbox.clone();
-            let ctx = DecorateCtx::new(
-                live.key.location.clone(),
-                live.cancel.clone(),
-                self.decor_jobs.clone(),
-                move |late| {
-                    tx.send(Msg::Decorated {
-                        pane,
-                        generation,
-                        items: late,
-                    });
-                },
-            );
-            items.extend(decorator.decorate(entries, &ctx));
-        }
-        self.decorated(pane, items, events);
-    }
-
     /// Records decorations in the model and tells the UI.
     fn decorated(
         &mut self,
@@ -5403,11 +5396,7 @@ impl App {
         for decorator in &live.decorators {
             decorator.invalidate(&live.key.location);
         }
-        let entries: Vec<Entry> = self
-            .model
-            .active_tab(pane)
-            .map_or_default(|(_, tab)| tab.listing.entries().to_vec());
-        self.decorate_folder(pane, &entries, events);
+        self.decorate_again(pane, events);
     }
 
     // One arm per message: the enum is the table.
@@ -5750,6 +5739,12 @@ impl App {
                 announced,
             } => self.registry_done(fetched, command, announced, events),
             Msg::SearchIndexes => self.sync_search_indexes(),
+            Msg::Decorators => {
+                if self.ask_decorators(events) {
+                    self.read_timelines_again();
+                }
+            }
+            Msg::Decorate(walk) => self.walk_on(walk, events),
             Msg::RegistryDue => self.registry_command(RegistryCommand::Daily),
             Msg::PluginInstalled(Err(text))
             | Msg::PluginRemoved {

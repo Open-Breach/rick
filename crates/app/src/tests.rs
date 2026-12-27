@@ -9791,3 +9791,255 @@ mod shares {
         }));
     }
 }
+
+/// What the decorators are handed, and what follows when one says that it
+/// changed.
+mod decorators {
+    use ext::{CellValue, ColumnDef, ColumnId, DecorateCtx, Decoration, Decorator, PanelSection};
+
+    use super::*;
+
+    /// A decorator that notes what it was handed.
+    struct Noting {
+        reads: bool,
+        applies: AtomicBool,
+        /// How long a call takes.
+        delay: Duration,
+        handed: Mutex<Vec<Vec<String>>>,
+        watches: Mutex<Vec<Location>>,
+        tell: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    }
+
+    impl Noting {
+        fn new(reads: bool, applies: bool, delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                reads,
+                applies: AtomicBool::new(applies),
+                delay,
+                handed: Mutex::default(),
+                watches: Mutex::default(),
+                tell: Mutex::default(),
+            })
+        }
+
+        fn take(&self) -> Vec<Vec<String>> {
+            std::mem::take(&mut *self.handed.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+
+        fn calls(&self) -> usize {
+            self.handed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        }
+
+        fn changed(&self) {
+            let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner);
+            tell.as_ref().unwrap_or_else(|| panic!("nobody listens"))();
+        }
+    }
+
+    impl Decorator for Noting {
+        fn id(&self) -> ExtId {
+            ExtId("noting")
+        }
+        fn applies_to(&self, _: &Location) -> bool {
+            self.applies.load(Ordering::SeqCst)
+        }
+        fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+            *self.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell);
+        }
+        fn columns(&self) -> &[ColumnDef] {
+            &[]
+        }
+        fn reads_entries(&self) -> bool {
+            self.reads
+        }
+        fn decorate(&self, entries: &[Entry], _: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
+            std::thread::sleep(self.delay);
+            self.handed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(entries.iter().map(|entry| entry.name.clone()).collect());
+            entries
+                .iter()
+                .map(|entry| {
+                    let text = CellValue::Text(entry.name.clone());
+                    let cells = std::iter::once((ColumnId("noting"), text)).collect();
+                    let decoration = Decoration {
+                        cells,
+                        ..Decoration::default()
+                    };
+                    (entry.id, decoration)
+                })
+                .collect()
+        }
+        fn panel(&self, _: &Entry) -> Option<PanelSection> {
+            None
+        }
+        fn invalidates_on(&self, _: &Location) -> Vec<Location> {
+            self.watches
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+        fn invalidate(&self, _: &Location) {}
+    }
+
+    struct Decorators {
+        manifest: Manifest,
+        decorators: Vec<Arc<Noting>>,
+    }
+
+    impl Extension for Decorators {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+        fn register(&self, reg: &mut Registry) -> Result<(), Error> {
+            for decorator in &self.decorators {
+                reg.decorator(Arc::clone(decorator) as Arc<dyn Decorator>);
+            }
+            Ok(())
+        }
+    }
+
+    fn with(decorators: &[&Arc<Noting>]) -> Harness {
+        harness_with(vec![Arc::new(Decorators {
+            manifest: Manifest {
+                id: ExtId("noting"),
+                name: "Noting",
+                description: "",
+                icon: "",
+                version: Version::new(0, 1, 0),
+                api_version: API_VERSION,
+                requires: Capabilities::empty(),
+                points: Points::DECORATOR,
+                platforms: Platforms::ALL,
+                previews: &[],
+                markers: &[],
+                connections: &[],
+                commands: &[],
+            },
+            decorators: decorators.iter().map(|d| Arc::clone(d)).collect(),
+        })])
+    }
+
+    /// A folder of `count` files below the harness's.
+    fn big(h: &Harness, count: usize) -> Location {
+        let dir = h.root.path().join("big");
+        fs::create_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
+        for i in 0..count {
+            fs::write(dir.join(format!("{i:05}")), "").unwrap_or_else(|e| panic!("{e}"));
+        }
+        local(&dir)
+    }
+
+    /// Everything of a big folder is handed over again when it is refreshed,
+    /// one piece in a turn of the loop where a piece takes all its time.
+    #[test]
+    fn a_big_folder_is_handed_over_in_pieces_between_which_the_loop_returns() {
+        let reading = Noting::new(true, true, Duration::from_millis(10));
+        let mut h = with(&[&reading]);
+        let count = 3 * crate::decor::PIECE + 7;
+        let to = big(&h, count);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        assert_eq!(h.tab(pane).decorations.len(), count);
+        reading.take();
+
+        h.send(Command::Refresh(pane));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.app.is_busy() || reading.calls() == 0 {
+            let before = reading.calls();
+            h.app.poll(&mut h.events);
+            assert!(reading.calls() <= before + 1, "more than one in a turn");
+            assert!(Instant::now() < deadline, "did not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let handed = reading.take();
+        assert!(
+            handed
+                .iter()
+                .all(|piece| piece.len() <= crate::decor::PIECE),
+            "too big a piece"
+        );
+        let mut names: Vec<String> = handed.into_iter().flatten().collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "every entry had its turn");
+    }
+
+    /// After a change the whole folder has its turn again, and a second
+    /// change does not leave two walks over it.
+    #[test]
+    fn decorating_again_replaces_the_walk_that_is_under_way() {
+        let reading = Noting::new(true, true, Duration::ZERO);
+        let mut h = with(&[&reading]);
+        let count = 2 * crate::decor::PIECE + 1;
+        let to = big(&h, count);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        reading.take();
+        h.app.decorate_again(pane, &mut h.events);
+        h.app.decorate_again(pane, &mut h.events);
+        assert!(h.app.is_busy(), "the rest is still to come");
+        h.settle();
+        let sizes: Vec<usize> = reading.take().iter().map(Vec::len).collect();
+        let piece = crate::decor::PIECE;
+        assert_eq!(sizes, [piece, piece, piece, 1]);
+    }
+
+    /// One that does not look at the entries is called without any, once
+    /// where the other goes through the folder piece by piece.
+    #[test]
+    fn a_decorator_that_reads_no_entries_gets_none() {
+        let folder = Noting::new(false, true, Duration::ZERO);
+        let reading = Noting::new(true, true, Duration::ZERO);
+        let mut h = with(&[&folder, &reading]);
+        let to = big(&h, 2 * crate::decor::PIECE);
+        let pane = h.app.model().focused;
+        h.send(Command::Navigate { pane, to });
+        h.settle();
+        assert!(folder.take().iter().all(Vec::is_empty));
+        reading.take();
+        h.app.decorate_again(pane, &mut h.events);
+        h.settle();
+        assert_eq!(folder.take(), [Vec::<String>::new()]);
+        assert_eq!(reading.calls(), 2);
+    }
+
+    /// A decorator that finds out late that it applies says so, and then
+    /// has what is listed; what it did before is not done again when it
+    /// says it once more, but a location it names only then is watched.
+    #[test]
+    fn a_decorator_that_comes_to_apply_is_handed_what_is_listed() {
+        let late = Noting::new(true, false, Duration::ZERO);
+        let mut h = with(&[&late]);
+        h.settle();
+        let pane = h.app.model().focused;
+        assert_eq!(late.calls(), 0);
+        late.applies.store(true, Ordering::SeqCst);
+        late.changed();
+        h.settle();
+        let mut handed = late.take();
+        assert_eq!(handed.len(), 1);
+        handed[0].sort();
+        assert_eq!(handed[0], ["a.txt", "b.txt", "c.txt", "sub"]);
+        assert_eq!(h.tab(pane).decorations.len(), 4);
+
+        let elsewhere = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        *late.watches.lock().unwrap_or_else(PoisonError::into_inner) =
+            vec![local(elsewhere.path())];
+        late.changed();
+        h.settle();
+        assert_eq!(late.calls(), 0, "it applied before");
+        fs::write(elsewhere.path().join("new"), "").unwrap_or_else(|e| panic!("{e}"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while late.calls() == 0 {
+            assert!(Instant::now() < deadline, "the location is not watched");
+            h.settle();
+        }
+    }
+}
