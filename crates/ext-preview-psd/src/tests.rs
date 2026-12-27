@@ -285,6 +285,65 @@ fn transparency_shows_what_is_behind_it() {
 }
 
 #[test]
+fn colours_that_are_not_mixed_with_white_stay_as_they_are() {
+    // What is not there says nothing of how the rest is stored, and the
+    // light one alone could be either.
+    let colours = [
+        [0, 0, 0, 0],
+        [250, 251, 252, 200],
+        [128, 128, 128, 128],
+        [128, 128, 128, 64],
+        [90, 20, 20, 191],
+        [200, 180, 160, 100],
+        [10, 20, 30, 255],
+    ];
+    let channel = |at: usize| colours.map(|colour| colour[at]).to_vec();
+    let channels: Vec<_> = (0..4).map(channel).collect();
+    let mut sample = Sample::new(RGB, 8, (7, 1), channels.clone()).layers(&["one"]);
+    sample.transparent = true;
+    assert_eq!(shown(&sample), colours);
+    // Neither does the size it is shown at make a difference to that.
+    let mut doc = open(sample.bytes());
+    let (_, _, first) = pixels(doc.render(0, req(1, 1)));
+    let weighted = |at: usize| {
+        let sum: u32 = colours
+            .iter()
+            .map(|c| u32::from(c[at]) * u32::from(c[3]))
+            .sum();
+        sum / colours.iter().map(|c| u32::from(c[3])).sum::<u32>()
+    };
+    for (at, value) in first[0][..3].iter().enumerate() {
+        assert!(weighted(at).abs_diff((*value).into()) <= 1, "{first:?}");
+    }
+    assert_eq!(pixels(doc.render(0, req(9, 9))).2, colours);
+
+    // The same with 16 bits.
+    sample.bits = 16;
+    let wide = |channel: &Vec<u8>| channel.iter().flat_map(|v| [*v, *v]).collect();
+    sample.channels = channels.iter().map(wide).collect();
+    assert_eq!(shown(&sample), colours);
+
+    // A grey in the Lab of the format, whose axes have their zero in the
+    // middle.
+    let lab = vec![vec![137], vec![128], vec![128], vec![64]];
+    let mut lab = Sample::new(9, 8, (1, 1), lab).layers(&["one"]);
+    let solid = shown(&lab)[0];
+    lab.transparent = true;
+    assert_eq!(shown(&lab), [[solid[0], solid[1], solid[2], 64]]);
+}
+
+#[test]
+fn what_is_not_there_does_not_darken_what_is_beside_it() {
+    // Red at a half, mixed with white, and nothing, stored as black.
+    let channels = vec![vec![255, 0], vec![127, 0], vec![127, 0], vec![128, 0]];
+    let mut sample = Sample::new(RGB, 8, (2, 1), channels).layers(&["one"]);
+    sample.transparent = true;
+    assert_eq!(shown(&sample), [[255, 0, 0, 128], [0; 4]]);
+    let (_, _, one) = pixels(open(sample.bytes()).render(0, req(1, 1)));
+    assert_eq!(one, [[255, 0, 0, 64]]);
+}
+
+#[test]
 fn a_shrunk_picture_is_the_average_of_what_it_covers() {
     let channels = noise(97, 61, 3);
     let sample = Sample::new(RGB, 8, (97, 61), channels.clone());

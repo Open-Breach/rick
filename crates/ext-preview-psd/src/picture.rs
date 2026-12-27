@@ -8,9 +8,13 @@
 //!
 //! Where the picture is transparent its colours are mixed with white in the
 //! file, as they would look on white paper. That mixture can be averaged as
-//! it is; the white is taken out of the average again.
+//! it is; the white is taken out of the average again. Some writers, Krita
+//! one of them, store the colours as they are: such a file is known by a
+//! colour that is darker than any with that much white in it, and its colours
+//! are mixed with white here.
 
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::PsdError;
 use crate::file::Header;
@@ -67,6 +71,8 @@ pub(crate) struct Merged {
     colours: Colours,
     /// A channel of transparency follows the colours.
     transparent: bool,
+    /// Its colours turned out not to be mixed with white.
+    unmixed: AtomicBool,
     rows: Rows,
     /// Where each channel starts, and behind them where the last one ends.
     starts: Vec<u64>,
@@ -94,7 +100,9 @@ impl Merged {
         if stored < colours.channels() {
             return Err(PsdError::Damaged);
         }
-        let transparent = transparent && stored > colours.channels();
+        // An indexed picture has its transparency in the table.
+        let transparent =
+            transparent && stored > colours.channels() && !matches!(colours, Colours::Indexed(..));
         let channels = colours.channels() + usize::from(transparent);
         let row = (width * usize::from(header.bits)).div_ceil(8);
         let (rows, lengths) = match input.u16()? {
@@ -132,6 +140,7 @@ impl Merged {
             bits: header.bits,
             colours,
             transparent,
+            unmixed: AtomicBool::new(false),
             rows,
             starts,
         })
@@ -144,11 +153,28 @@ impl Merged {
 
     /// The picture, shrunk to fit `width` by `height` and never enlarged.
     pub fn render(&self, input: &mut Input, width: u32, height: u32) -> Result<Picture, PsdError> {
-        let (wide, high) = fit(self.width, self.height, width, height);
+        let size = fit(self.width, self.height, width, height);
+        loop {
+            let unmixed = self.unmixed.load(Ordering::Relaxed);
+            if let Some(picture) = self.draw(input, size, unmixed)? {
+                return Ok(picture);
+            }
+            self.unmixed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Draws the picture at this size. `None` where the colours are not
+    /// mixed with white and `unmixed` does not say so.
+    fn draw(
+        &self,
+        input: &mut Input,
+        (wide, high): (usize, usize),
+        unmixed: bool,
+    ) -> Result<Option<Picture>, PsdError> {
         let mut planes: Vec<Plane> = self.starts.windows(2).map(Plane::new).collect();
         let row_len = (self.width * usize::from(self.bits)).div_ceil(8);
         let mut row = vec![0; row_len];
-        let mut samples = vec![0; self.width];
+        let mut samples = vec![vec![0; self.width]; planes.len()];
         // What the channels are once the table was looked up.
         let shown = match &self.colours {
             Colours::Indexed(..) => 4,
@@ -171,12 +197,23 @@ impl Merged {
                 }
                 if let Colours::Indexed(table, clear) = &self.colours {
                     for (channel, line) in lines.iter_mut().enumerate() {
-                        look_up(&row, table, *clear, channel, &mut samples);
-                        across(&samples, line);
+                        look_up(&row, table, *clear, channel, &mut samples[0]);
+                        across(&samples[0], line);
                     }
                 } else {
-                    sample(&row, self.bits, &mut samples);
-                    across(&samples, &mut lines[channel]);
+                    sample(&row, self.bits, &mut samples[channel]);
+                }
+            }
+            if !matches!(self.colours, Colours::Indexed(..)) {
+                if self.transparent {
+                    // An amount of light can be below zero, with white too.
+                    if !unmixed && self.bits < 32 && without_white(&samples, self.white()) {
+                        return Ok(None);
+                    }
+                    whiten(&mut samples, self.white(), unmixed);
+                }
+                for (samples, line) in samples.iter().zip(&mut lines) {
+                    across(samples, line);
                 }
             }
             // The row covers the part of one row of the result that ends at
@@ -193,11 +230,19 @@ impl Merged {
             }
         }
         #[allow(clippy::cast_possible_truncation)] // at most `MAX_SIDE`
-        Ok(Picture {
+        Ok(Some(Picture {
             width: wide as u32,
             height: high as u32,
             rgba: out,
-        })
+        }))
+    }
+
+    /// The samples of white.
+    fn white(&self) -> [u16; 4] {
+        match self.colours {
+            Colours::Lab => [u16::MAX, MIDDLE, MIDDLE, u16::MAX],
+            _ => [u16::MAX; 4],
+        }
     }
 
     /// Appends one row of the result, from the sums of its samples.
@@ -208,10 +253,7 @@ impl Merged {
         let share = 1.0 / (self.width as f64 * self.height as f64 * f64::from(u16::MAX));
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         let value = |channel: usize, x: usize| (sums[channel][x] as f64 * share) as f32;
-        let white = match self.colours {
-            Colours::Lab => [1.0, MIDDLE, MIDDLE, 1.0],
-            _ => [1.0; 4],
-        };
+        let white = self.white().map(part);
         let alpha = self.transparent().then_some(sums.len() - 1);
         let colours = sums.len() - usize::from(alpha.is_some());
         for x in 0..sums[0].len() {
@@ -382,6 +424,45 @@ fn look_up(row: &[u8], table: &[u8; 768], clear: Option<u8>, channel: usize, sam
     }
 }
 
+/// Whether a colour of the row is darker than any with the white in it that
+/// its opacity, the last channel, asks for. What is not there at all says
+/// nothing: some writers have black in its place and mix the rest.
+fn without_white(samples: &[Vec<u16>], white: [u16; 4]) -> bool {
+    /// More than rounding does.
+    const SLACK: u32 = 2 * 257;
+    let Some((opacity, colours)) = samples.split_last() else {
+        return false;
+    };
+    colours.iter().zip(white).any(|(colour, white)| {
+        colour.iter().zip(opacity).any(|(value, opacity)| {
+            *opacity > 0 && u32::from(*value) + SLACK < share(white, u16::MAX - opacity)
+        })
+    })
+}
+
+/// Mixes the colours of a row with white by their opacity, the last channel;
+/// where that is done already, only what is not there at all is made white.
+fn whiten(samples: &mut [Vec<u16>], white: [u16; 4], unmixed: bool) {
+    let Some((opacity, colours)) = samples.split_last_mut() else {
+        return;
+    };
+    for (colour, white) in colours.iter_mut().zip(white) {
+        for (value, opacity) in colour.iter_mut().zip(&*opacity) {
+            if *opacity == 0 {
+                *value = white;
+            } else if unmixed {
+                let mixed = share(*value, *opacity) + share(white, u16::MAX - opacity);
+                *value = u16::try_from(mixed).unwrap_or(u16::MAX);
+            }
+        }
+    }
+}
+
+/// As much of `value` as `of` is of the whole.
+fn share(value: u16, of: u16) -> u32 {
+    (u32::from(value) * u32::from(of) + u32::from(u16::MAX) / 2) / u32::from(u16::MAX)
+}
+
 /// Adds up the samples of a row to `line`, which is as long or shorter. A
 /// sample counts `line.len()` times in all and is split between two sums
 /// where a border goes through it, so every sum has `samples.len()` shares.
@@ -415,7 +496,12 @@ fn add(sums: &mut [Vec<u64>], lines: &[Vec<u64>], shares: usize) {
 }
 
 /// The middle of the colour axes of Lab.
-const MIDDLE: f32 = 128.0 / 255.0;
+const MIDDLE: u16 = 128 * 257;
+
+/// A sample as a part of the whole, 0 to 1.
+fn part(sample: u16) -> f32 {
+    f32::from(sample) / f32::from(u16::MAX)
+}
 
 /// A share of the light, 0 to 1, as a byte.
 fn byte(value: f32) -> u8 {
@@ -448,8 +534,8 @@ fn encoded(value: f32) -> u8 {
 #[allow(clippy::many_single_char_names)] // the names the colours have
 fn lab(lightness: f32, a: f32, b: f32) -> [f32; 3] {
     let y = (lightness * 100.0 + 16.0) / 116.0;
-    let x = y + (a - MIDDLE) * 255.0 / 500.0;
-    let z = y - (b - MIDDLE) * 255.0 / 200.0;
+    let x = y + (a - part(MIDDLE)) * 255.0 / 500.0;
+    let z = y - (b - part(MIDDLE)) * 255.0 / 200.0;
     let light = |t: f32| {
         if t > 6.0 / 29.0 {
             t * t * t
