@@ -1,12 +1,15 @@
 //! What Rick lends the plugin while it registers: its folder, the settings
-//! and the user's terminal.
+//! and the user's terminal and trash.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::{Host, Registry, SettingsStore, Value};
-use plugin_abi::args::Args;
-use plugin_abi::contract::{DESKTOP_OPEN_TERMINAL, SETTINGS_GET, SETTINGS_SET};
+use ext::{Host, Registry, SettingsStore, TrashedItem, Value};
+use plugin_abi::args::{Args, Fault, Pack};
+use plugin_abi::contract::{
+    Call, DESKTOP_DELETE_TRASHED, DESKTOP_EMPTY_TRASH, DESKTOP_LIST_TRASH, DESKTOP_OPEN_TERMINAL,
+    DESKTOP_RESTORE_TRASHED, DESKTOP_TRASH, SETTINGS_GET, SETTINGS_SET,
+};
 use plugin_abi::link::Remote;
 use types::{Error, ExtId, VPath};
 
@@ -33,6 +36,20 @@ struct Rick {
     desktop: Option<Remote>,
 }
 
+impl Rick {
+    /// Asks for something of the trash.
+    fn trash_call<'a, T>(
+        &self,
+        call: &'static Call,
+        fill: impl FnOnce(&mut Pack<'a>),
+        read: impl FnOnce(Args<'_>) -> Result<T, Fault>,
+    ) -> Result<T, Error> {
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.ok_or(Error::Unsupported("no trash here"))?;
+        Ok(desktop.call(call, fill, read)?)
+    }
+}
+
 impl Host for Rick {
     fn config_dir(&self) -> Result<PathBuf, Error> {
         let dir = self.config_dir.clone();
@@ -53,6 +70,45 @@ impl Host for Rick {
             |_| Ok(()),
         )?;
         Ok(())
+    }
+
+    fn trash(&self, path: &Path) -> Result<TrashedItem, Error> {
+        self.trash_call(
+            &DESKTOP_TRASH,
+            |args| args.path("path", VPath::from_os_str(path.as_os_str())),
+            |mut answer| answer.record("item")?.trashed(),
+        )
+    }
+
+    fn list_trash(&self) -> Result<Vec<TrashedItem>, Error> {
+        self.trash_call(
+            &DESKTOP_LIST_TRASH,
+            |_| {},
+            |mut answer| {
+                let items = answer.records("items").into_iter();
+                items.map(|item| item.trashed()).collect()
+            },
+        )
+    }
+
+    fn restore_trashed(&self, item: &TrashedItem) -> Result<(), Error> {
+        self.trash_call(
+            &DESKTOP_RESTORE_TRASHED,
+            |args| args.record("item", |pack| pack.trashed(item)),
+            |_| Ok(()),
+        )
+    }
+
+    fn delete_trashed(&self, item: &TrashedItem) -> Result<(), Error> {
+        self.trash_call(
+            &DESKTOP_DELETE_TRASHED,
+            |args| args.record("item", |pack| pack.trashed(item)),
+            |_| Ok(()),
+        )
+    }
+
+    fn empty_trash(&self) -> Result<(), Error> {
+        self.trash_call(&DESKTOP_EMPTY_TRASH, |_| {}, |_| Ok(()))
     }
 }
 

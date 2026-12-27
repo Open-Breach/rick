@@ -746,3 +746,31 @@ fn a_read_takes_what_is_there_and_tells_an_error_after_it() {
         assert_eq!(reader.read(&mut bytes).await.unwrap(), 0);
     });
 }
+
+#[test]
+fn what_is_in_the_trash_crosses_whole() {
+    let item = |name: &str, deleted_at| ext::TrashedItem {
+        original: format!("/home/ü/{name}").into(),
+        trashed: format!("/trash/files/{name}").into(),
+        deleted_at,
+    };
+    let time = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_700);
+    let all = vec![item("a", time), item("b", SystemTime::UNIX_EPOCH)];
+    let given = all.clone();
+    let (host, ..) = sides(calls(move |_, _, answer| {
+        answer.records("items", &given, Pack::trashed);
+        Ok(())
+    }));
+    let list = &contract::DESKTOP_LIST_TRASH;
+    let read = host.other_side().call(
+        list,
+        |_| {},
+        |mut answer| {
+            let items = answer.records("items").into_iter();
+            items
+                .map(|item| item.trashed())
+                .collect::<Result<Vec<_>, _>>()
+        },
+    );
+    assert_eq!(read.unwrap(), all);
+}

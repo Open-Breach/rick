@@ -39,11 +39,11 @@
 //! - a panic in a call ends that call and is reported, no more;
 //! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
 //!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
-//!   knows Rick's folder and opens the user's terminal. The other services
-//!   answer *not supported*.
+//!   knows Rick's folder, opens the user's terminal and looks after the
+//!   trash. The other services answer *not supported*.
 //!
-//! The protocol carries previewers, actions, decorators, providers that are
-//! read, views, search indexes, and the plugin's own settings. An extension that registers
+//! The protocol carries previewers, actions, decorators, providers, views,
+//! search indexes, and the plugin's own settings. An extension that registers
 //! anything else is refused when it loads, and the message says what it was.
 //! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
 //! names that are taken, and it may lead to a job, a step that can be

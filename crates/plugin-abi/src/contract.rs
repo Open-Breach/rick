@@ -1340,6 +1340,12 @@ records! {
         need("name", Type::Text).from(2),
         need("extensions", TEXTS).from(2),
     ];
+    /// Something in the trash: where it was, and where it lies now.
+    TRASHED_ITEM = "trashed-item" [
+        need("original", Type::Path).from(2),
+        need("trashed", Type::Path).from(2),
+        need("deleted_at", Type::Time).from(2),
+    ];
 }
 
 macro_rules! calls {
@@ -1431,6 +1437,47 @@ calls! {
         name: "desktop.open_terminal",
         since: 2,
         takes: &[need("dir", Type::Path).from(2), may("command", TEXTS).from(2)],
+        ..IMMEDIATE
+    };
+    /// Moves an entry of this machine to the trash.
+    DESKTOP_TRASH = Call {
+        name: "desktop.trash",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("path", Type::Path).from(2)],
+        gives: &[need("item", Type::Record(&TRASHED_ITEM)).from(2)],
+        ..IMMEDIATE
+    };
+    /// What is in the trash and can be put back.
+    DESKTOP_LIST_TRASH = Call {
+        name: "desktop.list_trash",
+        kind: Kind::Blocking,
+        since: 2,
+        gives: &[need("items", Type::List(&Type::Record(&TRASHED_ITEM))).from(2)],
+        ..IMMEDIATE
+    };
+    /// Puts something from the trash back where it was. What is there now
+    /// is not replaced.
+    DESKTOP_RESTORE_TRASHED = Call {
+        name: "desktop.restore_trashed",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("item", Type::Record(&TRASHED_ITEM)).from(2)],
+        ..IMMEDIATE
+    };
+    /// Deletes something in the trash for good.
+    DESKTOP_DELETE_TRASHED = Call {
+        name: "desktop.delete_trashed",
+        kind: Kind::Blocking,
+        since: 2,
+        takes: &[need("item", Type::Record(&TRASHED_ITEM)).from(2)],
+        ..IMMEDIATE
+    };
+    /// Deletes everything in the trash for good.
+    DESKTOP_EMPTY_TRASH = Call {
+        name: "desktop.empty_trash",
+        kind: Kind::Blocking,
+        since: 2,
         ..IMMEDIATE
     };
 

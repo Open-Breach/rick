@@ -793,6 +793,9 @@ protocol 2
   record missing-library has detail: text
   record file-filter has name: text
   record file-filter has extensions: list of text
+  record trashed-item has original: path
+  record trashed-item has trashed: path
+  record trashed-item has deleted_at: time
   call host.texts answers at once
   call host.texts takes language: text
   call host.texts takes source: text
@@ -813,6 +816,16 @@ protocol 2
   call desktop.open_terminal answers at once
   call desktop.open_terminal takes dir: path
   call desktop.open_terminal takes command: list of text, optional
+  call desktop.trash answers when it is done, from a worker
+  call desktop.trash takes path: path
+  call desktop.trash gives item: record trashed-item
+  call desktop.list_trash answers when it is done, from a worker
+  call desktop.list_trash gives items: list of record trashed-item
+  call desktop.restore_trashed answers when it is done, from a worker
+  call desktop.restore_trashed takes item: record trashed-item
+  call desktop.delete_trashed answers when it is done, from a worker
+  call desktop.delete_trashed takes item: record trashed-item
+  call desktop.empty_trash answers when it is done, from a worker
   call ui.form answers at once
   call ui.form takes form: record form
   call ui.form gives values: list of record value, optional
