@@ -744,11 +744,49 @@ fn a_huge_picture_is_refused() {
         assert!(refused.contains(message), "{refused}");
     }
     // Passes over the picture cost time without costing bytes.
+    let decode = |bytes: &[u8]| jpeg::decode(bytes, (16, 16), &CancelToken::new());
     let one = jpeg((16, 16), 0);
     let scan = one.windows(2).position(|pair| pair == [0xff, 0xda]);
     let many = [&one[..], &one[scan.unwrap_or(0)..].repeat(100)].concat();
-    assert!(jpeg::decode(&one, (16, 16)).is_some());
-    assert!(jpeg::decode(&many, (16, 16)).is_none());
+    assert!(decode(&one).is_some());
+    assert!(decode(&many).is_none());
+    // The larger the picture, the fewer of them.
+    assert!(decode(&empty_scans((4000, 4000), false, 3)).is_some());
+    assert!(decode(&empty_scans((11_000, 11_000), false, 9)).is_none());
+}
+
+/// A JPEG of one colour that says it has this size, and whose scans have no
+/// data: the decoder goes over the whole picture for each of them.
+fn empty_scans((width, height): (u16, u16), progressive: bool, scans: usize) -> Vec<u8> {
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+    jpeg.extend([1; 64]);
+    // One code each, for a block without a value.
+    for table in [0x00, 0x10] {
+        jpeg.extend([0xff, 0xc4, 0, 20, table, 1]);
+        jpeg.extend([0; 16]);
+    }
+    jpeg.extend([0xff, 0xc0 + 2 * u8::from(progressive), 0, 11, 8]);
+    jpeg.extend(height.to_be_bytes());
+    jpeg.extend(width.to_be_bytes());
+    jpeg.extend([1, 1, 0x11, 0]);
+    let last = if progressive { 0 } else { 63 };
+    for _ in 0..scans {
+        jpeg.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, last, 0, 0, 0, 0, 0]);
+    }
+    jpeg.extend([0xff, 0xd9]);
+    jpeg
+}
+
+/// A NEF of a directory with this JPEG and nothing else.
+fn nef_of(jpeg: &[u8]) -> Vec<u8> {
+    let mut file = Tiff::new(false, false);
+    let len = u32::try_from(jpeg.len()).unwrap_or(0);
+    let entries = [
+        (0x0201, Value::Long(vec![file.add(jpeg)])),
+        (0x0202, Value::Long(vec![len])),
+    ];
+    let first = file.dir(&entries, 0);
+    file.finish(first)
 }
 
 #[test]
@@ -766,6 +804,27 @@ fn a_cancelled_preview_stops() {
         Err(Error::Cancelled)
     ));
     assert_eq!(sent.load(Ordering::Relaxed), before);
+}
+
+/// A few bytes can keep the decoder busy for long, and it stops between
+/// them.
+#[test]
+fn a_cancel_stops_the_decoding() {
+    texts();
+    let cancel = CancelToken::new();
+    let picture = empty_scans((4000, 4000), false, 60);
+    let file = nef_of(&picture);
+    let mut doc =
+        open_from(remote(file, true).0, "a.nef", &cancel).unwrap_or_else(|e| panic!("{e}"));
+    let token = cancel.clone();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        token.cancel();
+    });
+    let result = doc.thumbnail(req(96, 96));
+    stop.join().unwrap_or_else(|_| panic!("no cancel"));
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert!(jpeg::decode(&picture, (96, 96), &cancel).is_none());
 }
 
 /// Several hundred damaged copies of every format, each a picture or a

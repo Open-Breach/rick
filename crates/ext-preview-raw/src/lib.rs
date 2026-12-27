@@ -275,8 +275,11 @@ impl RawDoc {
                     }
                 };
                 self.decoded = None;
-                let (image, full) =
-                    jpeg::decode(&bytes, want).ok_or(RawError::DamagedPicture(format))?;
+                let decoded = jpeg::decode(&bytes, want, self.source.cancel());
+                if self.source.cancel().is_cancelled() {
+                    return Err(Error::Cancelled.into());
+                }
+                let (image, full) = decoded.ok_or(RawError::DamagedPicture(format))?;
                 self.decoded = Some(Decoded { index, image, full });
             }
             let decoded = self

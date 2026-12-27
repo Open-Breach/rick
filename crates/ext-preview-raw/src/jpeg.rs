@@ -1,12 +1,12 @@
 //! The embedded JPEGs: their size, and their pixels at the size that is
 //! wanted.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 
 use image::RgbaImage;
 use image::imageops;
 use jpeg_decoder::{Decoder, PixelFormat};
-use types::Error;
+use types::{CancelToken, Error};
 
 use crate::source::Source;
 
@@ -16,6 +16,10 @@ const MAX_SEGMENTS: usize = 64;
 /// How many passes a JPEG may be made of. A progressive one has about ten,
 /// and each costs time by the size of the picture, however few its bytes.
 const MAX_SCANS: usize = 64;
+
+/// How many pixels all passes may go over together: ten passes of a picture
+/// of a hundred million pixels, less than a second.
+const MAX_WORK: u64 = 1_000_000_000;
 
 /// Width and height of the JPEG at `at`, or `None` where there is none that
 /// can be shown: the raw data of the sensor is packed as a JPEG too, a
@@ -57,18 +61,45 @@ pub(crate) fn size(source: &mut Source, mut at: u64) -> Result<Option<(u32, u32)
     Ok(None)
 }
 
+/// The bytes of a JPEG, until its preview is cancelled: the decoder ends
+/// with the error of a read, the one way to stop it.
+struct Stoppable<'a> {
+    bytes: Cursor<&'a [u8]>,
+    cancel: &'a CancelToken,
+}
+
+impl Read for Stoppable<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        self.bytes.read(buf)
+    }
+}
+
 /// Decodes a JPEG at the smallest of the sizes the format gives for free
-/// that still covers `want`, and says whether that is its own size.
-pub(crate) fn decode(bytes: &[u8], want: (u32, u32)) -> Option<(RgbaImage, bool)> {
-    let scans = bytes.windows(2).filter(|pair| *pair == [0xff, 0xda]);
-    if scans.count() > MAX_SCANS {
+/// that still covers `want`, and says whether that is its own size. `None`
+/// for one that is damaged, or once `cancel` is cancelled.
+pub(crate) fn decode(
+    bytes: &[u8],
+    want: (u32, u32),
+    cancel: &CancelToken,
+) -> Option<(RgbaImage, bool)> {
+    // The mark of a pass, and the first byte of its length.
+    let scans = bytes.windows(3).filter(|mark| *mark == [0xff, 0xda, 0]);
+    let scans = scans.count();
+    if scans > MAX_SCANS {
         return None;
     }
-    let mut decoder = Decoder::new(Cursor::new(bytes));
+    let mut decoder = Decoder::new(Stoppable {
+        bytes: Cursor::new(bytes),
+        cancel,
+    });
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     // What was measured is what is decoded.
-    if u64::from(info.width) * u64::from(info.height) > crate::found::MAX_PIXELS {
+    let pixels = u64::from(info.width) * u64::from(info.height);
+    if pixels * scans as u64 > MAX_WORK || pixels > crate::found::MAX_PIXELS {
         return None;
     }
     let side = |side: u32| u16::try_from(side.max(1)).unwrap_or(u16::MAX);

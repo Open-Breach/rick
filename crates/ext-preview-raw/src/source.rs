@@ -76,6 +76,11 @@ impl Source {
         &self.name
     }
 
+    /// What stops the reading of the file, and the work on it.
+    pub(crate) fn cancel(&self) -> &CancelToken {
+        &self.cancel
+    }
+
     /// The size of the file, `u64::MAX` when unknown.
     pub(crate) fn size(&self) -> u64 {
         self.size
