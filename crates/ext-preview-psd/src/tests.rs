@@ -374,7 +374,7 @@ fn a_shrunk_picture_is_the_average_of_what_it_covers() {
 
 #[test]
 fn a_file_without_a_merged_picture_says_so_and_shows_its_thumbnail() {
-    let plain = two().merged(false);
+    let plain = two().layers(&["one"]).merged(false);
     assert_eq!(
         told(plain.bytes()),
         "This file has no merged picture: it was saved in Photoshop without Maximize Compatibility."
@@ -397,19 +397,39 @@ fn a_file_without_a_merged_picture_says_so_and_shows_its_thumbnail() {
     assert!(small[0][0] > 240 && small[0][1] < 10);
 
     // A thumbnail that is none is left out.
-    let broken = two().merged(false).thumbnail(b"not a jpeg");
+    let broken = two()
+        .layers(&["one"])
+        .merged(false)
+        .thumbnail(b"not a jpeg");
     assert!(!told(broken.bytes()).contains("thumbnail"));
 
     // A file that says it has the picture shows it, and so does one of
     // another program that only says it has not, with a word on it.
     assert_eq!(shown(&two().merged(true)).len(), 2);
-    let mut other = two().merged(false);
+    let mut other = two().layers(&["one"]).merged(false);
     for byte in &mut other.resources[0].1[9..40] {
         *byte = if *byte == 0 { 0 } else { b'x' };
     }
     assert_eq!(shown(&other).len(), 2);
-    let status = open(other.bytes()).status();
-    assert!(status.iter().any(|part| part.contains("may be blank")));
+    assert!(blank(&other));
+
+    // Krita keeps the mark of a file it saves again and writes a picture.
+    // Photoshop has no transparency in the place of the one it leaves out,
+    // and leaves none out where there are no layers.
+    let mut again = two().layers(&["one"]).merged(false);
+    again.channels.push(vec![255; 2]);
+    again.transparent = true;
+    assert_eq!(shown(&again).len(), 2);
+    assert!(blank(&again));
+    let flat = two().merged(false);
+    assert_eq!(shown(&flat).len(), 2);
+    assert!(blank(&flat));
+}
+
+/// The footer warns that the picture may not be one.
+fn blank(sample: &Sample) -> bool {
+    let status = open(sample.bytes()).status();
+    status.iter().any(|part| part.contains("may be blank"))
 }
 
 #[test]

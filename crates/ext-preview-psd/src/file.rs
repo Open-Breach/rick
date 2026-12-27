@@ -240,12 +240,15 @@ fn parts(
         }
     };
     // Photoshop fills the place of the picture with white, or with a notice
-    // in four languages. Autodesk SketchBook writes the mark too, before a
-    // picture it did merge.
+    // in four languages, neither of them transparent, and does so only for a
+    // file with layers. Autodesk SketchBook writes the mark too, before a
+    // picture it did merge, and Krita keeps the one of a file it saves again.
     if resources
         .unmerged
         .as_deref()
         .is_some_and(|writer| writer.starts_with("Adobe"))
+        && !layers.transparent
+        && (layers.damaged || !layers.list.is_empty())
     {
         return Err(PsdError::NoPicture);
     }
