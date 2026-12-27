@@ -89,6 +89,10 @@ ext-preview-font = { workspace = true }
 ext-preview-ebook = { workspace = true }
 # The Photoshop previewer plugin of issue 407, the same way.
 ext-preview-psd = { workspace = true }
+# The database previewer plugin of issue 405, the same way, and the library
+# that makes the databases its tests open.
+ext-preview-data = { workspace = true }
+rusqlite = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
 plugins-native = { workspace = true }

@@ -1,0 +1,44 @@
+[package]
+name = "ext-preview-data"
+version.workspace = true
+description = "Rick preview plugin for databases: the tables of SQLite databases and Parquet files, one at a time, their first rows as a table."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A separate plugin: a release publishes it as a package of its own and its
+# archives do not carry it (specs/plugin-distribution.md §4).
+[package.metadata.rick]
+separate = true
+
+# A plugin: the `cdylib` the host loads from `plugins/preview-data/`, and an
+# `rlib` for the binary's opt-in `preview-data` feature and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+types = { workspace = true }
+ext = { workspace = true }
+# SQLite itself, compiled in: nothing the user installs.
+rusqlite = { workspace = true }
+# The metadata of a Parquet file and the encodings of its values. The pages
+# are read and unpacked here, with the codecs below: the crate's own reader
+# unpacks as much as a page holds, whatever it says.
+parquet = { workspace = true }
+bytes = { workspace = true }
+snap = { workspace = true }
+flate2 = { workspace = true }
+brotli = { workspace = true }
+lz4_flex = { workspace = true }
+zstd = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+runtime = { workspace = true }
+vfs-local = { workspace = true }
+platform = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

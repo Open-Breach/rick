@@ -14,7 +14,7 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 
 ## 2. Decisions
 
-1. **A default set ships inside.** Nineteen plugins are part of every install, in the archives and in the `rick` package; eleven are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
+1. **A default set ships inside.** Nineteen plugins are part of every install, in the archives and in the `rick` package; twelve are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
 2. **One package per separate plugin.** The package is the `.rkp` that *Install from file…* already reads. A release attaches one per separate plugin and platform.
 3. **A signed registry.** Rick reads one index, `https://get.openbreach.dev/registry/index.json`, signed with a key whose public half is compiled into Rick. Open-Breach's own plugins only.
 4. **A build fits one Rick.** The plugin boundary stays as it is, so a plugin loads only in the Rick release it was built with (§3). The registry names that release per build, and Rick offers a build only when it is its own.
@@ -42,9 +42,9 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 | Search | `search-walk`, and the indexers of the platform: `search-baloo` and `search-tracker` on Linux, `search-spotlight` on macOS, `search-windows` on Windows |
 | Actions | `action-rename`, `action-compress`, `action-compare`, `action-terminal`, `installer` |
 
-**The separate plugins** are these eleven: `git`, `svn`, `zfs` (Linux), `ssh`, `vfs-s3`, `vfs-azure`, `vfs-gcs`, `preview-psd`, `preview-office`, `preview-3d` and `preview-media`.
+**The separate plugins** are these twelve: `git`, `svn`, `zfs` (Linux), `ssh`, `vfs-s3`, `vfs-azure`, `vfs-gcs`, `preview-psd`, `preview-data`, `preview-office`, `preview-3d` and `preview-media`.
 
-- **Media is split by platform.** `preview-media` belongs to the default set on Linux, where GStreamer is the system's and the plugin is small, and is separate on macOS and Windows, where the runtime travels with it. That is ten separate plugins on each platform.
+- **Media is split by platform.** `preview-media` belongs to the default set on Linux, where GStreamer is the system's and the plugin is small, and is separate on macOS and Windows, where the runtime travels with it. That is eleven separate plugins on each platform.
 - **Where the list lives.** Each plugin crate says it in its own `Cargo.toml`, under `[package.metadata.rick]`: `separate = true`, or `separate = ["macos", "windows"]` for a split by platform. A crate that says nothing is in the default set.
 - **The archives and the `rick` package carry the default set**, in `plugins/` beside the binary as today, and no separate plugin. `cargo xtask bundle` still lays out every plugin, so a development build has them all with nothing installed by hand; the release takes the separate ones out of the tree it archives.
 - **The GStreamer runtime moves with the media plugin** on macOS and Windows: out of its place beside the binary and into the plugin's folder, so the package holds it and the plugin finds it there, as the archive plugin finds the 7-Zip library. The archives of those two platforms lose it.
