@@ -116,6 +116,12 @@ the pull request that brought the change.
   date in *File info*. The footer says that it is the embedded picture and
   gives both sizes. The Icons view shows them too, and only the parts
   needed are read. A plugin of its own, under *Extensions* (#441).
+- **HEIC photos in the preview**: what iPhones take shows upright, with
+  camera, lens, exposure and date in *File info*, and in the Icons view.
+  Rick uses the libheif of your system for it and does not bring one: where
+  it or its HEVC decoder is missing, the pane says which and gives the
+  command that installs it. A plugin of its own, under *Extensions*
+  (#PRNUM).
 - **Saved e-mails in the preview**: an EML file shows subject, sender,
   recipients and date, then the message with the pictures it holds, then
   its attachments with type and size. Nothing is loaded from the web,
@@ -407,7 +413,7 @@ the pull request that brought the change.
   column header's menu (#410).
 - A folder and something in it, both selected, are downloaded once (#410).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
-  Until Rick can show them they appear in the hex view (#412).
+  Without their plugins, HEIC and CR3 show in the hex view (#412).
 - *Run* on an executable script starts it when the console is set to the
   system terminal: the terminal opened without the script. On Linux the
   window also stays open after the script, with your shell in it, so its
