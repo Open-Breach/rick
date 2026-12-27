@@ -25,15 +25,6 @@ use crate::profile::Profile;
 use crate::provider::SshProvider;
 use crate::{PROVIDER_ID, location};
 
-/// An SSH agent that holds whatever keys the test adds; it serves over a
-/// Unix socket, so only the Unix test runs it.
-#[cfg(unix)]
-#[derive(Clone)]
-struct Agent;
-
-#[cfg(unix)]
-impl russh::keys::agent::server::Agent for Agent {}
-
 /// A UI host that answers nothing: the actions under test ask nothing.
 struct Quiet;
 
@@ -961,11 +952,7 @@ fn identity_files_passphrases_keyboard_interactive_and_passwords_authenticate() 
     let home = remote_home();
     runtime::block_on(async {
         let identity = fake_sshd::test_key(11);
-        let locked = russh::keys::decode_secret_key(
-            fake_sshd::ENCRYPTED_KEY,
-            Some(fake_sshd::ENCRYPTED_KEY_PASSPHRASE),
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        let locked = fake_sshd::encrypted_key();
         let keys_only = FakeSshd::start(
             Options {
                 home: home.path().to_path_buf(),
@@ -1145,8 +1132,6 @@ fn identity_files_passphrases_keyboard_interactive_and_passwords_authenticate() 
 #[cfg(unix)]
 #[test]
 fn the_agent_authenticates_when_it_holds_a_key() {
-    use futures::StreamExt as _;
-
     if !unix_shell_or_skip() {
         return;
     }
@@ -1166,20 +1151,8 @@ fn the_agent_authenticates_when_it_holds_a_key() {
         .unwrap_or_else(|e| panic!("{e}"));
         let world = World::new(trust_and_save);
         let socket = world.fake.home_dir().join("agent.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
-        let accepting = futures::stream::unfold(listener, |listener| async move {
-            let next = listener.accept().await.map(|(stream, _)| stream);
-            Some((next, listener))
-        })
-        .boxed();
-        tokio::spawn(russh::keys::agent::server::serve(accepting, Agent));
-        let mut client = russh::keys::agent::client::AgentClient::connect_uds(&socket)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        client
-            .add_identity(&identity, &[])
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let started = fake_sshd::agent(&socket, &identity).await;
+        assert!(started.unwrap_or_else(|e| panic!("{e}")));
         // The configuration names the agent for this host.
         std::fs::write(
             world.fake.home_dir().join(".ssh").join("config"),
@@ -1553,4 +1526,90 @@ fn against_the_containers_the_gnu_and_busybox_profiles_and_the_bastion_round_tri
         }
     });
     let _ = Path::new(&key_file);
+}
+
+/// A download whose connection goes away in the middle fails: its end would
+/// else be taken for the end of the file, and a move would remove a file
+/// that is half copied.
+#[test]
+fn a_download_whose_connection_is_lost_is_no_whole_file() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let sshd = FakeSshd::start(Options::default(), 50).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let network = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await;
+        let network = network.unwrap_or_else(|e| panic!("{e}"));
+        let port = network.local_addr().map_or(0, |at| at.port());
+        let carries = runtime::handle().spawn(async move {
+            let (mut near, _) = network.accept().await?;
+            let mut far = tokio::net::TcpStream::connect(("127.0.0.1", sshd.port)).await?;
+            tokio::io::copy_bidirectional(&mut near, &mut far).await
+        });
+        world.connector.update(vec![World::host("box", port, &[])]);
+        let endless = location("box", b"/dev/zero");
+        let reader = world.provider.open_read(&endless).await;
+        let mut reader = reader.unwrap_or_else(|e| panic!("{e}"));
+        let first = reader.read_exact(&mut [0; 1000]).await;
+        first.unwrap_or_else(|e| panic!("{e}"));
+        carries.abort();
+        let mut nowhere = tokio::io::sink();
+        let rest = tokio::io::copy(&mut reader, &mut nowhere);
+        let rest = tokio::time::timeout(Duration::from_secs(60), rest).await;
+        let rest = rest.unwrap_or_else(|_| panic!("it reads on"));
+        let error = Error::from_io(rest.err().unwrap_or_else(|| panic!("a whole file")));
+        assert!(error.is_unreachable(), "{error:?}");
+    });
+}
+
+/// Nor is a listing whose connection goes away a whole folder.
+#[test]
+fn a_listing_whose_connection_is_lost_is_no_whole_folder() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for n in 0..3000 {
+        let file = home.path().join(format!("{n:0100}"));
+        std::fs::write(file, b"").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let options = Options {
+            home: home.path().to_owned(),
+            ..Options::default()
+        };
+        let sshd = FakeSshd::start(options, 51).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let network = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await;
+        let network = network.unwrap_or_else(|e| panic!("{e}"));
+        let port = network.local_addr().map_or(0, |at| at.port());
+        // It goes away after as many bytes as a third of the names take.
+        runtime::handle().spawn(async move {
+            let (near, _) = network.accept().await?;
+            let far = tokio::net::TcpStream::connect(("127.0.0.1", sshd.port)).await?;
+            let ((mut from_near, mut to_near), (from_far, mut to_far)) =
+                (near.into_split(), far.into_split());
+            let mut from_far = from_far.take(100_000);
+            tokio::select! {
+                sent = tokio::io::copy(&mut from_near, &mut to_far) => sent,
+                got = tokio::io::copy(&mut from_far, &mut to_near) => got,
+            }
+        });
+        world.connector.update(vec![World::host("box", port, &[])]);
+        let top = location("box", b"");
+        let batches = world
+            .provider
+            .list(&top, ListOptions::default(), types::CancelToken::new());
+        let batches = tokio::time::timeout(Duration::from_secs(60), batches.collect::<Vec<_>>());
+        let mut batches = batches.await.unwrap_or_else(|_| panic!("it lists on"));
+        let last = batches.pop().unwrap_or_else(|| panic!("nothing"));
+        assert!(!batches.is_empty(), "{last:?}");
+        let error = last.err().unwrap_or_else(|| panic!("a whole folder"));
+        assert!(error.is_unreachable(), "{error:?}");
+    });
 }

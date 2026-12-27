@@ -149,7 +149,9 @@ fn root_entry() -> Entry {
 
 /// Reads a command's standard output as the file's bytes, reporting the
 /// command's failure as the read error when it printed nothing or ended
-/// badly: `cat` of a missing file is `NotFound`, not an empty file.
+/// badly: `cat` of a missing file is `NotFound`, not an empty file, and one
+/// that never said how it ended, its connection being lost, read no whole
+/// file.
 struct ChannelReader {
     channel: Option<Channel<Msg>>,
     pending: Option<BoxFuture<'static, (Option<ChannelMsg>, Channel<Msg>)>>,
@@ -175,7 +177,9 @@ impl ChannelReader {
 
     /// The error the command's end stands for, if it failed.
     fn failure(&self) -> Option<std::io::Error> {
-        let status = self.status?;
+        let Some(status) = self.status else {
+            return Some(std::io::ErrorKind::ConnectionReset.into());
+        };
         if status == 0 {
             return None;
         }
@@ -235,7 +239,8 @@ impl AsyncRead for ChannelReader {
                 Some(ChannelMsg::ExtendedData { data, .. }) => self.stderr.extend_from_slice(&data),
                 Some(ChannelMsg::ExitStatus { exit_status }) => self.status = Some(exit_status),
                 Some(ChannelMsg::ExitSignal { .. }) => self.status = Some(128),
-                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => self.done = true,
+                // How the command ended may come after its output has.
+                Some(ChannelMsg::Close) | None => self.done = true,
                 Some(_) => {}
             }
         }
@@ -510,7 +515,8 @@ impl SshProvider {
         Ok(self.pool.run(alias, &command).await?.status == 0)
     }
 
-    /// Runs the listing stream's next step.
+    /// Runs the listing stream's next step. A listing that never said how it
+    /// ended, its connection being lost, is no whole folder.
     // One listing from the channel open to its close, batch by batch.
     #[allow(clippy::too_many_lines)]
     async fn list_step(
@@ -606,6 +612,10 @@ impl SshProvider {
                     }
                 }
                 drop(token);
+                let Some(status) = status else {
+                    let lost = std::io::ErrorKind::ConnectionReset;
+                    return Some((Err(Error::Io(lost.into())), Listing::Done));
+                };
                 if !parser.remainder().is_empty() {
                     warn!(
                         alias,
@@ -614,7 +624,7 @@ impl SshProvider {
                     pool.reprobe(&alias);
                 }
                 let output = Output {
-                    status: status.unwrap_or(0),
+                    status,
                     stdout: Vec::new(),
                     stderr,
                 };
