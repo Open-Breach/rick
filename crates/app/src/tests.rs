@@ -36,6 +36,7 @@ fn read_until(path: &Path, done: impl Fn(&str) -> bool) -> String {
 #[derive(Default)]
 struct Scripted {
     prompt: Mutex<Option<String>>,
+    shown: Mutex<Vec<(String, String)>>,
 }
 
 impl UiHost for Scripted {
@@ -49,7 +50,10 @@ impl UiHost for Scripted {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-    fn show(&self, _title: &str, _text: &str) {}
+    fn show(&self, title: &str, text: &str) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.push((title.to_owned(), text.to_owned()));
+    }
     fn form(&self, form: ext::Form) -> Option<ext::Values> {
         Some(form.defaults())
     }
@@ -4538,10 +4542,33 @@ impl Extension for ConsoleOpener {
     }
 }
 
-/// An action that asks with a form nobody's job brings: the test does.
+/// An action that leads to something nobody's job brings: the test does.
 struct AsksLater {
     manifest: Manifest,
-    form: Mutex<Option<ext::FormLater>>,
+    leads_to: Mutex<Option<ext::ActionOutcome>>,
+}
+
+impl AsksLater {
+    fn new(leads_to: ext::ActionOutcome) -> Arc<Self> {
+        Arc::new(Self {
+            manifest: Manifest {
+                id: ExtId("later"),
+                name: "Later",
+                description: "",
+                icon: "",
+                version: Version::new(0, 1, 0),
+                api_version: API_VERSION,
+                requires: Capabilities::empty(),
+                points: Points::ACTION,
+                platforms: Platforms::ALL,
+                previews: &[],
+                markers: &[],
+                connections: &[],
+                commands: &[],
+            },
+            leads_to: Mutex::new(Some(leads_to)),
+        })
+    }
 }
 
 impl ext::Action for AsksLater {
@@ -4566,10 +4593,8 @@ impl ext::Action for AsksLater {
         _: &ext::JobRunner,
         _: &dyn UiHost,
     ) -> Result<ext::ActionOutcome, Error> {
-        let mut form = self.form.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(form
-            .take()
-            .map_or(ext::ActionOutcome::Done, ext::ActionOutcome::Later))
+        let mut leads_to = self.leads_to.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(leads_to.take().unwrap_or(ext::ActionOutcome::Done))
     }
 }
 
@@ -4590,24 +4615,7 @@ impl Extension for Later {
 #[test]
 fn a_form_that_comes_with_no_job_running_is_shown() {
     let (arrives, form) = ext::FormLater::channel();
-    let asks = Arc::new(AsksLater {
-        manifest: Manifest {
-            id: ExtId("later"),
-            name: "Later",
-            description: "",
-            icon: "",
-            version: Version::new(0, 1, 0),
-            api_version: API_VERSION,
-            requires: Capabilities::empty(),
-            points: Points::ACTION,
-            platforms: Platforms::ALL,
-            previews: &[],
-            markers: &[],
-            connections: &[],
-            commands: &[],
-        },
-        form: Mutex::new(Some(form)),
-    });
+    let asks = AsksLater::new(ext::ActionOutcome::Later(form));
     let mut h = harness_with(vec![Arc::new(Later(asks))]);
     h.settle();
     let pane = h.app.model().focused;
@@ -4624,6 +4632,53 @@ fn a_form_that_comes_with_no_job_running_is_shown() {
     h.settle();
     assert!(ran.load(Ordering::SeqCst), "the form was answered");
     assert!(!h.app.is_busy());
+}
+
+/// A text an action reads in the background is shown once it is there, a
+/// failure is said as one of the action itself, and nothing happens when
+/// neither comes.
+#[test]
+fn a_text_that_comes_later_is_shown_when_it_is_there() {
+    let failure = || Error::Unsupported("no log here");
+    for brings in [Some(Ok("a line")), Some(Err(failure())), None] {
+        let (arrives, later) = ext::TextLater::channel();
+        let asks = AsksLater::new(ext::ActionOutcome::Text(later));
+        let mut h = harness_with(vec![Arc::new(Later(asks))]);
+        h.settle();
+        h.take_events();
+        let pane = h.app.model().focused;
+        h.run(pane, "later.ask");
+        assert!(h.app.is_busy(), "a text is still to come");
+        let shown = |h: &Harness| {
+            let shown = h.ui.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            shown.clone()
+        };
+        assert_eq!(shown(&h).len(), 0);
+        let (mut texts, mut notices) = (Vec::new(), Vec::new());
+        match brings {
+            Some(Ok(text)) => {
+                texts.push(("Log".to_owned(), text.to_owned()));
+                assert!(arrives.send(Ok(("Log".into(), text.into()))).is_ok());
+            }
+            Some(Err(error)) => {
+                notices.push(format!("Ask later: {}", ops::said(&error)));
+                assert!(arrives.send(Err(error)).is_ok());
+            }
+            None => drop(arrives),
+        }
+        h.settle();
+        assert_eq!(shown(&h), texts);
+        let said: Vec<String> = h
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Notify { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, notices);
+        assert!(!h.app.is_busy());
+    }
 }
 
 /// Writes `bytes` to `name` in the harness's root and sets its execute

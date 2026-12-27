@@ -252,6 +252,9 @@ enum Msg {
     /// The form an action asked for later and the rest of the action; none
     /// when its job failed or was cancelled, which the job said itself.
     FormArrived(PaneId, Option<Box<(ext::Form, ext::Continuation)>>),
+    /// The title and the text the action with this label shows later, if it
+    /// brings any, or why it could not be read.
+    TextArrived(PaneId, String, Result<Option<(String, String)>, Error>),
     /// The desktop's light-or-dark answer, now or after a change.
     SystemScheme(Option<platform::ColorScheme>),
     /// The desktop's accent colour, now or after a change.
@@ -955,8 +958,8 @@ pub struct App {
     timelines: timeline::Timelines,
     /// Events from start-up, delivered on the first poll.
     pending: Vec<Event>,
-    /// How many forms are still to come from a job of an action
-    /// ([`ActionOutcome::Later`]).
+    /// How many forms and texts are still to come from a job of an action
+    /// ([`ActionOutcome::Later`], [`ActionOutcome::Text`]).
     forms_awaited: usize,
     /// How many walks of decorators over entries wait in the mailbox.
     walks: usize,
@@ -1957,7 +1960,9 @@ impl App {
     /// Whether a listing is still streaming or a job still running, the
     /// decorators' jobs included (a Git status being read, for instance),
     /// or an entry's properties are still being read for the Properties
-    /// dialogue, or an action's form is still to come: whether an event is still to come without a new command.
+    /// dialogue, or an action's form or text is still to come, or what is
+    /// listed has not been handed to every decorator: whether an event is
+    /// still to come without a new command.
     #[must_use]
     pub fn is_busy(&self) -> bool {
         self.live.values().any(|l| !l.complete)
@@ -3986,7 +3991,8 @@ impl App {
                 | ActionOutcome::View(_)
                 | ActionOutcome::Hashes(_)
                 | ActionOutcome::Navigate(_)
-                | ActionOutcome::Later(_),
+                | ActionOutcome::Later(_)
+                | ActionOutcome::Text(_),
             ) => {}
             Err(error) => events.push(Event::Notify {
                 level: Level::Error,
@@ -4576,6 +4582,15 @@ impl App {
             }
             Ok(ActionOutcome::Later(later)) => {
                 self.await_form(pane, later, events);
+            }
+            Ok(ActionOutcome::Text(later)) => {
+                self.forms_awaited += 1;
+                let mailbox = self.mailbox.clone();
+                let label = label.to_owned();
+                runtime::handle().spawn(async move {
+                    let text = later.wait().await;
+                    mailbox.send(Msg::TextArrived(pane, label, text));
+                });
             }
             Ok(ActionOutcome::Undoable(command)) => {
                 self.undo.push(command);
@@ -5407,6 +5422,17 @@ impl App {
                 self.forms_awaited -= 1;
                 if let Some((form, then)) = form.map(|form| *form) {
                     self.show_form(pane, form, then, events);
+                }
+            }
+            Msg::TextArrived(pane, label, text) => {
+                self.forms_awaited -= 1;
+                match text {
+                    Ok(Some((title, text))) => self.ui.show(&title, &text),
+                    Ok(None) => {}
+                    Err(error) => {
+                        let location = self.pane_location(pane);
+                        self.outcome(pane, location, &label, Err(error), events);
+                    }
                 }
             }
             Msg::Batch {

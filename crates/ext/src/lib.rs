@@ -68,8 +68,8 @@ pub mod view;
 pub use action::{
     Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability,
     Continuation, FormLater, FormLaterSender, FormLaterState, Invocation, Key, Level, MenuPlace,
-    Modifiers, PaneId, Selector, Shortcut, ShortcutParseError, Together, UiHost, UndoCommand,
-    availabilities,
+    Modifiers, PaneId, Selector, Shortcut, ShortcutParseError, TextLater, TextLaterSender,
+    Together, UiHost, UndoCommand, availabilities,
 };
 pub use async_trait::async_trait;
 pub use buffer::Buffer;

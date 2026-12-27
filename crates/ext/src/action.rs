@@ -12,7 +12,8 @@
 //! [`ActionOutcome::Later`] with a [`FormLater`]: the job fills it with the
 //! [`Form`] and a [`Continuation`] when it is done, the application shows the
 //! form through [`UiHost::form_later`] and runs the continuation with the
-//! values.
+//! values. One that shows a text it has to read first (a log) returns
+//! [`ActionOutcome::Text`] in the same way.
 //!
 //! # Worked example
 //!
@@ -299,6 +300,10 @@ pub enum ActionOutcome {
     /// [`UiHost::form_later`] and runs the [`Continuation`] with the values.
     /// Nothing arrives when the job fails or is cancelled.
     Later(FormLater),
+    /// A text the action is reading in the background; the application shows
+    /// it as [`UiHost::show`] does when it arrives, and an error as it
+    /// shows one of [`run`](Action::run).
+    Text(TextLater),
 }
 
 impl fmt::Debug for ActionOutcome {
@@ -315,6 +320,7 @@ impl fmt::Debug for ActionOutcome {
             Self::Hashes(hashes) => f.debug_tuple("Hashes").field(hashes).finish(),
             Self::Navigate(to) => f.debug_tuple("Navigate").field(to).finish(),
             Self::Later(_) => f.write_str("Later"),
+            Self::Text(_) => f.write_str("Text"),
         }
     }
 }
@@ -424,6 +430,33 @@ impl FormLater {
     /// Waits for the form; `None` when the job failed or was cancelled.
     pub async fn wait(self) -> Option<(Form, Continuation)> {
         self.0.await.ok()
+    }
+}
+
+/// Where the text an action shows later goes, its title first, or why there
+/// is none; dropping it unfilled shows nothing.
+pub type TextLaterSender = oneshot::Sender<Result<(String, String), Error>>;
+
+/// A text an action shows once it has been read: the receiving end of
+/// [`TextLater::channel`], carried by [`ActionOutcome::Text`].
+#[derive(Debug)]
+pub struct TextLater(oneshot::Receiver<Result<(String, String), Error>>);
+
+impl TextLater {
+    /// A sender for what reads the text and the receiver for the outcome.
+    #[must_use]
+    pub fn channel() -> (TextLaterSender, Self) {
+        let (tx, rx) = oneshot::channel();
+        (tx, Self(rx))
+    }
+
+    /// Waits for the title and the text; `None` when none comes.
+    ///
+    /// # Errors
+    ///
+    /// Why the text could not be read.
+    pub async fn wait(self) -> Result<Option<(String, String)>, Error> {
+        self.0.await.ok().transpose()
     }
 }
 
