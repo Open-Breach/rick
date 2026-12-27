@@ -41,6 +41,7 @@ preview-psd-layer-count = { $count ->
 preview-psd-simple-colours = colours converted simply
 preview-psd-in-greys = shown in greys
 preview-psd-no-spots = without the spot colours
+preview-psd-partly-damaged = partly damaged
 preview-psd-maybe-blank = may be blank: marked as having no merged picture
 
 # Why there is no picture; sentences in the pane.

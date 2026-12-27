@@ -557,6 +557,39 @@ fn a_damaged_list_of_layers_does_not_hide_the_picture() {
     assert!(!doc.status().iter().any(|part| part.contains("layer")));
 }
 
+#[test]
+fn a_damaged_resource_does_not_hide_the_picture() {
+    let sample = two().thumbnail(&jpeg(16, 8, [9, 90, 200]));
+    let part = "partly damaged".to_owned();
+    assert!(!open(sample.bytes()).status().contains(&part));
+    // One that is too short is passed over, and what comes after it read.
+    for data in [vec![], vec![0; 2]] {
+        for number in [1007, 1077] {
+            let mut sample = sample.clone();
+            sample.resources.insert(0, (number, data.clone()));
+            assert_eq!(shown(&sample).len(), 2, "{number} {data:?}");
+            assert!(open(sample.bytes()).psd.resources.thumbnail.is_some());
+        }
+    }
+    // One that goes on after the end of them all, and one that starts like
+    // none: what else there was is not known, which is said.
+    let mut sample = sample;
+    sample.resources.push((4000, vec![1; 8]));
+    let whole = sample.bytes();
+    let at = whole
+        .windows(6)
+        .rposition(|w| w == b"8BIM\x0f\xa0")
+        .unwrap_or_else(|| panic!("no resource"));
+    for at in [at, at + 9] {
+        let mut bytes = whole.clone();
+        bytes[at] = 0xff;
+        let mut doc = open(bytes);
+        assert_eq!(pixels(doc.render(0, req(9, 9))).2.len(), 2);
+        assert!(doc.psd.resources.thumbnail.is_some());
+        assert!(doc.status().contains(&part));
+    }
+}
+
 /// Opens and draws a file that may be anything. It gives a picture of the
 /// size it says or an error, and does not panic: `guarded` would hide that
 /// behind the message for a damaged file, so the parts are called without

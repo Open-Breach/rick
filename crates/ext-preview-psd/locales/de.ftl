@@ -41,6 +41,7 @@ preview-psd-layer-count = { $count ->
 preview-psd-simple-colours = Farben vereinfacht umgerechnet
 preview-psd-in-greys = in Graustufen gezeigt
 preview-psd-no-spots = ohne die Volltonfarben
+preview-psd-partly-damaged = teilweise beschädigt
 preview-psd-maybe-blank = vielleicht leer: als Datei ohne Gesamtbild gekennzeichnet
 
 # Warum kein Bild zu sehen ist; Sätze im Bereich.

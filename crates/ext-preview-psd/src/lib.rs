@@ -300,6 +300,9 @@ impl PsdDoc {
         if self.psd.resources.unmerged.is_some() {
             notes.push(t!("preview-psd-maybe-blank"));
         }
+        if self.psd.resources.damaged {
+            notes.push(t!("preview-psd-partly-damaged"));
+        }
         notes
     }
 }

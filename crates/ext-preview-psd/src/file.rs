@@ -163,6 +163,8 @@ pub(crate) struct Resources {
     pub clear: Option<u8>,
     /// Some channel is a spot colour, an ink of its own.
     pub spots: bool,
+    /// They could not be read to their end.
+    pub damaged: bool,
 }
 
 /// A file with all that is said about it and the place of its picture.
@@ -215,7 +217,11 @@ fn parts(
 
     let size = input.u32()?;
     let end = input.end_of(size.into(), len)?;
-    read_resources(input, end, resources)?;
+    // The picture after them may be whole all the same.
+    match read_resources(input, end, resources) {
+        Err(PsdError::Damaged) => resources.damaged = true,
+        read => read?,
+    }
     input.seek(end)?;
 
     let size = input.length(header.large)?;
@@ -269,7 +275,7 @@ fn read_resources(input: &mut Input, end: u64, into: &mut Resources) -> Result<(
         let signature = input.array::<4>()?;
         // Photoshop's own, and those of ImageReady and two others.
         if !matches!(&signature, b"8BIM" | b"MeSa" | b"AgHg" | b"PHUT" | b"DCSR") {
-            break;
+            return Err(PsdError::Damaged);
         }
         let number = input.u16()?;
         let name = u64::from(input.u8()?);
@@ -326,9 +332,9 @@ fn read_resource(
         }
         // How each channel after the colours is shown; the last byte of an
         // entry that counts is its kind. 1077 came with Photoshop CS3.
-        1007 | 1077 => {
+        1007 | 1077 if size >= 4 => {
             let entry = if number == 1077 {
-                input.end_of(4, end).and_then(|at| input.seek(at))?;
+                input.u32()?;
                 13
             } else {
                 14
