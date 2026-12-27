@@ -31,16 +31,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event};
-use ext::{ActionId, Form, Invocation, Level, UiHost, Value, Values};
+use ext::{ActionId, Extension, Form, Invocation, Level, UiHost, Value, Values};
 use ext_installer::fixtures::{
     AppImageFixture, Fixture, other_machine, this_machine, tiny_appimage, tiny_elf,
 };
 use ext_installer::record::{Layout, Record};
 use model::{JobState, SelectionChange};
 use platform::{ConfigDir, Fake};
-use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
+use plugins_native::{Host, Options, PluginStatus, Source};
 use tests::local;
 use types::Progress;
+
+use crate::boundary::{install_library, library};
 
 /// A UI whose form answers the script sets in advance; confirms everything.
 #[derive(Default)]
@@ -108,19 +110,31 @@ struct Driver {
 }
 
 impl Driver {
+    /// The app with the installer compiled in.
     fn new(start: &Path) -> Self {
         Self::with(start, ext_installer::InstallerExtension::new())
     }
 
-    /// The app with this installer loaded: the plugin as it ships, or one
-    /// on a machine whose libraries the test names.
+    /// The app with the plugin as it ships.
+    fn shipped(start: &Path) -> Self {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let installer = shipped_on(&fake);
+        Self::on(fake, start, installer)
+    }
+
+    /// The app with this installer, which may be one on a machine whose
+    /// libraries the test names.
     fn with(start: &Path, installer: ext_installer::InstallerExtension) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        Self::on(fake, start, Arc::new(installer))
+    }
+
+    fn on(fake: Arc<Fake>, start: &Path, installer: Arc<dyn Extension>) -> Self {
         let ui = Arc::new(Scripted::default());
         let app = App::new(Config {
             platform: fake.clone(),
             ui: ui.clone(),
-            extensions: vec![Arc::new(installer)],
+            extensions: vec![installer],
             config_dir: Some(fake.config_dir()),
             start: Some(local(start)),
         });
@@ -267,6 +281,23 @@ impl Driver {
     }
 }
 
+/// The plugin as it ships, behind the C interface, on the machine `fake`.
+/// It stays loaded.
+pub(crate) fn shipped_on(fake: &Arc<Fake>) -> Arc<dyn Extension> {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    install_library(dir.path(), library("ext_installer"));
+    let host: &'static Host = Box::leak(Box::new(Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: Some(fake.clone()),
+        ..Options::default()
+    })));
+    assert_eq!(host.plugins()[0].status, PluginStatus::Loaded);
+    assert!(host.loaded()[0].protocols().is_some(), "it has moved");
+    let _ = dir.keep();
+    let mut extensions = host.extensions();
+    extensions.pop().unwrap_or_else(|| panic!("no installer"))
+}
+
 /// The error notifications among `events`.
 fn errors(events: &[Event]) -> Vec<String> {
     events
@@ -315,15 +346,25 @@ fn files_under(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn install_launch_update_collide_path_mode_and_uninstall_through_the_app() {
+    install_launch_update_collide_path_mode_and_uninstall(Driver::new);
+}
+
+/// The same with the plugin that ships.
+#[test]
+fn install_launch_update_collide_path_mode_and_uninstall_as_it_ships() {
+    install_launch_update_collide_path_mode_and_uninstall(Driver::shipped);
+}
+
+#[allow(clippy::too_many_lines)]
+fn install_launch_update_collide_path_mode_and_uninstall(app: fn(&Path) -> Driver) {
     if !ext_installer::supported() {
         eprintln!("the installer is Linux only; skipping");
         return;
     }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     ext_installer::fixtures::write_all(dir.path()).unwrap_or_else(|e| panic!("{e}"));
-    let mut d = Driver::new(dir.path());
+    let mut d = app(dir.path());
     let home = d.fake.home_dir();
     let before = files_under(&home);
     let layout = d.layout();
@@ -491,6 +532,16 @@ fn install_launch_update_collide_path_mode_and_uninstall_through_the_app() {
 /// another machine is refused: nothing is started and its bit stays off.
 #[test]
 fn run_and_enter_start_an_appimage_through_the_app() {
+    run_and_enter_start_an_appimage(Driver::new);
+}
+
+/// The same with the plugin that ships.
+#[test]
+fn run_and_enter_start_an_appimage_as_it_ships() {
+    run_and_enter_start_an_appimage(Driver::shipped);
+}
+
+fn run_and_enter_start_an_appimage(app: fn(&Path) -> Driver) {
     if !ext_installer::supported() {
         eprintln!("the installer is Linux only; skipping");
         return;
@@ -520,7 +571,7 @@ fn run_and_enter_start_an_appimage_through_the_app() {
     Fixture::GuiWithDesktop
         .write(&root)
         .unwrap_or_else(|e| panic!("{e}"));
-    let mut driver = Driver::new(&root);
+    let mut driver = app(&root);
 
     // Run, from the menu.
     driver.select(&["fix-tool"]);
@@ -583,8 +634,18 @@ fn run_and_enter_start_an_appimage_through_the_app() {
 /// leaves the home as it was. The downloaded files keep their bytes and
 /// stay without the execute bit.
 #[test]
-#[allow(clippy::too_many_lines)]
 fn an_appimage_installs_updates_and_uninstalls_through_the_app() {
+    an_appimage_installs_updates_and_uninstalls(Driver::new);
+}
+
+/// The same with the plugin that ships.
+#[test]
+fn an_appimage_installs_updates_and_uninstalls_as_it_ships() {
+    an_appimage_installs_updates_and_uninstalls(Driver::shipped);
+}
+
+#[allow(clippy::too_many_lines)]
+fn an_appimage_installs_updates_and_uninstalls(app: fn(&Path) -> Driver) {
     if !ext_installer::supported() {
         eprintln!("the installer is Linux only; skipping");
         return;
@@ -603,7 +664,7 @@ fn an_appimage_installs_updates_and_uninstalls_through_the_app() {
             .unwrap_or_else(|e| panic!("{e}"))
             .map(|mode| mode & 0o7777)
     };
-    let mut d = Driver::new(&root);
+    let mut d = app(&root);
     let home = d.fake.home_dir();
     let before = files_under(&home);
     let layout = d.layout();
@@ -865,6 +926,16 @@ fn big_archive(dir: &Path) -> (PathBuf, u64) {
 /// finish, the form opens and the install runs.
 #[test]
 fn reading_the_archive_is_a_job_that_returns_at_once_and_cancels_cleanly() {
+    reading_the_archive_returns_at_once_and_cancels_cleanly(Driver::new);
+}
+
+/// The same with the plugin that ships.
+#[test]
+fn reading_the_archive_is_a_job_that_returns_at_once_and_cancels_cleanly_as_it_ships() {
+    reading_the_archive_returns_at_once_and_cancels_cleanly(Driver::shipped);
+}
+
+fn reading_the_archive_returns_at_once_and_cancels_cleanly(app: fn(&Path) -> Driver) {
     if !ext_installer::supported() {
         eprintln!("the installer is Linux only; skipping");
         return;
@@ -872,7 +943,7 @@ fn reading_the_archive_is_a_job_that_returns_at_once_and_cancels_cleanly() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let (archive, size) = big_archive(dir.path());
     assert!(size > 290 << 20, "{size} bytes");
-    let mut d = Driver::new(dir.path());
+    let mut d = app(dir.path());
     let home = d.fake.home_dir();
     let before = files_under(&home);
     let name = archive
@@ -957,35 +1028,11 @@ fn reading_the_archive_is_a_job_that_returns_at_once_and_cancels_cleanly() {
     );
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
 #[test]
 fn the_installer_plugin_loads_through_the_host_on_every_platform() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plugins = dir.path().join("plugins");
-    let library = deps_dir().join(format!(
-        "{}ext_installer{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(library.is_file(), "not built: {}", library.display());
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
-    toml.library = Library::for_crate("ext_installer");
-    let plugin_dir = plugins.join(&toml.id);
-    toml.write(&plugin_dir.join(MANIFEST_FILE))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let file = toml
-        .library
-        .for_os(std::env::consts::OS)
-        .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, plugin_dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    install_library(&plugins, library("ext_installer"));
 
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Host::load(&Options {
