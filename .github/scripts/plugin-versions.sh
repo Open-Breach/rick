@@ -10,7 +10,9 @@
 # this commit has behind it. A plugin changed when a file of its crate did,
 # the README and the tests aside. What changed in a crate it links does not
 # count: whether a plugin needs that is for whoever changes it to say, and
-# the crates it could be are printed.
+# the crates it could be are printed. The GStreamer runtime of the media
+# plugin's packages is not in its crate and counts, by its version in
+# release.yml.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -18,6 +20,7 @@ last="${1:-$(git describe --tags --abbrev=0 --match 'v*.*.*' --exclude '*-*' HEA
 echo "compared with $last"
 
 version_of() { sed -n 's/^version = "\(.*\)"$/\1/p' | head -1; }
+runtime_at() { git show "$1:.github/workflows/release.yml" | sed -n 's/^  GSTREAMER_VERSION: "\(.*\)"$/\1/p'; }
 # The version of the workspace, which a plugin had before it had its own.
 then_all="$(git show "$last:Cargo.toml" | version_of)"
 links="$(cargo metadata --no-deps --format-version 1 --locked)"
@@ -44,6 +47,9 @@ for manifest in crates/ext-*/Cargo.toml; do
     fi
   elif ! git diff --quiet "$last" HEAD -- "$dir" ":!$dir/README.md" ":!$dir/tests" ":!$dir/src/tests.rs" ":!$dir/src/tests"; then
     echo "::error::$crate changed since $last and is still $now: give it a new version in $manifest"
+    failed=yes
+  elif [ "$crate" = ext-preview-media ] && [ "$(runtime_at "$last")" != "$(runtime_at HEAD)" ]; then
+    echo "::error::the GStreamer runtime of $crate changed since $last and it is still $now: give it a new version in $manifest"
     failed=yes
   else
     shared=""

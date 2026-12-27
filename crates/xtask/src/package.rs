@@ -91,6 +91,8 @@ impl Published {
     /// Reads `index`, the registry's `index.json` (`docs/spec.md` 7.2 in
     /// Open-Breach/trebuchet), for `platform`, without the builds of the
     /// release `rick`: one that is made again packages the same plugins.
+    /// Nor does a build without a `protocol` count: no other release loads
+    /// it.
     ///
     /// # Errors
     ///
@@ -109,6 +111,7 @@ impl Published {
                     (plugin["id"].as_str(), build["version"].as_str())
                     && build["platform"] == platform
                     && build["app_version"] != rick
+                    && build["protocol"].is_u64()
                 {
                     let versions = published.entry(id.to_owned()).or_default();
                     versions.insert(version.to_owned());
@@ -758,7 +761,7 @@ mod tests {
         // versions and platforms.
         let index = |git: &[(&str, &str)], s3: &[(&str, &str)]| {
             let builds = |of: &[(&str, &str)]| {
-                let build = |(version, platform): &(&str, &str)| serde_json::json!({"version": version, "platform": platform, "app_version": "9.9.8"});
+                let build = |(version, platform): &(&str, &str)| serde_json::json!({"version": version, "platform": platform, "app_version": "9.9.8", "protocol": 2});
                 of.iter().map(build).collect::<Vec<_>>()
             };
             let plugins = serde_json::json!([
@@ -808,6 +811,9 @@ mod tests {
         // The release made once more: what it published itself is made again.
         let own = index(&here, &here).replace("9.9.8", "9.9.9");
         assert_eq!(made(&own, "again"), ["git", "vfs-s3"]);
+        // A build only the release it was made with loads is none for this.
+        let before = index(&here, &here).replace(r#""protocol":2"#, r#""other":2"#);
+        assert_eq!(made(&before, "no-protocol"), ["git", "vfs-s3"]);
         // A file that is no index stops the release.
         assert!(Published::read("{}", "linux-x64", "9.9.9").is_err());
         assert!(Published::read("<html>", "linux-x64", "9.9.9").is_err());

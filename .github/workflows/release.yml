@@ -91,7 +91,8 @@ env:
   CARGO_TERM_COLOR: always
   TAG: ${{ inputs.tag || github.ref_name }}
   # The GStreamer release whose official macOS and Windows packages the
-  # archives bundle; Linux builds against the system packages.
+  # archives bundle; Linux builds against the system packages. Another one
+  # needs a new version of ext-preview-media, whose packages carry it.
   GSTREAMER_VERSION: "1.28.8"
 jobs:
   licenses:

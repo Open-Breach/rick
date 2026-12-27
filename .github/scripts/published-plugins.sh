@@ -12,8 +12,9 @@
 #   <dir>        where the packages go
 #
 # Of a plugin the manifest does not list, the build of the highest version
-# that has a protocol; one without loads in the release it was made with and
-# no other.
+# among those of the releases up to this one that have a protocol: one without
+# loads in the release it was made with and no other, and a later release may
+# speak what this one does not.
 set -euo pipefail
 index="$1" manifest="$2" platform="$3" dir="$4"
 mkdir -p "$dir"
@@ -27,10 +28,12 @@ while IFS=$'\t' read -r url sha256; do
   echo "$sha256  $file" | $sum -c -
   count=$((count + 1))
 done < <(jq -r --arg platform "$platform" --slurpfile manifest "$manifest" '
+  def key: split(".") | map(tonumber? // 0);
   ($manifest[0].plugins | map(.id)) as $here
+  | ($manifest[0].app_version | key) as $rick
   | .apps.rick.plugins[]
   | select(.id as $id | $here | index($id) | not)
-  | [.builds[] | select(.platform == $platform and .protocol != null)]
-  | max_by(.version | split(".") | map(tonumber? // 0))
+  | [.builds[] | select(.platform == $platform and .protocol != null and (.app_version | key) <= $rick)]
+  | max_by(.version | key)
   | select(. != null) | [.url, .sha256] | @tsv' "$index")
 echo "$count packages of the registry in $dir"
