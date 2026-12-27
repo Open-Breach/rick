@@ -21,12 +21,13 @@ jobs:
       - name: measure
         shell: bash
         run: |
-          export DYLD_LIBRARY_PATH="$PWD/target/release:$PWD/target/release/deps:$(rustc --print sysroot)/lib"
+          export DYLD_LIBRARY_PATH="$PWD/target/release:$PWD/target/release/deps:$(rustc --print target-libdir)"
           mkdir folder && for i in $(seq 100); do echo x > "folder/file-$i.txt"; done
           for i in 1 2 3; do ./target/release/start-loop folder 20; done
           ./target/release/start-loop folder 300 &
-          sleep 2
-          sample "$!" 10 1 -mayDie -file sample.txt || true
+          pid=$!
+          sleep 1
+          sample "$pid" 8 1 -mayDie -file sample.txt || true
           wait
           ls -la /System/Library/Fonts | head -60
           echo "::group::sample"; cat sample.txt | head -4000; echo "::endgroup::"

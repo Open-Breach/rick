@@ -50,6 +50,25 @@ fn main() {
                 ui.label("The quick brown fox jumps over the lazy dog 0123456789");
             })
         });
+        // The sizes and weights of Rick's own window.
+        let ctx = egui::Context::default();
+        ui_egui::fonts::install(&ctx, &fonts);
+        for pass in ["first", "second"] {
+            let started = Instant::now();
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for size in [11.0, 12.0, 13.0] {
+                    for font in [
+                        egui::FontId::proportional(size),
+                        egui::FontId::monospace(size),
+                        ui_egui::fonts::medium(size),
+                    ] {
+                        let text = "The quick brown fox jumps over the lazy dog 0123456789";
+                        ui.label(egui::RichText::new(text).font(font));
+                    }
+                }
+            });
+            println!("nine fonts, {name}, {pass} frame: {:?}", started.elapsed());
+        }
     }
     let (mut apps, mut news, mut rest) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..n {
