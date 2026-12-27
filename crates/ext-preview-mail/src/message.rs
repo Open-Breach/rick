@@ -675,12 +675,14 @@ impl<'m> Reader<'m> {
         } else {
             Wrap::Fixed
         };
-        for line in text.lines() {
-            match line.trim_end() {
-                "-----BEGIN PGP MESSAGE-----" => self.protection.encrypted = true,
-                "-----BEGIN PGP SIGNED MESSAGE-----" => self.protection.signed = true,
-                _ => {}
+        // In the middle of a text they are only quoted.
+        match text.trim_start().lines().next().map(str::trim_end) {
+            Some("-----BEGIN PGP MESSAGE-----") => {
+                let after = text.split_once("-----END PGP MESSAGE-----");
+                self.protection.encrypted |= after.is_none_or(|(_, after)| after.trim().is_empty());
             }
+            Some("-----BEGIN PGP SIGNED MESSAGE-----") => self.protection.signed = true,
+            _ => {}
         }
         let (blocks, cut) = text::render(self.take(&text), wrap);
         self.cut |= cut;

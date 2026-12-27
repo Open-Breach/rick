@@ -393,6 +393,31 @@ fn what_a_message_is_wrapped_in_is_told_and_not_checked() {
     );
     let armoured = "Subject: s\n\n-----BEGIN PGP MESSAGE-----\n\nxx\n-----END PGP MESSAGE-----\n";
     assert!(open(armoured).mail.protection.encrypted);
+    // Neither a cut one nor blank lines make it less so.
+    assert!(
+        open(armoured.replace("-----END PGP MESSAGE-----", "\n"))
+            .mail
+            .protection
+            .encrypted
+    );
+    let clear = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nhi\n";
+    assert!(
+        open(format!("Subject: s\n\n{clear}"))
+            .mail
+            .protection
+            .signed
+    );
+    // One in a text that can be read is not the message.
+    let block = armoured.trim_start_matches("Subject: s\n\n");
+    for quoted in [
+        format!("It looks like this:\n{block}See you tomorrow."),
+        format!("It looks like this:\n{block}"),
+        format!("{block}See you tomorrow."),
+        format!("It looks like this:\n{clear}"),
+    ] {
+        let doc = open(format!("Subject: s\n\n{quoted}"));
+        assert_eq!(doc.mail.protection, message::Protection::default());
+    }
 }
 
 #[test]
