@@ -323,7 +323,8 @@ fn read_resource(
             let across = input.u32()?;
             input.u32()?;
             let down = input.u32()?;
-            if across > 0 && down > 0 {
+            // Some writers have a whole number here, which is next to none.
+            if across.min(down) >= 1 << 16 {
                 into.resolution = Some((f64::from(across) / 65536.0, f64::from(down) / 65536.0));
             }
         }

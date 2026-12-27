@@ -521,6 +521,9 @@ fn the_facts_and_the_names_of_the_layers_are_there() {
         let expected = expected.map(|(kind, name)| (kind.to_owned(), name.to_owned()));
         assert_eq!(listed(&doc), expected);
     }
+    // A whole number where the point is in the middle says nothing.
+    sample.resources = vec![(1005, [0, 0, 0, 72, 0, 1, 0, 1].repeat(2))];
+    assert_eq!(row(&open(sample.bytes()), "preview-psd-resolution"), None);
     assert_eq!(format_resolution((72.0, 118.110_2)), "72 × 118.11 ppi");
     assert_eq!(format_size(96 << 20), "96.0 MiB");
 }
