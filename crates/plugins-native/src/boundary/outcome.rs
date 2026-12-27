@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
-use ext::{ActionOutcome, Compare, Continuation, FormLater, JobRunner, UndoCommand, View};
+use ext::{
+    ActionOutcome, Compare, Continuation, FormLater, JobRunner, Selector, UndoCommand, View,
+};
 use plugin_abi::args::{Args, Fault};
 use plugin_abi::contract::{
-    COMPARE_RESULT, Call, LATER_FORM, OUTCOME, REST_RUN, UNDO_REDO, UNDO_UNDO,
+    COMPARE_RESULT, Call, LATER_FORM, OUTCOME, REST_RUN, SELECT_MATCHES, UNDO_REDO, UNDO_UNDO,
 };
 use plugin_abi::link::{Remote, Said};
 use types::{Error, JobId};
@@ -34,6 +36,8 @@ pub(super) fn outcome(mut answer: Args<'_>) -> Result<ActionOutcome, Fault> {
             }))
         }
         "compare" => ActionOutcome::View(View::Compare(compare(answer.record("compare")?)?)),
+        "navigate" => ActionOutcome::Navigate(answer.location("navigate")?.clone()),
+        "select" => ActionOutcome::Select(selector(answer.record("select")?)?),
         "later" => ActionOutcome::Later(later(&answer.object("later")?)?),
         _ => ActionOutcome::Done,
     })
@@ -66,6 +70,23 @@ impl UndoCommand for Step {
     fn label(&self) -> String {
         self.label.clone()
     }
+}
+
+/// The rows `record` stands for. One the plugin does not answer for is not
+/// selected.
+fn selector(mut record: Args<'_>) -> Result<Selector, Fault> {
+    let rows = record.object("object")?;
+    Ok(Selector {
+        replace: record.bool("replace"),
+        matches: Arc::new(move |entry| {
+            let yes = rows.call(
+                &SELECT_MATCHES,
+                |args| args.entries("entry", std::slice::from_ref(entry)),
+                |answer| Ok(answer.bool("yes")),
+            );
+            yes.unwrap_or(false)
+        }),
+    })
 }
 
 /// The comparison `record` describes, which is there once the plugin has

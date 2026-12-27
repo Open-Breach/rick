@@ -1,21 +1,45 @@
 //! The user's desktop, as far as a plugin may use it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ext::Host;
 use platform::paths::to_path;
-use plugin_abi::args::{Args, Fault, Pack, bad};
-use plugin_abi::contract::{Call, DESKTOP_OPEN_TERMINAL};
+use plugin_abi::args::{Args, Fault, Pack, bad, missing};
+use plugin_abi::contract::{Call, DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED, DESKTOP_VOLUMES};
 use plugin_abi::link::Object;
 
 pub(super) struct Desktop(pub(super) Arc<dyn Host>);
 
 impl Object for Desktop {
-    fn call(&self, call: &'static Call, args: Args<'_>, _: &mut Pack<'_>) -> Result<(), Fault> {
+    fn call(
+        &self,
+        call: &'static Call,
+        args: Args<'_>,
+        answer: &mut Pack<'_>,
+    ) -> Result<(), Fault> {
+        if call.name == DESKTOP_VOLUMES.name {
+            let volumes = self.0.volumes()?;
+            answer.records("volumes", volumes, |record, volume| {
+                record.path("mount_point", volume.mount_point.as_path().into());
+                if let Some(free) = volume.free {
+                    record.uint("free", free);
+                }
+                record.bool("app_image", volume.app_image);
+            });
+            return Ok(());
+        }
+        let dir = args.path("dir").ok_or_else(|| bad("no folder"))?;
+        if call.name == DESKTOP_RUN_DETACHED.name {
+            let program = args.system_path("program");
+            let program = program.ok_or_else(|| missing("program"))?;
+            let given = args.system_paths("args")?;
+            let given: Vec<_> = given.into_iter().map(PathBuf::into_os_string).collect();
+            return Ok(self.0.run_detached(&program, &given, &to_path(&dir)?)?);
+        }
         if call.name != DESKTOP_OPEN_TERMINAL.name {
             return Err(Fault::UnknownCall);
         }
-        let dir = args.path("dir").ok_or_else(|| bad("no folder"))?;
         let command: Vec<String> = args
             .texts("command")
             .into_iter()

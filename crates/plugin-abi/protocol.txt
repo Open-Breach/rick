@@ -624,6 +624,8 @@ protocol 2
   enumeration outcome 4 undoable
   enumeration outcome 5 compare
   enumeration outcome 6 later
+  enumeration outcome 7 navigate
+  enumeration outcome 8 select
   enumeration control-kind: an unknown one is passed over
   enumeration control-kind 1 toggle
   enumeration control-kind 2 pointer
@@ -687,8 +689,12 @@ protocol 2
   flags compared-given 1 dir
   flags compared-given 2 size
   flags compared-given 4 modified
+  record manifest has commands: list of record command-spec, optional
+  record command-spec has name: text
+  record command-spec has help: text
   record contribution has setting: record field, optional
   record contribution has search_index: record search-index, optional
+  record contribution has command: record command, optional
   record field has key: text
   record field has kind: text of field-kind
   record field has label: text, optional
@@ -735,6 +741,8 @@ protocol 2
   record compare has title: text
   record compare has left: text
   record compare has right: text
+  record select has object: handle
+  record select has replace: bool
   record text-diff has left: structures RickBytes
   record text-diff has right: structures RickBytes
   record text-diff has hunks: structures RickHunk
@@ -747,6 +755,11 @@ protocol 2
   record search-index has object: handle
   record search-index has id: text
   record search-index has under: location, optional
+  record command has object: handle
+  record command has name: text
+  record volume has mount_point: path
+  record volume has free: uint, optional
+  record volume has app_image: bool
   record facts has controls: list of record control, optional
   record facts has content: record content, optional
   record facts has playback: handle, optional
@@ -796,6 +809,12 @@ protocol 2
   call desktop.open_terminal answers at once
   call desktop.open_terminal takes dir: path
   call desktop.open_terminal takes command: list of text, optional
+  call desktop.volumes answers when it is done, from a worker
+  call desktop.volumes gives volumes: list of record volume
+  call desktop.run_detached answers at once
+  call desktop.run_detached takes program: path
+  call desktop.run_detached takes args: list of path
+  call desktop.run_detached takes dir: path
   call ui.form answers at once
   call ui.form takes form: record form
   call ui.form gives values: list of record value, optional
@@ -803,6 +822,7 @@ protocol 2
   call form.preview takes values: list of record value
   call form.preview gives rows: structures RickPreviewRow
   call plugin.register takes config_dir: path, optional
+  call plugin.register takes home_dir: path, optional
   call plugin.register takes settings: handle, optional
   call plugin.register takes desktop: handle, optional
   call document.set_control answers at once
@@ -832,6 +852,24 @@ protocol 2
   call actions.run gives undo: record undo, optional
   call actions.run gives compare: record compare, optional
   call actions.run gives later: handle, optional
+  call actions.run gives navigate: location, optional
+  call actions.run gives select: record select, optional
+  call command.run answers at once
+  call command.run takes args: list of text
+  call command.run takes cwd: path
+  call command.run takes pane: uint
+  call command.run takes location: location
+  call command.run takes jobs: handle
+  call command.run takes ui: handle
+  call command.run gives outcome: text of outcome, optional
+  call command.run gives job: uint, optional
+  call command.run gives console: handle, optional
+  call command.run gives undo: record undo, optional
+  call command.run gives compare: record compare, optional
+  call command.run gives later: handle, optional
+  call command.run gives navigate: location, optional
+  call command.run gives select: record select, optional
+  call command.run gives says: text, optional
   call undo.undo answers at once
   call undo.undo takes jobs: handle
   call undo.redo answers at once
@@ -853,6 +891,11 @@ protocol 2
   call rest.run gives undo: record undo, optional
   call rest.run gives compare: record compare, optional
   call rest.run gives later: handle, optional
+  call rest.run gives navigate: location, optional
+  call rest.run gives select: record select, optional
+  call select.matches answers at once
+  call select.matches takes entry: structures RickEntry
+  call select.matches gives yes: bool
   call job.run sends question: uint, optional
   call job.run sends source: location, optional
   call job.run sends target: location, optional

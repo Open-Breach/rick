@@ -112,6 +112,7 @@ pub fn supported() -> bool {
 pub struct InstallerExtension {
     manifest: Manifest,
     /// The libraries a test puts in the place of the machine's.
+    #[cfg(any(test, feature = "fixtures"))]
     libraries: Option<install::Libraries>,
 }
 
@@ -142,6 +143,7 @@ impl InstallerExtension {
                 connections: &[],
                 commands: actions::COMMANDS,
             },
+            #[cfg(any(test, feature = "fixtures"))]
             libraries: None,
         }
     }
@@ -195,7 +197,13 @@ impl Extension for InstallerExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(InstallerExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(InstallerExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

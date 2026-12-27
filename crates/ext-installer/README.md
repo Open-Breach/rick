@@ -61,7 +61,9 @@ library by: where the loader cache and the library folders lack it, *Run*
 stops with the warning and its install lines, and an install works and
 carries the warning in its summary.
 The plugin loads on every platform, and its actions are hidden and its view
-answers "unsupported on this platform" anywhere but Linux. It depends on
-`ext`, `types` and `sys` only (the tar and zip crates and the SquashFS reader are
-its own); `rick` (behind `installer`) and `tests` link it, and the plugin
+answers "unsupported on this platform" anywhere but Linux. It ships behind
+the C interface (specs/plugin-boundary.md): `cargo xtask boundary` builds it
+with the feature `boundary`. It may depend on `ext`, `types` and `sys`, and
+with `boundary` on `plugin-sdk` (the tar and zip crates and the SquashFS
+reader are its own); `rick` (behind `installer`) and `tests` link it, and the plugin
 host loads it.

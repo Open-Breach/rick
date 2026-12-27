@@ -13,6 +13,7 @@
 //! and it stays loaded: the next call may work.
 
 mod action;
+mod command;
 mod console;
 mod decorator;
 mod desktop;
@@ -28,8 +29,8 @@ use std::sync::{Arc, OnceLock};
 
 use ext::i18n::FluentValue;
 use ext::{
-    API_VERSION, ColumnDef, ColumnId, Host, Manifest, Platforms, Points, Registry, SearchScope,
-    SettingsSchema, SettingsStore, Text, Version,
+    API_VERSION, ColumnDef, ColumnId, CommandSpec, Host, Manifest, Platforms, Points, Registry,
+    SearchScope, SettingsSchema, SettingsStore, Text, Version,
 };
 use plugin_abi::args::{Args, Fault, Pack, bad};
 use plugin_abi::contract::{
@@ -163,7 +164,8 @@ fn all_kept(texts: &[&str]) -> &'static [&'static str] {
 #[derive(Default)]
 pub struct Services {
     /// Knows the folder of `rick.toml` and of the plugins' own files, and
-    /// opens the user's terminal.
+    /// the user's, lists the volumes, starts a program and opens the user's
+    /// terminal.
     pub host: Option<Arc<dyn Host>>,
     /// The values of the settings.
     pub settings: Option<Arc<dyn SettingsStore>>,
@@ -236,6 +238,9 @@ fn register(
                     if let Ok(dir) = host.config_dir() {
                         args.path("config_dir", dir.as_path().into());
                     }
+                    if let Ok(dir) = host.home_dir() {
+                        args.path("home_dir", dir.as_path().into());
+                    }
                     args.object("desktop", Arc::new(desktop::Desktop(host)));
                 }
                 if let Some(settings) = services.settings {
@@ -256,7 +261,7 @@ fn register(
 /// Reads what the plugin registered.
 fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> {
     let link = Arc::clone(answer.link());
-    let manifest = manifest(&answer.record("manifest")?)?;
+    let manifest = manifest(&mut answer.record("manifest")?)?;
     let id = *id.get_or_init(|| manifest.id);
     let mut registry = Registry::new();
     let actions = Arc::new(action::Actions::new(link.other_side()));
@@ -306,6 +311,11 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
                 let remote = one.object("object")?;
                 registry.search_index(Arc::new(search::Remote::new(id, scope, remote)));
             }
+            "command" => {
+                let name = name(&link, one.some_text("name")?)?;
+                let remote = one.object("object")?;
+                registry.command(Arc::new(command::Remote::new(name, remote)));
+            }
             "setting" => {
                 let field = one.field()?;
                 if field.kind.is_setting() {
@@ -340,12 +350,28 @@ fn provider(link: &Link, record: &mut Args<'_>) -> Result<Proxy, Fault> {
     Ok(Proxy::new(id, record.object("object")?))
 }
 
-fn manifest(record: &Args<'_>) -> Result<Manifest, Fault> {
-    let text = |key| record.some_text(key).map(kept);
+/// The subcommands a plugin's manifest declares, kept for good.
+fn commands(record: &mut Args<'_>) -> Result<&'static [CommandSpec], Fault> {
+    let commands = record
+        .records("commands")
+        .iter()
+        .map(|command| {
+            Ok(CommandSpec {
+                name: kept(command.some_text("name")?),
+                help: kept(command.some_text("help")?),
+            })
+        })
+        .collect::<Result<Vec<_>, Fault>>()?;
+    Ok(Box::leak(commands.into_boxed_slice()))
+}
+
+fn manifest(record: &mut Args<'_>) -> Result<Manifest, Fault> {
     // A point or a platform of a newer Rick is none of this one's.
     let points = record.texts("points");
     let platforms = record.texts("platforms");
     let requires = record.uint("requires");
+    let commands = commands(record)?;
+    let text = |key| record.some_text(key).map(kept);
     Ok(Manifest {
         id: ExtId(text("id")?),
         name: text("name")?,
@@ -365,6 +391,6 @@ fn manifest(record: &Args<'_>) -> Result<Manifest, Fault> {
         previews: all_kept(&record.texts("previews")),
         markers: all_kept(&record.texts("markers")),
         connections: &[],
-        commands: &[],
+        commands,
     })
 }

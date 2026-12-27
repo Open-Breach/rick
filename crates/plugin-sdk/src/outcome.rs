@@ -3,9 +3,11 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ext::{ActionOutcome, Compare, Continuation, FormLater, UndoCommand, View};
+use ext::{ActionOutcome, Compare, Continuation, FormLater, Selector, UndoCommand, View};
 use plugin_abi::args::{Args, Fault, Pack};
-use plugin_abi::contract::{COMPARE_RESULT, Call, LATER_FORM, REST_RUN, UNDO_REDO, UNDO_UNDO};
+use plugin_abi::contract::{
+    COMPARE_RESULT, Call, LATER_FORM, REST_RUN, SELECT_MATCHES, UNDO_REDO, UNDO_UNDO,
+};
 use plugin_abi::link::{Link, Object, Started};
 use types::Error;
 
@@ -47,6 +49,17 @@ pub(crate) fn outcome(
         ActionOutcome::Later(later) => {
             answer.name("outcome", "later");
             answer.object("later", Arc::new(Later(Mutex::new(Some(later)))));
+        }
+        ActionOutcome::Navigate(to) => {
+            answer.name("outcome", "navigate");
+            answer.own_location("navigate", to);
+        }
+        ActionOutcome::Select(selector) => {
+            answer.name("outcome", "select");
+            answer.record("select", |record| {
+                record.bool("replace", selector.replace);
+                record.object("object", Arc::new(Selects(selector)));
+            });
         }
         _ => {
             return Err(Fault::Failed(Error::Unsupported(
@@ -94,6 +107,24 @@ struct Back<'a>(
 impl Drop for Back<'_> {
     fn drop(&mut self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = self.1.take();
+    }
+}
+
+/// What tells the rows an action wants selected.
+struct Selects(Selector);
+
+impl Object for Selects {
+    fn call(
+        &self,
+        call: &'static Call,
+        args: Args<'_>,
+        answer: &mut Pack<'_>,
+    ) -> Result<(), Fault> {
+        if call.name != SELECT_MATCHES.name {
+            return Err(Fault::UnknownCall);
+        }
+        answer.bool("yes", (self.0.matches)(&args.entry("entry")?));
+        Ok(())
     }
 }
 

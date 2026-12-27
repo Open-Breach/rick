@@ -419,14 +419,14 @@ fn the_actions_of_a_plugin_answer_together_and_ask_the_user() {
 }
 
 /// A user who fills forms with `values`, or closes them.
-struct Fills(Option<fn(&mut Values)>, Mutex<Vec<String>>);
+pub(crate) struct Fills(Option<fn(&mut Values)>, Mutex<Vec<String>>);
 
 impl Fills {
-    fn new(values: Option<fn(&mut Values)>) -> Self {
+    pub(crate) fn new(values: Option<fn(&mut Values)>) -> Self {
         Self(values, Mutex::default())
     }
 
-    fn fill(&self, form: &Form) -> Option<Values> {
+    pub(crate) fn fill(&self, form: &Form) -> Option<Values> {
         // As it was asked with, and its preview is the plugin's.
         assert_eq!(format!("{form:?}"), format!("{:?}", leads_to::form()));
         let mut values = form.defaults();

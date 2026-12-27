@@ -14,11 +14,12 @@ use crate::Result;
 
 /// The plugins that have moved behind the C interface: the bundle takes
 /// their libraries from here. Built by their feature `boundary`.
-pub const MOVED: [&str; 16] = [
+pub const MOVED: [&str; 17] = [
     "ext-action-compare",
     "ext-action-compress",
     "ext-action-rename",
     "ext-action-terminal",
+    "ext-installer",
     "ext-preview-3d",
     "ext-preview-archive",
     "ext-preview-hex",
