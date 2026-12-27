@@ -246,8 +246,10 @@ the pull request that brought the change.
   *Needs a newer Rick* or *Built for an older Rick* (#450).
 - Rick starts faster. On Linux it asked for the system's fonts one after the
   other and waited; now it asks for all of them at once while the window
-  opens. The list of licences for the About dialogue no longer holds up the
-  start on any system.
+  opens. On macOS most of the start went into fitting the system's font to
+  the pixels, which macOS itself does not do; Rick now draws it as other Mac
+  apps do. The list of licences for the About dialogue no longer holds up
+  the start on any system.
 
 ### Fixed
 
