@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-font"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for fonts: TrueType, OpenType, collections, WOFF and WOFF2 as a sample of their characters, without installing them."
 edition.workspace = true
 license.workspace = true

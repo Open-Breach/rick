@@ -18,7 +18,8 @@
 //!   the cache; [`due`] says whether the daily check in the background is
 //!   due.
 //! - [`Index::offer`] is the rule of what fits: a build is for one
-//!   platform and one release of Rick, compared as whole strings.
+//!   platform and for every Rick that speaks its protocol. One of a
+//!   release before 0.7.0 names none and is for that release alone.
 //! - [`Index::newer_than`] is the update notice for Rick itself: the
 //!   index names the newest release, and no request of its own is made
 //!   for it.
@@ -36,14 +37,16 @@
 //!
 //! ```no_run
 //! # async fn check(cache_dir: &std::path::Path) -> Result<(), plugins_registry::Error> {
-//! use plugins_registry::{Cache, Offer, RICK, Source, platform, refresh};
+//! use plugins_registry::{Cache, Host, Offer, RICK, Source, platform, refresh};
 //!
 //! // The address and key of this build, or those of `rick.toml`.
 //! let source = Source::new(None, None);
 //! let cache = Cache::new(cache_dir);
 //! // Two GETs; the index is verified before it is used or cached.
 //! let cached = refresh(&source, &cache, RICK).await?;
-//! if let Offer::Plugins(offered) = cached.index.offer(&platform(), RICK) {
+//! let platform = platform();
+//! let host = Host { platform: &platform, rick: RICK, protocols: Some((2, 1)) };
+//! if let Offer::Plugins(offered) = cached.index.offer(host) {
 //!     for plugin in offered {
 //!         println!("{} {}", plugin.plugin.id, plugin.build.url);
 //!     }
@@ -73,14 +76,13 @@ pub use cache::{
 pub use download::{Downloaded, Expected, download, is_package_address, package_name};
 pub use fetch::{Fetched, fetch, user_agent};
 pub use index::{
-    Build, Connection, Index, Latest, Meta, Offer, Offered, Plugin, SCHEMA, Triggers,
+    Build, Connection, Host, Index, Latest, Meta, Offer, Offered, Plugin, SCHEMA, Triggers,
     is_pre_release, platform, platform_name,
 };
 pub use key::Key;
 pub use source::{INDEX_URL, Source};
 
-/// The version of this Rick: what a build's `app_version` is compared
-/// with, and what the user agent names.
+/// The version of this Rick, which the user agent names.
 pub const RICK: &str = env!("CARGO_PKG_VERSION");
 
 /// Why there is no index to use.

@@ -38,6 +38,16 @@ const REFUSALS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "Built for an older Rick", // i18n: ok
+        "extensions-refused-older-rick",
+        &[],
+    ),
+    (
+        "Needs a newer Rick", // i18n: ok
+        "extensions-refused-newer-rick",
+        &[],
+    ),
+    (
         "shadowed by the plugin with the same id at {}", // i18n: ok
         "extensions-refused-shadowed",
         &["path"],
@@ -134,6 +144,8 @@ mod tests {
             "Built for an unknown Rick",
             "Für ein unbekanntes Rick gebaut",
         ),
+        ("Built for an older Rick", "Für ein älteres Rick gebaut"),
+        ("Needs a newer Rick", "Braucht ein neueres Rick"),
         (
             "shadowed by the plugin with the same id at /home/me/plugins/git",
             "verdrängt vom Plugin mit derselben ID unter /home/me/plugins/git",

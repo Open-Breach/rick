@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-icons"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for icon containers: ICO, CUR, ICNS and XPM, every variant of a container as a page, magnified pixel-sharp, the CUR hotspot drawn."
 edition.workspace = true
 license.workspace = true

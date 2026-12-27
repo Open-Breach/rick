@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-heic"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for HEIC photos, as iPhones take them, through the libheif library on the user's machine, with their EXIF data."
 edition.workspace = true
 license.workspace = true

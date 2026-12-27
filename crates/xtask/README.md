@@ -26,10 +26,12 @@ there finds every plugin with nothing copied by hand.
 plugins from that bundle (specs/plugin-distribution.md §4): into
 `target/<profile>/packages/` it writes one
 `<id>-<version>-<platform>.rkp` per plugin of the bundle whose crate is
-marked `separate` under `[package.metadata.rick]`, a zip archive of the
+marked `separate` under `[package.metadata.rick]` and whose version the
+registry's index, named with `--published`, does not have, a zip archive of the
 folder `<id>/` as the bundle has it, and `plugins-<platform>.json`, the
 manifest the plugin registry's publisher reads, with each file's size and
-SHA-256 and the plugin's points and triggers. The platform is the one the
+SHA-256, its range of protocols and the plugin's points and triggers;
+`separate.txt` beside them names every separate plugin, packaged or not. The platform is the one the
 task was built for, named as the release names its archives (`linux-x64`),
 and the same bundle gives the same bytes: sorted entries, one timestamp,
 one mode. The release workflow archives the bundle without the separate

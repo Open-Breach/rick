@@ -93,6 +93,7 @@ impl MailPreview {
                 platforms: Platforms::ALL,
                 previews: PREVIEWS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

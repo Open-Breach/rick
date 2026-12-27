@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-notebook"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for Jupyter notebooks: the text, the code and its results as a document, the source one toggle away."
 edition.workspace = true
 license.workspace = true

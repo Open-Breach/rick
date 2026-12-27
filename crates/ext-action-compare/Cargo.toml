@@ -1,6 +1,6 @@
 [package]
 name = "ext-action-compare"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Compare action: two files as a side-by-side text diff, two folders entry by entry; as a plugin."
 edition.workspace = true
 license.workspace = true

@@ -87,6 +87,7 @@ fn main() {
         platform: Some(platform.clone()),
         prompts: Some(Arc::clone(&prompts)),
         settings: Some(Arc::clone(&settings) as Arc<dyn ext::SettingsStore>),
+        trusted: None,
     };
     let (sender, externals) = app::external_channel();
     let mut host = None;
@@ -145,6 +146,7 @@ fn main() {
             PluginStatus::Loaded => println!("{} loaded", plugin.id),
             PluginStatus::Disabled => println!("{} disabled", plugin.id),
             PluginStatus::Refused(reason) => println!("{} refused: {reason}", plugin.id),
+            PluginStatus::Untrusted => println!("{} not allowed", plugin.id),
         }
     }
 }

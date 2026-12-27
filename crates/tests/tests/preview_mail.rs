@@ -143,6 +143,7 @@ fn the_mail_plugin_loads_through_the_host_and_opens_a_message() {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     let row = host
         .plugins()

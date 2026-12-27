@@ -1,6 +1,6 @@
 [package]
 name = "ext-search-walk"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's subdirectory search: the ignore crate's parallel walker as a SearchIndex under the pane's location, behind the filter bar's Search in subdirectories."
 edition.workspace = true
 license.workspace = true

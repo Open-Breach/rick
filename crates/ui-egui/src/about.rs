@@ -333,6 +333,7 @@ fn status_word(status: &PluginStatus) -> String {
         PluginStatus::Loaded => "loaded".to_owned(),
         PluginStatus::Disabled => "disabled".to_owned(),
         PluginStatus::Refused(reason) => format!("refused: {reason}"), // i18n: ok
+        PluginStatus::Untrusted => "not allowed".to_owned(),           // i18n: ok
         PluginStatus::Installed => "installed".to_owned(),
     }
 }
@@ -1456,6 +1457,7 @@ mod tests {
                 markers: Vec::new(),
                 connections: Vec::new(),
                 unknown_kinds: Vec::new(),
+                permissions: Vec::new(),
                 status: PluginStatus::Loaded,
                 path: PathBuf::from("/opt/rick/plugins/git"),
                 description: String::new(),
@@ -1472,6 +1474,7 @@ mod tests {
                 markers: Vec::new(),
                 connections: Vec::new(),
                 unknown_kinds: Vec::new(),
+                permissions: Vec::new(),
                 status: PluginStatus::Refused("toolchain".to_owned()),
                 path: PathBuf::from("/home/me/.config/rick/plugins/probe"),
                 description: String::new(),
@@ -1659,6 +1662,7 @@ mod tests {
             points: ext::Points::empty(),
             previews: Vec::new(),
             markers: Vec::new(),
+            permissions: Vec::new(),
             connections: Vec::new(),
             unknown_kinds: Vec::new(),
             status: PluginStatus::Loaded,
@@ -1701,6 +1705,7 @@ mod tests {
             markers: Vec::new(),
             connections: Vec::new(),
             unknown_kinds: Vec::new(),
+            permissions: Vec::new(),
             status: PluginStatus::Loaded,
             path: path.to_path_buf(),
             description: String::new(),
