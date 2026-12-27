@@ -92,6 +92,7 @@ impl SvnExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[".svn"],
+                permissions: &[ext::permission::NETWORK, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },

@@ -32,7 +32,7 @@ use ui_egui::{EguiHost, RickUi};
 use crate::boundary::shipped_on;
 
 /// Runs `git` in `dir` for the set-up.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -58,7 +58,7 @@ fn checked_out(path: &Path) -> Option<String> {
 }
 
 /// Turns `dir` into a repository with one commit of everything in it.
-fn init_repo(dir: &Path) {
+pub(crate) fn init_repo(dir: &Path) {
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["config", "user.name", "Rick Test"]);
     git(dir, &["config", "user.email", "rick@example.com"]);
@@ -145,7 +145,7 @@ impl UiHost for Scripted {
 }
 
 /// The app with the Git extension loaded, driven headlessly.
-struct Driver {
+pub(crate) struct Driver {
     app: App,
     ui: Arc<Scripted>,
     events: Vec<Event>,
@@ -166,7 +166,7 @@ impl Driver {
         Self::with(start, &fake, plugin)
     }
 
-    fn with(start: &Path, fake: &Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
+    pub(crate) fn with(start: &Path, fake: &Arc<Fake>, extension: Arc<dyn Extension>) -> Self {
         let ui = Arc::new(Scripted::default());
         let app = App::new(Config {
             platform: fake.clone(),
@@ -227,6 +227,18 @@ impl Driver {
             .map_or_else(|| panic!("no entry {name}"), |e| e.id)
     }
 
+    /// Commits `names` as `message`, which the action asks for.
+    pub(crate) fn commit(&mut self, names: &[&str], message: &str) {
+        let mut prompt = self
+            .ui
+            .prompt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *prompt = Some(message.to_owned());
+        drop(prompt);
+        self.run("git.commit", names);
+    }
+
     /// Selects `names` and runs `action` on the selection.
     fn run(&mut self, action: &'static str, names: &[&str]) {
         let ids: Vec<EntryId> = names.iter().map(|n| self.id_of(n)).collect();
@@ -255,7 +267,7 @@ impl Driver {
     }
 
     /// The Git column's text for `name`.
-    fn status_text(&self, name: &str) -> Option<String> {
+    pub(crate) fn status_text(&self, name: &str) -> Option<String> {
         let id = self.id_of(name);
         self.tab()
             .decorations
@@ -417,8 +429,7 @@ fn runs_every_action(driver: fn(&Path) -> Driver) {
     fs::write(work.join("tracked.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
     d.step(Command::Refresh(d.pane));
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some("Modified"));
-    *d.ui.prompt.lock().unwrap_or_else(PoisonError::into_inner) = Some("second".into());
-    d.run("git.commit", &["tracked.txt"]);
+    d.commit(&["tracked.txt"], "second");
     assert_eq!(git(&work, &["log", "--oneline"]).lines().count(), 2);
     assert_eq!(d.status_text("tracked.txt").as_deref(), Some(""));
 

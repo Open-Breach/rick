@@ -211,6 +211,18 @@ fn steps(harness: &mut Harness<'_, RickUi>) {
     }
 }
 
+/// Waits for the question `title`, which keeps its job running: nothing
+/// settles while it is open.
+fn question(harness: &mut Harness<'_, RickUi>, title: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while count(harness, title) == 0 {
+        assert!(Instant::now() < deadline, "nothing was asked");
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    steps(harness);
+}
+
 /// Clicks the one control called `label` and waits for what comes of it.
 fn click(harness: &mut Harness<'_, RickUi>, label: &str) {
     harness.get_by_label(label).click();
@@ -337,10 +349,7 @@ fn an_available_plugin_is_installed_and_loaded_after_restart_now() {
 
     // The process that starts: the host loads the plugin from the
     // per-user folder, and the session is back.
-    let plugins = Host::load(&Options {
-        dirs: vec![(Source::PerUser, per_user.clone())],
-        ..Options::default()
-    });
+    let plugins = started(&per_user);
     let [row] = plugins.plugins() else {
         panic!("one plugin: {:?}", plugins.plugins());
     };
@@ -712,6 +721,16 @@ fn the_search_narrows_the_available_list_and_opening_it_fetches() {
     harness.get_by_label("No extension matches");
 }
 
+/// Rick's start with the plugins of `per_user`, the folder in its config
+/// directory: one of the registry needs no question.
+fn started(per_user: &Path) -> Host {
+    Host::load(&Options {
+        dirs: vec![(Source::PerUser, per_user.to_owned())],
+        trusted: per_user.parent().map(crate::plugins::trust),
+        ..Options::default()
+    })
+}
+
 /// The plugin rows as the binary hands them to the application.
 fn rows(host: &Host) -> Vec<app::Plugin> {
     host.plugins()
@@ -736,9 +755,11 @@ fn rows(host: &Host) -> Vec<app::Plugin> {
                 })
                 .collect(),
             unknown_kinds: p.unknown_kinds.clone(),
+            permissions: p.permissions.clone(),
             status: match &p.status {
                 PluginStatus::Loaded => app::PluginStatus::Loaded,
                 PluginStatus::Disabled => app::PluginStatus::Disabled,
+                PluginStatus::Untrusted => app::PluginStatus::Untrusted,
                 PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
             },
             path: p.dir.clone(),
@@ -841,12 +862,39 @@ fn a_plugin_built_for_the_rick_before_is_updated_and_loads_after_a_restart() {
     drop(harness);
 
     // The next start loads it.
-    let host = Host::load(&Options {
-        dirs: vec![(Source::PerUser, per_user)],
-        ..Options::default()
-    });
+    let host = started(&per_user);
     assert_eq!(host.plugins()[0].status, PluginStatus::Loaded);
     drop(host);
+}
+
+/// A plugin of the list whose folder changed since, with a newer build
+/// there to have: it can be allowed as it is, or updated.
+#[test]
+fn a_plugin_that_is_not_allowed_and_has_an_update_offers_both() {
+    let (server, signer) = (Server::start(), Signer::new(1));
+    let package = probe_package();
+    server.put(PACKAGE, package.clone());
+    server.publish(&signer, &registry::index(&[probe(&server, &package)]));
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut rows = a_plugin_of_the_rick_before(&fake, &package);
+    rows[0].version = "0.0.1".to_owned();
+    rows[0].status = app::PluginStatus::Untrusted;
+    let (mut harness, _) = window(&Start {
+        fake: &fake,
+        settings: registry::rick_toml(&server, &signer, true),
+        rick: RICK,
+        folder: dir.path(),
+        rows: Vec::new(),
+        packaging: None,
+    });
+    // The rows of the start, which asks about it at once.
+    harness.state_mut().app_mut().set_plugins(rows);
+    question(&mut harness, "Allow the plugin Probe?");
+    click(&mut harness, "Not now");
+    assert_eq!(count(&harness, "Allow…"), 1);
+    assert_eq!(count(&harness, "Update available"), 1);
+    assert_eq!(count(&harness, "Update"), 1);
 }
 
 #[test]
@@ -871,10 +919,7 @@ fn the_first_start_that_finds_updates_says_so_with_update_all() {
     let (harness, _) = shell(&start(rows.clone()));
     assert_eq!(
         harness.state().toasts(),
-        [(
-            Level::Info,
-            "1 plugin needs its build for Rick 0.6.0".to_owned()
-        )]
+        [(Level::Info, "1 plugin has an update".to_owned())]
     );
     harness.get_by_label("Update all");
     drop(harness);
@@ -920,7 +965,7 @@ fn update_all_of_the_toast_installs_the_updates() {
             .state()
             .toasts()
             .iter()
-            .filter(|(_, text)| text.contains("needs its build"))
+            .filter(|(_, text)| text.contains("has an update"))
             .count(),
         0
     );
@@ -1065,7 +1110,10 @@ fn install_from_url_downloads_a_package_and_handles_it_as_a_file() {
         count(&harness, "Enter the https:// address of a plugin package."),
         0
     );
-    click(&mut harness, "Install");
+    harness.get_by_label("Install").click();
+    // It is unpacked, and Rick asks whether it may load it.
+    question(&mut harness, "Allow the plugin Probe?");
+    click(&mut harness, "Allow");
     assert_eq!(count(&harness, "Install from URL"), 0, "the prompt is gone");
     let per_user = fake.config_dir().join("plugins");
     assert!(per_user.join("probe").join(MANIFEST_FILE).is_file());

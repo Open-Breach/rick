@@ -416,6 +416,10 @@ pub(super) fn stat(path: &Path) -> io::Result<RawEntry> {
     unix::stat(path)
 }
 
+pub(super) fn change_time(path: &Path) -> io::Result<i128> {
+    unix::change_time(path)
+}
+
 pub(super) fn identity(path: &Path) -> io::Result<u128> {
     unix::identity(path)
 }

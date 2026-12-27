@@ -83,6 +83,7 @@ impl WindowsSearchExtension {
                 platforms: Platforms::WINDOWS,
                 previews: &[],
                 markers: &[],
+                permissions: &[ext::permission::FILESYSTEM, ext::permission::PROGRAMS],
                 connections: &[],
                 commands: &[],
             },

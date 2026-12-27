@@ -75,6 +75,7 @@ fn load_plugins() -> &'static Host {
         platform: None,
         prompts: None,
         settings: None,
+        trusted: None,
     });
     for (_, id) in PLUGINS {
         let row = host
@@ -309,6 +310,7 @@ impl GestureExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

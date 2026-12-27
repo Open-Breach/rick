@@ -1,6 +1,6 @@
 [package]
 name = "ext-search-tracker"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's Tracker 3 search connector: the GNOME file index queried with SPARQL over D-Bus, feeding the title-row search box on Linux."
 edition.workspace = true
 license.workspace = true

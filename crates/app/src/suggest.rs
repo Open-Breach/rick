@@ -283,11 +283,7 @@ impl App {
                 triggers: Triggers::Manifest(row),
             });
         let run = &self.plugin_registry.view;
-        let offered = match run
-            .index
-            .as_deref()
-            .map(|index| index.offer(&run.platform, &run.rick))
-        {
+        let offered = match run.index.as_deref().map(|index| index.offer(run.host())) {
             Some(Offer::Plugins(offered)) => offered,
             // No list, or one that has nothing for this Rick.
             Some(Offer::PreRelease | Offer::TooOld) | None => Vec::new(),

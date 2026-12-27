@@ -125,6 +125,7 @@ fn the_heic_plugin_loads_through_the_host_and_takes_photos_only() {
         dirs: vec![(Source::BesideBinary, plugins)],
         disabled: Vec::new(),
         compiled_in: Vec::new(),
+        trusted: None,
         platform: None,
         prompts: None,
         settings: None,

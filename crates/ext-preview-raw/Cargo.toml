@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-raw"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for camera RAW photos: CR2, CR3, NEF, ARW and DNG through the JPEG picture the camera put in the file, with its EXIF data."
 edition.workspace = true
 license.workspace = true

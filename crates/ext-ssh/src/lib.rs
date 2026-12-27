@@ -168,6 +168,12 @@ impl SshExtension {
                 platforms: Platforms::ALL,
                 previews: &[],
                 markers: &[],
+                permissions: &[
+                    ext::permission::FILESYSTEM,
+                    ext::permission::NETWORK,
+                    ext::permission::CREDENTIALS,
+                    ext::permission::PROGRAMS,
+                ],
                 connections: &[ConnectionSpec {
                     provider: PROVIDER_ID,
                     section: ConnectionSection::Network,

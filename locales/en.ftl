@@ -494,6 +494,8 @@ extensions-needs-attention = Needs attention
 extensions-refused = Rick did not load this plugin: { $reason }.
 extensions-refused-for-rick = Built for Rick { $version }
 extensions-refused-unknown-rick = Built for an unknown Rick
+extensions-refused-older-rick = Built for an older Rick
+extensions-refused-newer-rick = Needs a newer Rick
 extensions-refused-shadowed = shadowed by the plugin with the same id at { $path }
 extensions-refused-compiled-in = compiled into this binary
 extensions-refused-platform = built for { $platforms }, not { $current }
@@ -504,13 +506,17 @@ extensions-refused-library-missing = library missing: { $file }
 extensions-refused-not-loaded = the library could not be loaded: { $error }
 extensions-refused-no-reason = no reason given
 extensions-refused-no-manifest = no plugin.toml
+extensions-untrusted = You have not allowed this plugin, or its files have changed since. Rick does not load it.
+extensions-allow = Allow…
 extensions-missing-library = { $name } was not found, so this plugin cannot show its files. Select one of them in the preview pane for the ways to install it.
 extensions-contributes = Contributes
+extensions-uses = Uses
 extensions-status = Status
 extensions-location = Location
 extensions-config = Config
 extensions-status-loaded = Loaded
 extensions-status-disabled = Disabled
+extensions-status-untrusted = Not allowed yet; not loaded
 extensions-status-installed = Installed; loads at the next start
 extensions-status-removed = Removed; gone at the next start
 extensions-copy = Copy { $what }
@@ -575,8 +581,8 @@ extensions-update-all = Update all
 extensions-update-available = Update available
 extensions-update-version = Version { $version } is available.
 extensions-updates-toast = { $count ->
-    [one] 1 plugin needs its build for Rick { $version }
-   *[other] { $count } plugins need their build for Rick { $version }
+    [one] 1 plugin has an update
+   *[other] { $count } plugins have an update
 }
 close = Close
 shell-restore = Restore
@@ -1506,3 +1512,23 @@ below-gio-status = gio could not connect ({ $status })
 below-not-ricks = { $what } exists and was not written by Rick
 below-helper-failed = the privileged helper failed ({ $status }): { $what }
 below-exited = { $what } exited with { $status }
+
+# Before a plugin of others is loaded (specs/system-integration.md §9).
+plugin-trust-title = Allow the plugin { $name }?
+plugin-trust-changed = This is not the plugin you allowed or installed before: its files have changed.
+plugin-trust-text = It is in your plugins folder and did not come from the plugin list. A plugin runs as a part of Rick and can do everything you can. Allow it only if you know where it comes from.
+plugin-trust-listed = It was installed from the plugin list, but Rick does not know its folder to be as it was installed. A plugin runs as a part of Rick and can do everything you can. Allow it only if you know what happened to it, or remove it and install it again.
+plugin-trust-version = Version: { $version }
+plugin-trust-file = File: { $file }
+plugin-trust-hash = SHA-256: { $hash }
+plugin-trust-uses = Uses: { $uses }
+plugin-trust-remove = Remove
+plugin-trust-allow = Allow
+plugin-trust-not-now = Not now
+plugin-interface-note = The plugin interface may still change: a later Rick may need this plugin to be built again.
+plugin-permissions-note = Declared by the plugin — Rick cannot enforce this for native plugins.
+plugin-permission-none = nothing declared
+plugin-permission-network = network
+plugin-permission-filesystem = files
+plugin-permission-credentials = passwords and keys
+plugin-permission-programs = other programs

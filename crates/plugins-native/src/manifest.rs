@@ -17,6 +17,7 @@
 //! platforms = ["linux", "macos", "windows"]
 //! previews = []
 //! markers = [".git"]
+//! permissions = ["filesystem", "network", "programs"]
 //! rick = "0.5.0"
 //! toolchain = "rustc 1.97.0 (2d8144b78 2026-07-07)"
 //!
@@ -49,6 +50,10 @@
 //! section = "cloud"
 //! title = "S3"
 //! ```
+//!
+//! `permissions` is what the plugin says it uses, which the user is told
+//! before a plugin of others is loaded; nothing enforces it
+//! (specs/system-integration.md §9).
 //!
 //! After them come the `[[contributions]]`: everything the plugin adds to
 //! Rick, with what the UI shows of it ([`crate::contributions`]). The
@@ -242,6 +247,11 @@ pub struct PluginToml {
     /// a manifest written before API 23.
     #[serde(default)]
     pub markers: Vec<String>,
+    /// What the plugin says it uses, by the names of `ext::permission` or
+    /// its own (specs/system-integration.md §9). Absent in a manifest
+    /// written before API 30.
+    #[serde(default)]
+    pub permissions: Vec<String>,
     /// The version of Rick the plugin was built with: a plugin loads in
     /// that release and in no other (specs/plugin-distribution.md §3).
     /// Absent in a manifest written before the field existed, which the
@@ -307,6 +317,11 @@ impl PluginToml {
                 .collect(),
             previews: manifest.previews.iter().map(|n| (*n).to_owned()).collect(),
             markers: manifest.markers.iter().map(|n| (*n).to_owned()).collect(),
+            permissions: manifest
+                .permissions
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect(),
             rick: rick.to_owned(),
             toolchain: toolchain.to_owned(),
             library: Library::for_crate(crate_name),
@@ -569,6 +584,7 @@ mod tests {
             platforms: Platforms::ALL,
             previews: &["pdf", "tar.gz"],
             markers: &[".git"],
+            permissions: &[],
             connections: &[ConnectionSpec {
                 provider: ProviderId("s3"),
                 section: ConnectionSection::Cloud,

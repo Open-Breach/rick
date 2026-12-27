@@ -1,6 +1,6 @@
 [package]
 name = "ext-preview-media"
-version.workspace = true
+version = "0.7.0"
 description = "Rick preview plugin for audio and video: GStreamer playback with transport, waveform and cover art, tags and stream details; metadata and a hint without the runtime."
 edition.workspace = true
 license.workspace = true

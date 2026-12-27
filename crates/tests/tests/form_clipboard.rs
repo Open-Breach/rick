@@ -104,6 +104,7 @@ fn window(start: &Path) -> (Harness<'static, RickUi>, Arc<Fake>, Taken) {
             platforms: Platforms::ALL,
             previews: &[],
             markers: &[],
+            permissions: &[],
             connections: &[],
             commands: &[],
         },

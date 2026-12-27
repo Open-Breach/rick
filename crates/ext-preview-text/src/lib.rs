@@ -78,6 +78,7 @@ impl TextPreview {
                 platforms: Platforms::ALL,
                 previews: TEXT_EXTENSIONS,
                 markers: &[],
+                permissions: &[],
                 connections: &[],
                 commands: &[],
             },

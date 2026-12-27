@@ -134,6 +134,7 @@ fn disabled(id: &str, name: &str, description: &str, previews: &[&str]) -> app::
         markers: Vec::new(),
         connections: Vec::new(),
         unknown_kinds: Vec::new(),
+        permissions: Vec::new(),
         status: app::PluginStatus::Disabled,
         path: Path::new("/plugins").join(id),
         built_in: true,

@@ -415,5 +415,6 @@ fn manifest(record: &mut Args<'_>) -> Result<Manifest, Fault> {
         markers: all_kept(&record.texts("markers")),
         connections: Box::leak(connections.into_boxed_slice()),
         commands,
+        permissions: all_kept(&record.texts("permissions")),
     })
 }

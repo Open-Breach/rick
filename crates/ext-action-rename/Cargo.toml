@@ -1,6 +1,6 @@
 [package]
 name = "ext-action-rename"
-version.workspace = true
+version = "0.7.0"
 description = "Rick's bulk rename: a pattern with {name}, {ext}, {n} and {date}, find and replace with regular expressions, case changes, a live preview with clash detection, one undoable job; as a plugin."
 edition.workspace = true
 license.workspace = true
