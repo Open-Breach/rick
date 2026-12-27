@@ -423,7 +423,7 @@ fn run() -> anyhow::Result<ExitCode> {
     let ended = Cell::new(None);
     let result = ui_egui::run(
         "Rick",
-        &*platform,
+        platform,
         settings.window.frame,
         || match coming.wait() {
             Ok(Prepared::Ready(ready)) => Some(*ready),
