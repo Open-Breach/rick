@@ -1613,3 +1613,40 @@ fn a_listing_whose_connection_is_lost_is_no_whole_folder() {
         assert!(error.is_unreachable(), "{error:?}");
     });
 }
+
+/// Nor one whose command was killed there. That is no lost connection, after
+/// which Rick would run the same again by itself.
+#[test]
+fn a_listing_that_was_killed_says_so() {
+    if !unix_shell_or_skip() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for n in 0..3000 {
+        let file = home.path().join(format!("{n:0100}"));
+        std::fs::write(file, b"").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let world = World::new(trust_and_save);
+    world.remember("box", "password", "rickpass");
+    runtime::block_on(async {
+        let options = Options {
+            home: home.path().to_owned(),
+            killed_after: Some(100_000),
+            ..Options::default()
+        };
+        let sshd = FakeSshd::start(options, 52).await;
+        let sshd = sshd.unwrap_or_else(|e| panic!("{e}"));
+        let host = World::host("box", sshd.port, &[]);
+        world.connector.update(vec![host]);
+        let top = location("box", b"");
+        let batches = world
+            .provider
+            .list(&top, ListOptions::default(), types::CancelToken::new());
+        let batches = tokio::time::timeout(Duration::from_secs(60), batches.collect::<Vec<_>>());
+        let mut batches = batches.await.unwrap_or_else(|_| panic!("it lists on"));
+        let last = batches.pop().unwrap_or_else(|| panic!("nothing"));
+        assert!(!batches.is_empty(), "{last:?}");
+        let error = last.err().unwrap_or_else(|| panic!("a whole folder"));
+        assert!(!error.is_unreachable(), "{error:?}");
+    });
+}

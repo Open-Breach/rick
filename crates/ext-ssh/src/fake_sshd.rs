@@ -44,6 +44,9 @@ pub struct Options {
     pub forwarding: bool,
     /// Answer keyboard-interactive with a password prompt.
     pub keyboard_interactive: bool,
+    /// After how many bytes of output a command is killed, as a system that
+    /// is short of memory does it.
+    pub killed_after: Option<usize>,
 }
 
 impl Default for Options {
@@ -55,6 +58,7 @@ impl Default for Options {
             home: std::env::temp_dir(),
             forwarding: true,
             keyboard_interactive: false,
+            killed_after: None,
         }
     }
 }
@@ -249,20 +253,27 @@ impl Conn {
         if let Some(stdin) = child.stdin.take() {
             self.stdin.insert(channel, stdin);
         }
-        let mut stdout = child.stdout.take();
+        let stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
         let open = Arc::clone(&self.open);
+        let mut left = self.options.killed_after.unwrap_or(usize::MAX);
         tokio::spawn(async move {
             let out = handle.clone();
             let err = handle.clone();
             let pump_out = async {
-                if let Some(stdout) = stdout.as_mut() {
+                // Closed at the end, so that what the shell ran ends as well.
+                if let Some(mut stdout) = stdout {
                     let mut buffer = vec![0u8; 64 * 1024];
                     loop {
-                        match tokio::io::AsyncReadExt::read(stdout, &mut buffer).await {
+                        match tokio::io::AsyncReadExt::read(&mut stdout, &mut buffer).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
                                 if out.data(channel, buffer[..n].to_vec()).await.is_err() {
+                                    break;
+                                }
+                                left = left.saturating_sub(n);
+                                if left == 0 {
+                                    let _ = child.start_kill();
                                     break;
                                 }
                             }
@@ -290,14 +301,19 @@ impl Conn {
                 }
             };
             tokio::join!(pump_out, pump_err);
-            let status = child
-                .wait()
-                .await
-                .ok()
-                .and_then(|s| s.code())
-                .and_then(|c| u32::try_from(c).ok())
-                .unwrap_or(255);
-            let _ = handle.exit_status_request(channel, status).await;
+            let ended = child.wait().await.ok();
+            if left == 0 {
+                let why = "out of memory".to_owned();
+                let _ = handle
+                    .exit_signal_request(channel, russh::Sig::KILL, false, why, String::new())
+                    .await;
+            } else {
+                let status = ended
+                    .and_then(|s| s.code())
+                    .and_then(|c| u32::try_from(c).ok())
+                    .unwrap_or(255);
+                let _ = handle.exit_status_request(channel, status).await;
+            }
             let _ = handle.eof(channel).await;
             let _ = handle.close(channel).await;
             // The session is free again, as sshd frees one when its

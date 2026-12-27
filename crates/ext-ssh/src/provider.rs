@@ -41,6 +41,9 @@ const BELOW: Capabilities = Capabilities::REMOTE
 const BUFFER: usize = 1 << 20;
 /// How often a native transfer's target is measured for progress.
 const POLL_PROGRESS: Duration = Duration::from_millis(500);
+/// The exit status of a command that a signal ended; a shell that says so of
+/// one it ran adds the number of the signal.
+const KILLED: u32 = 128;
 
 /// Numbers the temporary names of uploads within the process.
 static UPLOADS: AtomicU64 = AtomicU64::new(0);
@@ -238,7 +241,7 @@ impl AsyncRead for ChannelReader {
                 }
                 Some(ChannelMsg::ExtendedData { data, .. }) => self.stderr.extend_from_slice(&data),
                 Some(ChannelMsg::ExitStatus { exit_status }) => self.status = Some(exit_status),
-                Some(ChannelMsg::ExitSignal { .. }) => self.status = Some(128),
+                Some(ChannelMsg::ExitSignal { .. }) => self.status = Some(KILLED),
                 // How the command ended may come after its output has.
                 Some(ChannelMsg::Close) | None => self.done = true,
                 Some(_) => {}
@@ -607,6 +610,7 @@ impl SshProvider {
                         }
                         ChannelMsg::ExtendedData { data, .. } => stderr.extend_from_slice(&data),
                         ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                        ChannelMsg::ExitSignal { .. } => status = Some(KILLED),
                         ChannelMsg::Close => break,
                         _ => {}
                     }
@@ -616,7 +620,8 @@ impl SshProvider {
                     let lost = std::io::ErrorKind::ConnectionReset;
                     return Some((Err(Error::Io(lost.into())), Listing::Done));
                 };
-                if !parser.remainder().is_empty() {
+                // One that was killed breaks off where it was.
+                if status < KILLED && !parser.remainder().is_empty() {
                     warn!(
                         alias,
                         "listing left bytes the profile does not read; probing again"
@@ -628,7 +633,7 @@ impl SshProvider {
                     stdout: Vec::new(),
                     stderr,
                 };
-                if output.status != 0 && !any {
+                if output.status != 0 && (!any || output.status >= KILLED) {
                     return Some((Err(output.error()), Listing::Done));
                 }
                 None
