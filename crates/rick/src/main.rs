@@ -103,6 +103,12 @@ fn built_ins() -> Vec<Arc<dyn ext::Extension>> {
     extensions.push(Arc::new(ext_preview_ebook::EbookPreview::new()));
     #[cfg(feature = "preview-data")]
     extensions.push(Arc::new(ext_preview_data::DataPreview::new()));
+    #[cfg(feature = "preview-raw")]
+    extensions.push(Arc::new(ext_preview_raw::RawPreview::new()));
+    #[cfg(feature = "preview-mail")]
+    extensions.push(Arc::new(ext_preview_mail::MailPreview::new()));
+    #[cfg(feature = "preview-notebook")]
+    extensions.push(Arc::new(ext_preview_notebook::NotebookPreview::new()));
     #[cfg(feature = "git")]
     extensions.push(Arc::new(ext_git::GitExtension::new()));
     #[cfg(feature = "vfs-trash")]

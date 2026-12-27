@@ -19,7 +19,7 @@ I also believe more and more people will move to Linux, and those coming from Wi
 ## Features
 
 <!-- generated:features -->
-- **Previews 130 file types**, listed by kind below.
+- **Previews 137 file types**, listed by kind below.
 - **Multi-pane, multi-tab view:** split panes side by side, drag them around, keep as many tabs as you like.
 - **Browses** local disks, Archives, SSH, ZFS and the cloud (S3, Azure Blob, Google Cloud Storage), and **searches** through Tracker and Baloo on Linux, Spotlight on macOS and Windows Search on Windows.
 - **Works with the tools you already use**, like Git and SVN: status badges in the file list and actions in the context menu.
@@ -29,16 +29,16 @@ I also believe more and more people will move to Linux, and those coming from Wi
 
 <!-- generated:file-types -->
 <details open>
-<summary>Media (26)</summary>
+<summary>Media (31)</summary>
 
-JPG, PNG, GIF, BMP, WebP, TIFF, AVIF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, MKV, WebM, FLAC, OGG, Opus, AAC, CUR, ICNS, ICO, XPM, PSD, PSB
+JPG, PNG, GIF, BMP, WebP, TIFF, AVIF, SVG, MP3, WAV, MP4, M4A, MOV, AVI, MKV, WebM, FLAC, OGG, Opus, AAC, CUR, ICNS, ICO, XPM, PSD, PSB, CR2, CR3, NEF, ARW, DNG
 
 </details>
 
 <details>
-<summary>Documents (26)</summary>
+<summary>Documents (28)</summary>
 
-PDF, Markdown, HTML, CSV, TSV, TXT, LOG, RST, NFO, SRT, VTT, DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, XLSM, XLS, OTC, OTF, TTC, TTF, WOFF, WOFF2
+PDF, Markdown, HTML, CSV, TSV, TXT, LOG, RST, NFO, SRT, VTT, DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, XLSM, XLS, OTC, OTF, TTC, TTF, WOFF, WOFF2, EML, Jupyter Notebook
 
 </details>
 

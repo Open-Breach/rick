@@ -33,6 +33,8 @@ ext-preview-font = { path = "crates/ext-preview-font" }
 ext-preview-ebook = { path = "crates/ext-preview-ebook" }
 ext-preview-psd = { path = "crates/ext-preview-psd" }
 ext-preview-data = { path = "crates/ext-preview-data" }
+ext-preview-raw = { path = "crates/ext-preview-raw" }
+ext-preview-notebook = { path = "crates/ext-preview-notebook" }
 ext-git = { path = "crates/ext-git" }
 ext-vfs-trash = { path = "crates/ext-vfs-trash" }
 ext-vfs-archive = { path = "crates/ext-vfs-archive" }
@@ -56,6 +58,7 @@ ext-action-compare = { path = "crates/ext-action-compare" }
 ext-action-terminal = { path = "crates/ext-action-terminal" }
 ext-action-rename = { path = "crates/ext-action-rename" }
 ext-preview-3d = { path = "crates/ext-preview-3d" }
+ext-preview-mail = { path = "crates/ext-preview-mail" }
 ext-installer = { path = "crates/ext-installer" }
 plugin-abi = { path = "crates/plugin-abi" }
 plugin-sdk = { path = "crates/plugin-sdk" }
@@ -149,6 +152,9 @@ wuff = "0.2.10"
 # plugin unpacks the pages itself, within limits, with the codecs above.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "functions", "hooks", "limits", "serialize"] }
 parquet = { version = "60.2.0", default-features = false }
+# The mail previewer (issue 408): the parts and headers of a message, with
+# the old character sets of East Asia through `encoding_rs`.
+mail-parser = { version = "1.1.1", features = ["full_encoding"] }
 # The subdirectory search plugin's parallel walker (issue 22).
 ignore = "0.4"
 # The 3D previewer (issue 19): STL through `stl_io`, OBJ through `tobj`, 3MF

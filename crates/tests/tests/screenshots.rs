@@ -4076,6 +4076,7 @@ fn suggestions_window(
             2_252_800,
         ),
         (Box::new(ext_preview_3d::Preview3d::new()), 9_420_800),
+        (Box::new(ext_preview_raw::RawPreview::new()), 1_433_600),
     ];
     let plugins: Vec<serde_json::Value> = separate
         .iter()
@@ -4379,7 +4380,7 @@ fn screenshots_of_the_plugin_suggestions() {
     for _ in 0..4 {
         harness.step();
     }
-    for name in ["Available 8", "Git"] {
+    for name in ["Available 9", "Git"] {
         harness
             .get_by_role_and_label(egui::accesskit::Role::RadioButton, name)
             .click();
@@ -4464,6 +4465,8 @@ fn screenshots_of_the_available_plugins() {
             2_252_800,
         ),
         (Box::new(ext_preview_3d::Preview3d::new()), 9_420_800),
+        (Box::new(ext_preview_raw::RawPreview::new()), 1_433_600),
+        (Box::new(ext_preview_mail::MailPreview::new()), 3_072_000),
         (
             Box::new(ext_preview_media::MediaPreview::new()),
             148_897_792,
@@ -4534,7 +4537,7 @@ fn screenshots_of_the_available_plugins() {
         shoot(&mut harness, &format!("extensions-installed-{mode}"));
     }
     // The *Available* list, on its first plugin.
-    choose(&mut harness, "Available 9");
+    choose(&mut harness, "Available 11");
     settle(&mut harness);
     for (theme, mode) in modes {
         set(&mut harness, theme);

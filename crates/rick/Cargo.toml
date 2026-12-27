@@ -54,6 +54,9 @@ preview-sheet = ["dep:ext-preview-sheet"]
 preview-font = ["dep:ext-preview-font"]
 preview-ebook = ["dep:ext-preview-ebook"]
 preview-data = ["dep:ext-preview-data"]
+preview-raw = ["dep:ext-preview-raw"]
+preview-mail = ["dep:ext-preview-mail"]
+preview-notebook = ["dep:ext-preview-notebook"]
 gstreamer = ["preview-media", "ext-preview-media/gstreamer"]
 git = ["dep:ext-git"]
 svn = ["dep:ext-svn"]
@@ -121,6 +124,9 @@ ext-preview-sheet = { workspace = true, optional = true }
 ext-preview-font = { workspace = true, optional = true }
 ext-preview-ebook = { workspace = true, optional = true }
 ext-preview-data = { workspace = true, optional = true }
+ext-preview-raw = { workspace = true, optional = true }
+ext-preview-mail = { workspace = true, optional = true }
+ext-preview-notebook = { workspace = true, optional = true }
 runtime = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }

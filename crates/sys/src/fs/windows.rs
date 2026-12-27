@@ -76,7 +76,7 @@ pub(super) struct DirReader {
 
 impl DirReader {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
-        let wide = wide(path);
+        let wide = verbatim(path)?;
         // SAFETY: `wide` is a NUL-terminated path that outlives the call; the
         // other arguments are plain flags.
         let raw = unsafe {
@@ -280,7 +280,7 @@ pub(super) fn copy_new(
         ));
     }
     let total = meta.len();
-    let (from_wide, to_wide) = (wide(from), wide(to));
+    let (from_wide, to_wide) = (verbatim(from)?, verbatim(to)?);
     let mut state = ProgressState { callback: progress };
     // SAFETY: both paths are NUL-terminated and outlive the call; `state`
     // outlives the call and is only touched through the progress routine.
@@ -388,7 +388,7 @@ pub(super) fn identity(path: &Path) -> io::Result<u128> {
 /// reader reports them, through a handle opened with `flags`, which say
 /// whether a link is followed.
 fn file_id(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<(u32, u64)> {
-    let wide = wide(path);
+    let wide = verbatim(path)?;
     // SAFETY: `wide` is NUL-terminated and outlives the call; flags are plain.
     let raw = unsafe {
         CreateFileW(
@@ -571,7 +571,7 @@ pub(super) fn junction(target: &Path, at: &Path) -> io::Result<()> {
 }
 
 pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
-    let wide = wide(path);
+    let wide = verbatim(path)?;
     let mut high = 0u32;
     // SAFETY: `wide` is NUL-terminated and `high` is a valid out-pointer.
     let low = unsafe { GetCompressedFileSizeW(PCWSTR(wide.as_ptr()), Some(&raw mut high)) };

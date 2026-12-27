@@ -20,5 +20,5 @@ loaded from `plugins/preview-markup/`) and an `rlib` for the binary's opt-in
 (specs/plugin-boundary.md): the bundler builds it with the feature
 `boundary`. It depends on `ext`, `types` and `ext-preview-code` (for the
 source view), and for that feature on `plugin-sdk`; `rick` (behind the
-feature), `ext-preview-ebook` and `tests` link it, and the plugin host loads
-it.
+feature), `ext-preview-ebook`, `ext-preview-mail`, `ext-preview-notebook`
+and `tests` link it, and the plugin host loads it.
