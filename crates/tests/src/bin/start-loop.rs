@@ -1,6 +1,11 @@
 //! Temporary (issue 390): the start of the benchmark `startup`, many times
 //! in one process, for a profiler, and its parts on their own.
-#![allow(clippy::unwrap_used, clippy::unchecked_time_subtraction)]
+#![allow(
+    clippy::too_many_lines,
+    clippy::manual_flatten,
+    clippy::unwrap_used,
+    clippy::unchecked_time_subtraction
+)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,35 +44,52 @@ fn main() {
     time("make the definitions", || {
         ui_egui::fonts::definitions(&system)
     });
-    for (name, fonts) in [
-        ("bundled", platform::Fonts::default()),
-        ("system", system.clone()),
+    let hinted = |hinted: bool| {
+        let mut fonts = system.clone();
+        for font in [&mut fonts.ui, &mut fonts.medium, &mut fonts.mono] {
+            if let Some(font) = font {
+                font.hinted = hinted;
+            }
+        }
+        fonts
+    };
+    for (name, fonts, leak) in [
+        ("bundled", platform::Fonts::default(), false),
+        ("system hinted", hinted(true), false),
+        ("system not hinted", hinted(false), false),
+        ("system hinted, not copied", hinted(true), true),
+        ("system not hinted, not copied", hinted(false), true),
     ] {
-        time(&format!("a frame of text, {name} fonts"), || {
-            let ctx = egui::Context::default();
-            ui_egui::fonts::install(&ctx, &fonts);
-            ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.label("The quick brown fox jumps over the lazy dog 0123456789");
-            })
-        });
         // The sizes and weights of Rick's own window.
-        let ctx = egui::Context::default();
-        ui_egui::fonts::install(&ctx, &fonts);
-        for pass in ["first", "second"] {
-            let started = Instant::now();
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                for size in [11.0, 12.0, 13.0] {
-                    for font in [
-                        egui::FontId::proportional(size),
-                        egui::FontId::monospace(size),
-                        ui_egui::fonts::medium(size),
-                    ] {
-                        let text = "The quick brown fox jumps over the lazy dog 0123456789";
-                        ui.label(egui::RichText::new(text).font(font));
-                    }
+        for _ in 0..3 {
+            let mut fonts = ui_egui::fonts::definitions(&fonts);
+            if leak {
+                for data in fonts.font_data.values_mut() {
+                    let data = Arc::make_mut(data);
+                    let bytes: &'static [u8] = data.font.to_vec().leak();
+                    data.font = bytes.into();
                 }
-            });
-            println!("nine fonts, {name}, {pass} frame: {:?}", started.elapsed());
+            }
+            let ctx = egui::Context::default();
+            let started = Instant::now();
+            ctx.set_fonts(fonts);
+            let mut passes = Vec::new();
+            for _ in 0..2 {
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    for size in [11.0, 12.0, 13.0] {
+                        for font in [
+                            egui::FontId::proportional(size),
+                            egui::FontId::monospace(size),
+                            ui_egui::fonts::medium(size),
+                        ] {
+                            let text = "The quick brown fox jumps over the lazy dog 0123456789";
+                            ui.label(egui::RichText::new(text).font(font));
+                        }
+                    }
+                });
+                passes.push(started.elapsed());
+            }
+            println!("nine fonts, {name}: one and two frames {passes:?}");
         }
     }
     let (mut apps, mut news, mut rest) = (Vec::new(), Vec::new(), Vec::new());
