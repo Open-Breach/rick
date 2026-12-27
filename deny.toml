@@ -178,4 +178,17 @@ ignore = [
     # or makes it optional: its pull request 287 replaces chrono and offers
     # an optional feature instead, open and unanswered on 2026-11-19.
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; transitive via pdfium-render alone, which has no release or feature without it; upstream: https://github.com/ajrcarey/pdfium-render/pull/287" },
+    # A vulnerability with a fix, in zbus 6 alone: a message whose header
+    # has a field or flag that zbus 5 does not know ends that connection to
+    # D-Bus, and nothing more. Rick's lasting ones are on the user's own
+    # session bus: until Rick is started again it misses changes of the
+    # desktop's theme, does not answer *Show in folder* of other programs,
+    # or is silent to a screen reader. Mounting and ejecting open one of
+    # their own on the system bus each time, so that one call fails. The
+    # helpers that run as root open none. egui's screen reader support
+    # (accesskit_unix → atspi) has no release on zbus 6 yet; remove the
+    # entry when it has. `platform` itself and the keychain
+    # (zbus-secret-service-keyring-store 2) can move before that. Looked at
+    # on 2026-12-27.
+    { id = "RUSTSEC-2026-0724", reason = "a message can cut Rick off from D-Bus, nothing more; fixed in zbus 6, which accesskit_unix and atspi do not take yet" },
 ]
