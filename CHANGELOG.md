@@ -158,6 +158,9 @@ the pull request that brought the change.
   have one (#423).
 - The description of a setting wraps over as many lines as it needs
   (#423).
+- The folder shown in the path bar, the marked row and the section headers
+  of the side panel, and the title and the time left of a running job are in
+  medium weight, where the system's font has one (#NEW).
 - A running job says first how long it still takes. In a narrow panel the
   speed and then the size give way, and nothing is cut (#421).
 - Merging two folders goes on when a file in one meets a folder of the

@@ -1370,6 +1370,10 @@ fn the_operations_area_shows_a_bar_per_row_and_stays_responsive_with_many_jobs()
         !panel_rects(&harness, "8 running").is_empty(),
         "the drawer's summary"
     );
+    let medium = ui_egui::fonts::medium(13.0).family;
+    for title in ["8 running", "job 0"] {
+        assert!(families_of(&harness, title).contains(&medium), "{title}");
+    }
     // Where the panel is too narrow for both, the time left alone.
     let detail_lines = harness
         .query_all_by_label_contains("")
@@ -2502,6 +2506,71 @@ fn the_row_the_focused_pane_is_in_is_marked() {
     command(&mut harness, app::Command::FocusPane(first));
     harness.step();
     assert_eq!(current(&harness), ["Downloads"]);
+}
+
+/// The font families the panel draws `text` in.
+fn families_of(harness: &Harness<'_, RickUi>, text: &str) -> Vec<egui::FontFamily> {
+    let edge = pane_rect(harness).left();
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && t.pos.x < edge => {
+                Some(t.galley.job.sections[0].format.font_id.family.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The marked row's label is in medium weight, as the section headers and
+/// the last part of the path are (specs/gui-side-panel.md *Current place*).
+#[test]
+fn the_marked_row_is_in_medium_weight() {
+    let dir = tree();
+    fs::write(dir.path().join("gone.txt"), "gone").unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let stick = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fake.add_volume(volume(
+        "STICK",
+        stick.path(),
+        platform::VolumeKind::Removable,
+    ));
+    fake.trash(&dir.path().join("gone.txt"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness_with(dir.path(), &fake.config_dir(), fake.clone(), Vec::new());
+    assert!(step_until(&mut harness, Duration::from_secs(5), |h| {
+        !panel_rects(h, "STICK").is_empty() && !h.state().app().model().trash.items.is_empty()
+    }));
+    let medium = ui_egui::fonts::medium(13.0).family;
+    let regular = egui::FontFamily::Proportional;
+    assert_eq!(
+        families_of(&harness, "This machine"),
+        std::slice::from_ref(&medium)
+    );
+
+    let stick = local(stick.path());
+    for (to, stick_font, trash_font) in [
+        (local(dir.path()), &regular, &regular),
+        (stick, &medium, &regular),
+        (Virtual::Trash.location(), &regular, &medium),
+    ] {
+        let at = pane(&harness);
+        let place = to.path.clone();
+        command(&mut harness, app::Command::Navigate { pane: at, to });
+        settle(&mut harness);
+        assert_eq!(
+            families_of(&harness, "STICK"),
+            std::slice::from_ref(stick_font),
+            "{place:?}"
+        );
+        assert_eq!(
+            families_of(&harness, "Trash"),
+            std::slice::from_ref(trash_font),
+            "{place:?}"
+        );
+    }
 }
 
 /// Presses the primary button at `at`, where it stays down.

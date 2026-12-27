@@ -773,7 +773,7 @@ fn groups_of(page: &Page, app: &App) -> Vec<Group> {
 }
 
 /// The header over the plugins' rows of the category list: 12 px
-/// `text/secondary` in sentence case.
+/// medium `text/secondary` in sentence case.
 fn plugins_header_row(ui: &mut egui::Ui) {
     let scheme = theme::scheme(ui);
     ui.add_space(14.0);
@@ -788,7 +788,7 @@ fn plugins_header_row(ui: &mut egui::Ui) {
     header.add(
         egui::Label::new(
             egui::RichText::new(t!("settings-plugins"))
-                .size(theme::TEXT_SECONDARY)
+                .font(crate::fonts::medium(theme::TEXT_SECONDARY))
                 .color(scheme.text_secondary),
         )
         .selectable(false),

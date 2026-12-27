@@ -27,7 +27,7 @@ use types::{JobId, JobKind, Progress};
 
 use crate::shell::Request;
 use crate::theme::{self, BAR, ICON, Scheme, TEXT_BODY, TEXT_SECONDARY};
-use crate::{format, icons, portal};
+use crate::{fonts, format, icons, portal};
 
 /// How long a finished or cancelled job stays listed.
 pub const DONE_FOR: Duration = Duration::from_secs(5);
@@ -68,9 +68,9 @@ struct Detail {
 
 impl Detail {
     /// The line as it is written while `room` is wide enough, the time
-    /// left in `strong` and the rest in `weak`. A line too long loses the
-    /// speed, then, where the time left says enough, the amount; nothing
-    /// is cut in its middle.
+    /// left in medium weight and `strong`, the rest in `weak`. A line too
+    /// long loses the speed, then, where the time left says enough, the
+    /// amount; nothing is cut in its middle.
     fn line(
         &self,
         ui: &egui::Ui,
@@ -83,16 +83,17 @@ impl Detail {
                 amount.then_some(&self.amount),
                 self.speed.as_ref().filter(|_| speed),
             ];
-            let parts = self.left.iter().map(|text| (text, strong));
-            let parts = parts.chain(rest.into_iter().flatten().map(|text| (text, weak)));
+            let weak = egui::TextFormat::simple(FontId::proportional(TEXT_DETAIL), weak);
+            let strong = egui::TextFormat::simple(fonts::medium(TEXT_DETAIL), strong);
+            let parts = self.left.iter().map(|text| (text, strong.clone()));
+            let rest = rest.into_iter().flatten().map(|text| (text, weak.clone()));
+            let parts = parts.chain(rest);
             let mut job = egui::text::LayoutJob::default();
-            for (index, (text, colour)) in parts.enumerate() {
-                let format =
-                    |color| egui::TextFormat::simple(FontId::proportional(TEXT_DETAIL), color);
+            for (index, (text, format)) in parts.enumerate() {
                 if index > 0 {
-                    job.append(" · ", 0.0, format(weak));
+                    job.append(" · ", 0.0, weak.clone());
                 }
-                job.append(text, 0.0, format(colour));
+                job.append(text, 0.0, format);
             }
             job
         };
@@ -433,7 +434,7 @@ impl Operations {
         }
         let title = egui::WidgetText::from(
             egui::RichText::new(&text)
-                .size(TEXT_BODY)
+                .font(fonts::medium(TEXT_BODY))
                 .strong()
                 .color(scheme.text_primary),
         )
@@ -502,7 +503,7 @@ impl Operations {
                                 header.max,
                             ),
                             egui::RichText::new(t!("jobs-waiting"))
-                                .size(TEXT_SECONDARY)
+                                .font(fonts::medium(TEXT_SECONDARY))
                                 .color(scheme.text_secondary),
                         );
                         for (id, info) in &jobs {
@@ -606,7 +607,7 @@ impl Operations {
                 pos2((buttons_left - 8.0).max(title_x), line_y + 9.0),
             ),
             egui::RichText::new(&info.name)
-                .size(TEXT_SECONDARY)
+                .font(fonts::medium(TEXT_SECONDARY))
                 .strong()
                 .color(scheme.text_primary),
         );
@@ -828,6 +829,32 @@ impl Operations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_time_left_is_in_medium_weight() {
+        let detail = Detail {
+            left: Some("12 s left".to_owned()),
+            amount: "10 B of 20 B".to_owned(),
+            speed: None,
+        };
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, &platform::Fonts::default(), None);
+        let mut job = egui::text::LayoutJob::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let scheme = theme::scheme(ui);
+            job = detail.line(ui, 1000.0, scheme.text_primary, scheme.text_secondary);
+        });
+        output.textures_delta.clear();
+        assert_eq!(job.text, "12 s left · 10 B of 20 B");
+        let fonts: Vec<FontId> = job
+            .sections
+            .iter()
+            .map(|section| section.format.font_id.clone())
+            .collect();
+        // Parts that follow each other in one format are one section.
+        let regular = FontId::proportional(TEXT_DETAIL);
+        assert_eq!(fonts, [fonts::medium(TEXT_DETAIL), regular]);
+    }
 
     #[test]
     fn throughput_and_remaining_read_well() {
