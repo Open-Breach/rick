@@ -21,6 +21,8 @@
 #![deny(unsafe_code)]
 
 mod error;
+#[path = "../../ext-preview-image/src/exif_words.rs"]
+mod exif_words;
 mod library;
 mod photo;
 

@@ -2,6 +2,8 @@
 
 use exif::{Context, Exif, In, Rational, Tag, Value};
 
+use crate::exif_words;
+
 /// A value longer than this is cut with an ellipsis in the EXIF section.
 const MAX_VALUE: usize = 200;
 
@@ -109,7 +111,8 @@ fn shown(field: &exif::Field, exif: &Exif) -> Option<String> {
         .strip_prefix('"')
         .and_then(|text| text.strip_suffix('"'));
     let text = bare.unwrap_or(text).trim();
-    (!text.is_empty() && !text.starts_with("0x")).then(|| text.to_owned())
+    (!text.is_empty() && !text.starts_with("0x"))
+        .then(|| exif_words::worded("preview-heic-exif", field, text))
 }
 
 /// An exposure time as cameras show it: `1/250 s`, `0.3 s`, `2.5 s`. An
