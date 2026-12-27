@@ -14,7 +14,7 @@
 //! within and across buckets) run in their crates.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ use egui_kittest::kittest::Queryable as _;
 use ext::{Extension, Points};
 use model::JobState;
 use platform::{ConfigDir, Fake, Secrets as _};
-use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
+use plugins_native::{Host, Options, PluginStatus, Source};
 use tests::local;
 use tests::mem::{MemExtension, MemProvider};
 use types::{Location, ProviderId};
@@ -59,6 +59,10 @@ struct Driver {
 impl Driver {
     fn new(start: &Path, extensions: Vec<Arc<dyn Extension>>) -> Self {
         let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        Self::with_fake(fake, start, extensions)
+    }
+
+    fn with_fake(fake: Arc<Fake>, start: &Path, extensions: Vec<Arc<dyn Extension>>) -> Self {
         let app = App::new(Config {
             platform: fake.clone(),
             ui: Arc::new(Scripted),
@@ -130,6 +134,17 @@ fn store() -> (Arc<MemProvider>, Arc<dyn Extension>) {
     let ext: Arc<dyn Extension> =
         Arc::new(MemExtension::new(Arc::clone(&s3)).in_section(ext::ConnectionSection::Cloud));
     (s3, ext)
+}
+
+/// The S3 plugin on the desktop `fake`: linked into this binary, or as it
+/// ships, behind the C interface.
+fn s3_plugin(fake: &Arc<Fake>, ships: bool) -> Arc<dyn Extension> {
+    if ships {
+        let shipped = crate::boundary::shipped_on("ext_vfs_s3", Some(Arc::clone(fake)));
+        shipped.unwrap_or_else(|| panic!("for every platform"))
+    } else {
+        Arc::new(ext_vfs_s3::S3Extension::new())
+    }
 }
 
 fn at(path: &str) -> Location {
@@ -227,44 +242,12 @@ fn a_move_within_an_account_streams_nothing_within_and_across_buckets() {
     );
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn library_of(stem: &str) -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    let path = exe
-        .parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .join(format!(
-            "{}{stem}{}",
-            std::env::consts::DLL_PREFIX,
-            std::env::consts::DLL_SUFFIX
-        ));
-    assert!(path.is_file(), "not built: {}", path.display());
-    path
-}
-
-/// Installs the library of the crate `stem` as a plugin into `plugins_dir`
-/// with the manifest the bundler would write.
-fn install(plugins_dir: &Path, stem: &str) {
-    let library = library_of(stem);
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{stem}: {e}"));
-    toml.library = Library::for_crate(stem);
-    let dir = plugins_dir.join(&toml.id);
-    toml.write(&dir.join(MANIFEST_FILE))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let file = toml
-        .library
-        .for_os(std::env::consts::OS)
-        .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
-}
-
 #[test]
 fn the_three_plugins_load_through_the_host_with_a_provider_and_a_connector_each() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plugins = dir.path().join("plugins");
     for stem in ["ext_vfs_s3", "ext_vfs_azure", "ext_vfs_gcs"] {
-        install(&plugins, stem);
+        crate::plugins::install(&plugins, stem, |_| {});
     }
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Host::load(&Options {
@@ -386,10 +369,20 @@ fn click_at(harness: &mut Harness<'_, RickUi>, at: egui::Pos2, button: egui::Poi
 }
 
 #[test]
+fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_menu() {
+    a_connection_is_added_and_removed(false);
+}
+
+/// The same behind the C interface.
+#[test]
+fn a_connection_of_the_plugin_that_ships_is_added_and_removed() {
+    a_connection_is_added_and_removed(true);
+}
+
 // One scenario through the panel, start to finish: the dialogue, the
 // command, the row's menu.
 #[allow(clippy::too_many_lines)]
-fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_menu() {
+fn a_connection_is_added_and_removed(ships: bool) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
@@ -397,7 +390,7 @@ fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_men
         platform: fake.clone(),
         ui: host.clone(),
         extensions: vec![
-            Arc::new(ext_vfs_s3::S3Extension::new()),
+            s3_plugin(&fake, ships),
             Arc::new(ext_vfs_trash::TrashExtension::new()),
         ],
         config_dir: Some(fake.config_dir()),
@@ -507,9 +500,19 @@ fn add_connection_opens_the_dialogue_and_a_row_connects_and_removes_from_its_men
 /// the store; without them the test skips with a note, and fails instead
 /// under `RICK_REQUIRE_CONTAINERS`.
 #[test]
+fn a_100_mb_upload_streams_with_progress_and_cancelled_half_way_leaves_no_object() {
+    a_100_mb_upload(false);
+}
+
+/// The same behind the C interface.
+#[test]
+fn a_100_mb_upload_streams_through_the_plugin_that_ships() {
+    a_100_mb_upload(true);
+}
+
 // One scenario against one store, start to finish.
 #[allow(clippy::too_many_lines)]
-fn a_100_mb_upload_streams_with_progress_and_cancelled_half_way_leaves_no_object() {
+fn a_100_mb_upload(ships: bool) {
     // The kernel's and the plugin's log lines go with a failure's output.
     let _ = tracing_subscriber::fmt()
         .with_env_filter("vfs=debug,ext_vfs_s3=debug")
@@ -533,7 +536,9 @@ fn a_100_mb_upload_streams_with_progress_and_cancelled_half_way_leaves_no_object
             file.write_all(&chunk).unwrap_or_else(|e| panic!("{e}"));
         }
     }
-    let mut d = Driver::new(dir.path(), vec![Arc::new(ext_vfs_s3::S3Extension::new())]);
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let s3 = s3_plugin(&fake, ships);
+    let mut d = Driver::with_fake(fake, dir.path(), vec![s3]);
     d.fake
         .store_secret(
             &ext::secret_key(ProviderId("s3"), "test", "secret_key"),
@@ -559,7 +564,7 @@ fn a_100_mb_upload_streams_with_progress_and_cancelled_half_way_leaves_no_object
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_millis());
-    let bucket = format!("rick-test-up-{stamp}");
+    let bucket = format!("rick-test-up-{}-{stamp}", u8::from(ships));
     let provider = d
         .app
         .mounts()
@@ -673,13 +678,23 @@ fn dialogue_field(harness: &Harness<'_, RickUi>, label: &str) -> egui::Pos2 {
 /// by the endpoint, and a region typed by hand is left alone afterwards.
 #[test]
 fn pasting_an_r2_bucket_address_fills_the_s3_dialogue() {
+    an_r2_bucket_address_is_pasted(false);
+}
+
+/// The same behind the C interface.
+#[test]
+fn pasting_an_r2_bucket_address_fills_the_dialogue_that_ships() {
+    an_r2_bucket_address_is_pasted(true);
+}
+
+fn an_r2_bucket_address_is_pasted(ships: bool) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = App::new(Config {
         platform: fake.clone(),
         ui: host.clone(),
-        extensions: vec![Arc::new(ext_vfs_s3::S3Extension::new())],
+        extensions: vec![s3_plugin(&fake, ships)],
         config_dir: Some(fake.config_dir()),
         start: Some(local(dir.path())),
     });
@@ -742,13 +757,23 @@ fn pasting_an_r2_bucket_address_fills_the_s3_dialogue() {
 /// it is and is written back unchanged.
 #[test]
 fn a_connection_saved_before_the_buckets_field_loads_unchanged() {
+    a_saved_connection_loads(false);
+}
+
+/// The same behind the C interface.
+#[test]
+fn a_connection_saved_before_loads_in_the_plugin_that_ships() {
+    a_saved_connection_loads(true);
+}
+
+fn a_saved_connection_loads(ships: bool) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let saved = "[[connections]]\nprovider = \"s3\"\nname = \"old\"\naccess_key = \"minio\"\n\
                  endpoint = \"http://127.0.0.1:1\"\npath_style = \"true\"\nregion = \"us-east-1\"\n";
     fs::create_dir_all(fake.config_dir()).unwrap_or_else(|e| panic!("{e}"));
     fs::write(fake.config_dir().join(app::SETTINGS_FILE), saved).unwrap_or_else(|e| panic!("{e}"));
-    let s3 = Arc::new(ext_vfs_s3::S3Extension::new());
+    let s3 = s3_plugin(&fake, ships);
     let app = App::new(Config {
         platform: fake.clone(),
         ui: Arc::new(EguiHost::new()),
@@ -900,14 +925,14 @@ fn saved_connections(harness: &Harness<'_, RickUi>) -> usize {
 
 /// The *Add S3 connection* dialogue, filled in for a bucket-scoped key on
 /// a local stand-in, with *Buckets* as given.
-fn s3_dialogue(dir: &Path, buckets: &str) -> (Harness<'static, RickUi>, Arc<Fake>) {
+fn s3_dialogue(dir: &Path, buckets: &str, ships: bool) -> (Harness<'static, RickUi>, Arc<Fake>) {
     let endpoint = scoped_s3_service();
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Arc::new(EguiHost::new());
     let app = App::new(Config {
         platform: fake.clone(),
         ui: host.clone(),
-        extensions: vec![Arc::new(ext_vfs_s3::S3Extension::new())],
+        extensions: vec![s3_plugin(&fake, ships)],
         config_dir: Some(fake.config_dir()),
         start: Some(local(dir)),
     });
@@ -944,8 +969,18 @@ fn held(harness: &mut Harness<'_, RickUi>) {
 /// reaches the keychain only then, and no file.
 #[test]
 fn a_test_that_is_not_good_saves_nothing_and_going_back_saves_nothing() {
+    a_bad_test_saves_nothing(false);
+}
+
+/// The same behind the C interface.
+#[test]
+fn a_test_of_the_plugin_that_ships_that_is_not_good_saves_nothing() {
+    a_bad_test_saves_nothing(true);
+}
+
+fn a_bad_test_saves_nothing(ships: bool) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let (mut harness, fake) = s3_dialogue(dir.path(), "pakages");
+    let (mut harness, fake) = s3_dialogue(dir.path(), "pakages", ships);
 
     click_label(&mut harness, "Add");
     held(&mut harness);
@@ -1006,8 +1041,18 @@ fn a_test_that_is_not_good_saves_nothing_and_going_back_saves_nothing() {
 /// mistyped name and all, which is also how one is added while offline.
 #[test]
 fn save_anyway_saves_a_connection_whose_test_is_not_good() {
+    save_anyway(false);
+}
+
+/// The same behind the C interface.
+#[test]
+fn save_anyway_saves_a_connection_of_the_plugin_that_ships() {
+    save_anyway(true);
+}
+
+fn save_anyway(ships: bool) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let (mut harness, fake) = s3_dialogue(dir.path(), "pakages");
+    let (mut harness, fake) = s3_dialogue(dir.path(), "pakages", ships);
     click_label(&mut harness, "Add");
     held(&mut harness);
     assert_eq!(saved_connections(&harness), 0);
@@ -1037,7 +1082,7 @@ fn save_anyway_saves_a_connection_whose_test_is_not_good() {
 #[test]
 fn escape_closes_the_connection_dialogue() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let (mut harness, _fake) = s3_dialogue(dir.path(), "packages");
+    let (mut harness, _fake) = s3_dialogue(dir.path(), "packages", false);
     assert!(shows(&harness, "Add S3 connection"));
     harness.key_press(egui::Key::Escape);
     for _ in 0..4 {

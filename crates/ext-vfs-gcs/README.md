@@ -21,6 +21,8 @@ unauthenticated requests, which an emulator takes). The key signs a JWT
 with ring's RSA that the token endpoint exchanges for a bearer token.
 Requests travel over rustls with ring. The store is a remote-latency mount
 (`REMOTE`): no thumbnails, no watch, the kernel polls.
-It is a plugin (`plugins/vfs-gcs/`) that depends on `ext` and `types`
-only; `rick` (behind `vfs-gcs`) and `tests` link it, and the plugin host
-loads it.
+It is a plugin (`plugins/vfs-gcs/`) that ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask boundary` builds it with the feature
+`boundary`. It may depend on `ext` and `types`, and with `boundary` on
+`plugin-sdk`; `rick` (behind `vfs-gcs`) and `tests` link it, and the plugin
+host loads it.

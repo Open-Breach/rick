@@ -190,7 +190,10 @@ pub(crate) async fn fetch_token(
     account: &ServiceAccount,
 ) -> Result<Token, Error> {
     let now = SystemTime::now();
-    let jwt = account.jwt(now)?;
+    // To read an RSA key and to sign with it is arithmetic for a while, and
+    // the plugin has one thread for all else.
+    let signer = account.clone();
+    let jwt = ext::runtime::compute::run(move || signer.jwt(now)).await?;
     let body =
         format!("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={jwt}");
     let response = http
