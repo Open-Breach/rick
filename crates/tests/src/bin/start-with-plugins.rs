@@ -15,15 +15,18 @@
 //! loaded, the application built with them and the extensions compiled in,
 //! and the shell's frames until it is stable. As in `startup`, the platform
 //! is the fake, and creating the window and the GPU surface is no part of
-//! it. Nor is reading `third-party.json`, the About dialogue's list, which a
-//! release has beside the binary and reads at every start. It prints the
-//! three times in microseconds, then one line per plugin, its id and `loaded` or the reason it is not.
+//! it. The binary does the first two on a thread of their own beside that
+//! (specs/plugin-boundary.md §9), so there they cost only what they take
+//! longer than the window. Nor is reading `third-party.json`, the About
+//! dialogue's list, part of it, which a release has beside the binary and
+//! reads at every start. It prints the three times in microseconds, then
+//! one line per plugin, its id and `loaded` or the reason it is not.
 //!
 //! With `late` the plugins are loaded on another thread while the window
-//! comes up, and handed to the application as they are there
-//! (specs/plugin-boundary.md §9). The three times are then those until the
-//! first stable frame, from the start until every plugin is there and the
-//! window is stable again, and of the longest frame in between.
+//! comes up, and handed to the application as they are there, which the
+//! binary does not do. The three times are then those until the first
+//! stable frame, from the start until every plugin is there and the window
+//! is stable again, and of the longest frame in between.
 //!
 //! With `idle` the process then does nothing for a while, and the second
 //! line is `idle`, its memory in bytes and the processor time it took in
