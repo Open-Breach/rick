@@ -202,6 +202,10 @@ pub fn extensions() -> Vec<(&'static str, Arc<dyn Extension>)> {
             Arc::new(ext_preview_mail::MailPreview::new()),
         ),
         (
+            "ext-preview-notebook",
+            Arc::new(ext_preview_notebook::NotebookPreview::new()),
+        ),
+        (
             "ext-preview-hex",
             Arc::new(ext_preview_hex::HexPreview::new()),
         ),
@@ -350,6 +354,7 @@ const KINDS: &[PreviewerKinds] = &[
     ("ext-preview-data", Kind::Programming, &[]),
     ("ext-preview-raw", Kind::Media, &[]),
     ("ext-preview-mail", Kind::Documents, &[]),
+    ("ext-preview-notebook", Kind::Documents, &[]),
 ];
 
 /// The kind of the type `name` that the previewer of the crate
@@ -478,6 +483,7 @@ const TYPE_NAMES: &[(&[&str], &str)] = &[
     (&["svg", "svgz"], "SVG"),
     (&["md", "markdown"], "Markdown"),
     (&["html", "htm"], "HTML"),
+    (&["ipynb"], "Jupyter Notebook"),
     (&["tsv", "tab"], "TSV"),
     (&["txt", "text", "readme", "license"], "TXT"),
     (&["diff", "patch"], "Diff"),

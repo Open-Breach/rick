@@ -72,6 +72,7 @@ mod preview_ebook;
 mod preview_font;
 mod preview_icons;
 mod preview_mail;
+mod preview_notebook;
 mod preview_pane;
 mod preview_parts;
 mod preview_psd;

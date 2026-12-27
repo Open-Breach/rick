@@ -633,7 +633,9 @@ fn every_plugin_declares_the_icon_and_the_section_it_had() {
         "ext-preview-image" | "ext-preview-icons" | "ext-preview-psd" => icons::PREVIEW,
         "ext-preview-media" => icons::FILM,
         "ext-preview-hex" | "ext-preview-code" => icons::CODE,
-        "ext-preview-text" | "ext-preview-markup" | "ext-preview-mail" => icons::DOCUMENT,
+        "ext-preview-text" | "ext-preview-markup" | "ext-preview-mail" | "ext-preview-notebook" => {
+            icons::DOCUMENT
+        }
         "ext-zfs" => icons::PLUGIN,
         other => panic!("{other} is new: say here which icon it declares"),
     };
