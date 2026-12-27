@@ -885,6 +885,7 @@ fn a_key_is_shown_nowhere() {
     use ext::Connector as _;
     use platform::Secrets as _;
     const SECRET: &str = "MIIEvQsecret";
+    ext::i18n::add_bundled("en", include_str!("../locales/en.ftl"));
     let endpoint = "http://127.0.0.1:9";
     let account = ServiceAccount {
         client_email: "rick@example".into(),
@@ -928,6 +929,6 @@ fn a_key_is_shown_nowhere() {
     let nowhere = std::env::temp_dir().join("rick-nowhere");
     let nowhere = nowhere.display().to_string();
     let missing = super::check::account_of(&nowhere).err();
-    let missing = missing.map(|error| error.to_string()).unwrap_or_default();
-    assert!(missing.contains(&nowhere), "{missing}");
+    let missing = missing.map(|error| error.to_string());
+    assert!(missing.is_some_and(|text| text.contains(&nowhere)));
 }
