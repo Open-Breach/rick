@@ -94,13 +94,22 @@ pub(crate) fn install_moved(plugins_dir: &Path) -> usize {
 /// The plugin of the crate `stem` as it ships; `None` when it is for other
 /// platforms. It stays loaded.
 pub(crate) fn shipped(stem: &str) -> Option<Arc<dyn Extension>> {
+    shipped_with(stem, None)
+}
+
+/// The same, and what it is lent is of `platform`, where one is given.
+pub(crate) fn shipped_with(stem: &str, platform: Option<Arc<Fake>>) -> Option<Arc<dyn Extension>> {
     let library = library(stem);
     if !for_here(library) {
         return None;
     }
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     install_library(dir.path(), library);
-    let host: &'static Host = Box::leak(Box::new(load(dir.path())));
+    let host: &'static Host = Box::leak(Box::new(Host::load(&Options {
+        dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
+        platform: platform.map(|fake| fake as Arc<dyn platform::Platform>),
+        ..Options::default()
+    })));
     let status = &host.plugins()[0].status;
     assert_eq!(*status, PluginStatus::Loaded, "{stem}");
     let _ = dir.keep();

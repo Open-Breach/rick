@@ -27,6 +27,10 @@ rewrites the archive into a temporary file beside it and renames it over
 the original, inside the job that asked. RAR and the images are read-only
 and say so in their capabilities; `watch` is `Unsupported`, the kernel
 polls the archive file. An archive inside an archive is a file, not a
-location. It is a plugin (`plugins/vfs-archive/`) that depends on `ext`,
-`types` and `sys` only; `rick` (behind `vfs-archive`), `tests`, the compress
-plugin and the archive previewer link it, and the plugin host loads it.
+location. It is a plugin (`plugins/vfs-archive/`) that ships behind the C
+interface (specs/plugin-boundary.md): `cargo xtask boundary` builds it with
+the feature `boundary`, apart from the two plugins that link it, whose entry
+points would be a second one beside its own. It may depend on `ext`, `types`
+and `sys`, and with `boundary` on `plugin-sdk`; `rick` (behind
+`vfs-archive`), `tests`, the compress plugin and the archive previewer link
+it, and the plugin host loads it.

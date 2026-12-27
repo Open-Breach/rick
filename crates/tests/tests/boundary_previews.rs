@@ -487,12 +487,12 @@ fn plays_what_it_plays_without(both: &[Registry; 2], dir: &Path) {
     assert!(!playback.playing());
 }
 
-/// What a release has: every previewer of the default set in one folder,
-/// some behind the interface and some not.
+/// What a release has: plugins behind the interface and one that is not, in
+/// one folder.
 #[test]
 fn moved_and_unmoved_previewers_load_from_one_folder() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    install_shared(dir.path(), "ext_vfs_archive");
+    install_shared(dir.path(), "ext_git");
     let moved = install_moved(dir.path());
     let host = Host::load(&Options {
         dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
