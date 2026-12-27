@@ -2212,7 +2212,7 @@ impl Action for RemoveStaging {
     fn run(
         &self,
         ctx: ActionCtx,
-        _jobs: &JobRunner,
+        jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let orphan = selected_entry(&ctx)
@@ -2229,8 +2229,15 @@ impl Action for RemoveStaging {
         ) {
             return Ok(ActionOutcome::Done);
         }
-        std::fs::remove_dir_all(&orphan.dir).map_err(Error::from_io)?;
-        self.0.provider.rescan();
-        Ok(ActionOutcome::Done)
+        let provider = Arc::clone(&self.0.provider);
+        let name = t!("installer-remove-staging-folder");
+        let handle = jobs.spawn_named(name, move |_| {
+            ext::blocking(move || {
+                let removed = std::fs::remove_dir_all(&orphan.dir).map_err(Error::from_io);
+                provider.rescan();
+                removed
+            })
+        });
+        Ok(ActionOutcome::Started(handle.id))
     }
 }

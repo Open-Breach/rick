@@ -2167,7 +2167,9 @@ fn orphaned_staging_folders_are_listed_and_removed() {
             .availability(&h.ctx_view(vec![rows[0].clone()])),
         Availability::Hidden
     );
-    h.ok(REMOVE_STAGING, h.ctx_view(vec![rows[0].clone()]));
+    let removed = h.ok(REMOVE_STAGING, h.ctx_view(vec![rows[0].clone()]));
+    // A big folder takes its time, which the window does not wait for.
+    assert!(matches!(removed, ActionOutcome::Started(_)), "{removed:?}");
     assert!(!staging.exists());
     let rows = h.rows();
     assert!(rows.is_empty(), "{rows:?}");
