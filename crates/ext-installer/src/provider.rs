@@ -8,8 +8,8 @@ use ext::t;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ext::Host;
 use ext::Text;
-use ext::platform::Platform;
 use ext::{
     Capabilities, CellValue, ChangeStream, ColumnDef, ColumnId, CopyOptions, DecorateCtx,
     Decoration, Decorator, EntryStream, LinkKind, ListOptions, PanelSection, ProgressSink,
@@ -186,15 +186,44 @@ fn target(loc: &Location) -> Result<Target, Error> {
 }
 
 /// The last scan, shared with the decorator and the actions.
-type Cache = Arc<Mutex<Scan>>;
+type Cache = Arc<Scanned>;
 
-fn lock(cache: &Cache) -> MutexGuard<'_, Scan> {
-    cache.lock().unwrap_or_else(PoisonError::into_inner)
+/// Whoever follows the scan: Rick, for the info panel.
+type Tell = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Scanned {
+    scan: Mutex<Scan>,
+    tell: Mutex<Option<Tell>>,
+}
+
+impl Scanned {
+    /// Remembers `scan`, and says so when it is another one than before.
+    fn keep(&self, scan: Scan) {
+        {
+            let mut last = lock(self);
+            if *last == scan {
+                return;
+            }
+            *last = scan;
+        }
+        let tell = self.tell.lock();
+        let tell = tell.unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+fn lock(cache: &Scanned) -> MutexGuard<'_, Scan> {
+    cache.scan.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The view: the installed apps as entries.
 pub struct AppsProvider {
-    platform: Arc<dyn Platform>,
+    host: Arc<dyn Host>,
+    /// The user-space and the system-wide layout, on the host's folders.
+    layouts: [Layout; 2],
     cache: Cache,
     /// The staging folders jobs are extracting into right now, which the
     /// scan does not list as orphans.
@@ -210,35 +239,36 @@ impl std::fmt::Debug for AppsProvider {
 }
 
 impl AppsProvider {
-    /// A view over the records under the platform's home and `/opt`.
-    #[must_use]
-    pub fn new(platform: Arc<dyn Platform>) -> Self {
-        Self {
-            platform,
+    /// A view over the records under the user's home and `/opt`.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Unsupported` when the host lends no folders.
+    pub fn new(host: Arc<dyn Host>) -> Result<Self, Error> {
+        Ok(Self {
+            layouts: [Layout::user(&*host)?, Layout::system(&*host)?],
+            host,
             cache: Arc::default(),
             busy: Arc::default(),
-        }
+        })
     }
 
-    /// The platform the view and the actions use.
+    /// The host the view and the actions use.
     #[must_use]
-    pub fn platform(&self) -> &Arc<dyn Platform> {
-        &self.platform
+    pub fn host(&self) -> &Arc<dyn Host> {
+        &self.host
     }
 
     /// The user-space and system-wide layouts.
     #[must_use]
     pub fn layouts(&self) -> [Layout; 2] {
-        [
-            Layout::user(&*self.platform),
-            Layout::system(&*self.platform),
-        ]
+        self.layouts.clone()
     }
 
     /// The user-space layout.
     #[must_use]
     pub fn user_layout(&self) -> Layout {
-        Layout::user(&*self.platform)
+        self.layouts[0].clone()
     }
 
     /// The last scan.
@@ -256,7 +286,7 @@ impl AppsProvider {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let scan = record::scan(&self.layouts(), &busy);
-        *lock(&self.cache) = scan.clone();
+        self.cache.keep(scan.clone());
         scan
     }
 
@@ -372,7 +402,7 @@ impl Provider for AppsProvider {
                     let scan = ext::blocking(move || Ok(record::scan(&layouts, &busy))).await?;
                     let mut entries: Vec<Entry> = scan.apps.iter().map(app_entry).collect();
                     entries.extend(scan.orphans.iter().map(orphan_entry));
-                    *lock(&cache) = scan;
+                    cache.keep(scan);
                     Ok(entries)
                 }
                 Target::Row { name, below } => {
@@ -404,7 +434,7 @@ impl Provider for AppsProvider {
                                     .find(|o| orphan_row_name(o) == name)
                                     .map(|o| o.dir.clone())
                             });
-                        *lock(&cache) = scan;
+                        cache.keep(scan);
                         dir.ok_or(Error::NotFound)?
                     };
                     let dir = dir_below(&base, &below);
@@ -444,7 +474,7 @@ impl Provider for AppsProvider {
                     .clone();
                 let scan = ext::blocking(move || Ok(record::scan(&layouts, &busy))).await?;
                 let entry = Self::root_entry(&scan);
-                *lock(&self.cache) = scan;
+                self.cache.keep(scan);
                 Ok(entry)
             }
             Target::Row { name, below } => {
@@ -557,6 +587,11 @@ impl Decorator for AppsDecorator {
 
     fn applies_to(&self, loc: &Location) -> bool {
         is_view(loc)
+    }
+
+    fn on_change(&self, tell: Tell) {
+        let told = self.provider.cache.tell.lock();
+        *told.unwrap_or_else(PoisonError::into_inner) = Some(tell);
     }
 
     fn columns(&self) -> &[ColumnDef] {

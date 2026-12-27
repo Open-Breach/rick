@@ -14,5 +14,8 @@ resolution and the names of the layers. The picture is read by the crate
 itself, row by row and shrunk on the way, and the pixels of the layers are
 passed over, so memory does not grow with the file. It is a plugin (`cdylib`,
 loaded from `plugins/preview-psd/`) and an `rlib` for the binary's opt-in
-`preview-psd` feature. It depends on `ext` and `types` only; `rick` (behind
-the feature) and `tests` link it, and the plugin host loads it.
+`preview-psd` feature. It ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask` builds it with the feature
+`boundary`. It depends on `ext` and `types` only, and for that feature on
+`plugin-sdk`; `rick` (behind the feature) and `tests` link it, and the
+plugin host loads it.

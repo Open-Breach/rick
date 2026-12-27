@@ -25,7 +25,7 @@ use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, sai
 use types::{CancelToken, Error};
 
 use crate::client::{S3Client, S3Error};
-use crate::connection::{endpoint_and_buckets, field};
+use crate::connection::{endpoint_and_buckets, field, waiting};
 
 /// What the test checks, in order, as the dialogue lists them while it
 /// runs.
@@ -154,16 +154,12 @@ pub(crate) async fn run(
         }
     };
 
-    let client = secret.and_then(|secret| {
-        S3Client::new(
-            &endpoint,
-            form.get(field::REGION),
-            form.get(field::ACCESS_KEY),
-            &secret,
-            form.get(field::PATH_STYLE) != "false",
-        )
-    });
-    let client = match client {
+    let region = form.get(field::REGION).to_owned();
+    let access_key = form.get(field::ACCESS_KEY).to_owned();
+    let path_style = form.get(field::PATH_STYLE) != "false";
+    let client =
+        waiting(move || S3Client::new(&endpoint, &region, &access_key, &secret?, path_style));
+    let client = match client.await {
         Ok(client) => client,
         Err(error) => return ended(vec![failed(reachable, said(&error))], 0),
     };

@@ -7,7 +7,7 @@ Related: specs/architecture.md
 This spec is written to be implemented by an AI coding agent as well as by people. The rules below are meant to be applied literally.
 
 - **Toolchain.** Rust 2024 edition on the stable toolchain, pinned in `rust-toolchain.toml`. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` with the pedantic group enabled must pass before any change is considered done.
-- **Unsafe.** No `unsafe` outside the `platform` crate. Every `unsafe` block carries a `// SAFETY:` comment stating the invariant it relies on.
+- **Unsafe.** No `unsafe` outside `platform` and `sys`, the part of it that plugins link too, and what the plugin interface needs: `plugin-abi`, the loader in `plugins-native` and one module of `plugin-sdk`. A plugin's author writes none. Every `unsafe` block carries a `// SAFETY:` comment stating the invariant it relies on.
 - **Errors.** Library crates define their error types with `thiserror`; only the `rick` binary uses `anyhow`. Never panic on user data, file content or filesystem state: `unwrap` and `expect` are allowed only where the invariant is provable and commented.
 - **Crate discipline.** Every crate has a `README.md` of one paragraph stating its responsibility and the crates it may depend on. The layer order in the architecture section is enforced with `cargo-deny` bans and checked in CI; a dependency that would point upward is a design error, not a shortcut.
 - **Logging.** `tracing` everywhere, `println!` and `eprintln!` nowhere outside tests. Spans around every filesystem operation so the performance targets can be measured.

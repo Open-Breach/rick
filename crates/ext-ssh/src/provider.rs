@@ -41,6 +41,11 @@ const BELOW: Capabilities = Capabilities::REMOTE
 const BUFFER: usize = 1 << 20;
 /// How often a native transfer's target is measured for progress.
 const POLL_PROGRESS: Duration = Duration::from_millis(500);
+/// How long the command of an upload that was given up has to end.
+const GIVEN_UP: Duration = Duration::from_secs(60);
+/// The exit status of a command that a signal ended; a shell that says so of
+/// one it ran adds the number of the signal.
+const KILLED: u32 = 128;
 
 /// Numbers the temporary names of uploads within the process.
 static UPLOADS: AtomicU64 = AtomicU64::new(0);
@@ -149,7 +154,9 @@ fn root_entry() -> Entry {
 
 /// Reads a command's standard output as the file's bytes, reporting the
 /// command's failure as the read error when it printed nothing or ended
-/// badly: `cat` of a missing file is `NotFound`, not an empty file.
+/// badly: `cat` of a missing file is `NotFound`, not an empty file, and one
+/// that never said how it ended, its connection being lost, read no whole
+/// file.
 struct ChannelReader {
     channel: Option<Channel<Msg>>,
     pending: Option<BoxFuture<'static, (Option<ChannelMsg>, Channel<Msg>)>>,
@@ -175,7 +182,9 @@ impl ChannelReader {
 
     /// The error the command's end stands for, if it failed.
     fn failure(&self) -> Option<std::io::Error> {
-        let status = self.status?;
+        let Some(status) = self.status else {
+            return Some(std::io::ErrorKind::ConnectionReset.into());
+        };
         if status == 0 {
             return None;
         }
@@ -234,8 +243,9 @@ impl AsyncRead for ChannelReader {
                 }
                 Some(ChannelMsg::ExtendedData { data, .. }) => self.stderr.extend_from_slice(&data),
                 Some(ChannelMsg::ExitStatus { exit_status }) => self.status = Some(exit_status),
-                Some(ChannelMsg::ExitSignal { .. }) => self.status = Some(128),
-                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => self.done = true,
+                Some(ChannelMsg::ExitSignal { .. }) => self.status = Some(KILLED),
+                // How the command ended may come after its output has.
+                Some(ChannelMsg::Close) | None => self.done = true,
                 Some(_) => {}
             }
         }
@@ -255,7 +265,8 @@ struct ChannelWriter {
     alias: String,
     temporary: Vec<u8>,
     target: Vec<u8>,
-    _token: Token,
+    /// Counts the channel until the command on it has ended.
+    token: Option<Token>,
 }
 
 impl AsyncWrite for ChannelWriter {
@@ -403,17 +414,20 @@ impl Drop for ChannelWriter {
         let alias = self.alias.clone();
         let temporary = self.temporary.clone();
         let channel = self.channel.take();
+        let token = self.token.take();
         ext::runtime::handle().spawn(async move {
-            if let Some(channel) = channel {
+            if let Some(mut channel) = channel {
                 let _ = channel.eof().await;
+                // Only when the command has ended: on a host with much to do
+                // it may not have made the file yet, and would after this.
+                let ended = async { while channel.wait().await.is_some() {} };
+                if tokio::time::timeout(GIVEN_UP, ended).await.is_err() {
+                    debug!(alias, "an upload that was given up does not end");
+                }
                 let _ = channel.close().await;
             }
-            let _ = pool
-                .run(
-                    &alias,
-                    Command::new("rm").raw(" -f --").arg(&temporary).as_bytes(),
-                )
-                .await;
+            drop(token);
+            discard(&pool, &alias, &temporary).await;
         });
     }
 }
@@ -510,7 +524,8 @@ impl SshProvider {
         Ok(self.pool.run(alias, &command).await?.status == 0)
     }
 
-    /// Runs the listing stream's next step.
+    /// Runs the listing stream's next step. A listing that never said how it
+    /// ended, its connection being lost, is no whole folder.
     // One listing from the channel open to its close, batch by batch.
     #[allow(clippy::too_many_lines)]
     async fn list_step(
@@ -601,12 +616,18 @@ impl SshProvider {
                         }
                         ChannelMsg::ExtendedData { data, .. } => stderr.extend_from_slice(&data),
                         ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                        ChannelMsg::ExitSignal { .. } => status = Some(KILLED),
                         ChannelMsg::Close => break,
                         _ => {}
                     }
                 }
                 drop(token);
-                if !parser.remainder().is_empty() {
+                let Some(status) = status else {
+                    let lost = std::io::ErrorKind::ConnectionReset;
+                    return Some((Err(Error::Io(lost.into())), Listing::Done));
+                };
+                // One that was killed breaks off where it was.
+                if status < KILLED && !parser.remainder().is_empty() {
                     warn!(
                         alias,
                         "listing left bytes the profile does not read; probing again"
@@ -614,11 +635,11 @@ impl SshProvider {
                     pool.reprobe(&alias);
                 }
                 let output = Output {
-                    status: status.unwrap_or(0),
+                    status,
                     stdout: Vec::new(),
                     stderr,
                 };
-                if output.status != 0 && !any {
+                if output.status != 0 && (!any || output.status >= KILLED) {
                     return Some((Err(output.error()), Listing::Done));
                 }
                 None
@@ -814,14 +835,12 @@ impl Provider for SshProvider {
 
     fn list(&self, loc: &Location, opts: ListOptions, cancel: CancelToken) -> EntryStream {
         let Some((alias, remote)) = split(loc) else {
-            let entries: Vec<Entry> = self
-                .pool
-                .hosts()
-                .all()
-                .iter()
-                .map(|host| host_entry(&host.alias))
-                .collect();
-            return stream::once(async move { Ok(entries) }).boxed();
+            let hosts = Arc::clone(self.pool.hosts());
+            return stream::once(async move {
+                let hosts = hosts.fresh().await.all();
+                Ok(hosts.iter().map(|host| host_entry(&host.alias)).collect())
+            })
+            .boxed();
         };
         let pool = Arc::clone(&self.pool);
         let hidden = opts.hidden;
@@ -839,7 +858,7 @@ impl Provider for SshProvider {
         };
         if remote.is_empty() {
             // The host's own row: known without connecting.
-            return if self.pool.hosts().get(&alias).is_some() {
+            return if self.pool.hosts().fresh().await.get(&alias).is_some() {
                 Ok(host_entry(&alias))
             } else {
                 Err(Error::NotFound)
@@ -897,7 +916,7 @@ impl Provider for SshProvider {
             alias,
             temporary,
             target: path,
-            _token: token,
+            token: Some(token),
         }))
     }
 
@@ -1083,6 +1102,8 @@ impl Provider for SshProvider {
         Ok(())
     }
 
+    /// From the hosts as last read; their configuration is read by whoever
+    /// lists or connects.
     fn source_properties(&self, loc: &Location) -> SourceProperties {
         let Some(host) = split(loc).and_then(|(alias, _)| self.pool.hosts().get(&alias)) else {
             return SourceProperties::default();

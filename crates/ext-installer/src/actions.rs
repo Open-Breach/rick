@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use ext::{
-    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, Availability, CliCommand, CliCtx,
-    CliOutcome, CommandSpec, Continuation, Field, Form, FormLater, Header, HeaderIcon, JobRunner,
-    PreviewRow, Shortcut, Text, UiHost, Values,
+    Action, ActionCtx, ActionGroup, ActionId, ActionOutcome, ActionRole, Availability, CliCommand,
+    CliCtx, CliOutcome, CommandSpec, Continuation, Field, Form, FormLater, Header, HeaderIcon,
+    JobRunner, PreviewRow, Shortcut, Text, UiHost, Values,
 };
 use types::{CancelToken, Entry, EntryKind, Error, Location, Progress, ProviderId};
 
@@ -35,9 +35,9 @@ use crate::{is_view, location};
 
 /// Install the selected archive as an application.
 pub const INSTALL: ActionId = ActionId("installer.install");
-/// Run the selected AppImage as it is. The application names this id: Enter
-/// and a double-click on an AppImage run this action
-/// (specs/ext-installer.md "AppImages").
+/// Run the selected AppImage as it is. It has the role
+/// [`ActionRole::Run`], so Enter and a double-click on an AppImage run it
+/// too (specs/ext-installer.md "AppImages").
 pub const RUN: ActionId = ActionId("installer.run");
 /// Open the Installed Apps view.
 pub const APPS: ActionId = ActionId("installer.apps");
@@ -113,10 +113,10 @@ pub struct Installer {
     /// Whether the files asked about carry the AppImage magic: a menu asks
     /// on every frame, and a file's header is read once.
     appimages: Mutex<HashMap<PathBuf, (Listed, bool)>>,
-    /// Whether the files asked about are inside the mount of a running
-    /// AppImage: asked of the platform's volumes once for a file, where a
-    /// menu asks on every frame.
-    mounted: Mutex<HashMap<PathBuf, bool>>,
+    /// Whether the folders named like the mount of a running AppImage are
+    /// one: asked of the host's volumes once for a folder, where a menu
+    /// asks on every frame.
+    mounted: Arc<Mutex<HashMap<PathBuf, bool>>>,
     /// The libraries a test puts in the place of the machine's; `None`
     /// everywhere else.
     libraries: Option<Libraries>,
@@ -142,7 +142,7 @@ impl Installer {
             provider,
             detections: Mutex::new(HashMap::new()),
             appimages: Mutex::new(HashMap::new()),
-            mounted: Mutex::new(HashMap::new()),
+            mounted: Arc::default(),
             libraries: None,
         }
     }
@@ -189,27 +189,44 @@ impl Installer {
     }
 
     /// Whether the file at `path` is inside the mount of a running
-    /// AppImage, by the platform's volumes. The mount is there only while
+    /// AppImage, by the host's volumes. The mount is there only while
     /// that application runs, so *Run* is not offered on anything in it
-    /// (specs/gui-windows.md, *Executables and scripts*). A file's answer
-    /// is kept: a mount point is a folder of its own, made for the one
-    /// run, so a path does not come to be inside one later.
+    /// (specs/gui-windows.md, *Executables and scripts*). The volumes are
+    /// read in the background, since a menu waits for this, and only for a
+    /// file in a folder that is named like such a mount: until they are
+    /// known, the folder counts as one. Its answer is kept: a mount point
+    /// is a folder of its own, made for the one run.
     #[must_use]
     pub fn in_appimage_mount(&self, path: &Path) -> bool {
+        let named = |dir: &&Path| {
+            let name = dir.file_name().map(|name| name.to_string_lossy());
+            name.is_some_and(|name| name.starts_with(".mount_"))
+        };
+        let mut folders = path.ancestors().skip(1).filter(named);
+        folders.any(|dir| self.is_appimage_mount(dir))
+    }
+
+    fn is_appimage_mount(&self, dir: &Path) -> bool {
         let mut kept = lock(&self.mounted);
-        if let Some(answer) = kept.get(path) {
+        if let Some(answer) = kept.get(dir) {
             return *answer;
         }
-        let answer = self.provider.platform().volumes().is_ok_and(|volumes| {
-            volumes
-                .iter()
-                .any(|volume| volume.is_app_image() && path.starts_with(&volume.mount_point))
-        });
         if kept.len() >= APPIMAGES_KEPT {
             kept.clear();
         }
-        kept.insert(path.to_path_buf(), answer);
-        answer
+        kept.insert(dir.to_path_buf(), true);
+        drop(kept);
+        let host = Arc::clone(self.provider.host());
+        let (kept, dir) = (Arc::clone(&self.mounted), dir.to_path_buf());
+        ext::runtime::handle().spawn(async move {
+            let volumes = ext::blocking(move || host.volumes()).await;
+            let mounted = volumes.is_ok_and(|volumes| {
+                let mut volumes = volumes.iter();
+                volumes.any(|volume| volume.app_image && volume.mount_point == dir)
+            });
+            lock(&kept).insert(dir, mounted);
+        });
+        true
     }
 
     /// The detection kept from an earlier look at the file at `path`, when
@@ -302,7 +319,7 @@ pub fn all(installer: &Arc<Installer>) -> Vec<Arc<dyn Action>> {
 /// The OS path of a local location.
 fn local_path(loc: &Location) -> Option<PathBuf> {
     (loc.provider == ProviderId::LOCAL)
-        .then(|| ext::platform::paths::to_path(&loc.path).ok())
+        .then(|| sys::paths::to_path(&loc.path).ok())
         .flatten()
 }
 
@@ -1304,14 +1321,14 @@ fn spawn_install(
     };
     let staging = plan.layout.staging(&plan.id, &plan.version);
     installer.provider.set_busy(&staging, true);
-    let platform = Arc::clone(installer.provider.platform());
+    let host = Arc::clone(installer.provider.host());
     let installer = Arc::clone(installer);
     let handle = jobs.spawn_named(name, move |job| async move {
         let progress = job.progress.clone();
         let cancel = job.cancel.clone();
         let libraries = installer.libraries();
         let result = ext::blocking(move || {
-            install::install(&plan, &scan, &*platform, &libraries, &progress, &cancel).map(drop)
+            install::install(&plan, &scan, &*host, &libraries, &progress, &cancel).map(drop)
         })
         .await;
         installer.provider.set_busy(&staging, false);
@@ -1525,7 +1542,7 @@ impl CliCommand for InstallRickCommand {
         let layout = installer.provider.user_layout();
         let staging = layout.staging(install::RICK_ID, &version);
         installer.provider.set_busy(&staging, true);
-        let platform = Arc::clone(installer.provider.platform());
+        let host = Arc::clone(installer.provider.host());
         let name = t!(
             "installer-job-install",
             name = "Rick",
@@ -1554,7 +1571,7 @@ impl CliCommand for InstallRickCommand {
                     .map(|app| app.record.clone());
                 let plan =
                     install::rick_plan(layout, &folder, &version, Arc::new(index), update_of);
-                install::install(&plan, &scan, &*platform, &libraries, &progress, &cancel).map(drop)
+                install::install(&plan, &scan, &*host, &libraries, &progress, &cancel).map(drop)
             })
             .await;
             installer.provider.set_busy(&staging, false);
@@ -1634,6 +1651,9 @@ impl Action for Run {
     fn icon(&self) -> &'static str {
         "PLAY"
     }
+    fn role(&self) -> Option<ActionRole> {
+        Some(ActionRole::Run)
+    }
     fn default_shortcut(&self) -> Option<Shortcut> {
         None
     }
@@ -1656,8 +1676,8 @@ impl Action for Run {
         let path = self
             .runnable(&ctx)
             .ok_or_else(|| Error::Unsupported(label(t!("installer-select-one-appimage"))))?;
-        let platform = self.0.provider.platform();
-        match appimage::run(&**platform, &self.0.libraries(), &path)? {
+        let host = self.0.provider.host();
+        match appimage::run(&**host, &self.0.libraries(), &path)? {
             appimage::Ran::Started => {}
             appimage::Ran::NeedsFuse2 => ui.show(
                 &t!("installer-fuse2-title"),
@@ -1749,7 +1769,7 @@ impl Action for OpenFolder {
         let installed = selected_app(&self.0, &ctx).ok_or(Error::NotFound)?;
         Ok(ActionOutcome::Navigate(Location::new(
             ProviderId::LOCAL,
-            ext::platform::paths::from_path(&installed.dir),
+            sys::paths::from_path(&installed.dir),
         )))
     }
 }
@@ -2195,7 +2215,7 @@ impl Action for RemoveStaging {
     fn run(
         &self,
         ctx: ActionCtx,
-        _jobs: &JobRunner,
+        jobs: &JobRunner,
         ui: &dyn UiHost,
     ) -> Result<ActionOutcome, Error> {
         let orphan = selected_entry(&ctx)
@@ -2212,8 +2232,15 @@ impl Action for RemoveStaging {
         ) {
             return Ok(ActionOutcome::Done);
         }
-        std::fs::remove_dir_all(&orphan.dir).map_err(Error::from_io)?;
-        self.0.provider.rescan();
-        Ok(ActionOutcome::Done)
+        let provider = Arc::clone(&self.0.provider);
+        let name = t!("installer-remove-staging-folder");
+        let handle = jobs.spawn_named(name, move |_| {
+            ext::blocking(move || {
+                let removed = std::fs::remove_dir_all(&orphan.dir).map_err(Error::from_io);
+                provider.rescan();
+                removed
+            })
+        });
+        Ok(ActionOutcome::Started(handle.id))
     }
 }

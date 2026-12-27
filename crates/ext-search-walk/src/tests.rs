@@ -22,7 +22,7 @@ fn nested(root: &Path, levels: usize) {
 }
 
 fn loc(path: &Path) -> Location {
-    Location::new(PROVIDER_ID, ext::platform::paths::from_path(path))
+    Location::new(PROVIDER_ID, sys::paths::from_path(path))
 }
 
 /// A name query under `root` with the pane's hidden toggle off and the

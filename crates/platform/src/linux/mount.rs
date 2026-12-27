@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use types::Error;
 
-use crate::traits::{ImageFormat, Volume, VolumeKind};
+use crate::ImageFormat;
+use crate::traits::{Volume, VolumeKind};
 
 /// How long the kernel is given to announce the partitions of a freshly
 /// set-up loop device.

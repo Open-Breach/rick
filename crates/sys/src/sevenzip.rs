@@ -97,8 +97,7 @@ pub fn install_hint() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         "build 7z.so from the 7-Zip sources at https://7-zip.org (`make -f \
-         ../../cmpl_mac_arm64.mak` in CPP/7zip/Bundles/Format7zF) or install p7zip from \
-         Homebrew"
+         ../../cmpl_mac_arm64.mak` in CPP/7zip/Bundles/Format7zF)"
     }
     #[cfg(windows)]
     {
@@ -125,6 +124,13 @@ pub enum SevenZipError {
         path: PathBuf,
         /// The missing export.
         symbol: &'static str,
+    },
+    /// The library is p7zip or a 7-Zip before 23, whose interfaces are laid
+    /// out otherwise: a call into it would end in the wrong method.
+    #[error("{path} is too old: Rick needs 7-Zip 23 or later, and p7zip does not work")]
+    TooOld {
+        /// The library file.
+        path: PathBuf,
     },
     /// A call into the library failed.
     #[error("7-Zip: {call} failed with HRESULT {code:#010x}")]
@@ -1041,6 +1047,33 @@ type CreateObjectFn =
     unsafe extern "system" fn(*const Guid, *const Guid, *mut *mut c_void) -> Hresult;
 type GetNumberOfFormatsFn = unsafe extern "system" fn(*mut u32) -> Hresult;
 type GetHandlerProperty2Fn = unsafe extern "system" fn(u32, u32, *mut PropVariant) -> Hresult;
+type GetModulePropFn = unsafe extern "system" fn(u32, *mut PropVariant) -> Hresult;
+
+/// Whether the library behind `module_prop` lays its interfaces out as this
+/// binding does, asked as 7-Zip's own loader asks (`IsSupportedDll` in
+/// `LoadCodecs.cpp`). Outside Windows, p7zip and 7-Zip before 23 have a
+/// virtual destructor in `IUnknown`, which moves every method after it; they
+/// do not export the function that says so.
+///
+/// # Safety
+///
+/// `module_prop` is the library's `GetModuleProp`.
+unsafe fn has_this_layout(module_prop: Option<GetModulePropFn>) -> bool {
+    /// `kInterfaceType`: 0 without the destructor, 1 with it.
+    const INTERFACE_TYPE: u32 = 0;
+    let unsaid = cfg!(windows);
+    let Some(module_prop) = module_prop else {
+        return unsaid;
+    };
+    let mut variant = PropVariant::empty();
+    // SAFETY: a valid out-variant, cleared by its `Drop`.
+    if unsafe { module_prop(INTERFACE_TYPE, &raw mut variant) } != S_OK {
+        return unsaid;
+    }
+    variant
+        .value()
+        .map_or(unsaid, |value| value == Value::Int(0))
+}
 
 /// One archive format the library handles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1087,6 +1120,8 @@ impl SevenZip {
     ///
     /// [`SevenZipError::Load`] when the file is not a loadable library,
     /// [`SevenZipError::NotSevenZip`] when it lacks the 7-Zip exports,
+    /// [`SevenZipError::TooOld`] for p7zip and 7-Zip before 23 on Linux and
+    /// macOS,
     /// [`SevenZipError::Call`] when listing the formats fails.
     pub fn load(path: &Path) -> Result<Arc<Self>, SevenZipError> {
         // SAFETY: loading a library runs its initialisers; the 7-Zip
@@ -1116,6 +1151,17 @@ impl SevenZip {
                 .map_err(|_| not_sevenzip("GetHandlerProperty2"))?;
             (create_object, number_of_formats, handler_property)
         };
+        // SAFETY: looked up by the name 7-Zip exports, with the signature it
+        // declares (`ICoder.h`).
+        let fits = unsafe {
+            let module_prop = library.get::<GetModulePropFn>(b"GetModuleProp\0");
+            has_this_layout(module_prop.ok().map(|symbol| *symbol))
+        };
+        if !fits {
+            return Err(SevenZipError::TooOld {
+                path: path.to_path_buf(),
+            });
+        }
         let mut count: u32 = 0;
         // SAFETY: a valid out-pointer.
         check("GetNumberOfFormats", unsafe {
@@ -1704,6 +1750,26 @@ mod tests {
         let text = dir.path().join("not-a-library.txt");
         std::fs::write(&text, b"hello").unwrap_or_else(|e| panic!("{e}"));
         assert!(SevenZip::load(&text).is_err());
+    }
+
+    /// p7zip crashed Rick at the first disk image.
+    #[test]
+    fn a_library_of_the_old_layout_is_told_from_one_of_this() {
+        unsafe extern "system" fn says<const TYPE: u64>(id: u32, out: *mut PropVariant) -> Hresult {
+            assert_eq!(id, 0);
+            // SAFETY: the caller's variant, which holds nothing yet.
+            unsafe {
+                (*out).vt = VT_UI4;
+                (*out).data[0] = TYPE;
+            }
+            S_OK
+        }
+        // SAFETY: functions of `GetModuleProp`'s kind.
+        unsafe {
+            assert!(has_this_layout(Some(says::<0>)));
+            assert!(!has_this_layout(Some(says::<1>)));
+            assert_eq!(has_this_layout(None), cfg!(windows));
+        }
     }
 
     #[test]

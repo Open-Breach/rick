@@ -292,7 +292,7 @@ impl Provider for LocalProvider {
                 LinkKind::Symbolic => platform::fs::symlink(&target_path, &at_path),
                 LinkKind::Hard => std::fs::hard_link(&target_path, &at_path),
                 LinkKind::Junction => platform::fs::junction(&target_path, &at_path),
-                LinkKind::Shortcut => platform::fs::shortcut(&target_path, &at_path),
+                LinkKind::Shortcut => platform::shortcut(&target_path, &at_path),
             }?;
             let take_away = platform::fs::remove_file_or_link;
             made(&at_path, &vpath, &platform::fs::stat, take_away)

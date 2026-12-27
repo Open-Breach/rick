@@ -4,7 +4,7 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use ext::platform::ImageFormat;
+use sys::ImageFormat;
 use types::Error;
 
 /// A compression codec: wrapped around a tar, or a file on its own.

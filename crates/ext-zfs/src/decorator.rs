@@ -2,12 +2,14 @@
 //! snapshot count, the newest snapshot, then the dataset's properties with
 //! where each value comes from. No columns, no badges.
 //!
-//! `panel` must answer at once, so it only reads the cache; `decorate`, for
-//! a visible batch, starts the background read of the dataset's snapshot
-//! list and properties when they are missing or stale, and finds the newest
-//! snapshot that holds the folder shown, which *Browse snapshots* needs. A
-//! panel asked for before that read arrives shows the dataset and a
-//! *Loading…* row.
+//! `panel` must answer at once, so it shows what was last read, and has what
+//! is missing or stale read in the background; a panel asked for before that
+//! arrives shows the dataset and a *Loading…* row. `decorate`, for the
+//! folder shown, starts the same read as a job, which also finds the newest
+//! snapshot that holds the folder: *Browse snapshots* needs it. Whoever
+//! keeps a panel is told when it is another one: once something was read
+//! that was not known, and when Rick changed the dataset
+//! ([`Datasets::on_change`]).
 //!
 //! The decorator also offers the time slider's timeline: for a live folder
 //! inside a dataset and for a folder inside one of its snapshots, one point
@@ -60,14 +62,15 @@ impl ZfsDecorator {
     /// The dataset of a live location.
     fn dataset_of(&self, loc: &Location) -> Option<String> {
         let path = local_path(loc)?;
-        self.datasets.dataset_of(&path).map(|fs| fs.name.clone())
+        let fs = self.datasets.known()?.dataset_of(&path)?;
+        Some(fs.name.clone())
     }
 
     /// The dataset a live folder lies in, and the folder below its mount
     /// point.
     fn folder_of(&self, loc: &Location) -> Option<(FileSystem, PathBuf)> {
         let path = local_path(loc)?;
-        let fs = self.datasets.dataset_of(&path)?;
+        let fs = self.datasets.known()?.dataset_of(&path)?;
         let rel = path.strip_prefix(&fs.mountpoint).unwrap_or(Path::new(""));
         Some((fs.clone(), rel.to_path_buf()))
     }
@@ -125,8 +128,16 @@ impl Decorator for ZfsDecorator {
         self.dataset_of(loc).is_some() || matches!(target(loc), Ok(Target::Snapshot { .. }))
     }
 
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        self.datasets.on_change(tell);
+    }
+
     fn columns(&self) -> &[ColumnDef] {
         &[]
+    }
+
+    fn reads_entries(&self) -> bool {
+        false
     }
 
     fn decorate(&self, _entries: &[Entry], ctx: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
@@ -137,16 +148,13 @@ impl Decorator for ZfsDecorator {
     }
 
     fn panel(&self, entry: &Entry) -> Option<PanelSection> {
-        let path: PathBuf = ext::platform::paths::to_path(&entry.path).ok()?;
+        let path: PathBuf = sys::paths::to_path(&entry.path).ok()?;
         if entry.id.provider.0 != "local" {
             return None;
         }
-        let fs = self.datasets.dataset_of(&path)?;
+        let fs = self.datasets.known()?.dataset_of(&path)?;
         let mut rows = vec![(t!("zfs-dataset"), fs.name.clone())];
-        let (Some(snapshots), Some(properties)) = (
-            self.datasets.cached(&fs.name),
-            self.datasets.cached_properties(&fs.name),
-        ) else {
+        let Some((snapshots, properties)) = self.datasets.last_read(&fs.name) else {
             rows.push((t!("zfs-loading"), String::new()));
             return Some(PanelSection {
                 title: t!("zfs-zfs"),
@@ -154,7 +162,7 @@ impl Decorator for ZfsDecorator {
             });
         };
         rows.push((t!("zfs-snapshots"), snapshots.len().to_string()));
-        if let Some(newest) = snapshots.first() {
+        if let Some(newest) = snapshots.last() {
             rows.push((
                 t!("zfs-newest-snapshot"),
                 format!("{} ({})", newest.name, date(newest.created)),

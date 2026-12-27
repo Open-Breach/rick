@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use ext::platform::Fake;
+use platform::Fake;
 
 use super::*;
 use crate::datasets::Datasets;
@@ -61,7 +61,7 @@ fn a_real_pool_creates_browses_restores_renames_and_destroys() {
     fs::remove_file(work.join("report.txt")).unwrap_or_else(|e| panic!("{e}"));
     let shared = crate::actions::Shared {
         datasets: Arc::clone(&datasets),
-        platform: None,
+        host: None,
         elevate: None,
         helper: None,
     };
@@ -70,8 +70,8 @@ fn a_real_pool_creates_browses_restores_renames_and_destroys() {
         &[snapshot_location(&dataset, &name, &rel.join("report.txt"))],
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let trash = Fake::new().unwrap_or_else(|e| panic!("{e}"));
-    restore(&wanted, &trash, &types::CancelToken::new(), &mut |_| {})
+    let host = platform::lend(Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}"))));
+    restore(&wanted, &*host, &types::CancelToken::new(), &mut |_| {})
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         fs::read_to_string(work.join("report.txt")).ok().as_deref(),

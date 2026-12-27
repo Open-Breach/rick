@@ -9,14 +9,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use app::{App, Command, Config};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use ext::{Content, Previewer, Provider, Registry};
+use ext::{Content, Extension, Previewer, Provider, Registry};
 use model::SelectionChange;
 use platform::{ConfigDir, Fake};
 use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, PluginToml, Source};
@@ -25,6 +25,8 @@ use tests::local;
 use types::{CancelToken, Entry, EntryId};
 use ui_egui::content::Drawn;
 use ui_egui::{EguiHost, Intent, RickUi};
+
+use crate::boundary::{library, shipped};
 
 /// The plugin's library stem and extension id.
 const STEM: &str = "ext_preview_data";
@@ -74,25 +76,18 @@ fn listing(dir: &Path) -> Vec<(String, u64, SystemTime)> {
     files
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
+/// The plugin as it ships, behind the C interface.
+fn plugin() -> Arc<dyn Extension> {
+    static PLUGIN: OnceLock<Arc<dyn Extension>> = OnceLock::new();
+    let load = || shipped(STEM).unwrap_or_else(|| panic!("not for this platform"));
+    Arc::clone(PLUGIN.get_or_init(load))
 }
 
 /// Installs the plugin into `plugins_dir` with the manifest the bundler
 /// would write.
 fn install(plugins_dir: &Path) -> PluginToml {
-    let library = deps_dir().join(format!(
-        "{}{STEM}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(library.is_file(), "not built: {}", library.display());
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
+    let library = library(STEM);
+    let mut toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(STEM);
     let dir = plugins_dir.join(&toml.id);
     toml.write(&dir.join(MANIFEST_FILE))
@@ -206,7 +201,7 @@ fn window(fake: &Arc<Fake>, start: &Path) -> Harness<'static, RickUi> {
         extensions: vec![
             Arc::new(ext_preview_text::TextPreview::new()),
             Arc::new(ext_preview_hex::HexPreview::new()),
-            Arc::new(ext_preview_data::DataPreview::new()),
+            plugin(),
         ],
         config_dir: Some(fake.config_dir()),
         start: Some(local(start)),

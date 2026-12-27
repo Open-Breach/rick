@@ -50,7 +50,8 @@ def main():
         ident = entry["id"]
         if list(entry) != ENTRY:
             fail(f"{ident}: the keys are {list(entry)}, not {ENTRY}")
-        if list(entry["meta"]) != ["points", "triggers"] or not entry["meta"]["points"]:
+        keys = [key for key in entry["meta"] if key != "icon"]
+        if keys != ["points", "triggers"] or not entry["meta"]["points"]:
             fail(f"{ident}: meta is {entry['meta']}")
         if not isinstance(entry["api_version"], int) or not entry["name"]:
             fail(f"{ident}: no name or no API version")

@@ -19,14 +19,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ext::{ConnectionSection, Decorator, Extension, Level, Registry, t};
+use ext::{ConnectionSection, Extension, Level, Registry, t};
 use model::{PaneId, TabId, TabSession};
 use tracing::{debug, warn};
-use types::{Entry, Error, ExtId, Location, ProviderId};
+use types::{Error, ExtId, Location, ProviderId};
 use vfs::Mounts;
 use vfs_rick::{RickProvider, Virtual, view_name};
 
-use crate::{App, Event, connections_of, thumbnails};
+use crate::decor::follow_decorators;
+use crate::{App, Event, connections_of, follow_indexes, thumbnails};
 
 /// An enabled plugin that is not loaded yet, and the places it will serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub(crate) struct Mark {
     decorators: usize,
     actions: usize,
     previewers: usize,
+    search_indexes: usize,
     settings: usize,
 }
 
@@ -73,6 +75,7 @@ impl Mark {
             decorators: registry.decorators().len(),
             actions: registry.actions().len(),
             previewers: registry.previewers().len(),
+            search_indexes: registry.search_indexes().len(),
             settings: registry.settings_schemas().len(),
         }
     }
@@ -210,6 +213,9 @@ impl App {
         for connector in &self.registry.connectors()[since.connectors..] {
             connector.update(connections_of(&self.model.settings, connector.provider()));
         }
+        let indexes = &self.registry.search_indexes()[since.search_indexes..];
+        follow_indexes(indexes, &self.mailbox);
+        self.sync_search_indexes();
         self.list_new_sections(since);
         // Before the views: listing one again asks every decorator.
         self.ask_new_decorators(since, events);
@@ -318,45 +324,10 @@ impl App {
         if new.is_empty() {
             return;
         }
-        let mut asked: Vec<(PaneId, Vec<Arc<dyn Decorator>>)> = Vec::new();
-        for (pane, live) in &mut self.live {
-            // What a search found is not decorated.
-            if live.key.search.is_some() {
-                continue;
-            }
-            let applying: Vec<Arc<dyn Decorator>> = new
-                .iter()
-                .filter(|decorator| decorator.applies_to(&live.key.location))
-                .cloned()
-                .collect();
-            if !applying.is_empty() {
-                live.decorators.extend(applying.iter().cloned());
-                asked.push((*pane, applying));
-            }
-        }
-        for (pane, decorators) in asked {
-            let Some(live) = self.live.get(&pane) else {
-                continue;
-            };
-            for decorator in &decorators {
-                for watched in decorator.invalidates_on(&live.key.location) {
-                    self.watch_invalidation(pane, live.generation, live.cancel.clone(), &watched);
-                }
-            }
-            let entries: Vec<Entry> = self
-                .model
-                .active_tab(pane)
-                .map_or_default(|(_, tab)| tab.entries().cloned().collect());
-            // An empty folder is asked about once it is known to be empty.
-            if live.complete || !entries.is_empty() {
-                self.decorate_with(pane, &decorators, &entries, events);
-            }
-        }
+        follow_decorators(&new, &self.mailbox);
+        self.ask_decorators(events);
         if new.iter().any(|decorator| decorator.offers_timelines()) {
-            self.forget_timelines();
-            for pane in self.model.all_panes() {
-                self.sync_timeline(pane);
-            }
+            self.read_timelines_again();
         }
     }
 

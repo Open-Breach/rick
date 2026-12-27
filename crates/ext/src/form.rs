@@ -244,7 +244,8 @@ impl Header {
 /// A dialogue header's icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeaderIcon {
-    /// A 16 px glyph of the icon set, by its name in the UI's icon table.
+    /// A 16 px glyph of the icon set, by its name there as
+    /// [`Manifest::icon`](crate::Manifest::icon) takes it: `"CODE"`.
     Glyph(&'static str),
     /// A generated monogram: the letter, white on a colour derived from
     /// `seed`, at 48 px with 12 px corners.

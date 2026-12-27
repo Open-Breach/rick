@@ -4,7 +4,7 @@
 //! English, for the log. [`said`] is the one place that turns such an error
 //! into a text for the window: a sentence an extension or an operation wrote
 //! stands as it is, and the kernel's own kinds, the system's I/O errors and
-//! the reasons of `platform` and `vfs` get a message of the kernel's
+//! the reasons of `platform`, `sys` and `vfs` get a message of the kernel's
 //! translation files.
 //!
 //! ```
@@ -21,7 +21,7 @@
 //!     source: "die Arbeitsmappe ist verschlüsselt".into(),
 //! };
 //! assert_eq!(said(&error), "die Arbeitsmappe ist verschlüsselt");
-//! // The reasons of `platform` and `vfs`, which know no `t!`.
+//! // The reasons of `platform`, `sys` and `vfs`, which know no `t!`.
 //! i18n::add_bundled("de", "below-no-application = es ist kein Programm angegeben");
 //! i18n::add_bundled("de", "below-exited = { $what } ist fehlgeschlagen ({ $status })");
 //! assert_eq!(
@@ -40,7 +40,7 @@ use types::Error;
 use crate::i18n::{self, FluentValue};
 use crate::t;
 
-/// The reasons `platform` and `vfs` give in English, which lie below the
+/// The reasons `platform`, `sys` and `vfs` give in English, which lie below the
 /// `t!` lookup, and the key of the message that says each.
 const BELOW: &[(&str, &str)] = &[
     (
@@ -581,7 +581,7 @@ mod tests {
     fn every_reason_is_still_given_and_has_its_message() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut given = BTreeSet::new();
-        for name in ["platform", "vfs", "vfs-local", "vfs-rick"] {
+        for name in ["platform", "sys", "vfs", "vfs-local", "vfs-rick"] {
             quoted(&crates.join(name).join("src"), &mut given);
         }
         let messages = |language: &str| -> BTreeMap<String, String> {

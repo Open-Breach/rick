@@ -12,11 +12,10 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::{Align, ColorImage, Rect, RichText, TextureHandle, TextureOptions, Vec2, pos2, vec2};
-use ext::{Block, Content, Document, Grid, Image, Inline, Listing, ListingEntry, Style};
+use ext::{Block, Buffer, Content, Document, Grid, Image, Inline, Listing, ListingEntry, Style};
 use runtime::oneshot;
 use types::EntryKind;
 
@@ -136,7 +135,7 @@ impl std::fmt::Debug for State {
 /// A picture of a document.
 struct Picture {
     /// The encoded bytes, kept so that their address stays theirs.
-    data: Arc<[u8]>,
+    data: Buffer,
     /// The size in pixels.
     size: Vec2,
     /// Decoded when the picture first comes into view.
@@ -212,7 +211,7 @@ impl State {
             && let Some(decoding) = Decoding::start(ctx)
         {
             let (tx, rx) = oneshot::channel();
-            let data = Arc::clone(&picture.data);
+            let data = picture.data.clone();
             let most = ctx.input(|input| input.max_texture_side);
             runtime::handle().spawn_blocking(move || {
                 // Taken along, and let go of after the answer.
@@ -557,18 +556,20 @@ fn draw_grid(ui: &mut egui::Ui, grid: &dyn Grid, state: &mut State, remembered: 
         let defaults = vec![GRID_COLUMN; columns.len() - 1];
         state.widths = start_widths(remembered, &defaults);
     }
-    // The table asks cell by cell, a row's one after the other: the row is
-    // read once.
-    let last: RefCell<Option<(usize, Vec<String>)>> = RefCell::new(None);
+    // The rows in view are asked for together, once in a frame, when the
+    // first of them is drawn.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let in_view = (ui.available_height().max(0.0) / crate::views::row_height(ui)).ceil() as usize;
+    let parsed = RefCell::new((0, Vec::new()));
     let cell_text = |row: usize, col: usize| {
-        let mut last = last.borrow_mut();
-        if last.as_ref().is_none_or(|(at, _)| *at != row) {
-            let cells = grid.cells(row..row + 1).into_iter().next();
-            *last = Some((row, cells.unwrap_or_default()));
+        let mut parsed = parsed.borrow_mut();
+        if !(parsed.0..parsed.0 + parsed.1.len()).contains(&row) {
+            let end = rows.min(row + in_view + 1);
+            *parsed = (row, grid.cells(row..end));
         }
-        last.as_ref()
-            .and_then(|(_, cells)| cells.get(col))
-            .map(|text| text.chars().take(CELL_CHARS).collect::<String>())
+        let (first, cells) = &*parsed;
+        let text = cells.get(row - first)?.get(col)?;
+        Some(text.chars().take(CELL_CHARS).collect::<String>())
     };
     let drawn = crate::table::show(
         ui,
@@ -951,7 +952,7 @@ fn pixels(texture: &TextureHandle) -> usize {
 
 /// Reads the size of a picture from its first bytes; `None` for a format
 /// the decoder does not know and for a size no preview needs.
-fn measure(data: &Arc<[u8]>) -> Option<Picture> {
+fn measure(data: &Buffer) -> Option<Picture> {
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(&data[..]))
         .with_guessed_format()
         .ok()?
@@ -961,7 +962,7 @@ fn measure(data: &Arc<[u8]>) -> Option<Picture> {
     // Sizes on a screen; the precision loss is immaterial.
     #[allow(clippy::cast_precision_loss)]
     (1..=MAX_PIXELS).contains(&pixels).then(|| Picture {
-        data: Arc::clone(data),
+        data: data.clone(),
         size: vec2(width as f32, height as f32),
         texture: None,
         pending: None,
@@ -1001,7 +1002,9 @@ fn decode(data: &[u8], most: usize) -> Option<ColorImage> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
     use std::rc::Rc;
+    use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use egui::accesskit::Role;
@@ -1010,7 +1013,57 @@ mod tests {
 
     use super::*;
 
-    fn png(width: u32, height: u32) -> Arc<[u8]> {
+    /// A table that notes which rows it was asked for.
+    #[derive(Default)]
+    struct Noted(Vec<String>, Mutex<Vec<Range<usize>>>);
+
+    impl Grid for Noted {
+        fn header(&self) -> &[String] {
+            &self.0
+        }
+        fn rows(&self) -> usize {
+            100_000
+        }
+        fn cells(&self, range: Range<usize>) -> Vec<Vec<String>> {
+            let mut asked = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+            asked.push(range.clone());
+            range.map(|row| vec![format!("cell {row}"); 8]).collect()
+        }
+    }
+
+    /// The rows may come from a plugin (specs/plugin-boundary.md §7), so
+    /// those in view are asked for in one call, not each cell by itself.
+    #[test]
+    fn a_frame_asks_a_table_once_for_the_rows_in_view() {
+        let grid = Noted(vec!["Title".to_owned(); 8], Mutex::default());
+        let mut state = State::default();
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_ui(|ui| draw_grid(ui, &grid, &mut state, &[]));
+        let asked = || std::mem::take(&mut *grid.1.lock().unwrap_or_else(PoisonError::into_inner));
+        asked();
+        for scrolled in [false, true] {
+            if scrolled {
+                harness.hover_at(egui::pos2(100.0, 200.0));
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(30);
+                asked();
+            }
+            harness.step();
+            let asked = asked();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert_eq!(asked[0].start > 0, scrolled, "{asked:?}");
+            // It is the window that was asked for, not the table.
+            assert!((5..60).contains(&asked[0].len()), "{asked:?}");
+        }
+    }
+
+    fn png(width: u32, height: u32) -> Buffer {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::GrayImage::from_pixel(width, height, image::Luma([90]))
             .write_to(&mut bytes, image::ImageFormat::Png)
@@ -1018,7 +1071,7 @@ mod tests {
         bytes.into_inner().into()
     }
 
-    fn picture(alt: &str, data: Option<Arc<[u8]>>) -> Image {
+    fn picture(alt: &str, data: Option<Buffer>) -> Image {
         Image {
             alt: alt.to_owned(),
             source: "data:image/png;base64,AAAA".to_owned(),
@@ -1138,7 +1191,7 @@ mod tests {
     #[test]
     fn a_picture_that_cannot_be_shown_leaves_no_address_to_read() {
         let whole = png(40, 20);
-        let half: Arc<[u8]> = whole[..whole.len() - 20].into();
+        let half: Buffer = whole[..whole.len() - 20].to_vec().into();
         let last = Block::List {
             ordered: true,
             start: u64::MAX,

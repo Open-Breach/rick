@@ -451,17 +451,20 @@ const DECLARABLE: &[(&str, &str)] = &[
     ("FILE_XLS", ph::FILE_XLS),
     ("FILE_PDF", ph::FILE_PDF),
     ("GIT_BRANCH", ph::GIT_BRANCH),
+    ("HASH", ph::HASH),
     ("MAGNIFYING_GLASS", ph::MAGNIFYING_GLASS),
     ("PENCIL_SIMPLE", ph::PENCIL_SIMPLE),
     ("PLAY", ph::PLAY),
     ("PUZZLE_PIECE", ph::PUZZLE_PIECE),
     ("TERMINAL_WINDOW", ph::TERMINAL_WINDOW),
     ("TEXT_AA", ph::TEXT_AA),
+    ("WARNING", ph::WARNING),
 ];
 
 /// A plugin's icon, by the name its manifest declares: the glyph beside
 /// the plugin's name in the settings' category list, in the Keyboard
-/// shortcuts dialogue and in the Extensions dialogue. A plugin that names
+/// shortcuts dialogue and in the Extensions dialogue. A dialogue's header
+/// names its glyph the same way. A plugin that names
 /// none, or one this Rick does not know, gets the puzzle piece.
 #[must_use]
 pub fn declared(name: &str) -> &'static str {
@@ -633,6 +636,9 @@ mod tests {
         assert_eq!(named("nope"), FOLDER);
         assert_eq!(declared("GIT_BRANCH"), BRANCH);
         assert_eq!(declared("CLOUD"), CLOUD);
+        assert_eq!(declared("CODE"), CODE);
+        assert_eq!(declared("HASH"), HASH);
+        assert_eq!(declared("WARNING"), FAILED);
         assert_eq!(declared("nope"), PLUGIN);
         assert_eq!(declared(""), PLUGIN);
         let mut harness = egui_kittest::Harness::new_ui(|ui| {

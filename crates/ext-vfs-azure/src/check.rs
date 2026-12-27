@@ -24,7 +24,7 @@ use ext::{CheckOutcome, ConnectionCheck, ConnectionTest, ConnectionTestForm, sai
 use types::{CancelToken, Error};
 
 use crate::client::{AzureClient, AzureError};
-use crate::connection::field;
+use crate::connection::{field, waiting};
 
 /// What the test checks, in order.
 pub(crate) fn labels() -> [String; 3] {
@@ -81,10 +81,10 @@ pub(crate) async fn run(
     cancel: &CancelToken,
 ) -> ConnectionTest {
     use CheckOutcome::{Failed, NotRun, Passed};
-    let client = key.and_then(|key| {
-        AzureClient::new(form.get(field::ACCOUNT), &key, form.get(field::ENDPOINT))
-    });
-    let client = match client {
+    let account = form.get(field::ACCOUNT).to_owned();
+    let endpoint = form.get(field::ENDPOINT).to_owned();
+    let client = waiting(move || AzureClient::new(&account, &key?, &endpoint));
+    let client = match client.await {
         Ok(client) => client,
         Err(error) => return result([Failed, NotRun, NotRun], said(&error)),
     };

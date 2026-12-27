@@ -14,6 +14,8 @@ file made to unpack to gigabytes is refused, an encrypted one says that it
 is, and a damaged one that it is damaged. *Copy* puts the
 shown sheet on the clipboard as tab-separated text. It is a plugin
 (`cdylib`, loaded from `plugins/preview-sheet/`) and an `rlib` for the
-binary's opt-in `preview-sheet` feature. It depends on `ext` and `types`
-only; `rick` (behind the feature) and `tests` link it, and the plugin host
-loads it.
+binary's opt-in `preview-sheet` feature. It ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask` builds it with the feature
+`boundary`. It depends on `ext` and `types` only, and for that feature on
+`plugin-sdk`; `rick` (behind the feature) and `tests` link it, and the
+plugin host loads it.

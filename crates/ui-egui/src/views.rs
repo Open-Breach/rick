@@ -247,8 +247,10 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         }
     }
     if background.secondary_clicked() || background.context_menu_opened() {
-        let action_ctx = menus::context_for(cx, Vec::new());
-        menus::context_popup(&background).show(|ui| menus::context_menu(ui, cx, &action_ctx, None));
+        if background.secondary_clicked() {
+            cx.tab_ui.menu_ctx = None;
+        }
+        menus::context_popup(&background).show(|ui| menus::context_menu(ui, cx, None));
     }
 }
 
@@ -2205,9 +2207,11 @@ fn interact(ui: &mut egui::Ui, cx: &mut PaneCx<'_>, index: usize, response: &egu
     if !cx.focused {
         cx.requests.push(Request::FocusPane(cx.pane));
     }
+    if response.secondary_clicked() {
+        cx.tab_ui.menu_ctx = None;
+    }
     menus::context_popup(response).show(|ui| {
-        let action_ctx = menus::row_context(cx, entry);
-        menus::context_menu(ui, cx, &action_ctx, Some(entry));
+        menus::context_menu(ui, cx, Some(entry));
     });
 }
 

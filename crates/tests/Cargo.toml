@@ -101,6 +101,7 @@ ext-preview-mail = { workspace = true }
 ext-preview-notebook = { workspace = true }
 # The tarball installer of issue 44, with its generated fixture archives.
 ext-installer = { workspace = true, features = ["fixtures"] }
+plugin-abi = { workspace = true }
 plugins-native = { workspace = true }
 plugins-registry = { workspace = true, features = ["fixtures"] }
 # The fixture plugins, built as library files beside the test binaries and
@@ -131,7 +132,7 @@ blake3 = { workspace = true }
 hex = { workspace = true }
 toml = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["net", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
@@ -139,6 +140,8 @@ tracing-subscriber = { workspace = true }
 # The tests that write the same process-wide state take turns
 # (`#[serial]`); see `tests/main.rs`.
 serial_test = { workspace = true }
+# The TLS server the clouds' plugins are tried against.
+rustls = { workspace = true }
 # The packaging of `cargo xtask package`, run on real plugin libraries: the
 # packages it makes are installed and loaded (issue 250).
 xtask = { workspace = true }

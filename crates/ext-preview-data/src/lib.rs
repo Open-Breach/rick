@@ -46,7 +46,7 @@ use std::sync::Arc;
 use ext::{
     API_VERSION, Capabilities, Content, ControlId, ControlValue, Extension, Frame, Grid, Icon,
     InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider,
-    Registry, RenderRequest, Text, TextBlock, TextLayer, Transport, Version, async_trait, t,
+    Registry, RenderRequest, Text, TextBlock, TextLayer, Version, async_trait, t,
 };
 use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location, ProviderId, VPath};
 
@@ -134,7 +134,13 @@ impl Extension for DataPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(DataPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(DataPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Whether `bytes`, the beginning of a file of `size`, can be that of an
 /// encrypted `SQLite` database: whole pages of noise. Of 256 values each
@@ -266,7 +272,7 @@ async fn is_changing(loc: &Location, provider: &dyn Provider, cancel: &CancelTok
 /// The path of a file on this machine.
 fn local(loc: &Location, provider: &dyn Provider) -> Option<PathBuf> {
     if loc.provider == ProviderId::LOCAL {
-        ext::platform::paths::to_path(&loc.path).ok()
+        sys::paths::to_path(&loc.path).ok()
     } else {
         provider.local_path(loc)
     }
@@ -618,10 +624,6 @@ impl PreviewDoc for DataDoc {
             (TABLE, _) => Err(Error::Unsupported("no such table")),
             _ => Err(Error::Unsupported("no such control")),
         }
-    }
-
-    fn transport(&mut self) -> Option<&mut dyn Transport> {
-        None
     }
 }
 

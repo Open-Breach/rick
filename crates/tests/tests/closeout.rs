@@ -25,6 +25,7 @@ fn harness_with(
     start: &Path,
     config: &Path,
     fake: Arc<Fake>,
+    walk: Arc<dyn ext::Extension>,
 ) -> (Harness<'static, RickUi>, Arc<Fake>) {
     let host = Arc::new(EguiHost::new());
     let app = app::App::new(app::Config {
@@ -32,7 +33,7 @@ fn harness_with(
         ui: host.clone(),
         // The subtree search of 0.1 is the search-walk plugin since
         // milestone 5 (issue 22); the filter bar's toggle needs it.
-        extensions: vec![Arc::new(ext_search_walk::WalkExtension::new())],
+        extensions: vec![walk],
         config_dir: Some(config.to_path_buf()),
         start: Some(local(start)),
     });
@@ -47,7 +48,8 @@ fn harness_with(
 fn harness(start: &Path) -> (Harness<'static, RickUi>, Arc<Fake>) {
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let config = fake.config_dir();
-    harness_with(start, &config, fake)
+    let walk = Arc::new(ext_search_walk::WalkExtension::new());
+    harness_with(start, &config, fake, walk)
 }
 
 /// Runs frames until the app has nothing in flight and a quiet moment
@@ -776,16 +778,19 @@ fn a_new_text_cancels_the_running_walk_on_the_200k_fixture() {
 
 /// Typing `foo` with the subtree toggle on streams matches from 20 nested
 /// levels within the budget for the first batch (100 ms on Linux;
-/// BENCHMARKS.md for the others). Timed in release on CI, as the other
-/// budgets are.
+/// BENCHMARKS.md for the others), with the plugin that ships. Timed in
+/// release on CI, as the other budgets are.
 #[test]
 #[ignore = "timing; run with --ignored in release"]
 fn the_first_search_batch_arrives_within_100_ms() {
     let dir = search_tree(12_000);
+    let walk = crate::boundary::shipped("ext_search_walk").unwrap_or_else(|| panic!("no walk"));
     let mut samples = Vec::new();
     // A fresh window per run, so every run's walk starts from nothing.
     for _ in 0..tests::bench::runs() {
-        let (mut harness, _) = harness(dir.path());
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let config = fake.config_dir();
+        let (mut harness, _) = harness_with(dir.path(), &config, fake, Arc::clone(&walk));
         samples.push(search_foo(&mut harness));
         settle(&mut harness);
         assert_eq!(row_names(&harness).len(), 12_020);

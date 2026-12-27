@@ -16,9 +16,17 @@ separate = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The plugin behind the C interface (specs/plugin-boundary.md), as it is
+# shipped: `cargo xtask` builds it with this. Every plugin exports the same
+# name then, so no two of them go into one binary.
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
+sys = { workspace = true }
 # SQLite itself, compiled in: nothing the user installs.
 rusqlite = { workspace = true }
 # The metadata of a Parquet file and the encodings of its values. The pages

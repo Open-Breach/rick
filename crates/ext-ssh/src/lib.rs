@@ -22,8 +22,8 @@
 //! host's default directory and the provider's root lists the hosts.
 //!
 //! The crate builds as a `cdylib` the plugin host loads from
-//! `plugins/ssh/` and as an `rlib` for the binary's opt-in `ssh` feature
-//! and the tests.
+//! `plugins/ssh/`, shipped behind the C interface (the feature `boundary`),
+//! and as an `rlib` for the binary's opt-in `ssh` feature and the tests.
 
 // `deny`, not `forbid`: the entry point's `#[no_mangle]` carries its own
 // allowance (QUESTIONS.md 82).
@@ -215,13 +215,14 @@ impl Extension for SshExtension {
 
     fn register(&self, reg: &mut Registry) -> Result<(), Error> {
         reg.translations(TRANSLATIONS);
-        let platform = reg
-            .platform()
+        let services = reg
+            .host()
             .ok_or(Error::Unsupported(
-                "the SSH plugin needs the platform services the host lends",
+                "the SSH plugin needs the services the host lends",
             ))?
             .clone();
-        let hosts = Arc::new(Hosts::new(platform));
+        let hosts = Arc::new(Hosts::new(services, reg.settings_store().cloned())?);
+        hosts.read_config_soon();
         let pool = Arc::new(Pool::new(Arc::clone(&hosts), reg.prompts().cloned()));
         reg.provider(Arc::new(SshProvider::new(Arc::clone(&pool))) as Arc<dyn Provider>);
         reg.connector(Arc::new(SshConnector::new(Arc::clone(&pool))) as Arc<dyn Connector>);
@@ -233,7 +234,13 @@ impl Extension for SshExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(SshExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(SshExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

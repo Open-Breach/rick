@@ -161,7 +161,7 @@ pub fn split(loc: &Location) -> Result<Split, Error> {
             continue;
         }
         let prefix = VPath::from_bytes(bytes[..end].to_vec());
-        let Ok(path) = ext::platform::paths::to_path(&prefix) else {
+        let Ok(path) = sys::paths::to_path(&prefix) else {
             continue;
         };
         match std::fs::metadata(&path) {
@@ -385,7 +385,7 @@ impl ArchiveProvider {
     }
 
     /// A provider whose disk images are read with the library `resolver`
-    /// finds: the one the extension builds over the host's platform, so
+    /// finds: the one the extension builds over what the host lends, so
     /// the setting is read and written.
     #[must_use]
     pub fn with_resolver(resolver: Arc<Resolver>) -> Self {
@@ -846,7 +846,7 @@ impl Extension for ArchiveExtension {
         reg.translations(TRANSLATIONS);
         let resolver = Arc::new(Resolver::new(
             reg.settings_store().cloned(),
-            reg.platform().map(|p| p.config_dir()),
+            reg.host().and_then(|host| host.config_dir().ok()),
         ));
         reg.provider(Arc::new(ArchiveProvider::with_resolver(resolver)));
         reg.settings(settings_schema());
@@ -854,7 +854,13 @@ impl Extension for ArchiveExtension {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(ArchiveExtension::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(ArchiveExtension::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 #[cfg(test)]
 mod tests;

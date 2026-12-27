@@ -53,7 +53,7 @@ const FORWARD_ONLY: [&str; 3] = ["compression", "copies", "recordsize"];
 
 /// The standard values of a property with a list of choices; `None` for
 /// the sizes typed as text (`quota`, `refquota`).
-fn standard(property: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn standard(property: &str) -> Option<&'static [&'static str]> {
     match property {
         "compression" => Some(&["off", "on", "lz4", "zstd", "gzip", "zle"]),
         "atime" | "relatime" => Some(&["on", "off"]),
@@ -478,7 +478,8 @@ pub fn read(zfs: &dyn Zfs, dataset: &str) -> Result<Current, Error> {
 /// dataset folder selected at the root of the `zfs` location.
 fn dataset_in(shared: &Shared, ctx: &ActionCtx) -> Option<String> {
     if let Some(dir) = local_path(&ctx.location) {
-        return shared.datasets.dataset_of(&dir).map(|fs| fs.name.clone());
+        let fs = shared.datasets.known()?.dataset_of(&dir)?;
+        return Some(fs.name.clone());
     }
     if ctx.location.provider != PROVIDER_ID || !matches!(target(&ctx.location), Ok(Target::Root)) {
         return None;

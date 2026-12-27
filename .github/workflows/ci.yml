@@ -117,7 +117,8 @@ jobs:
         with: { system: build, pdfium: "false" }
       # Issue 16: target/debug/bundle/ with the binary, the kernel dylibs,
       # libstd and plugins/<id>/ per plugin, from one build of the whole
-      # workspace (QUESTIONS.md 81).
+      # workspace (QUESTIONS.md 81), and the plugins behind the C interface
+      # from a build of their own (specs/plugin-boundary.md).
       - run: cargo xtask bundle ${{ env.RICK_WS_FEATURES }}
       # Every plugin built for this platform loads through --list-plugins;
       # the connectors for the other platforms are not bundled (issue 22);

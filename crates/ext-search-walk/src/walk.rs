@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ext::i18n::label;
-use ext::platform::fs::{RawEntry, RawKind};
 use ext::runtime::mpsc;
 use ext::{BoxStream, Filter, Query, QueryKind, SearchHit, t};
 use futures::StreamExt;
 use futures::stream;
 use ignore::{WalkBuilder, WalkState};
+use sys::fs::{RawEntry, RawKind};
 use types::{CancelToken, Entry, EntryId, EntryKind, Error, VPath};
 
 use crate::PROVIDER_ID;
@@ -98,7 +98,7 @@ pub fn search(q: &Query, cancel: CancelToken) -> BoxStream<'static, Result<Vec<S
     if root_loc.provider != PROVIDER_ID {
         return failed(Error::Unsupported(label(t!("search-walk-local-only"))));
     }
-    let root = match ext::platform::paths::to_path(&root_loc.path) {
+    let root = match sys::paths::to_path(&root_loc.path) {
         Ok(root) => root,
         Err(e) => return failed(e),
     };
@@ -155,14 +155,14 @@ pub fn entry_at(path: &Path, vpath: &VPath) -> std::io::Result<Entry> {
         modified,
         accessed,
         attrs,
-    } = ext::platform::fs::stat(path)?;
+    } = sys::fs::stat(path)?;
     let kind = match kind {
         RawKind::File => EntryKind::File,
         RawKind::Dir => EntryKind::Dir,
         RawKind::Other => EntryKind::Other,
         RawKind::Symlink => EntryKind::Symlink {
             target: std::fs::read_link(path)
-                .map_or_default(|target| ext::platform::paths::from_path(&target)),
+                .map_or_default(|target| sys::paths::from_path(&target)),
             broken: std::fs::metadata(path).is_err(),
         },
     };
@@ -207,7 +207,7 @@ impl Collector {
     fn contains(&self, path: &Path, entry: &Entry) -> bool {
         if entry.kind != EntryKind::File
             || entry.size.is_none_or(|size| size == 0 || size > MAX_SIZE)
-            || !ext::platform::fs::is_downloaded(path).unwrap_or(false)
+            || !sys::fs::is_downloaded(path).unwrap_or(false)
         {
             return false;
         }

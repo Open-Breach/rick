@@ -2625,10 +2625,10 @@ fn screenshots_of_a_form_field_from_the_clipboard() {
         harness
             .state_mut()
             .queue(Intent::Action(ext::ActionId("git.clone")), pane);
-        for _ in 0..8 {
-            harness.step();
-        }
-        harness.get_by_label("Clone repository");
+        // The clipboard is read off the UI thread first.
+        step_until(&mut harness, Duration::from_secs(10), |h| {
+            h.query_by_label("Clone repository").is_some()
+        });
         shoot(&mut harness, &format!("features-clone-clipboard-{name}"));
     }
 }
