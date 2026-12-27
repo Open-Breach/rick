@@ -14,6 +14,9 @@ drawing them have limits, so that no file can fill the memory or keep the
 preview busy; a damaged one says that it is damaged, and a font of bitmaps
 or coloured pictures only that it has no outlines. It is a plugin
 (`cdylib`, loaded from `plugins/preview-font/`) and an `rlib` for the
-binary's opt-in `preview-font` feature. It depends on `ext` and `types`
-only; `rick` (behind the feature) and `tests` link it, and the plugin host
-loads it. The fonts of its tests are made by `tests/fixtures/make.py`.
+binary's opt-in `preview-font` feature. It ships behind the C interface
+(specs/plugin-boundary.md): `cargo xtask` builds it with the feature
+`boundary`. It depends on `ext` and `types` only, and for that feature on
+`plugin-sdk`; `rick` (behind the feature) and `tests` link it, and the
+plugin host loads it. The fonts of its tests are made by
+`tests/fixtures/make.py`.

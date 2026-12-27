@@ -133,7 +133,13 @@ impl Extension for SheetPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(SheetPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(SheetPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// What a workbook is held in, told from the first bytes of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

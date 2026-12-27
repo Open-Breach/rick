@@ -119,7 +119,13 @@ impl Extension for EbookPreview {
     }
 }
 
+#[cfg(not(feature = "boundary"))]
 ext::plugin!(|| Arc::new(EbookPreview::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(
+    || Arc::new(EbookPreview::new()) as Arc<dyn Extension>,
+    protocol_min = 2
+);
 
 /// Whether a file that starts with `bytes` is a zip, and whether that says
 /// it is an EPUB: its first entry is `mimetype`, unpacked.

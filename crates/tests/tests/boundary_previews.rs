@@ -2,6 +2,7 @@
 //! (specs/plugin-boundary.md, issue 393): each shows every file as it does
 //! when it is asked directly, with its controls and what the pane lays out.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,13 +15,14 @@ use ext_preview_archive::fixtures as archives;
 use platform::Fake;
 use plugins_native::{Host, Options, PluginStatus, Source};
 use tests::local;
-use types::{Error, ExtId};
+use types::{CancelToken, Error, ExtId};
 use vfs_local::LocalProvider;
 
 use crate::boundary::{
     REQUEST, install_library, install_moved, library, preview, registry, says_the_same,
 };
 use crate::plugins::install_shared;
+use crate::preview_ebook::write_book;
 
 /// Settings in memory.
 #[derive(Default)]
@@ -66,9 +68,18 @@ fn both(
     (dir, host, [there, here])
 }
 
+/// What the Icons view asks for.
+const ICON: RenderRequest = RenderRequest {
+    width: 96,
+    height: 96,
+    scale: 1.0,
+    dark: false,
+};
+
 /// Shows `path` with the previewer of each that takes it, and compares what
-/// they say, also with every toggle the other way and after every gesture.
-/// Returns the content.
+/// they say, their pictures for the Icons view, and all of it again with
+/// every toggle the other way, after every gesture and button, and with
+/// every part. Returns the content.
 fn compare(registries: &[Registry; 2], path: &Path) -> Option<Content> {
     let name = path.display().to_string();
     runtime::block_on(async {
@@ -99,6 +110,11 @@ fn compare(registries: &[Registry; 2], path: &Path) -> Option<Content> {
             (there, here) => panic!("{name}: {:?} and {:?}", there.err(), here.err()),
         };
         says_the_same(&mut *there, &mut *here, &name);
+        let [small, wanted] = [&mut there, &mut here].map(|doc| {
+            let picture = doc.thumbnail(ICON);
+            picture.map_err(|e| e.to_string())
+        });
+        assert!(small == wanted, "{name}: another picture");
         for control in here.controls() {
             let moved = ControlValue::Delta { x: 31.5, y: -12.25 };
             let (id, values) = match control {
@@ -109,13 +125,25 @@ fn compare(registries: &[Registry; 2], path: &Path) -> Option<Content> {
                     Gesture::Drag | Gesture::Wheel => (id, vec![moved]),
                     Gesture::DoubleClick => (id, vec![ControlValue::Pressed]),
                 },
-                _ => panic!("{name}: a control that is not carried yet"),
+                PreviewControl::Button { id, .. } => (id, vec![ControlValue::Pressed]),
+                PreviewControl::Choice { id, names, .. } => {
+                    let part = |index| ControlValue::Choice {
+                        index,
+                        cancel: CancelToken::new(),
+                    };
+                    // The first one last.
+                    (id, (0..names.len()).rev().map(part).collect())
+                }
+                _ => panic!("{name}: a control that is not carried"),
             };
             for value in values {
-                for doc in [&mut there, &mut here] {
-                    doc.set_control(id, value.clone())
-                        .unwrap_or_else(|e| panic!("{name}: {e}"));
-                }
+                let set = [&mut there, &mut here].map(|doc| {
+                    let set = doc.set_control(id, value.clone());
+                    set.map_err(|e| e.to_string())
+                });
+                assert_eq!(set[0], set[1], "{name}");
+                let part = matches!(value, ControlValue::Choice { .. });
+                assert!(part || set[0].is_ok(), "{name}: {set:?}");
                 says_the_same(&mut *there, &mut *here, &name);
             }
         }
@@ -485,6 +513,125 @@ fn plays_what_it_plays_without(both: &[Registry; 2], dir: &Path) {
     drop(doc);
     playback.play();
     assert!(!playback.playing());
+}
+
+/// The files of the plugin's own tests.
+fn fixtures(name: &str) -> Vec<std::path::PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../{name}/tests/fixtures"));
+    let files = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{e}"));
+    let path = |file: std::io::Result<std::fs::DirEntry>| match file {
+        Ok(file) => file.path(),
+        Err(e) => panic!("{e}"),
+    };
+    let mut files: Vec<_> = files.map(path).collect();
+    files.retain(|path| path.extension().is_some_and(|e| e != "py"));
+    files.sort();
+    files
+}
+
+/// Why the plugin behind the interface shows nothing of `path`.
+fn refused(registries: &[Registry; 2], path: &Path) -> String {
+    let doc = runtime::block_on(preview(&*registries[0].previewers()[0], path));
+    let error = doc
+        .err()
+        .unwrap_or_else(|| panic!("{} is shown", path.display()));
+    error.to_string()
+}
+
+/// Every sheet of every format, and a workbook that is cut off or has a
+/// password.
+#[test]
+fn workbooks_show_what_they_show_without_the_interface() {
+    let sheets = ext_preview_sheet::SheetPreview::new();
+    let (_dir, _host, both) = both("ext_preview_sheet", &sheets, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let books = fixtures("ext-preview-sheet");
+    assert_eq!(books.len(), 3);
+    for path in &books {
+        let Some(Content::Grid(first)) = compare(&both, path) else {
+            panic!("no table");
+        };
+        assert_eq!(first.rows(), 5);
+        let whole = std::fs::read(path).unwrap_or_else(|e| panic!("{e}"));
+        let name = path.file_name().unwrap_or_default().display().to_string();
+        let cut = write(files.path(), &name, &whole[..whole.len() / 2]);
+        assert!(compare(&both, &cut).is_none());
+        assert!(refused(&both, &cut).contains("damaged"), "{name}");
+    }
+    let mut locked = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, text) in [
+        ("mimetype", "application/vnd.oasis.opendocument.spreadsheet"),
+        ("content.xml", "?"),
+        ("META-INF/manifest.xml", "<manifest:encryption-data/>"),
+    ] {
+        locked
+            .start_file(name, stored)
+            .unwrap_or_else(|e| panic!("{e}"));
+        locked
+            .write_all(text.as_bytes())
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let locked = locked.finish().unwrap_or_else(|e| panic!("{e}"));
+    let locked = write(files.path(), "locked.ods", locked.get_ref());
+    assert!(compare(&both, &locked).is_none());
+    let said = refused(&both, &locked);
+    let why = ext_preview_sheet::SheetError::Encrypted.to_string();
+    assert!(said.contains(&why), "{said}");
+}
+
+/// Every font, each page of a collection, and *Aa* for the Icons view.
+#[test]
+fn fonts_show_what_they_show_without_the_interface() {
+    let fonts = ext_preview_font::FontPreview::new();
+    let (_dir, _host, both) = both("ext_preview_font", &fonts, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let all = fixtures("ext-preview-font");
+    assert!(all.len() >= 18, "{all:?}");
+    for path in &all {
+        assert!(compare(&both, path).is_none());
+    }
+    let latin = all.iter().find(|path| path.ends_with("latin.ttf"));
+    let latin = latin.unwrap_or_else(|| panic!("no latin.ttf"));
+    let whole = std::fs::read(latin).unwrap_or_else(|e| panic!("{e}"));
+    let cut = write(files.path(), "cut.ttf", &whole[..whole.len() / 2]);
+    assert!(compare(&both, &cut).is_none());
+    assert!(refused(&both, &cut).contains("damaged"));
+    // The picture for the Icons view is another one than the sample.
+    let doc = runtime::block_on(preview(&*both[0].previewers()[0], latin));
+    let mut doc = doc.unwrap_or_else(|e| panic!("{e}"));
+    let [letters, sample] = [doc.thumbnail(ICON), doc.render(0, ICON)];
+    assert!(letters.is_ok_and(|letters| sample.is_ok_and(|sample| letters != sample)));
+}
+
+/// Every chapter of a book, with its pictures, and one that is protected or
+/// cut off.
+#[test]
+fn books_show_what_they_show_without_the_interface() {
+    let ebooks = ext_preview_ebook::EbookPreview::new();
+    let (_dir, _host, both) = both("ext_preview_ebook", &ebooks, &Arc::default());
+    let files = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let tide = files.path().join("tide.epub");
+    write_book(&tide, None);
+    let Some(Content::Document(cover)) = compare(&both, &tide) else {
+        panic!("no document");
+    };
+    assert!(format!("{cover:?}").contains("data: Some"), "{cover:?}");
+    let locked = files.path().join("locked.epub");
+    let protected = "<encryption><EncryptedData><EncryptionMethod Algorithm=\"\
+                     http://www.w3.org/2001/04/xmlenc#aes256-cbc\"/><CipherData>\
+                     <CipherReference URI=\"text/two.xhtml\"/></CipherData>\
+                     </EncryptedData></encryption>";
+    write_book(&locked, Some(protected));
+    assert!(matches!(
+        compare(&both, &locked),
+        Some(Content::Document(_))
+    ));
+    let whole = std::fs::read(&tide).unwrap_or_else(|e| panic!("{e}"));
+    let cut = write(files.path(), "cut.epub", &whole[..whole.len() / 2]);
+    assert!(compare(&both, &cut).is_none());
+    assert!(refused(&both, &cut).contains("damaged"));
 }
 
 /// What a release has: every previewer of the default set in one folder,

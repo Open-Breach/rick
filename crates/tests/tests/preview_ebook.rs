@@ -8,8 +8,8 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use app::{App, Command, Config, Event};
@@ -27,6 +27,8 @@ use ui_egui::{EguiHost, Intent, RickUi};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
+use crate::boundary::{library, shipped};
+
 /// The plugin's library stem and extension id.
 const STEM: &str = "ext_preview_ebook";
 const ID: &str = "preview-ebook";
@@ -42,7 +44,7 @@ fn png(width: u32, height: u32, colour: [u8; 3]) -> Vec<u8> {
 
 /// Writes a book of two chapters with a cover: the first has a picture of
 /// the book and one from the web, the second a table with a picture in it.
-fn write_book(path: &Path, encryption: Option<&str>) {
+pub(crate) fn write_book(path: &Path, encryption: Option<&str>) {
     let container =
         br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#;
     let opf = br#"<package version="3.0"><metadata><dc:title>The Tide</dc:title><dc:creator>Mara Lind</dc:creator><dc:language>en</dc:language></metadata>
@@ -81,25 +83,11 @@ fn write_book(path: &Path, encryption: Option<&str>) {
     zip.finish().unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
 /// Installs the plugin into `plugins_dir` with the manifest the bundler
 /// would write.
 fn install(plugins_dir: &Path) -> PluginToml {
-    let library = deps_dir().join(format!(
-        "{}{STEM}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(library.is_file(), "not built: {}", library.display());
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
+    let library = library(STEM);
+    let mut toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(STEM);
     let dir = plugins_dir.join(&toml.id);
     toml.write(&dir.join(MANIFEST_FILE))
@@ -285,10 +273,13 @@ fn select(
     harness.step();
 }
 
+/// The plugin as it ships, behind the C interface, and those that know a zip.
 fn books() -> Vec<Arc<dyn Extension>> {
+    static PLUGIN: OnceLock<Arc<dyn Extension>> = OnceLock::new();
+    let load = || shipped(STEM).unwrap_or_else(|| panic!("not for this platform"));
     vec![
         Arc::new(ext_preview_archive::ArchivePreview::new()),
-        Arc::new(ext_preview_ebook::EbookPreview::new()),
+        Arc::clone(PLUGIN.get_or_init(load)),
         Arc::new(ext_vfs_archive::ArchiveExtension::new()),
     ]
 }
