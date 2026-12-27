@@ -7,7 +7,8 @@ draws comes from the scheme and density tokens of `theme` (the Figma
 collections *Rick* and *Density*, one to one; Light and Dark, Comfortable
 and Compact), from which egui's visuals and spacing are derived; its type
 is the system's UI and monospace fonts (`fonts`, through the platform's
-`SystemFonts`), egui's bundled fonts behind them, the Phosphor icons, and
+`SystemFonts`), the UI font's medium weight for headings and what is
+current, egui's bundled fonts behind them, the Phosphor icons, and
 for a character none of these has the system's fonts that do, looked up
 once text with it has been drawn (`fallback.rs`). It renders every window from
 the `model` the `app` owns, the first as eframe's root viewport and the

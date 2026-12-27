@@ -495,6 +495,45 @@ fn text_in(
         })
 }
 
+/// The last segment, the folder shown, is in medium weight and the folders
+/// above it are not.
+#[test]
+fn the_last_segment_is_in_medium_weight() {
+    let dir = tree();
+    let (harness, _fake) = harness(&dir.path().join("docs"));
+    let pane = harness.state().app().model().focused;
+    let (tab, _) = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .unwrap_or_else(|| panic!("tab"));
+    let row = harness
+        .state()
+        .toolbar_row(tab)
+        .unwrap_or_else(|| panic!("toolbar"));
+    let above = dir.path().file_name().unwrap_or_default();
+    let above = above.to_string_lossy().into_owned();
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        if let egui::Shape::Text(t) = &clipped.shape
+            && row.contains(t.pos)
+            && (t.galley.text() == "docs" || t.galley.text() == above)
+        {
+            let font = &t.galley.job.sections[0].format.font_id;
+            found.push((t.galley.text().to_owned(), font.family.clone()));
+        }
+    }
+    let medium = ui_egui::fonts::medium(13.0).family;
+    assert_eq!(
+        found,
+        [
+            (above, egui::FontFamily::Proportional),
+            ("docs".to_owned(), medium)
+        ]
+    );
+}
+
 /// With nothing selected the bar tells the focused pane: only its bar has
 /// the surface. The other's has no fill and its whole path is
 /// `text/secondary`, and nothing on it moves when the focus comes.

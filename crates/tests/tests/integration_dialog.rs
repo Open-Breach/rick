@@ -89,22 +89,26 @@ fn settle(harness: &mut Harness<'_, RickUi>) {
     }
 }
 
-/// Clicks the widget `label` names, once it stands still: a dialog moves
-/// for its first frames, until its size is known.
+/// Clicks the widget once it stays where it is: a dialog that has just
+/// opened takes a few frames to its place, and the check that opens it may
+/// have answered in the last one.
 fn click(harness: &mut Harness<'_, RickUi>, role: Role, label: &str) {
     let place = |harness: &Harness<'_, RickUi>| {
         let widget = harness.get_by_role_and_label(role, label);
         widget.rect().center()
     };
     let mut at = place(harness);
-    loop {
+    let mut still = 0;
+    for _ in 0..30 {
         harness.step();
         let now = place(harness);
-        if now == at {
+        still = if now == at { still + 1 } else { 0 };
+        at = now;
+        if still == 3 {
             break;
         }
-        at = now;
     }
+    assert_eq!(still, 3, "{label} does not stay in its place");
     harness.event(egui::Event::PointerMoved(at));
     harness.step();
     for pressed in [true, false] {
