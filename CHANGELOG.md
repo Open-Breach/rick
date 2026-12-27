@@ -384,7 +384,7 @@ the pull request that brought the change.
   Until Rick can show them they appear in the hex view (#412).
 - Files and folders whose path is longer than 260 characters work on
   Windows: such a folder opens, and such a file can be looked up, previewed
-  and copied. Rick said "not found" before (#PR).
+  and copied. Rick said "not found" before (#445).
 
 ### Security
 
