@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 
 use ext::{
     Action, ActionOutcome, Console, DecorateCtx, Decorator, Frame, JobRunner, ListOptions,
-    PreviewDoc, Provider, RenderRequest, View,
+    PreviewDoc, Provider, RenderRequest, View, WriteOptions,
 };
 use futures::StreamExt as _;
 use plugin_abi::contract::BATCH;
+use plugin_probe::drawer::{self, Drawer};
 use plugin_probe::stand_in::{Badges, Film, Folders, Grid, Many, entry};
 use plugins_native::MANIFEST_FILE;
 use tests::bench::{median, note, record, runs};
-use types::{CancelToken, Entry};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use types::{CancelToken, Entry, Location};
 
 use crate::boundary::{User, action, at, ctx, host, library, preview, registry};
 use crate::plugins::shared_library_of;
@@ -83,6 +85,65 @@ fn a_large_folder_of_a_plugin() {
     }
     record("boundary-listing-first", &firsts);
     record("boundary-listing", &more);
+}
+
+/// Writes 1 GiB to `provider`, which throws it away, and reads as much from
+/// it, a MiB at a time, as Rick copies files.
+fn bytes(provider: &dyn Provider) -> [Duration; 2] {
+    const MIB: usize = 1024 * 1024;
+    const COUNT: usize = 1024;
+    let lies_at = |path: &str| Location::new(drawer::PROVIDER, path);
+    let mut buffer = vec![1; MIB];
+    runtime::block_on(async {
+        let nowhere = lies_at(drawer::NOWHERE);
+        let started = Instant::now();
+        let writer = provider.open_write(&nowhere, WriteOptions::default());
+        let mut writer = writer.await.unwrap_or_else(|e| panic!("{e}"));
+        for _ in 0..COUNT {
+            let written = writer.write_all(&buffer).await;
+            written.unwrap_or_else(|e| panic!("{e}"));
+        }
+        writer.shutdown().await.unwrap_or_else(|e| panic!("{e}"));
+        let written = started.elapsed();
+
+        let zeros = lies_at(&format!("/zeros/{}", MIB * COUNT));
+        let started = Instant::now();
+        let reader = provider.open_read(&zeros).await;
+        let mut reader = reader.unwrap_or_else(|e| panic!("{e}"));
+        let mut all = 0;
+        loop {
+            let read = reader.read(&mut buffer).await;
+            match read.unwrap_or_else(|e| panic!("{e}")) {
+                0 => break,
+                read => all += read,
+            }
+        }
+        assert_eq!(all, MIB * COUNT);
+        [written, started.elapsed()]
+    })
+}
+
+#[test]
+#[ignore = "timing; run with --ignored in release"]
+fn a_large_file_written_to_a_plugin_and_read_from_it() {
+    let (_dir, host) = host();
+    let registry = registry(&host, "probe");
+    let mut there = registry.providers().iter();
+    let there = there.find(|p| p.id() == drawer::PROVIDER);
+    let there = there.unwrap_or_else(|| panic!("no drawer"));
+    let (mut writes, mut reads) = (Vec::new(), Vec::new());
+    for _ in 0..runs() {
+        let [write, read] = bytes(&**there);
+        let [direct_write, direct_read] = bytes(&Drawer::default());
+        println!(
+            "1 GiB: written {write:?}, directly {direct_write:?}; \
+             read {read:?}, directly {direct_read:?}"
+        );
+        writes.push(write.saturating_sub(direct_write));
+        reads.push(read.saturating_sub(direct_read));
+    }
+    note("boundary-write", &writes);
+    note("boundary-read", &reads);
 }
 
 #[test]

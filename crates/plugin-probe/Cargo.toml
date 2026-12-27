@@ -21,7 +21,7 @@ plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
 futures = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["io-util", "time"] }
 tracing = { workspace = true }
 
 [lints]

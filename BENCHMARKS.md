@@ -578,6 +578,10 @@ loaded on another thread, until the first stable frame; and
 of the log have the memory of an idle plugin, the processor time of an idle
 process and the size of the files.
 
+`boundary-write` and `boundary-read` are what the interface adds to 1 GiB
+written to a provider that throws it away and to as much read from one that
+makes it up, a MiB at a time (issue 393). Neither has a target.
+
 All are within their limits but `boundary-menu` on Windows, 0.05 ms over it
 in the median; one of the five runs was within it.
 

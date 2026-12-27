@@ -19,6 +19,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use ext::ProgressSink;
 use futures::stream::BoxStream;
 use futures::{FutureExt as _, StreamExt as _};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -888,6 +889,15 @@ impl Serving {
         ended
     }
 
+    /// Whether the other side takes an item now; this one counts then.
+    fn may_send(&self) -> bool {
+        let permit = self.credit.try_acquire();
+        permit.is_ok_and(|permit| {
+            permit.forget();
+            true
+        })
+    }
+
     fn lose(&self, lost: Lost) {
         let fault = match lost {
             Lost::Dropped => bad(format!("`{}` was dropped unanswered", self.call.name)),
@@ -1019,6 +1029,35 @@ impl Started {
         });
     }
 
+    /// The same for `work` that says how far it is through the sink it is
+    /// made with. What it said last goes out before the call ends.
+    pub fn answer_reporting<W>(self, work: impl FnOnce(ProgressSink) -> W)
+    where
+        W: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        let (sink, mut told) = ProgressSink::channel();
+        let work = work(sink.clone());
+        ext::runtime::handle().spawn(async move {
+            // With one here the channel does not close before the end.
+            let _open = sink;
+            let mut work = std::pin::pin!(caught(work));
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    result = &mut work => break result,
+                    Ok(()) = told.changed() => {}
+                }
+                let now = told.borrow_and_update().clone();
+                self.progress(&now);
+            };
+            if told.has_changed().unwrap_or(false) {
+                let last = told.borrow_and_update().clone();
+                self.progress(&last);
+            }
+            self.end_with(result, |_, ()| {});
+        });
+    }
+
     fn end_with<T>(self, result: Result<T, Fault>, fill: impl FnOnce(&mut Pack<'_>, T)) {
         match result {
             Ok(value) => self.done(|pack| fill(pack, value)),
@@ -1044,6 +1083,53 @@ impl Started {
                     let item = item?;
                     self.credit().await;
                     self.item(|pack| fill(pack, item))?;
+                }
+                Ok(())
+            };
+            match self.guarded(work).await {
+                Ok(()) => self.done(|_| {}),
+                Err(fault) => self.failed(fault),
+            }
+        });
+    }
+
+    /// Sends the items of `stream` as they come. Those that come while the
+    /// other side takes none are dropped, and one that `lost` makes stands
+    /// for all of them once it does again. The call ends with the stream.
+    pub fn stream_or_lose<T, F>(
+        self,
+        mut stream: BoxStream<'static, T>,
+        lost: impl Fn() -> T + Send + Sync + 'static,
+        mut fill: F,
+    ) where
+        T: Send + 'static,
+        F: FnMut(&mut Pack<'_>, T) + Send + 'static,
+    {
+        ext::runtime::handle().spawn(async move {
+            let fill = &mut fill;
+            let work = async {
+                let mut behind = false;
+                loop {
+                    let item = tokio::select! {
+                        biased;
+                        () = self.credit(), if behind => {
+                            behind = false;
+                            lost()
+                        }
+                        item = stream.next() => {
+                            let Some(item) = item else { break };
+                            if behind || !self.0.may_send() {
+                                behind = true;
+                                continue;
+                            }
+                            item
+                        }
+                    };
+                    self.item(|pack| fill(pack, item))?;
+                }
+                if behind {
+                    self.credit().await;
+                    self.item(|pack| fill(pack, lost()))?;
                 }
                 Ok(())
             };
@@ -1313,7 +1399,7 @@ impl Remote {
         fill: impl FnOnce(&mut Pack<'a>),
         read: impl FnOnce(Args<'_>) -> Result<T, Fault> + Send + 'static,
     ) -> Result<T, Fault> {
-        let (told, asking) = self.asked(call, fill, read)?;
+        let (told, asking) = self.asked(call, fill, read, None)?;
         let result = told.await;
         drop(asking);
         result.unwrap_or_else(|_| Err(silent()))
@@ -1332,16 +1418,25 @@ impl Remote {
         fill: impl FnOnce(&mut Pack<'a>),
         read: impl FnOnce(Args<'_>) -> Result<T, Fault> + Send + 'static,
     ) -> Result<T, Fault> {
-        let (mut told, asking) = self.asked(call, fill, read)?;
-        let result = tokio::select! {
-            result = &mut told => result,
-            () = cancel.cancelled() => {
-                asking.cancel();
-                told.await
-            }
-        };
-        drop(asking);
-        result.unwrap_or_else(|_| Err(silent()))
+        let asked = self.asked(call, fill, read, None)?;
+        to_the_end(asked, cancel).await
+    }
+
+    /// The same for a call that says how far it is, which goes to
+    /// `progress`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ask`](Self::ask).
+    pub async fn ask_reporting<'a>(
+        &self,
+        call: &'static Call,
+        cancel: &CancelToken,
+        progress: ProgressSink,
+        fill: impl FnOnce(&mut Pack<'a>),
+    ) -> Result<(), Fault> {
+        let asked = self.asked(call, fill, |_| Ok(()), Some(progress))?;
+        to_the_end(asked, cancel).await
     }
 
     /// Starts a call whose end is told.
@@ -1350,14 +1445,21 @@ impl Remote {
         call: &'static Call,
         fill: impl FnOnce(&mut Pack<'a>),
         read: impl FnOnce(Args<'_>) -> Result<T, Fault> + Send + 'static,
-    ) -> Result<(oneshot::Receiver<Result<T, Fault>>, Asking), Fault> {
+        progress: Option<ProgressSink>,
+    ) -> Result<Waiting<T>, Fault> {
         let (tell, told) = oneshot::channel();
         let mut last = Some((tell, read));
         let hear = move |said: Said<'_>| {
             let result = match said {
                 Said::Done(args) => last.take().map(|(tell, read)| (tell, read(args))),
                 Said::Failed(fault) => last.take().map(|(tell, _)| (tell, Err(fault))),
-                Said::Item(_) | Said::Progress(_) => None,
+                Said::Progress(now) => {
+                    if let Some(progress) = &progress {
+                        progress.report(now);
+                    }
+                    None
+                }
+                Said::Item(_) => None,
             };
             if let Some((tell, result)) = result {
                 // Nobody waits any more: what is in the result is given
@@ -1383,6 +1485,22 @@ impl Remote {
         fill: impl FnOnce(&mut Pack<'a>),
         read: impl Fn(Args<'_>) -> Result<T, Fault> + Send + 'static,
     ) -> Result<BoxStream<'static, Result<T, Fault>>, Fault> {
+        self.stream_ahead(call, 0, fill, read)
+    }
+
+    /// The same, and the other side may be `ahead` items further than what
+    /// was taken here.
+    ///
+    /// # Errors
+    ///
+    /// As for [`stream`](Self::stream).
+    pub fn stream_ahead<'a, T: Send + 'static>(
+        &self,
+        call: &'static Call,
+        ahead: u64,
+        fill: impl FnOnce(&mut Pack<'a>),
+        read: impl Fn(Args<'_>) -> Result<T, Fault> + Send + 'static,
+    ) -> Result<BoxStream<'static, Result<T, Fault>>, Fault> {
         let (tell, told) = mpsc::unbounded_channel();
         let hear = move |said: Said<'_>| {
             // The channel closes with the call.
@@ -1394,6 +1512,9 @@ impl Remote {
             };
         };
         let ((), asking) = self.start(call, fill, |_| Ok(()), hear)?;
+        if ahead > 0 {
+            asking.more(ahead);
+        }
         let state = (Some((told, asking)), false);
         Ok(futures::stream::unfold(state, |(open, more)| async move {
             let (mut told, asking) = open?;
@@ -1408,6 +1529,22 @@ impl Remote {
         })
         .boxed())
     }
+}
+
+/// The end of a call that is waited for, and the call.
+type Waiting<T> = (oneshot::Receiver<Result<T, Fault>>, Asking);
+
+/// Waits for the end of a call, after `cancel` too, which is passed on.
+async fn to_the_end<T>((mut told, asking): Waiting<T>, cancel: &CancelToken) -> Result<T, Fault> {
+    let result = tokio::select! {
+        result = &mut told => result,
+        () = cancel.cancelled() => {
+            asking.cancel();
+            told.await
+        }
+    };
+    drop(asking);
+    result.unwrap_or_else(|_| Err(silent()))
 }
 
 fn silent() -> Fault {

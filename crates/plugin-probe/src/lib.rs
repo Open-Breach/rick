@@ -25,6 +25,7 @@ use ext::{
 };
 use types::{CancelToken, Entry, Error, ExtId, Location, Progress};
 
+pub mod drawer;
 pub mod leads_to;
 pub mod stand_in;
 

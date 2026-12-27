@@ -52,6 +52,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.previewer(Arc::new(Slow));
     reg.provider(Arc::new(Folders));
     reg.view("probe", Arc::new(Folders));
+    reg.provider(Arc::new(crate::drawer::Drawer::default()));
     reg.decorator(Arc::new(Badges));
     reg.search_index(Arc::new(Numbers::new()));
     for action in Many::all() {
@@ -101,7 +102,7 @@ impl Provider for Folders {
     }
 
     fn capabilities(&self, _: &Location) -> Capabilities {
-        Capabilities::SEEK | Capabilities::WRITE
+        Capabilities::SEEK
     }
 
     fn list(&self, loc: &Location, _: ListOptions, _: CancelToken) -> EntryStream {
