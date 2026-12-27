@@ -41,7 +41,7 @@ unmounts it), `StandardFolders` (XDG user-dirs, the known
 folders, the fixed directories under the macOS home), `RecentlyUsed` (the
 XDG `recently-used.xbel`, Spotlight's last-used dates, the Recent folder's
 shortcuts), `Secrets` (a secret by a stable key in the platform keychain
-through the `keyring` crate: Secret Service, Keychain, Credential Manager;
+through `keyring-core`: Secret Service, Keychain, Credential Manager;
 the fake keeps them in memory) and `SystemFonts` (the files of the desktop's
 UI and monospace fonts: fontconfig's `sans-serif` and `monospace` matches
 through `fc-match`, the San Francisco files, Segoe UI and Consolas; the

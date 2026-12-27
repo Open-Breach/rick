@@ -509,7 +509,7 @@ mod linux {
     use std::sync::Arc;
 
     use futures::StreamExt as _;
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::{accent_of_gnome, accent_of_portal, of_gnome, of_portal};
     use crate::traits::ColorScheme;
@@ -527,7 +527,7 @@ mod linux {
         /// The key in both.
         pub key: &'static str,
         /// The answer a portal value gives.
-        pub portal: fn(&Value<'_>) -> Option<T>,
+        pub portal: fn(&Variant<'_>) -> Option<T>,
         /// The answer a line of `gsettings` gives.
         pub gnome: fn(&str) -> Option<T>,
     }
@@ -586,22 +586,23 @@ mod linux {
         changed: &Changed<T>,
     ) -> zbus::Result<()> {
         let connection = match address {
-            Some(address) => zbus::connection::Builder::address(address)?.build().await?,
+            Some(address) => zbus::connection::Builder::address(address).build().await?,
             None => zbus::Connection::session().await?,
         };
         // Subscribed before the read, so a change between the two is not
         // lost.
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
-            .interface(SETTINGS)?
-            .member("SettingChanged")?
-            .build();
+            .interface(SETTINGS)
+            .member("SettingChanged")
+            .build()?;
         let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
         changed(read(&connection, setting).await?);
         while let Some(message) = signals.next().await {
             let Ok(message) = message else { continue };
-            let Ok((namespace, key, value)) =
-                message.body().deserialize::<(String, String, OwnedValue)>()
+            let Ok((namespace, key, value)) = message
+                .body()
+                .deserialize::<(String, String, OwnedVariant)>()
             else {
                 continue;
             };
@@ -640,26 +641,26 @@ mod linux {
                 Err(error) => return Err(error),
             },
         };
-        let value: OwnedValue = reply.body().deserialize()?;
+        let value: OwnedVariant = reply.body().deserialize()?;
         Ok((setting.portal)(&value))
     }
 
     /// The scheme a portal value names, unwrapping the variants around it.
-    fn scheme_of(value: &Value<'_>) -> Option<ColorScheme> {
+    fn scheme_of(value: &Variant<'_>) -> Option<ColorScheme> {
         match value {
-            Value::Value(inner) => scheme_of(inner),
-            Value::U32(n) => of_portal(*n),
+            Variant::Variant(inner) => scheme_of(inner),
+            Variant::U32(n) => of_portal(*n),
             _ => None,
         }
     }
 
     /// The accent a portal value names, `(ddd)`, unwrapping the variants
     /// around it.
-    fn accent_of(value: &Value<'_>) -> Option<[u8; 3]> {
+    fn accent_of(value: &Variant<'_>) -> Option<[u8; 3]> {
         match value {
-            Value::Value(inner) => accent_of(inner),
-            Value::Structure(fields) => match fields.fields() {
-                [Value::F64(r), Value::F64(g), Value::F64(b)] => accent_of_portal(*r, *g, *b),
+            Variant::Variant(inner) => accent_of(inner),
+            Variant::Structure(fields) => match fields.fields() {
+                [Variant::F64(r), Variant::F64(g), Variant::F64(b)] => accent_of_portal(*r, *g, *b),
                 _ => None,
             },
             _ => None,
@@ -778,7 +779,7 @@ pub(crate) mod portal_tests {
     use std::time::{Duration, Instant};
 
     use zbus::object_server::SignalEmitter;
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::watch_portal_at;
     use crate::traits::{ColorScheme, SchemeChanged};
@@ -801,15 +802,14 @@ pub(crate) mod portal_tests {
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
     impl Portal {
-        fn read_one(&self, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
+        fn read_one(&self, namespace: &str, key: &str) -> Result<OwnedVariant, PortalError> {
             if namespace == "org.freedesktop.appearance" && key == "color-scheme" {
-                Ok(OwnedValue::from(self.scheme))
+                Ok(OwnedVariant::from(self.scheme))
             } else if let (true, Some(accent)) = (
                 namespace == "org.freedesktop.appearance" && key == "accent-color",
                 self.accent,
             ) {
-                OwnedValue::try_from(Value::from(accent))
-                    .map_err(|e| PortalError::ZBus(zbus::Error::Variant(e)))
+                OwnedVariant::try_from(Variant::from(accent)).map_err(PortalError::ZBus)
             } else {
                 // What a portal without the setting answers.
                 Err(PortalError::NotFound(
@@ -823,7 +823,7 @@ pub(crate) mod portal_tests {
             emitter: &SignalEmitter<'_>,
             namespace: &str,
             key: &str,
-            value: Value<'_>,
+            value: Variant<'_>,
         ) -> zbus::Result<()>;
     }
 
@@ -901,17 +901,14 @@ pub(crate) mod portal_tests {
         let Some(bus) = bus() else { return };
         runtime::block_on(async {
             let portal = zbus::connection::Builder::address(bus.address.as_str())
-                .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
-                .and_then(|b| {
-                    b.serve_at(
-                        PATH,
-                        Portal {
-                            scheme: 2,
-                            accent: None,
-                        },
-                    )
-                })
-                .unwrap_or_else(|e| panic!("{e}"))
+                .name("org.freedesktop.portal.Desktop")
+                .serve_at(
+                    PATH,
+                    Portal {
+                        scheme: 2,
+                        accent: None,
+                    },
+                )
                 .build()
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
@@ -933,7 +930,7 @@ pub(crate) mod portal_tests {
             let emit = |namespace: &'static str, key: &'static str, value: u32| {
                 let emitter = emitter.clone();
                 async move {
-                    Portal::setting_changed(&emitter, namespace, key, Value::from(value))
+                    Portal::setting_changed(&emitter, namespace, key, Variant::from(value))
                         .await
                         .unwrap_or_else(|e| panic!("{e}"));
                 }
@@ -952,22 +949,122 @@ pub(crate) mod portal_tests {
         });
     }
 
+    /// Sends `message` on the bus as another program would, raw, since no
+    /// library writes what this test is about.
+    fn send_raw(bus: &Bus, messages: &[Vec<u8>]) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let path = bus.address.trim_start_matches("unix:path=");
+        let mut stream =
+            std::os::unix::net::UnixStream::connect(path).unwrap_or_else(|e| panic!("{e}"));
+        let mut write = |bytes: &[u8]| stream.write_all(bytes).unwrap_or_else(|e| panic!("{e}"));
+        write(b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n");
+        write(&raw(
+            1,
+            0,
+            &[
+                (1, 'o', "/org/freedesktop/DBus"),
+                (2, 's', "org.freedesktop.DBus"),
+                (3, 's', "Hello"),
+                (6, 's', "org.freedesktop.DBus"),
+            ],
+        ));
+        for message in messages {
+            write(message);
+        }
+        // The bus has read it all once it has answered and closed.
+        stream
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut said = Vec::new();
+        let _ = BufReader::new(&stream).read_until(b'\n', &mut said);
+        assert!(said.starts_with(b"DATA") || said.starts_with(b"OK"));
+        let _ = std::io::copy(&mut &stream, &mut std::io::sink());
+    }
+
+    /// A message without a body: its type, its flags and the text of its
+    /// header fields, each with its code and its type.
+    fn raw(kind: u8, flags: u8, fields: &[(u8, char, &str)]) -> Vec<u8> {
+        let mut array: Vec<u8> = Vec::new();
+        for (code, signature, text) in fields {
+            array.resize(array.len().next_multiple_of(8), 0);
+            array.extend([*code, 1, *signature as u8, 0]);
+            let length = u32::try_from(text.len()).unwrap_or_else(|e| panic!("{e}"));
+            array.extend(length.to_le_bytes());
+            array.extend(text.as_bytes());
+            array.push(0);
+        }
+        let mut message = vec![b'l', kind, flags, 1, 0, 0, 0, 0, 1, 0, 0, 0];
+        let length = u32::try_from(array.len()).unwrap_or_else(|e| panic!("{e}"));
+        message.extend(length.to_le_bytes());
+        message.extend(array);
+        message.resize(message.len().next_multiple_of(8), 0);
+        message
+    }
+
+    /// RUSTSEC-2026-0724: a flag or a header field of a later D-Bus ended
+    /// the connection, and with it everything that followed the desktop.
+    #[test]
+    fn a_message_of_a_later_d_bus_does_not_end_the_following() {
+        let Some(bus) = bus() else { return };
+        runtime::block_on(async {
+            let portal = zbus::connection::Builder::address(bus.address.as_str())
+                .name("org.freedesktop.portal.Desktop")
+                .serve_at(
+                    PATH,
+                    Portal {
+                        scheme: 2,
+                        accent: None,
+                    },
+                )
+                .build()
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            let (tx, answers) = channel();
+            let changed: SchemeChanged = Arc::new(move |scheme| {
+                let _ = tx.send(scheme);
+            });
+            let address = bus.address.clone();
+            let watching = runtime::handle().spawn(async move {
+                watch_portal_at(Some(&address), &super::SCHEME, &changed).await
+            });
+            assert_eq!(next(&answers).await, Some(Some(ColorScheme::Light)));
+
+            let signal = [
+                (1, 'o', PATH),
+                (2, 's', "org.freedesktop.portal.Settings"),
+                (3, 's', "SettingChanged"),
+            ];
+            let mut field = signal.to_vec();
+            field.push((200, 's', "later"));
+            send_raw(&bus, &[raw(4, 0x80, &signal), raw(4, 0, &field)]);
+
+            let emitter = SignalEmitter::new(&portal, PATH).unwrap_or_else(|e| panic!("{e}"));
+            Portal::setting_changed(
+                &emitter,
+                "org.freedesktop.appearance",
+                "color-scheme",
+                Variant::from(1_u32),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(next(&answers).await, Some(Some(ColorScheme::Dark)));
+            watching.abort();
+        });
+    }
+
     #[test]
     fn the_accent_is_read_at_start_and_followed_while_rick_runs() {
         let Some(bus) = bus() else { return };
         runtime::block_on(async {
             let portal = zbus::connection::Builder::address(bus.address.as_str())
-                .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
-                .and_then(|b| {
-                    b.serve_at(
-                        PATH,
-                        Portal {
-                            scheme: 1,
-                            accent: Some((1.0, 0.5, 0.0)),
-                        },
-                    )
-                })
-                .unwrap_or_else(|e| panic!("{e}"))
+                .name("org.freedesktop.portal.Desktop")
+                .serve_at(
+                    PATH,
+                    Portal {
+                        scheme: 1,
+                        accent: Some((1.0, 0.5, 0.0)),
+                    },
+                )
                 .build()
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
@@ -997,7 +1094,7 @@ pub(crate) mod portal_tests {
                 &emitter,
                 "org.freedesktop.appearance",
                 "accent-color",
-                Value::from((0.0, 0.0, 1.0)),
+                Variant::from((0.0, 0.0, 1.0)),
             )
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1007,7 +1104,7 @@ pub(crate) mod portal_tests {
                 &emitter,
                 "org.freedesktop.appearance",
                 "accent-color",
-                Value::from((-1.0, -1.0, -1.0)),
+                Variant::from((-1.0, -1.0, -1.0)),
             )
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1033,17 +1130,14 @@ pub(crate) mod portal_tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let _portal = runtime::block_on(async {
             zbus::connection::Builder::address(bus.address.as_str())
-                .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
-                .and_then(|b| {
-                    b.serve_at(
-                        PATH,
-                        Portal {
-                            scheme: 1,
-                            accent: None,
-                        },
-                    )
-                })
-                .unwrap_or_else(|e| panic!("{e}"))
+                .name("org.freedesktop.portal.Desktop")
+                .serve_at(
+                    PATH,
+                    Portal {
+                        scheme: 1,
+                        accent: None,
+                    },
+                )
                 .build()
                 .await
                 .unwrap_or_else(|e| panic!("{e}"))

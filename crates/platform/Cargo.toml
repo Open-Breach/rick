@@ -18,7 +18,7 @@ async-trait = { workspace = true }
 # The settings portal's change signals (`appearance`).
 futures = { workspace = true }
 raw-window-handle = { workspace = true }
-rfd = { workspace = true, features = ["xdg-portal", "tokio"] }
+rfd = { workspace = true, features = ["xdg-portal"] }
 serde = { workspace = true }
 # The request and reply of `rick-perms`, the privileged helper (`perms::helper`).
 serde_json = { workspace = true }
@@ -28,10 +28,9 @@ tokio = { workspace = true, features = ["net", "time", "io-util", "macros"] }
 tempfile = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
-# The platform keychain behind `Secrets`: one store per operating system,
-# chosen by the crate itself (Secret Service over zbus on Linux, Keychain
-# on macOS, the Credential Manager on Windows).
-keyring = { workspace = true }
+# The platform keychain behind `Secrets`; its store is below, one for each
+# operating system.
+keyring-core = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
@@ -43,8 +42,12 @@ x11rb = { workspace = true, features = ["randr"] }
 wl-clipboard-rs = { workspace = true }
 # The session bus: `org.freedesktop.FileManager1` (`file_manager`).
 zbus = { workspace = true }
+# The keychain: the Secret Service, over zbus.
+zbus-secret-service-keyring-store = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The keychain: Keychain Services.
+apple-native-keyring-store = { workspace = true }
 libc = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSDictionary", "NSValue", "NSFileManager", "NSURL", "NSError", "NSString", "NSGeometry", "NSDate"] }
@@ -67,6 +70,8 @@ objc2-app-kit = { workspace = true, features = [
 rustix = { workspace = true, features = ["fs", "process", "std"] }
 
 [target.'cfg(windows)'.dependencies]
+# The keychain: the Credential Manager.
+windows-native-keyring-store = { workspace = true }
 windows-core = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
@@ -95,6 +100,10 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The stand-in for udisks, which lists its objects.
+zbus = { workspace = true, features = ["object-manager"] }
 
 [lints]
 workspace = true

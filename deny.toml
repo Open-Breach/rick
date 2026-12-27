@@ -148,18 +148,18 @@ unknown-git = "deny"
 allow-git = ["https://github.com/memorysafety/rav1d"]
 
 [advisories]
-# rfd's XDG portal backend goes through ashpd 0.14 → zbus 5, whose companion
-# crates were merged into zbus 6 and declared unmaintained as standalone crates
-# (RUSTSEC-2026-0370..0372). Nothing to fix on our side until ashpd moves to
-# zbus 6; revisit when rfd/ashpd release against it.
+# egui's screen reader support (accesskit_unix → atspi) is on zbus 5, whose
+# companion crates were merged into zbus 6 and declared unmaintained as
+# standalone crates (RUSTSEC-2026-0370..0372). Nothing to fix on our side
+# until those two move to zbus 6, as Rick itself has.
 # `paste` is a proc macro egui_dock 0.21 uses at build time; `ttf-parser` is
 # read by winit's Wayland decorations (sctk-adwaita → ab_glyph). Both are
 # "unmaintained" notices, not vulnerabilities; revisit when egui_dock and
 # winit move on.
 ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; transitive via rfd → ashpd" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; transitive via rfd → ashpd" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; transitive via rfd → ashpd" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; transitive via accesskit_unix → atspi" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; transitive via accesskit_unix → atspi" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; transitive via accesskit_unix → atspi" },
     { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc macro; transitive via egui_dock" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads font tables; transitive via winit → sctk-adwaita → ab_glyph" },
     { id = "RUSTSEC-2025-0141", reason = "bincode 1 decodes two-face's grammar dump and syntect's theme dump; no alternative without repacking them" },
@@ -180,15 +180,10 @@ ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; transitive via pdfium-render alone, which has no release or feature without it; upstream: https://github.com/ajrcarey/pdfium-render/pull/287" },
     # A vulnerability with a fix, in zbus 6 alone: a message whose header
     # has a field or flag that zbus 5 does not know ends that connection to
-    # D-Bus, and nothing more. Rick's lasting ones are on the user's own
-    # session bus: until Rick is started again it misses changes of the
-    # desktop's theme, does not answer *Show in folder* of other programs,
-    # or is silent to a screen reader. Mounting and ejecting open one of
-    # their own on the system bus each time, so that one call fails. The
-    # helpers that run as root open none. egui's screen reader support
-    # (accesskit_unix → atspi) has no release on zbus 6 yet; remove the
-    # entry when it has. `platform` itself and the keychain
-    # (zbus-secret-service-keyring-store 2) can move before that. Looked at
-    # on 2026-12-27.
-    { id = "RUSTSEC-2026-0724", reason = "a message can cut Rick off from D-Bus, nothing more; fixed in zbus 6, which accesskit_unix and atspi do not take yet" },
+    # D-Bus, and nothing more. Rick's own connections and the keychain's are
+    # on zbus 6. egui's screen reader support (accesskit_unix → atspi) has
+    # no release on it yet, so Rick can fall silent to a screen reader until
+    # it is started again; remove the entry when it has. Looked at on
+    # 2026-12-27.
+    { id = "RUSTSEC-2026-0724", reason = "a message can cut a screen reader off from Rick, nothing more; fixed in zbus 6, which accesskit_unix and atspi do not take yet" },
 ]
