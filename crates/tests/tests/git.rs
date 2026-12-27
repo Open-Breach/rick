@@ -1024,9 +1024,8 @@ fn open_clone_dialogue(harness: &mut Harness<'_, RickUi>, last: &str, clipboard:
     secondary_click_at(harness, empty);
     let entry = harness.get_by_label("Git clone…").rect().center();
     primary_click_at(harness, entry);
-    for _ in 0..4 {
-        harness.step();
-    }
+    // The form may arrive a moment after the click.
+    settle(harness);
     harness.get_by_label("Clone repository");
 }
 
