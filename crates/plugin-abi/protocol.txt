@@ -747,6 +747,9 @@ protocol 2
   record search-index has object: handle
   record search-index has id: text
   record search-index has under: location, optional
+  record volume has mount_point: path
+  record volume has free: uint, optional
+  record volume has app_image: bool
   record facts has controls: list of record control, optional
   record facts has content: record content, optional
   record facts has playback: handle, optional
@@ -796,6 +799,12 @@ protocol 2
   call desktop.open_terminal answers at once
   call desktop.open_terminal takes dir: path
   call desktop.open_terminal takes command: list of text, optional
+  call desktop.volumes answers when it is done, from a worker
+  call desktop.volumes gives volumes: list of record volume
+  call desktop.run_detached answers at once
+  call desktop.run_detached takes program: path
+  call desktop.run_detached takes args: list of path
+  call desktop.run_detached takes dir: path
   call ui.form answers at once
   call ui.form takes form: record form
   call ui.form gives values: list of record value, optional
@@ -803,6 +812,7 @@ protocol 2
   call form.preview takes values: list of record value
   call form.preview gives rows: structures RickPreviewRow
   call plugin.register takes config_dir: path, optional
+  call plugin.register takes home_dir: path, optional
   call plugin.register takes settings: handle, optional
   call plugin.register takes desktop: handle, optional
   call document.set_control answers at once

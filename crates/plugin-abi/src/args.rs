@@ -380,6 +380,21 @@ impl<'a> Pack<'a> {
         self.list(key, list);
     }
 
+    /// A list of paths, or of what else the system takes as it takes them,
+    /// such as the arguments of a program.
+    pub fn paths(&mut self, name: &str, paths: impl IntoIterator<Item = VPath>) {
+        let Some(key) = self.key(name) else { return };
+        let list = paths
+            .into_iter()
+            .map(|path| {
+                let mut value = zeroed();
+                value.bytes = self.path_bytes(path);
+                element(arg::PATH, value)
+            })
+            .collect();
+        self.list(key, list);
+    }
+
     /// A list of locations.
     pub fn locations(&mut self, name: &str, locations: Vec<Location>) {
         let Some(key) = self.key(name) else { return };
@@ -919,6 +934,24 @@ impl<'a> Args<'a> {
             Some(Value::List(list)) => list.iter().filter_map(text).collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// A list of paths as the system's own functions take them.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Bad`] when it is not there, or one of them cannot be a path
+    /// here: none is left out.
+    pub fn system_paths(&self, name: &str) -> Result<Vec<PathBuf>, Fault> {
+        let path = |value: &Value<'_>| match value {
+            Value::Bytes(path) => sys::paths::to_path(&VPath::from_bytes(*path)).ok(),
+            _ => None,
+        };
+        match self.find(name) {
+            Some(Value::List(list)) => list.iter().map(path).collect::<Option<_>>(),
+            _ => None,
+        }
+        .ok_or_else(|| missing(name))
     }
 
     /// A list of locations; empty when it is not there.

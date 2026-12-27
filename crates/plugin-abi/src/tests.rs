@@ -1419,6 +1419,34 @@ fn across<'a, T>(
     })
 }
 
+/// The arguments of a program stay what they are, and none is left out.
+#[test]
+fn a_list_of_paths_crosses_whole_or_not_at_all() {
+    let keys = contract::DESKTOP_RUN_DETACHED.takes;
+    let given = ["--flag", "", "a file", "größe"];
+    let sent = given.map(VPath::from_bytes);
+    let read = across(
+        keys,
+        |args| {
+            args.path("program", VPath::from_bytes("probe"));
+            args.paths("args", sent);
+            args.path("dir", VPath::from_bytes("/tmp"));
+        },
+        |args| args.system_paths("args"),
+    );
+    assert_eq!(read.unwrap(), given.map(std::path::PathBuf::from));
+    let none = across(
+        keys,
+        |args| {
+            args.path("program", VPath::from_bytes("probe"));
+            args.paths("args", []);
+            args.path("dir", VPath::from_bytes("/tmp"));
+        },
+        |args| args.system_paths("args"),
+    );
+    assert_eq!(none.unwrap(), Vec::<std::path::PathBuf>::new());
+}
+
 #[test]
 fn an_action_context_crosses_whole() {
     static KEYS: [Key; 1] = [contract::ACTIONS_RUN.takes[0]];

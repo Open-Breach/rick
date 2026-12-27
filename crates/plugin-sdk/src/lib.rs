@@ -39,8 +39,9 @@
 //! - a panic in a call ends that call and is reported, no more;
 //! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
 //!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
-//!   knows Rick's folder and opens the user's terminal. The other services
-//!   answer *not supported*.
+//!   knows Rick's folder and the user's, lists the volumes, starts a program
+//!   and opens the user's terminal. The other services answer *not
+//!   supported*.
 //!
 //! The protocol carries previewers, actions, decorators, providers that are
 //! read, views, search indexes, and the plugin's own settings. An extension that registers

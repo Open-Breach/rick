@@ -1212,6 +1212,13 @@ records! {
         need("id", Type::Text).from(2),
         may("under", Type::Location).from(2),
     ];
+    /// A volume that is mounted. What is `free` is missing where the system
+    /// does not say; `app_image` is the mount of a running AppImage.
+    VOLUME = "volume" [
+        need("mount_point", Type::Path).from(2),
+        may("free", Type::Uint).from(2),
+        need("app_image", Type::Bool).from(2),
+    ];
     /// A column a decorator adds.
     COLUMN = "column" [
         need("id", Type::Text),
@@ -1390,6 +1397,26 @@ calls! {
         ..IMMEDIATE
     };
 
+    /// The mounted volumes.
+    DESKTOP_VOLUMES = Call {
+        name: "desktop.volumes",
+        kind: Kind::Blocking,
+        since: 2,
+        gives: &[need("volumes", Type::List(&Type::Record(&VOLUME))).from(2)],
+        ..IMMEDIATE
+    };
+    /// Starts a program with its arguments in a folder, detached from Rick.
+    DESKTOP_RUN_DETACHED = Call {
+        name: "desktop.run_detached",
+        since: 2,
+        takes: &[
+            need("program", Type::Path).from(2),
+            need("args", Type::List(&Type::Path)).from(2),
+            need("dir", Type::Path).from(2),
+        ],
+        ..IMMEDIATE
+    };
+
     // A list of jobs, which the host lends with an action or a listing.
 
     /// Enters a job in the list and gives its id. The list starts
@@ -1531,6 +1558,7 @@ calls! {
         takes: &[
             need("log", Type::Name(&LOG)),
             may("config_dir", Type::Path).from(2),
+            may("home_dir", Type::Path).from(2),
             may("settings", Type::Handle).from(2),
             may("desktop", Type::Handle).from(2),
         ],

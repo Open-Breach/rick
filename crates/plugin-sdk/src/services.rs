@@ -1,12 +1,16 @@
-//! What Rick lends the plugin while it registers: its folder, the settings
-//! and the user's terminal.
+//! What Rick lends the plugin while it registers: its folder and the
+//! user's, the settings, the volumes, starting a program and the terminal.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ext::host::Volume;
 use ext::{Host, Registry, SettingsStore, Value};
-use plugin_abi::args::Args;
-use plugin_abi::contract::{DESKTOP_OPEN_TERMINAL, SETTINGS_GET, SETTINGS_SET};
+use plugin_abi::args::{Args, missing};
+use plugin_abi::contract::{
+    DESKTOP_OPEN_TERMINAL, DESKTOP_RUN_DETACHED, DESKTOP_VOLUMES, SETTINGS_GET, SETTINGS_SET,
+};
 use plugin_abi::link::Remote;
 use types::{Error, ExtId, VPath};
 
@@ -14,9 +18,11 @@ use types::{Error, ExtId, VPath};
 pub(crate) fn registry(args: &mut Args<'_>) -> Registry {
     let rick = Rick {
         config_dir: args.system_path("config_dir"),
+        home_dir: args.system_path("home_dir"),
         desktop: args.object("desktop").ok(),
     };
-    let registry = if rick.config_dir.is_some() || rick.desktop.is_some() {
+    let folders = rick.config_dir.is_some() || rick.home_dir.is_some();
+    let registry = if folders || rick.desktop.is_some() {
         Registry::with_host(Arc::new(rick))
     } else {
         Registry::new()
@@ -30,6 +36,7 @@ pub(crate) fn registry(args: &mut Args<'_>) -> Registry {
 /// The services that are carried so far.
 struct Rick {
     config_dir: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
     desktop: Option<Remote>,
 }
 
@@ -37,6 +44,48 @@ impl Host for Rick {
     fn config_dir(&self) -> Result<PathBuf, Error> {
         let dir = self.config_dir.clone();
         dir.ok_or(Error::Unsupported("no configuration folder here"))
+    }
+
+    fn home_dir(&self) -> Result<PathBuf, Error> {
+        let dir = self.home_dir.clone();
+        dir.ok_or(Error::Unsupported("no home folder here"))
+    }
+
+    fn volumes(&self) -> Result<Vec<Volume>, Error> {
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.ok_or(Error::Unsupported("no list of volumes here"))?;
+        let volumes = desktop.call(
+            &DESKTOP_VOLUMES,
+            |_| {},
+            |mut answer| {
+                let volumes = answer.records("volumes");
+                let read = |volume: &Args<'_>| {
+                    let mount_point = volume.system_path("mount_point");
+                    Ok(Volume {
+                        mount_point: mount_point.ok_or_else(|| missing("mount_point"))?,
+                        free: volume.uint("free"),
+                        app_image: volume.bool("app_image"),
+                    })
+                };
+                volumes.iter().map(read).collect()
+            },
+        )?;
+        Ok(volumes)
+    }
+
+    fn run_detached(&self, program: &Path, args: &[OsString], dir: &Path) -> Result<(), Error> {
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.ok_or(Error::Unsupported("no programs are started here"))?;
+        desktop.call(
+            &DESKTOP_RUN_DETACHED,
+            |call| {
+                call.path("program", program.into());
+                call.paths("args", args.iter().map(|arg| VPath::from_os_str(arg)));
+                call.path("dir", dir.into());
+            },
+            |_| Ok(()),
+        )?;
+        Ok(())
     }
 
     fn open_terminal(&self, dir: &Path, command: Option<&[String]>) -> Result<(), Error> {

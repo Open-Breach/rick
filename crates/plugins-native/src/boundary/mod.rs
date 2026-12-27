@@ -236,6 +236,9 @@ fn register(
                     if let Ok(dir) = host.config_dir() {
                         args.path("config_dir", dir.as_path().into());
                     }
+                    if let Ok(dir) = host.home_dir() {
+                        args.path("home_dir", dir.as_path().into());
+                    }
                     args.object("desktop", Arc::new(desktop::Desktop(host)));
                 }
                 if let Some(settings) = services.settings {
