@@ -41,7 +41,7 @@ pub(crate) fn linked_in(_: &Arc<Fake>, _: &Arc<Prompts>) -> Arc<dyn Extension> {
     Arc::new(ext_ssh::SshExtension::new())
 }
 
-/// Its library as it ships. It stays loaded.
+/// Its library as it ships. It stays loaded, also after its file has gone.
 pub(crate) fn shipped(fake: &Arc<Fake>, prompts: &Arc<Prompts>) -> Arc<dyn Extension> {
     shipped_with(HostOptions {
         platform: Some(fake.clone()),
@@ -58,7 +58,6 @@ pub(crate) fn shipped_with(lent: HostOptions) -> Arc<dyn Extension> {
         dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
         ..lent
     })));
-    let _ = dir.keep();
     let plugin = &host.plugins()[0];
     assert_eq!(plugin.status, plugins_native::PluginStatus::Loaded);
     host.extensions()
