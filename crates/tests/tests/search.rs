@@ -1088,12 +1088,16 @@ fn required(name: &str) -> bool {
     std::env::var_os(format!("RICK_REQUIRE_{name}")).is_some()
 }
 
+/// How long a service may take to index a new file: as long as the machine
+/// is busy with something else, which says nothing of the connector.
+const INDEXED_WITHIN: Duration = Duration::from_secs(300);
+
 /// A connector against its real service: present or not as the probe
 /// says, and when present a query answers. With `RICK_SEARCH_FIXTURE` set
 /// to a directory the service indexes, a file written there is found by
-/// name within a minute and a half, with its path; without, a broad query
-/// must just complete.
-fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
+/// name within [`INDEXED_WITHIN`], with its path; without, a broad query
+/// must just complete. `written` is told of the file.
+fn real_service(name: &str, index: &dyn SearchIndex, probe: bool, written: impl Fn(&Path)) {
     if !probe {
         assert!(
             !required(name),
@@ -1137,7 +1141,8 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
     let stem = format!("ricksearch{stamp}");
     let file = fixture.join(format!("{stem}.txt"));
     fs::write(&file, "indexed by rick's test\n").unwrap_or_else(|e| panic!("{e}"));
-    let deadline = Instant::now() + Duration::from_secs(90);
+    written(&file);
+    let deadline = Instant::now() + INDEXED_WITHIN;
     let started = Instant::now();
     loop {
         let hits = collect(&stem, Some(fixture.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1152,7 +1157,7 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
         }
         assert!(
             Instant::now() < deadline,
-            "{name} did not index {} within 90 s",
+            "{name} did not index {} within {INDEXED_WITHIN:?}",
             file.display()
         );
         std::thread::sleep(Duration::from_secs(1));
@@ -1168,26 +1173,33 @@ fn real_service(name: &str, index: &dyn SearchIndex, probe: bool) {
 fn tracker_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_tracker::TrackerIndex::new(Arc::new(ext_search_tracker::Process));
     let probe = runtime::block_on(index.probe());
-    real_service("TRACKER", &index, probe);
+    real_service("TRACKER", &index, probe, |_| ());
 }
 
 #[test]
 fn baloo_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_baloo::BalooIndex::new(Arc::new(ext_search_baloo::Process));
     let probe = runtime::block_on(index.probe());
-    real_service("BALOO", &index, probe);
+    real_service("BALOO", &index, probe, |_| ());
 }
 
 #[test]
 fn spotlight_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_spotlight::SpotlightIndex::new(Arc::new(ext_search_spotlight::Process));
     let probe = runtime::block_on(index.probe());
-    real_service("SPOTLIGHT", &index, probe);
+    // Spotlight takes its time with a new file while the disk is busy, as it
+    // is after a build. Asked for by name it comes first; the answer is not
+    // waited for, as it says only that the file was taken.
+    real_service("SPOTLIGHT", &index, probe, |file| {
+        let mut import = std::process::Command::new("mdimport");
+        import.arg(file);
+        std::thread::spawn(move || println!("mdimport: {:?}", import.output()));
+    });
 }
 
 #[test]
 fn windows_search_answers_through_its_real_service_where_it_runs() {
     let index = ext_search_windows::WindowsSearchIndex::new(Arc::new(ext_search_windows::Process));
     let probe = runtime::block_on(index.probe());
-    real_service("WINDOWS_SEARCH", &index, probe);
+    real_service("WINDOWS_SEARCH", &index, probe, |_| ());
 }
