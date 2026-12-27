@@ -1,29 +1,59 @@
 //! A plugin's decorators.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
-use ext::{ColumnDef, DecorateCtx, Decoration, Decorator, PanelSection};
+use ext::{ColumnDef, DecorateCtx, Decoration, Decorator, PanelSection, Timeline};
 use plugin_abi::contract::{
-    BATCH, DECORATOR_APPLIES_TO, DECORATOR_DECORATE, DECORATOR_INVALIDATE, DECORATOR_INVALIDATED_BY,
+    BATCH, DECORATOR_APPLIES_TO, DECORATOR_DECORATE, DECORATOR_INVALIDATE,
+    DECORATOR_INVALIDATED_BY, DECORATOR_PANEL, DECORATOR_TIMELINE,
 };
 use plugin_abi::link::{self, Said};
 use types::{CancelToken, Entry, EntryId, ExtId, Location};
 
+use super::changes::{Changes, Tell, lock};
 use super::jobs::Jobs;
+
+/// The panels kept: of the selection in each of a few windows.
+const PANELS: usize = 8;
+
+/// What a decorator said of itself when it was registered.
+pub(super) struct About {
+    pub(super) id: ExtId,
+    pub(super) columns: Vec<ColumnDef>,
+    /// Whether it knows earlier states of folders.
+    pub(super) timelines: bool,
+    /// Whether it is handed the entries.
+    pub(super) reads_entries: bool,
+}
+
+/// A panel's answer and what it was asked for.
+struct Panel {
+    entry: Entry,
+    /// The texts are in it.
+    language: String,
+    section: Option<PanelSection>,
+}
+
+/// The last panels, all asked for after this many changes.
+#[derive(Default)]
+struct Panels(u64, VecDeque<Panel>);
 
 /// A decorator of a plugin.
 pub(super) struct Remote {
-    id: ExtId,
-    columns: Vec<ColumnDef>,
+    about: About,
     object: link::Remote,
+    changes: Arc<Changes>,
+    panels: Mutex<Panels>,
 }
 
 impl Remote {
-    pub(super) fn new(id: ExtId, columns: Vec<ColumnDef>, object: link::Remote) -> Self {
+    pub(super) fn new(about: About, object: link::Remote) -> Self {
         Self {
-            id,
-            columns,
+            about,
+            changes: Changes::of(&object),
             object,
+            panels: Mutex::default(),
         }
     }
 
@@ -65,7 +95,7 @@ impl Remote {
                 decorations
             }
             Err(fault) => {
-                tracing::warn!(plugin = self.id.0, %fault, "a folder is not decorated");
+                tracing::warn!(plugin = self.about.id.0, %fault, "a folder is not decorated");
                 Vec::new()
             }
         }
@@ -74,7 +104,7 @@ impl Remote {
 
 impl Decorator for Remote {
     fn id(&self) -> ExtId {
-        self.id
+        self.about.id
     }
 
     fn applies_to(&self, loc: &Location) -> bool {
@@ -86,8 +116,16 @@ impl Decorator for Remote {
         yes.unwrap_or(false)
     }
 
+    fn on_change(&self, tell: Tell) {
+        self.changes.follow(tell);
+    }
+
     fn columns(&self) -> &[ColumnDef] {
-        &self.columns
+        &self.about.columns
+    }
+
+    fn reads_entries(&self) -> bool {
+        self.about.reads_entries
     }
 
     fn decorate(&self, entries: &[Entry], ctx: &DecorateCtx) -> Vec<(EntryId, Decoration)> {
@@ -99,8 +137,42 @@ impl Decorator for Remote {
         pieces.flat_map(|piece| self.piece(piece, ctx)).collect()
     }
 
-    fn panel(&self, _: &Entry) -> Option<PanelSection> {
-        None
+    fn panel(&self, entry: &Entry) -> Option<PanelSection> {
+        let at = self.changes.count();
+        let language = ext::i18n::language();
+        {
+            let mut panels = lock(&self.panels);
+            if panels.0 != at {
+                *panels = Panels(at, VecDeque::new());
+            }
+            let same = |panel: &&Panel| panel.entry == *entry && panel.language == language;
+            if let Some(panel) = panels.1.iter().find(same) {
+                return panel.section.clone();
+            }
+        }
+        let section = self.object.call(
+            &DECORATOR_PANEL,
+            |args| args.entries("entry", std::slice::from_ref(entry)),
+            |mut answer| {
+                let there = answer.given("panel");
+                there.then(|| answer.panel("panel")).transpose()
+            },
+        );
+        let section = section.unwrap_or_else(|fault| {
+            tracing::debug!(plugin = self.about.id.0, %fault, "no section in the info panel");
+            None
+        });
+        let mut panels = lock(&self.panels);
+        // Of an answer that is old already nothing is kept.
+        if panels.0 == at {
+            panels.1.truncate(PANELS - 1);
+            panels.1.push_front(Panel {
+                entry: entry.clone(),
+                language,
+                section: section.clone(),
+            });
+        }
+        section
     }
 
     fn invalidates_on(&self, loc: &Location) -> Vec<Location> {
@@ -118,5 +190,26 @@ impl Decorator for Remote {
             |args| args.location("at", loc),
             |_| Ok(()),
         );
+        // The panel may have been about it.
+        self.changes.one_more();
+    }
+
+    fn offers_timelines(&self) -> bool {
+        self.about.timelines
+    }
+
+    fn timeline(&self, loc: &Location) -> Option<Timeline> {
+        if !self.about.timelines {
+            return None;
+        }
+        let timeline = self.object.call(
+            &DECORATOR_TIMELINE,
+            |args| args.location("at", loc),
+            |mut answer| answer.timeline(),
+        );
+        timeline.unwrap_or_else(|fault| {
+            tracing::warn!(plugin = self.about.id.0, %fault, "the earlier states of a folder were not read");
+            None
+        })
     }
 }

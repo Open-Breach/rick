@@ -39,7 +39,8 @@
 //! - a panic in a call ends that call and is reported, no more;
 //! - [`Registry::settings_store`](ext::Registry::settings_store) reads and
 //!   writes Rick's settings, and [`Registry::host`](ext::Registry::host)
-//!   knows Rick's folder and opens the user's terminal. The other services
+//!   knows Rick's folder, opens the user's terminal and reads the text on
+//!   the user's clipboard, which may take a while. The other services
 //!   answer *not supported*.
 //!
 //! The protocol carries previewers, actions, decorators, providers that are
@@ -47,7 +48,8 @@
 //! anything else is refused when it loads, and the message says what it was.
 //! An action asks with all of [`UiHost`](ext::UiHost), its jobs ask about
 //! names that are taken, and it may lead to a job, a step that can be
-//! undone, a comparison, a terminal or a form that is shown later. Of a
+//! undone, a comparison, a terminal, or a form or a text that is shown
+//! later. Of a
 //! document's controls the toggles and the pointer gestures are carried.
 
 #![deny(unsafe_code)]

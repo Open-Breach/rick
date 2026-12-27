@@ -5,13 +5,24 @@ use std::sync::Arc;
 use ext::Host;
 use platform::paths::to_path;
 use plugin_abi::args::{Args, Fault, Pack, bad};
-use plugin_abi::contract::{Call, DESKTOP_OPEN_TERMINAL};
+use plugin_abi::contract::{Call, DESKTOP_CLIPBOARD_TEXT, DESKTOP_OPEN_TERMINAL};
 use plugin_abi::link::Object;
 
 pub(super) struct Desktop(pub(super) Arc<dyn Host>);
 
 impl Object for Desktop {
-    fn call(&self, call: &'static Call, args: Args<'_>, _: &mut Pack<'_>) -> Result<(), Fault> {
+    fn call(
+        &self,
+        call: &'static Call,
+        args: Args<'_>,
+        answer: &mut Pack<'_>,
+    ) -> Result<(), Fault> {
+        if call.name == DESKTOP_CLIPBOARD_TEXT.name {
+            if let Some(text) = self.0.clipboard_text()? {
+                answer.text("text", text);
+            }
+            return Ok(());
+        }
         if call.name != DESKTOP_OPEN_TERMINAL.name {
             return Err(Fault::UnknownCall);
         }

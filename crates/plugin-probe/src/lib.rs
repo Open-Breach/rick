@@ -26,6 +26,7 @@ use ext::{
 use types::{CancelToken, Entry, Error, ExtId, Location, Progress};
 
 pub mod leads_to;
+pub mod past;
 pub mod stand_in;
 
 /// The extension id.

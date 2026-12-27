@@ -18,14 +18,15 @@ use ext::{
     Decorator, EntryStream, Filter, Frame, Host, InfoSection, JobRunner, Level, LinkKind,
     ListOptions, PanelSection, PreviewControl, PreviewDoc, Previewer, ProgressSink, Provider,
     Query, QueryKind, ReadHandle, Registry, RemoveMode, RenderRequest, Screen, SearchHit,
-    SearchIndex, SearchScope, Shortcut, TermColor, Text, TextLayer, Transport, UiHost, View,
-    WriteHandle, WriteOptions, async_trait,
+    SearchIndex, SearchScope, Shortcut, TermColor, Text, TextLater, TextLayer, Transport, UiHost,
+    View, WriteHandle, WriteOptions, async_trait,
 };
 use futures::StreamExt as _;
 use types::{
     Attrs, CancelToken, Entry, EntryId, EntryKind, Error, ExtId, Location, Progress, ProviderId,
 };
 
+use crate::past::Past;
 use crate::{ID, leads_to};
 
 /// The provider's id.
@@ -44,7 +45,9 @@ pub const COLUMN: ColumnId = ColumnId("probe.column");
 pub(crate) fn register(reg: &mut Registry) {
     if let Some(host) = reg.host() {
         let terminals = Terminals(Arc::clone(host));
+        let clipboard = Clipboard(Arc::clone(host));
         reg.action(Arc::new(terminals));
+        reg.action(Arc::new(clipboard));
     }
     reg.translations(&[("en", include_str!("../texts/en.ftl"))]);
     reg.previewer(Arc::new(Films));
@@ -53,6 +56,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.provider(Arc::new(Folders));
     reg.view("probe", Arc::new(Folders));
     reg.decorator(Arc::new(Badges));
+    reg.decorator(Arc::new(Past::default()));
     reg.search_index(Arc::new(Numbers::new()));
     for action in Many::all() {
         reg.action(Arc::new(action));
@@ -459,6 +463,44 @@ impl Action for Terminals {
         self.0.open_terminal(&dir, Some(&command))?;
         self.0.open_terminal(&dir, None)?;
         Ok(ActionOutcome::Done)
+    }
+}
+
+/// Shows the text on the user's clipboard once it was read.
+struct Clipboard(Arc<dyn Host>);
+
+impl Action for Clipboard {
+    fn id(&self) -> ActionId {
+        ActionId("probe.clipboard")
+    }
+
+    fn label(&self) -> Text {
+        Text("probe-does")
+    }
+
+    fn group(&self) -> ActionGroup {
+        group()
+    }
+
+    fn default_shortcut(&self) -> Option<Shortcut> {
+        None
+    }
+
+    fn availability(&self, _: &ActionCtx) -> Availability {
+        Availability::Enabled
+    }
+
+    fn run(&self, _: ActionCtx, _: &JobRunner, _: &dyn UiHost) -> Result<ActionOutcome, Error> {
+        let host = Arc::clone(&self.0);
+        let (arrived, later) = TextLater::channel();
+        ext::runtime::handle().spawn(async move {
+            // Without a text nothing is sent, and nothing shown.
+            let text = ext::blocking(move || host.clipboard_text()).await;
+            if let Some(text) = text.transpose() {
+                let _ = arrived.send(text.map(|text| ("Clipboard".to_owned(), text)));
+            }
+        });
+        Ok(ActionOutcome::Text(later))
     }
 }
 

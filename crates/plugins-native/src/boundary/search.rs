@@ -1,7 +1,6 @@
 //! A plugin's search indexes.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use ext::{Availability, BoxStream, Query, SearchHit, SearchIndex, SearchScope};
 use futures::StreamExt as _;
@@ -9,15 +8,7 @@ use plugin_abi::contract::{SEARCH_AVAILABILITY, SEARCH_QUERY};
 use plugin_abi::link;
 use types::{CancelToken, Error, ExtId};
 
-/// Whoever follows the index.
-type Tell = Arc<dyn Fn() + Send + Sync>;
-
-/// Counts the changes the plugin tells of.
-#[derive(Default)]
-struct Changes {
-    count: AtomicU64,
-    tell: Mutex<Option<Tell>>,
-}
+use super::changes::{Changes, Tell, lock};
 
 /// A search index of a plugin.
 pub(super) struct Remote {
@@ -29,21 +20,9 @@ pub(super) struct Remote {
     kept: Mutex<Option<(u64, Availability)>>,
 }
 
-fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
-    of.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Remote {
     pub(super) fn new(id: ExtId, scope: SearchScope, object: link::Remote) -> Self {
-        let changes = Arc::new(Changes::default());
-        let told = Arc::clone(&changes);
-        object.on_change(Arc::new(move || {
-            told.count.fetch_add(1, Ordering::AcqRel);
-            let tell = lock(&told.tell).clone();
-            if let Some(tell) = tell {
-                tell();
-            }
-        }));
+        let changes = Changes::of(&object);
         Self {
             id,
             scope,
@@ -61,7 +40,7 @@ impl SearchIndex for Remote {
 
     fn availability(&self) -> Availability {
         // Read first: a change while the plugin answers makes it ask again.
-        let at = self.changes.count.load(Ordering::Acquire);
+        let at = self.changes.count();
         if let Some((then, answer)) = &*lock(&self.kept)
             && *then == at
         {
@@ -84,7 +63,7 @@ impl SearchIndex for Remote {
     }
 
     fn on_change(&self, tell: Tell) {
-        *lock(&self.changes.tell) = Some(tell);
+        self.changes.follow(tell);
     }
 
     fn scope(&self) -> SearchScope {

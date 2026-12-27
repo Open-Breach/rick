@@ -3,9 +3,11 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ext::{ActionOutcome, Compare, Continuation, FormLater, UndoCommand, View};
+use ext::{ActionOutcome, Compare, Continuation, FormLater, TextLater, UndoCommand, View};
 use plugin_abi::args::{Args, Fault, Pack};
-use plugin_abi::contract::{COMPARE_RESULT, Call, LATER_FORM, REST_RUN, UNDO_REDO, UNDO_UNDO};
+use plugin_abi::contract::{
+    COMPARE_RESULT, Call, LATER_FORM, LATER_TEXT, REST_RUN, UNDO_REDO, UNDO_UNDO,
+};
 use plugin_abi::link::{Link, Object, Started};
 use types::Error;
 
@@ -47,6 +49,10 @@ pub(crate) fn outcome(
         ActionOutcome::Later(later) => {
             answer.name("outcome", "later");
             answer.object("later", Arc::new(Later(Mutex::new(Some(later)))));
+        }
+        ActionOutcome::Text(later) => {
+            answer.name("outcome", "text");
+            answer.object("text", Arc::new(TextComes(Mutex::new(Some(later)))));
         }
         _ => {
             return Err(Fault::Failed(Error::Unsupported(
@@ -143,6 +149,34 @@ impl Object for Later {
                 pack.form("form", form);
                 pack.text("label", then.label().to_owned());
                 pack.object("rest", Arc::new(Rest(then)));
+            }
+        });
+        Ok(())
+    }
+}
+
+struct TextComes(Mutex<Option<TextLater>>);
+
+impl Object for TextComes {
+    fn call(&self, _: &'static Call, _: Args<'_>, _: &mut Pack<'_>) -> Result<(), Fault> {
+        Err(Fault::UnknownCall)
+    }
+
+    fn start(
+        &self,
+        call: &'static Call,
+        _: Args<'_>,
+        _: &mut Pack<'_>,
+        asked: Started,
+    ) -> Result<(), Fault> {
+        if call.name != LATER_TEXT.name {
+            return Err(Fault::UnknownCall);
+        }
+        let later = take(&self.0).ok_or(Error::Unsupported("the text was asked for before"))?;
+        asked.answer_with(later.wait(), |pack, arrived| {
+            if let Some((title, text)) = arrived {
+                pack.text("title", title);
+                pack.text("text", text);
             }
         });
         Ok(())

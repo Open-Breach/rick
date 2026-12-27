@@ -1,12 +1,14 @@
 //! What an action of a plugin led to: a job, something to undo or to show,
-//! or a form that comes later.
+//! or a form or a text that comes later.
 
 use std::sync::Arc;
 
-use ext::{ActionOutcome, Compare, Continuation, FormLater, JobRunner, UndoCommand, View};
+use ext::{
+    ActionOutcome, Compare, Continuation, FormLater, JobRunner, TextLater, UndoCommand, View,
+};
 use plugin_abi::args::{Args, Fault};
 use plugin_abi::contract::{
-    COMPARE_RESULT, Call, LATER_FORM, OUTCOME, REST_RUN, UNDO_REDO, UNDO_UNDO,
+    COMPARE_RESULT, Call, LATER_FORM, LATER_TEXT, OUTCOME, REST_RUN, UNDO_REDO, UNDO_UNDO,
 };
 use plugin_abi::link::{Remote, Said};
 use types::{Error, JobId};
@@ -35,6 +37,7 @@ pub(super) fn outcome(mut answer: Args<'_>) -> Result<ActionOutcome, Fault> {
         }
         "compare" => ActionOutcome::View(View::Compare(compare(answer.record("compare")?)?)),
         "later" => ActionOutcome::Later(later(&answer.object("later")?)?),
+        "text" => ActionOutcome::Text(text(&answer.object("text")?)?),
         _ => ActionOutcome::Done,
     })
 }
@@ -135,6 +138,32 @@ fn later(form: &Remote) -> Result<FormLater, Fault> {
         }
     };
     let ((), asking) = form.start(&LATER_FORM, |_| {}, |_| Ok(()), hear)?;
+    asking.detach();
+    Ok(later)
+}
+
+/// The text the plugin reads.
+fn text(text: &Remote) -> Result<TextLater, Fault> {
+    let (arrived, later) = TextLater::channel();
+    let mut arrived = Some(arrived);
+    let hear = move |said: Said<'_>| {
+        let said = match said {
+            Said::Done(args) if args.given("text") => args.some_text("title").and_then(|title| {
+                let text = args.some_text("text")?;
+                Ok(Some((title.to_owned(), text.to_owned())))
+            }),
+            Said::Done(_) => Ok(None),
+            Said::Failed(fault) => Err(fault),
+            Said::Item(_) | Said::Progress(_) => return,
+        };
+        // Dropped without a text, it tells that none comes.
+        if let Some(arrived) = arrived.take()
+            && let Some(said) = said.map_err(Error::from).transpose()
+        {
+            let _ = arrived.send(said);
+        }
+    };
+    let ((), asking) = text.start(&LATER_TEXT, |_| {}, |_| Ok(()), hear)?;
     asking.detach();
     Ok(later)
 }

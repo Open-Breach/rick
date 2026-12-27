@@ -84,6 +84,7 @@ pub mod compare;
 pub mod content;
 pub mod contract;
 pub mod convert;
+pub mod decorator;
 pub mod form;
 pub mod link;
 pub mod provider;

@@ -1,12 +1,14 @@
 //! What Rick lends the plugin while it registers: its folder, the settings
-//! and the user's terminal.
+//! and the user's terminal and clipboard.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::{Host, Registry, SettingsStore, Value};
 use plugin_abi::args::Args;
-use plugin_abi::contract::{DESKTOP_OPEN_TERMINAL, SETTINGS_GET, SETTINGS_SET};
+use plugin_abi::contract::{
+    DESKTOP_CLIPBOARD_TEXT, DESKTOP_OPEN_TERMINAL, SETTINGS_GET, SETTINGS_SET,
+};
 use plugin_abi::link::Remote;
 use types::{Error, ExtId, VPath};
 
@@ -53,6 +55,17 @@ impl Host for Rick {
             |_| Ok(()),
         )?;
         Ok(())
+    }
+
+    fn clipboard_text(&self) -> Result<Option<String>, Error> {
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.ok_or(Error::Unsupported("no clipboard here"))?;
+        let text = desktop.call(
+            &DESKTOP_CLIPBOARD_TEXT,
+            |_| {},
+            |answer| Ok(answer.text("text").map(str::to_owned)),
+        );
+        Ok(text?)
     }
 }
 

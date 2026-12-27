@@ -80,7 +80,6 @@ impl Object for Plugin {
 
 /// Refuses what the protocol has no call for, rather than leave it out.
 fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
-    let timelines = registry.decorators().iter().any(|d| d.offers_timelines());
     let schemas = registry.settings_schemas();
     let foreign = schemas.iter().any(|schema| schema.ext != manifest.id);
     let mut fields = schemas.iter().flat_map(|schema| &schema.fields);
@@ -90,7 +89,6 @@ fn carried(manifest: &Manifest, registry: &Registry) -> Result<(), Fault> {
         (foreign, "a setting of another plugin"),
         (other, "a setting of a kind that is for forms"),
         (!registry.commands().is_empty(), "a command"),
-        (timelines, "a timeline"),
         (!manifest.connections.is_empty(), "a kind of connection"),
     ];
     match missing.iter().find(|(there, _)| *there) {
@@ -161,12 +159,21 @@ fn contribute(link: &Arc<Link>, record: &mut Pack<'_>, contribution: &Contributi
             r.text("name", name.clone());
         }),
         Contribution::Decorator(decorator) => record.record("decorator", |r| {
-            r.object("object", Arc::new(Decorates(Arc::clone(decorator))));
+            r.object_with("object", |number| {
+                Decorates::behind(link, number, Arc::clone(decorator))
+            });
             r.text("id", decorator.id().0);
             r.records("columns", decorator.columns(), |column, from| {
                 column.text("id", from.id.0);
                 column.text("label", from.label.0);
             });
+            // Said where it holds: a Rick of protocol 1 knows neither.
+            if decorator.offers_timelines() {
+                r.bool("timelines", true);
+            }
+            if !decorator.reads_entries() {
+                r.bool("without_entries", true);
+            }
         }),
         Contribution::Setting(field) => record.record("setting", |r| r.field(field)),
         Contribution::SearchIndex(index) => record.record("search_index", |r| {

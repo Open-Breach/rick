@@ -13,6 +13,7 @@
 //! and it stays loaded: the next call may work.
 
 mod action;
+mod changes;
 mod console;
 mod decorator;
 mod desktop;
@@ -292,9 +293,14 @@ fn read(mut answer: Args<'_>, id: &Name) -> Result<(Manifest, Registry), Fault> 
                         })
                     })
                     .collect::<Result<_, Fault>>()?;
-                let id = ExtId(name(&link, one.some_text("id")?)?);
+                let about = decorator::About {
+                    id: ExtId(name(&link, one.some_text("id")?)?),
+                    columns,
+                    timelines: one.bool("timelines"),
+                    reads_entries: !one.bool("without_entries"),
+                };
                 let remote = one.object("object")?;
-                registry.decorator(Arc::new(decorator::Remote::new(id, columns, remote)));
+                registry.decorator(Arc::new(decorator::Remote::new(about, remote)));
             }
             "search_index" => {
                 let id = ExtId(name(&link, one.some_text("id")?)?);
