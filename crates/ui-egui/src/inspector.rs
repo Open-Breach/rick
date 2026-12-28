@@ -352,7 +352,8 @@ pub fn show(
         .collect();
     let mut acts = Vec::new();
     let info = toolbar(ui, row, &view, state, &mut acts, handle);
-    separator(ui, width);
+    let (line, _) = ui.allocate_exact_size(vec2(width, theme::HAIRLINE), egui::Sense::hover());
+    crate::widgets::rule(ui, line);
 
     let suggestion = suggestion_bar(ui, app, previews, &view, state, requests);
 
@@ -968,15 +969,6 @@ fn status_bar(ui: &mut egui::Ui, width: f32, height: f32, view: &View<'_>, state
         )
         .selectable(false)
         .truncate(),
-    );
-}
-
-fn separator(ui: &mut egui::Ui, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), egui::Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        ui.visuals().widgets.noninteractive.bg_stroke,
     );
 }
 

@@ -86,7 +86,7 @@ fn entry_id(harness: &Harness<'_, RickUi>, name: &str) -> types::EntryId {
 
 /// The horizontal hairlines painted in the last frame within `band`, a
 /// strip of the window: egui draws them as line segments.
-fn hairlines_in(harness: &Harness<'_, RickUi>, band: egui::Rect) -> usize {
+pub(crate) fn hairlines_in(harness: &Harness<'_, RickUi>, band: egui::Rect) -> usize {
     fn walk(shape: &egui::Shape, band: egui::Rect, count: &mut usize) {
         match shape {
             egui::Shape::LineSegment { points, .. }

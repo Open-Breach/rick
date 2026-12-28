@@ -883,6 +883,41 @@ fn the_preview_toolbar_is_the_explorers_height_and_its_handle_drags_the_pane() {
     );
 }
 
+/// The hairline under the preview's toolbar goes on under the explorer's:
+/// one line at one height across both panes, which had ended at the
+/// preview.
+#[test]
+fn the_line_under_the_toolbar_runs_across_the_explorer_and_the_preview() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let mut harness = harness(dir.path(), egui::vec2(1400.0, 800.0));
+    let explorer = harness.state().app().model().focused;
+    harness
+        .state_mut()
+        .queue(ui_egui::Intent::ToggleInspector, explorer);
+    harness.step();
+    harness.step();
+    settle(&mut harness);
+
+    let preview = harness
+        .state()
+        .preview_rects()
+        .toolbar
+        .unwrap_or_else(|| panic!("no preview toolbar"));
+    let explorer = rect_of(&harness, explorer);
+    let below = preview.bottom()..=preview.bottom() + 1.0;
+    for (pane, across) in [
+        ("preview", preview.x_range()),
+        ("explorer", explorer.x_range()),
+    ] {
+        let band = egui::Rect::from_x_y_ranges(across, below.clone());
+        assert_eq!(
+            crate::footer::hairlines_in(&harness, band),
+            1,
+            "under the toolbar of the {pane}, at {band:?}"
+        );
+    }
+}
+
 /// Issue 337: `window.controls` `hidden` takes Rick's minimise, maximise
 /// and close and their divider out of the title row, and the layout
 /// toggles end the row as on macOS; `shown` and `auto` keep them, as
