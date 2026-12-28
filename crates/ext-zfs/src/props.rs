@@ -7,6 +7,7 @@
 //! property never empties the section.
 
 use crate::zfs::{Output, Zfs, ZfsError, classify, to_error};
+use ext::i18n::number;
 use types::Error;
 
 /// The properties shown, in this order.
@@ -111,7 +112,11 @@ impl Property {
             return format_size(bytes);
         }
         if self.name.ends_with("compressratio") && !self.value.ends_with('x') {
-            return format!("{}x", self.value);
+            // Its own text where that is no number.
+            return self.value.parse::<f64>().map_or_else(
+                |_| format!("{}x", self.value),
+                |ratio| format!("{}x", number(ratio, 2)),
+            );
         }
         self.value.clone()
     }
@@ -214,7 +219,7 @@ pub fn format_size(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    format!("{value:.1} {}", UNITS[unit])
+    format!("{} {}", number(value, 1), UNITS[unit])
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use ext::Grid;
+use ext::i18n::number;
 
 /// How many rows of a table are shown.
 pub const MAX_ROWS: usize = 10_000;
@@ -128,11 +129,11 @@ pub(crate) fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.1} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 1))
     }
 }
 

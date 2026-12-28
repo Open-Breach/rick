@@ -180,6 +180,11 @@ fn writes_size(value: &str, bytes: u64) -> bool {
     let Some(power) = UNITS.iter().position(|u| *u == unit) else {
         return false;
     };
+    // The decimal mark is the language's; a plugin may write the point still.
+    let number: String = number
+        .chars()
+        .map(|c| if c.is_ascii_digit() { c } else { '.' })
+        .collect();
     let decimals = number.split_once('.').map_or(0, |(_, d)| d.len());
     let scaled = bytes as f64 / 1024_f64.powi(power as i32);
     number == format!("{scaled:.decimals$}")
@@ -1384,9 +1389,9 @@ mod tests {
         // A packed text: its own size is the packed one, and comes last.
         let german = rows(&[
             ("Format", "GZIP"),
-            ("Entpackt", "9.8 KiB"),
-            ("Gepackt", "2.0 KiB"),
-            ("Größe", "2.0 KiB"),
+            ("Entpackt", "9,8 KiB"),
+            ("Gepackt", "2,0 KiB"),
+            ("Größe", "2,0 KiB"),
             ("Verschlüsselt", "Nein"),
         ]);
         assert_eq!(size_row(&german, Some(2048)), Some(3));
@@ -1400,6 +1405,7 @@ mod tests {
     fn a_size_is_read_with_the_decimals_it_has() {
         assert!(writes_size("640 B", 640));
         assert!(writes_size("1.00 GiB", 1024 * 1024 * 1024));
+        assert!(writes_size("1,00 GiB", 1024 * 1024 * 1024));
         assert!(writes_size("115 KiB", 117_964));
         assert!(!writes_size("641 B", 640));
         assert!(!writes_size("512 × 512 px", 512));

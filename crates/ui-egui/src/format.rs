@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use ext::i18n::number;
 use ext::t;
 use jiff::Zoned;
 use model::DateFormat;
@@ -27,7 +28,7 @@ pub fn size(bytes: Option<u64>) -> String {
     if value >= 100.0 {
         format!("{value:.0} {}", UNITS[unit])
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{} {}", number(value, 1), UNITS[unit])
     }
 }
 

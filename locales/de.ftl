@@ -2,6 +2,8 @@
 # Englisch. Anrede: du.
 
 language-name = Deutsch
+# Das Komma vor den Nachkommastellen, wie in 1,2 MiB.
+decimal-mark = ,
 
 # Allgemeine Schaltflächen und Wörter
 cancel = Abbrechen

@@ -30,6 +30,7 @@
 use std::io::Read as _;
 use std::sync::{Arc, OnceLock};
 
+use ext::i18n::number;
 use ext::{
     ControlId, ControlValue, Frame, Icon, InfoSection, PreviewControl, PreviewDoc, RenderRequest,
     Text, TextLayer, t,
@@ -204,7 +205,7 @@ fn px(value: f32) -> String {
     if (value - value.round()).abs() < 0.05 {
         format!("{}", value.round())
     } else {
-        format!("{value:.1}")
+        number(value, 1)
     }
 }
 

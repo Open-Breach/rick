@@ -33,6 +33,7 @@
 //! shows the loading state meanwhile. A choice made while one is being read
 //! cancels it, and only the last is shown.
 
+use ext::i18n::number;
 use ext::t;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -1543,8 +1544,8 @@ fn download_text(read: u64, total: Option<u64>) -> String {
     let in_unit = |bytes: u64| bytes as f64 / scale as f64;
     t!(
         "preview-downloading",
-        read = format!("{:.1}", in_unit(read.min(total))),
-        total = format!("{:.1} {unit}", in_unit(total))
+        read = number(in_unit(read.min(total)), 1),
+        total = format!("{} {unit}", number(in_unit(total), 1))
     )
 }
 

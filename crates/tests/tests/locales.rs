@@ -543,3 +543,45 @@ fn the_file_list_and_its_menus_are_in_german() {
         ["1 läuft", "1 läuft"]
     );
 }
+
+/// In German a size has a decimal comma, in the file list and in what a
+/// plugin writes.
+#[test]
+fn sizes_are_in_german() {
+    if !tests::alone("locales::sizes_are_in_german") {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fs::write(dir.path().join("big.bin"), vec![7; 1_300_000]).unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let host = Arc::new(ui_egui::EguiHost::new());
+    let app = App::new(Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions: Vec::new(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(dir.path())),
+    });
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(0.05)
+        .build_eframe(move |cc| ui_egui::RickUi::new(app, host, &cc.egui_ctx));
+    harness.state_mut().app_mut().handle(
+        app::Command::Settings(SettingsChange::Language(Some("de".to_owned()))),
+        &mut Vec::new(),
+    );
+    let lists = |harness: &mut egui_kittest::Harness<'_, ui_egui::RickUi>, text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !texts(harness).iter().any(|(painted, _)| painted == text) {
+            harness.step();
+            assert!(Instant::now() < deadline, "{text}: {:?}", texts(harness));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    lists(&mut harness, "big.bin");
+    lists(&mut harness, "1,2 MiB");
+    assert_eq!(ext_preview_text::format_size(1_300_000), "1,2 MiB");
+    assert_eq!(ext_preview_3d::millimetres(12.5), "12,5");
+    assert_eq!(ext_preview_3d::millimetres(10.0), "10");
+}

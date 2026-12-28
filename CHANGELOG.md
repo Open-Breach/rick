@@ -261,6 +261,8 @@ the pull request that brought the change.
   dialogues, the keys in *Keyboard shortcuts* and the pills are in medium
   weight, as the headers of the side panel are already (#468).
 - Every entry in the menu of a tab and in *Layouts* has an icon (#468).
+- In German a size has a comma, *1,2 MiB*, in Rick and in what the plugins
+  write (#468).
 
 ### Fixed
 

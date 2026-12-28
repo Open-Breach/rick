@@ -720,6 +720,8 @@ search-contents-needs-an-index = No search index was found on this computer. To 
 settings-language = Language
 settings-language-system = System default
 language-name = English
+# What stands before the decimals of a number, as in 1.2 MiB.
+decimal-mark = .
 settings-folders-first = Folders first
 settings-show-hidden-files = Show hidden files
 settings-show-system-files = Show system files

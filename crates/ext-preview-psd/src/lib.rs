@@ -40,6 +40,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ext::i18n::{number, number_at_most};
 use ext::{
     API_VERSION, Block, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame,
     Icon, Image, InfoSection, Inline, Manifest, Platforms, Points, PreviewControl, PreviewDoc,
@@ -343,19 +344,18 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 
 /// `300 ppi`, `118.11 ppi`, and `300 × 72 ppi` where the two differ.
 fn format_resolution((across, down): (f64, f64)) -> String {
-    let number = |value: f64| (value * 100.0).round() / 100.0;
-    let (across, down) = (number(across), number(down));
-    if (across - down).abs() < 0.005 {
+    let (across, down) = (number_at_most(across, 2), number_at_most(down, 2));
+    if across == down {
         format!("{across} ppi")
     } else {
         format!("{across} × {down} ppi")

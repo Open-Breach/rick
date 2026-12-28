@@ -22,6 +22,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use ext::i18n::number;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Reads, Registry,
@@ -221,7 +222,7 @@ fn format_size(bytes: u64) -> String {
     if unit == 0 {
         format!("{bytes} B")
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{} {}", number(value, 1), UNITS[unit])
     }
 }
 

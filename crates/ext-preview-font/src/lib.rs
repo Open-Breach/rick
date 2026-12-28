@@ -31,6 +31,7 @@ mod sample;
 
 use std::sync::Arc;
 
+use ext::i18n::number;
 use ext::{
     API_VERSION, Capabilities, ControlId, ControlValue, Extension, Frame, Icon, InfoSection,
     Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer, Provider, Registry,
@@ -430,7 +431,7 @@ fn format_size(bytes: usize) -> String {
         (value / (KIB * KIB), "MiB")
     };
     if value < 10.0 {
-        format!("{value:.1} {unit}")
+        format!("{} {unit}", number(value, 1))
     } else {
         format!("{value:.0} {unit}")
     }
