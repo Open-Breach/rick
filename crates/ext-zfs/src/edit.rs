@@ -268,7 +268,8 @@ impl Current {
             if text.is_empty() {
                 Wanted::Inherit
             } else {
-                match parse_size(text) {
+                // Typed as the dialogue writes a size, `1,5 GiB` in German.
+                match parse_size(&text.replace(&ext::i18n::decimal_mark(), ".")) {
                     Ok(Some(bytes)) => Wanted::Size(bytes),
                     Ok(None) => Wanted::Size(0),
                     Err(NotASize) => Wanted::Invalid(text.to_owned()),

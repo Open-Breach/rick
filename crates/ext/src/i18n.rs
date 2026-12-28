@@ -408,6 +408,56 @@ pub fn lookup(key: &str, args: &[(&str, FluentValue<'_>)]) -> String {
     state.text(key, &fluent_args)
 }
 
+/// `value` with `decimals` places after the decimal mark of the language
+/// in use, `1.2` in English and `1,2` in German: for a size or a measure
+/// Rick writes itself, not for what a file holds or a program reads.
+///
+/// ```
+/// use ext::i18n;
+///
+/// i18n::add_bundled("en", "decimal-mark = .");
+/// i18n::add_bundled("de", "decimal-mark = ,");
+/// i18n::set_language(Some("de"));
+/// assert_eq!(i18n::number(1.5, 2), "1,50");
+/// assert_eq!(i18n::number_at_most(1.5, 2), "1,5");
+/// assert_eq!(i18n::number_at_most(10.0, 2), "10");
+/// i18n::set_language(Some("en"));
+/// assert_eq!(i18n::number(1.5, 2), "1.50");
+/// ```
+#[must_use]
+pub fn number(value: impl Into<f64>, decimals: usize) -> String {
+    let text = format!("{:.decimals$}", value.into());
+    if text.contains('.') {
+        text.replace('.', &decimal_mark())
+    } else {
+        text
+    }
+}
+
+/// `value` as [`number`] writes it, rounded to `decimals` places and
+/// without the zeros at its end: `118,11`, `1,5`, `10`.
+#[must_use]
+pub fn number_at_most(value: impl Into<f64>, decimals: usize) -> String {
+    let text = format!("{:.decimals$}", value.into());
+    if !text.contains('.') {
+        return text;
+    }
+    match text.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0".to_owned(),
+        text => text.replace('.', &decimal_mark()),
+    }
+}
+
+/// What stands before the decimals of a number in the language in use: the
+/// message `decimal-mark`, so a translation brings its own. The point where
+/// nobody wrote one, as in a host from before the message.
+#[must_use]
+pub fn decimal_mark() -> String {
+    const KEY: &str = "decimal-mark";
+    let mark = lookup(KEY, &[]);
+    if mark == KEY { ".".to_owned() } else { mark }
+}
+
 /// A Fluent key that reads as its message every time it is shown: for the
 /// labels an extension hands the registry once (a setting's, a connection
 /// field's, an info section's), so they follow a language change too.

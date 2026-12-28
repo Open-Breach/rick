@@ -151,8 +151,8 @@ fn axes(font: &FontRef<'_>) -> Vec<String> {
         shown.push(t!(
             "preview-font-axis",
             name = name,
-            from = rounded(axis.min_value()).to_string(),
-            to = rounded(axis.max_value()).to_string()
+            from = axis_end(axis.min_value()),
+            to = axis_end(axis.max_value())
         ));
     }
     if more > 0 {
@@ -163,8 +163,8 @@ fn axes(font: &FontRef<'_>) -> Vec<String> {
 
 /// `value` with two decimals at most: a font keeps it as a binary fraction,
 /// where 0.48 is 0.47999573.
-fn rounded(value: f32) -> f32 {
-    (value * 100.0).round() / 100.0
+fn axis_end(value: f32) -> String {
+    ext::i18n::number_at_most(value, 2)
 }
 
 /// What the bits of `fsType` allow. A font that sets several means the
@@ -211,8 +211,8 @@ mod tests {
 
     #[test]
     fn the_ends_of_an_axis_are_round_numbers() {
-        assert_eq!(rounded(31_457.0 / 65_536.0).to_string(), "0.48");
-        assert_eq!(rounded(209_715.0 / 65_536.0).to_string(), "3.2");
-        assert_eq!(rounded(900.0).to_string(), "900");
+        assert_eq!(axis_end(31_457.0 / 65_536.0), "0.48");
+        assert_eq!(axis_end(209_715.0 / 65_536.0), "3.2");
+        assert_eq!(axis_end(900.0), "900");
     }
 }

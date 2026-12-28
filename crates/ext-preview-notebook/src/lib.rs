@@ -34,6 +34,7 @@ mod terminal;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use ext::i18n::number;
 use ext::{
     API_VERSION, Block, Capabilities, Content, ControlId, ControlValue, Document, Extension, Frame,
     Icon, InfoSection, Manifest, Platforms, Points, PreviewControl, PreviewDoc, Previewer,
@@ -348,9 +349,9 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     }
 }
 

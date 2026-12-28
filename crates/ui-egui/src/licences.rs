@@ -363,7 +363,7 @@ impl LicencesPage {
                     pos2(head.left() + PAD, head.top() + 12.0 + 6.5),
                     Align2::LEFT_CENTER,
                     section.title.to_uppercase(),
-                    FontId::proportional(theme::TEXT_CAPS),
+                    crate::fonts::medium(theme::TEXT_CAPS),
                     scheme.text_secondary,
                 );
             }
@@ -550,7 +550,7 @@ fn row(
         }
         let name = ui.painter().layout_no_wrap(
             component.name.clone(),
-            FontId::proportional(theme::TEXT_BODY),
+            crate::fonts::medium(theme::TEXT_BODY),
             scheme.text_primary,
         );
         let name_width = name.size().x;
@@ -579,7 +579,7 @@ fn row(
         let pill_right = caret_x - theme::ICON / 2.0 - 12.0;
         let mut job = egui::text::LayoutJob::simple_singleline(
             component.license.clone(),
-            FontId::proportional(theme::TEXT_CAPS),
+            crate::fonts::medium(theme::TEXT_CAPS),
             scheme.trash_low_text,
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(
@@ -804,7 +804,9 @@ mod tests {
             let harness = egui_kittest::Harness::builder()
                 .with_size(vec2(520.0, 60.0))
                 .build_ui(move |ui| {
-                    row(ui, &bundled, false, (0, 0));
+                    if crate::fonts::installed(ui.ctx()) {
+                        row(ui, &bundled, false, (0, 0));
+                    }
                 });
             // The version's right edge and the left edge of each filled,
             // rounded rectangle: the pill.

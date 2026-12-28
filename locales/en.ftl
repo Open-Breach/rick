@@ -720,6 +720,8 @@ search-contents-needs-an-index = No search index was found on this computer. To 
 settings-language = Language
 settings-language-system = System default
 language-name = English
+# What stands before the decimals of a number, as in 1.2 MiB.
+decimal-mark = .
 settings-folders-first = Folders first
 settings-show-hidden-files = Show hidden files
 settings-show-system-files = Show system files
@@ -745,6 +747,12 @@ action-delete-permanently = Delete permanently
 action-rename = Rename
 action-new-file = New file
 action-new-folder = New folder
+# The names proposed for what is created, and what the name of a duplicate
+# ends in: "report (copy).txt". They are names on the disk: no slash.
+name-new-file = New file.txt
+name-new-folder = New folder
+name-copy = (copy)
+name-copy-number = (copy { $number })
 action-copy-name = Copy name
 action-copy-path = Copy path
 action-copy-path-and-name = Copy path and name

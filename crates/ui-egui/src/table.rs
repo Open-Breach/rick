@@ -17,7 +17,7 @@
 //! The caller owns the widths — every column's but the last — and is told
 //! when a resize ends, so it can remember them.
 
-use egui::{Align, FontId, Rect, Sense, pos2, vec2};
+use egui::{Align, Rect, Sense, pos2, vec2};
 
 use crate::theme::{self, TEXT_SECONDARY};
 use crate::widgets;
@@ -243,7 +243,7 @@ fn header(
 ) -> bool {
     let scheme = theme::scheme(ui);
     let band = drawn.header;
-    let font = FontId::proportional(TEXT_SECONDARY);
+    let font = crate::fonts::medium(TEXT_SECONDARY);
     ui.painter().rect_filled(band, 0.0, scheme.bg_panel);
     ui.painter().hline(
         band.x_range(),
@@ -311,21 +311,29 @@ mod tests {
     /// as the pane.
     fn laid_out(columns: &[Column]) -> Vec<usize> {
         let mut found = Vec::new();
-        egui::__run_test_ui(|ui| {
-            ui.set_max_size(vec2(200.0, 100.0));
-            ui.set_clip_rect(ui.max_rect());
-            let mut widths = vec![100.0; columns.len() - 1];
-            found.clear();
-            show(
-                ui,
-                egui::Id::new("test"),
-                columns,
-                &mut widths,
-                1,
-                &mut |_, _, col| found.push(col),
-                &|_, _, _| 0.0,
-            );
-        });
+        let ctx = egui::Context::default();
+        // The first frame installs the fonts.
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                if !crate::fonts::installed(ui.ctx()) {
+                    return;
+                }
+                ui.set_max_size(vec2(200.0, 100.0));
+                ui.set_clip_rect(ui.max_rect());
+                let mut widths = vec![100.0; columns.len() - 1];
+                found.clear();
+                show(
+                    ui,
+                    egui::Id::new("test"),
+                    columns,
+                    &mut widths,
+                    1,
+                    &mut |_, _, col| found.push(col),
+                    &|_, _, _| 0.0,
+                );
+            })
+            .drop_without_applying_deltas();
+        }
         found
     }
 

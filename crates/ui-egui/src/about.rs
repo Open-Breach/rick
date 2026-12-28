@@ -999,8 +999,7 @@ impl AboutDialog {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(t!("rick"))
-                                .size(TEXT_NAME)
-                                .strong()
+                                .font(crate::fonts::medium(TEXT_NAME))
                                 .color(scheme.text_primary),
                         )
                         .selectable(false),
@@ -1190,7 +1189,7 @@ fn title_bar(ui: &mut egui::Ui, title: Option<&str>, asked: &mut Asked) {
             pos2(x, y),
             Align2::LEFT_CENTER,
             title,
-            FontId::proportional(TEXT_TITLE),
+            crate::fonts::medium(TEXT_TITLE),
             scheme.text_primary,
         );
         let heading = Rect::from_min_max(

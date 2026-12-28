@@ -256,6 +256,16 @@ the pull request that brought the change.
   megabytes several times; Rick now draws it as other Mac apps do and holds
   it once. The list of licences for the About dialogue no longer holds up
   the start on any system (#466).
+- The titles of dialogues, the title of the active tab, the headers of
+  tables in the preview, the names on cards, the headings inside
+  dialogues, the keys in *Keyboard shortcuts* and the pills are in medium
+  weight, as the headers of the side panel are already (#468).
+- Every entry in the menu of a tab and in *Layouts* has an icon (#468).
+- In German a size has a comma, *1,2 MiB*, in Rick and in what the plugins
+  write (#468).
+- A new folder, a new file and a duplicate get a German name when Rick is
+  in German: *Neuer Ordner*, *Neue Datei.txt* and *Bericht (Kopie).txt*
+  (#468).
 
 ### Fixed
 

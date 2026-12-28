@@ -569,18 +569,22 @@ pub(crate) async fn move_alone(
 /// Copies the selection next to itself with a derived name.
 pub(crate) struct Duplicate(pub(crate) Arc<State>);
 
-/// `name (copy).ext`, then `name (copy 2).ext`, and so on.
+/// `name (copy).ext`, then `name (copy 2).ext`, and so on, in the language
+/// in use. The name is bytes, which need not be text, so what is translated
+/// is the part that is put between its stem and its extension.
 fn derived_name(name: &[u8], attempt: u32) -> Vec<u8> {
     let (stem, ext) = match name.iter().rposition(|&b| b == b'.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, &name[name.len()..]),
     };
     let mut out = stem.to_vec();
-    if attempt <= 1 {
-        out.extend_from_slice(b" (copy)");
+    let copy = if attempt <= 1 {
+        t!("name-copy")
     } else {
-        out.extend_from_slice(format!(" (copy {attempt})").as_bytes());
-    }
+        t!("name-copy-number", number = attempt.to_string())
+    };
+    out.push(b' ');
+    out.extend_from_slice(copy.as_bytes());
     out.extend_from_slice(ext);
     out
 }
@@ -647,6 +651,7 @@ mod tests {
 
     #[test]
     fn derived_names_keep_the_extension() {
+        crate::tests::job_names();
         assert_eq!(derived_name(b"a.txt", 1), b"a (copy).txt");
         assert_eq!(derived_name(b"a.txt", 2), b"a (copy 2).txt");
         assert_eq!(derived_name(b"Makefile", 1), b"Makefile (copy)");

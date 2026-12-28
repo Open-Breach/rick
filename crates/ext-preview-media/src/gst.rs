@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use ext::i18n::number;
 use ext::{Text, Transport, t};
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -766,7 +767,7 @@ fn describe_streams(info: &gst_pbutils::DiscovererInfo, out: &mut Discovered) {
         let mut text = format!("{codec} {}×{}", video.width(), video.height());
         if fps_value > 0.0 {
             let precision = if fps_value.fract() == 0.0 { 0 } else { 2 };
-            let _ = write!(text, " {fps_value:.precision$} fps");
+            let _ = write!(text, " {} fps", number(fps_value, precision));
         }
         if video.bitrate() > 0 {
             let _ = write!(text, " {} kb/s", video.bitrate() / 1000);

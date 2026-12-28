@@ -180,6 +180,11 @@ fn writes_size(value: &str, bytes: u64) -> bool {
     let Some(power) = UNITS.iter().position(|u| *u == unit) else {
         return false;
     };
+    // The decimal mark is the language's; a plugin may write the point still.
+    let number: String = number
+        .chars()
+        .map(|c| if c.is_ascii_digit() { c } else { '.' })
+        .collect();
     let decimals = number.split_once('.').map_or(0, |(_, d)| d.len());
     let scaled = bytes as f64 / 1024_f64.powi(power as i32);
     number == format!("{scaled:.decimals$}")
@@ -602,10 +607,8 @@ fn nothing_selected(ui: &mut egui::Ui) {
         FontId::proportional(32.0),
         scheme.icon_default,
     );
-    let line = |text: String, y: f32, size: f32, colour: egui::Color32| {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text.clone(), FontId::proportional(size), colour);
+    let line = |text: String, y: f32, font: FontId, colour: egui::Color32| {
+        let galley = ui.painter().layout_no_wrap(text.clone(), font, colour);
         let at = Rect::from_center_size(pos2(centre.x, y), galley.size());
         ui.painter().galley(at.min, galley, colour);
         ui.interact(
@@ -618,13 +621,13 @@ fn nothing_selected(ui: &mut egui::Ui) {
     line(
         t!("preview-no-file-selected"),
         centre.y + 18.0,
-        14.0,
+        crate::fonts::medium(14.0),
         scheme.text_secondary,
     );
     line(
         t!("inspector-select-a-file-to-preview"),
         centre.y + 43.0,
-        TEXT_SECONDARY,
+        FontId::proportional(TEXT_SECONDARY),
         scheme.text_placeholder,
     );
 }
@@ -1386,9 +1389,9 @@ mod tests {
         // A packed text: its own size is the packed one, and comes last.
         let german = rows(&[
             ("Format", "GZIP"),
-            ("Entpackt", "9.8 KiB"),
-            ("Gepackt", "2.0 KiB"),
-            ("Größe", "2.0 KiB"),
+            ("Entpackt", "9,8 KiB"),
+            ("Gepackt", "2,0 KiB"),
+            ("Größe", "2,0 KiB"),
             ("Verschlüsselt", "Nein"),
         ]);
         assert_eq!(size_row(&german, Some(2048)), Some(3));
@@ -1402,6 +1405,7 @@ mod tests {
     fn a_size_is_read_with_the_decimals_it_has() {
         assert!(writes_size("640 B", 640));
         assert!(writes_size("1.00 GiB", 1024 * 1024 * 1024));
+        assert!(writes_size("1,00 GiB", 1024 * 1024 * 1024));
         assert!(writes_size("115 KiB", 117_964));
         assert!(!writes_size("641 B", 640));
         assert!(!writes_size("512 × 512 px", 512));

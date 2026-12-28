@@ -1120,7 +1120,7 @@ fn pill_galley(
     crate::widgets::elided(
         ui,
         text,
-        egui::FontId::proportional(TEXT_SECONDARY),
+        crate::fonts::medium(TEXT_SECONDARY),
         colour,
         width,
     )

@@ -398,12 +398,12 @@ fn measure(ui: &egui::Ui, text: &str, size: f32, wrap: f32) -> egui::Vec2 {
     ui.painter().layout_job(job).size()
 }
 
-/// The size of `text` on one line.
-fn one_line(ui: &egui::Ui, text: &str, size: f32) -> egui::Vec2 {
+/// The size of `text` on one line, as [`widgets::pill`] writes it.
+fn one_line(ui: &egui::Ui, text: &str) -> egui::Vec2 {
     ui.painter()
         .layout_no_wrap(
             text.to_owned(),
-            FontId::proportional(size),
+            crate::fonts::medium(crate::theme::TEXT_CAPS),
             egui::Color32::BLACK,
         )
         .size()
@@ -529,7 +529,7 @@ fn row_ui(
     let width = ui.available_width();
     let pill_room = pill
         .as_deref()
-        .map_or(0.0, |text| one_line(ui, text, 11.0).x + 14.0 + ROW_GAP);
+        .map_or(0.0, |text| one_line(ui, text).x + 14.0 + ROW_GAP);
     let text_width = width - TEXT_INSET - ROW_GAP - pill_room - SWITCH - ROW_INSET;
     let text = row::Text::new(&title, Some(&detail)).wrapped_description();
     let mut content = text.height(ui, text_width);

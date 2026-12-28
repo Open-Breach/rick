@@ -279,7 +279,7 @@ fn empty_state(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         ui,
         centre + egui::vec2(0.0, 14.0),
         egui::RichText::new(title)
-            .size(TEXT_BODY)
+            .font(crate::fonts::medium(TEXT_BODY))
             .color(scheme.text_primary),
     );
     if !filtered {

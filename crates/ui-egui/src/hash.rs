@@ -399,7 +399,7 @@ fn verdict_pill(
 ) {
     let galley =
         ui.painter()
-            .layout_no_wrap(text.to_owned(), FontId::proportional(theme::TEXT_CAPS), fg);
+            .layout_no_wrap(text.to_owned(), crate::fonts::medium(theme::TEXT_CAPS), fg);
     let glyph_room = if glyph.is_some() { 12.0 + 4.0 } else { 0.0 };
     let size = vec2(galley.size().x + glyph_room + 16.0, 22.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -664,7 +664,7 @@ fn busy(ui: &mut egui::Ui, progress: Option<&Progress>, rate: Option<f64>, still
     let line_y = rect.bottom() - 28.0;
     let head = ui.painter().layout_no_wrap(
         t!("hash-hashing"),
-        FontId::proportional(TEXT_BODY),
+        crate::fonts::medium(TEXT_BODY),
         scheme.text_primary,
     );
     let head_width = head.size().x;

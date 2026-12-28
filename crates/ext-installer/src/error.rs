@@ -2,6 +2,7 @@
 
 use std::io;
 
+use ext::i18n::number;
 use ext::t;
 use types::Error;
 
@@ -150,7 +151,7 @@ pub fn bytes(n: u64) -> String {
         }
     }
     if value < 10.0 {
-        format!("{value:.1} {unit}")
+        format!("{} {unit}", number(value, 1))
     } else {
         format!("{value:.0} {unit}")
     }

@@ -13,6 +13,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use ext::i18n::number;
 use ext::{
     Content, ControlId, ControlValue, Frame, Grid, Icon, InfoSection, PreviewControl, PreviewDoc,
     Previewer, Provider, Reads, RenderRequest, Text, TextBlock, TextLayer, async_trait, t,
@@ -387,11 +388,11 @@ fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
+        format!("{} KiB", number(value / KIB, 1))
     } else if value < KIB * KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
+        format!("{} MiB", number(value / (KIB * KIB), 1))
     } else {
-        format!("{:.2} GiB", value / (KIB * KIB * KIB))
+        format!("{} GiB", number(value / (KIB * KIB * KIB), 2))
     }
 }
 

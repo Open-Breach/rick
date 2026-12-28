@@ -52,6 +52,19 @@ pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(MEDIUM.into()))
 }
 
+/// For a test that draws on a context of its own: whether that context has
+/// the fonts of [`install`]. The first time it installs them, and they are
+/// there from the next frame on.
+#[cfg(test)]
+pub(crate) fn installed(ctx: &egui::Context) -> bool {
+    let medium = FontFamily::Name(MEDIUM.into());
+    let there = ctx.fonts(|fonts| fonts.definitions().families.contains_key(&medium));
+    if !there {
+        install(ctx, Fonts::default());
+    }
+    there
+}
+
 /// The font definitions [`install`] sets.
 #[must_use]
 pub fn definitions(system: Fonts) -> FontDefinitions {

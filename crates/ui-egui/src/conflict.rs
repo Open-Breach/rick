@@ -154,7 +154,7 @@ fn card(ui: &mut egui::Ui, caption: &str, arriving: bool, name: &str, side: &Con
                 ui,
                 pos2(x, row.top() + 10.0),
                 name,
-                FontId::proportional(TEXT_BODY),
+                crate::fonts::medium(TEXT_BODY),
                 scheme.text_primary,
                 width,
             );

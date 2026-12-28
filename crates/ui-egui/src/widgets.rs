@@ -518,12 +518,12 @@ pub fn attention_dot(ui: &mut egui::Ui, center: egui::Pos2, id: egui::Id, label:
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken.clone()));
 }
 
-/// A small pill: `text` in 11 px on a rounded `bg` tint. Returns the
+/// A small pill: `text` in 11 px medium on a rounded `bg` tint. Returns the
 /// rectangle it took.
 pub fn pill(ui: &mut egui::Ui, text: &str, bg: egui::Color32, fg: egui::Color32) -> Rect {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), fg);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), crate::fonts::medium(theme::TEXT_CAPS), fg);
     let size = galley.size() + vec2(14.0, 4.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, rect.height() / 2.0, bg);
@@ -889,7 +889,7 @@ pub fn caps_heading(ui: &mut egui::Ui, text: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(text.to_uppercase())
-                .size(theme::TEXT_CAPS)
+                .font(crate::fonts::medium(theme::TEXT_CAPS))
                 .color(scheme.text_secondary)
                 .extra_letter_spacing(0.66),
         )

@@ -601,6 +601,7 @@ fn numbers_are_shown_the_human_way() {
     assert_eq!(millimetres(12.5), "12.5");
     assert_eq!(millimetres(0.126), "0.13");
     assert_eq!(millimetres(-0.001), "0");
+    assert_eq!(millimetres(f32::INFINITY), "inf");
     assert_eq!(count(999), "999");
     assert_eq!(count(1_000), "1 000");
     assert_eq!(count(2_000_000), "2 000 000");
