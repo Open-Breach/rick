@@ -602,10 +602,8 @@ fn nothing_selected(ui: &mut egui::Ui) {
         FontId::proportional(32.0),
         scheme.icon_default,
     );
-    let line = |text: String, y: f32, size: f32, colour: egui::Color32| {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text.clone(), FontId::proportional(size), colour);
+    let line = |text: String, y: f32, font: FontId, colour: egui::Color32| {
+        let galley = ui.painter().layout_no_wrap(text.clone(), font, colour);
         let at = Rect::from_center_size(pos2(centre.x, y), galley.size());
         ui.painter().galley(at.min, galley, colour);
         ui.interact(
@@ -618,13 +616,13 @@ fn nothing_selected(ui: &mut egui::Ui) {
     line(
         t!("preview-no-file-selected"),
         centre.y + 18.0,
-        14.0,
+        crate::fonts::medium(14.0),
         scheme.text_secondary,
     );
     line(
         t!("inspector-select-a-file-to-preview"),
         centre.y + 43.0,
-        TEXT_SECONDARY,
+        FontId::proportional(TEXT_SECONDARY),
         scheme.text_placeholder,
     );
 }

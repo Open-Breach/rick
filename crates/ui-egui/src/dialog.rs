@@ -541,7 +541,7 @@ pub(crate) fn header(ui: &mut egui::Ui, title: &str, header: Option<&Header>, cl
         pos2(text_x, title_y),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(TEXT_TITLE),
+        crate::fonts::medium(TEXT_TITLE),
         scheme.text_primary,
     );
     // The title is read aloud as the dialogue's heading.
@@ -631,7 +631,7 @@ pub(crate) fn band(ui: &mut egui::Ui, icon: Option<&str>, title: &str, subtitle:
         ui,
         pos2(text_x, band.center().y - 8.0),
         title,
-        FontId::proportional(TEXT_TITLE),
+        crate::fonts::medium(TEXT_TITLE),
         scheme.text_primary,
         width,
     );
@@ -1963,6 +1963,9 @@ mod tests {
             .with_size(vec2(900.0, 700.0))
             .build_ui_state(
                 |ui, state: &mut Shown| {
+                    if !crate::fonts::installed(ui.ctx()) {
+                        return;
+                    }
                     let mut input = String::new();
                     let outcome = show(
                         ui.ctx(),

@@ -1772,7 +1772,11 @@ fn titlebar_colour(ui: &mut egui::Ui, cx: &mut PageCx<'_>) {
                 pos2(tile.center().x, tile.top() + 56.5),
                 Align2::CENTER_CENTER,
                 &name,
-                FontId::proportional(theme::TEXT_CAPS),
+                if is_chosen {
+                    crate::fonts::medium(theme::TEXT_CAPS)
+                } else {
+                    FontId::proportional(theme::TEXT_CAPS)
+                },
                 if is_chosen {
                     scheme.text_primary
                 } else {

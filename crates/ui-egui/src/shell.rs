@@ -985,11 +985,12 @@ fn workspace_tab(
         rect.right() - TAB_INSET
     };
     let title_width = (title_right - title_left).max(0.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        label.title.clone(),
-        egui::FontId::proportional(TEXT_BODY),
-        colour,
-    );
+    let title_font = if active {
+        crate::fonts::medium(TEXT_BODY)
+    } else {
+        egui::FontId::proportional(TEXT_BODY)
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.title.clone(), title_font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(title_width);
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let text_pos = egui::pos2(title_left, rect.center().y - galley.size().y / 2.0);
@@ -5495,7 +5496,9 @@ impl RickUi {
         let id = egui::Id::new("layout-name");
         let modal = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.heading(title);
+            ui.heading(
+                egui::RichText::new(title).font(crate::fonts::medium(crate::theme::TEXT_HEADING)),
+            );
             let output = egui::TextEdit::singleline(&mut prompt.input)
                 .hint_text(t!("shell-layout-name-2"))
                 .desired_width(f32::INFINITY)

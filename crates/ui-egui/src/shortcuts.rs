@@ -342,7 +342,7 @@ impl ShortcutsScreen {
                 ui,
                 pos2(x, head.center().y),
                 &title,
-                FontId::proportional(TEXT_SECONDARY),
+                crate::fonts::medium(TEXT_SECONDARY),
                 scheme.text_secondary,
                 CELL.x,
             );
@@ -707,7 +707,7 @@ fn bound_cell(
         let galley = widgets::elided(
             ui,
             &text,
-            FontId::proportional(SMALL),
+            crate::fonts::medium(SMALL),
             scheme.trash_mid_text,
             room,
         );
@@ -798,7 +798,7 @@ fn reset_button(ui: &mut egui::Ui, rect: Rect, row: &Row, changed: bool, asked: 
 
 /// The width the key caps of `chords` take.
 fn caps_width(ui: &egui::Ui, chords: &[Shortcut]) -> f32 {
-    let font = FontId::proportional(SMALL);
+    let font = crate::fonts::medium(SMALL);
     let measure = |text: &str| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
@@ -837,7 +837,7 @@ fn caps_width(ui: &egui::Ui, chords: &[Shortcut]) -> f32 {
 fn key_caps(ui: &egui::Ui, rect: Rect, chords: &[Shortcut]) -> f32 {
     let scheme = theme::scheme(ui);
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    let font = FontId::proportional(SMALL);
+    let font = crate::fonts::medium(SMALL);
     let top = rect.center().y - CAP / 2.0;
     let whole = caps_width(ui, chords);
     let ellipsis = painter.layout_no_wrap("…".to_owned(), font.clone(), scheme.text_secondary);

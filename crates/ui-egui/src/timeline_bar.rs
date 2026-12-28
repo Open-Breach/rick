@@ -309,34 +309,34 @@ fn label(ui: &egui::Ui, inner: egui::Rect, timeline: Option<&Timeline>, showing:
 /// with the count, or the point with the longest name and source, its
 /// date and the *Read-only* pill.
 fn label_width(ui: &egui::Ui, timeline: Option<&Timeline>) -> f32 {
-    let width = |text: String, size: f32| {
+    let width = |text: String, font: egui::FontId| {
         ui.painter()
-            .layout_no_wrap(
-                text,
-                egui::FontId::proportional(size),
-                egui::Color32::PLACEHOLDER,
-            )
+            .layout_no_wrap(text, font, egui::Color32::PLACEHOLDER)
             .size()
             .x
     };
+    let body = || egui::FontId::proportional(TEXT_BODY);
     // The clock, its gap and the gaps between the parts.
     let fixed = ICON + 8.0 + 3.0 * 6.0;
     let Some(timeline) = timeline else {
-        return fixed + width(t!("timeline-reading"), TEXT_BODY);
+        return fixed + width(t!("timeline-reading"), body());
     };
-    let now = width(t!("timeline-now"), TEXT_BODY)
+    let now = width(t!("timeline-now"), body())
         + width(
             format!("· {}", t!("timeline-states", count = timeline.points.len())),
-            TEXT_BODY,
+            body(),
         );
     let past = timeline
         .points
         .iter()
         .max_by_key(|p| p.label.chars().count() + p.source.chars().count())
         .map_or(0.0, |p| {
-            width(short(p.time), TEXT_BODY)
-                + width(format!("· {} · {}", p.label, p.source), TEXT_BODY)
-                + width(t!("timeline-read-only"), 11.0)
+            width(short(p.time), body())
+                + width(format!("· {} · {}", p.label, p.source), body())
+                + width(
+                    t!("timeline-read-only"),
+                    crate::fonts::medium(crate::theme::TEXT_CAPS),
+                )
                 + 20.0
         });
     fixed + now.max(past)
@@ -561,7 +561,7 @@ fn tooltip(response: &egui::Response, timeline: &Timeline, xs: &[f32]) {
 
 /// A small pill after the label: *Read-only*.
 fn pill(painter: &egui::Painter, scheme: &theme::Scheme, x: f32, centre: f32, text: &str) {
-    let font = egui::FontId::proportional(11.0);
+    let font = crate::fonts::medium(crate::theme::TEXT_CAPS);
     let galley = painter.layout_no_wrap(text.to_owned(), font, scheme.text_on_selected);
     let size = galley.size() + egui::vec2(16.0, 4.0);
     let rect = egui::Rect::from_min_size(egui::pos2(x + 2.0, centre - size.y / 2.0), size);

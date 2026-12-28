@@ -242,11 +242,7 @@ fn paint_row(
             spoken = format!("{spoken} · {text}");
         }
         Right::Pill { text, bg, fg } => {
-            let galley = painter.layout_no_wrap(
-                text.clone(),
-                egui::FontId::proportional(TEXT_SECONDARY),
-                *fg,
-            );
+            let galley = painter.layout_no_wrap(text.clone(), fonts::medium(TEXT_SECONDARY), *fg);
             let size = galley.size();
             let pill = egui::Rect::from_min_max(
                 egui::pos2(
@@ -2341,7 +2337,9 @@ fn edit_dialog(
     }
     let mut open = true;
     let mut done: Option<bool> = None;
-    egui::Window::new(t!("panel-edit-place"))
+    let title =
+        egui::RichText::new(t!("panel-edit-place")).font(fonts::medium(crate::theme::TEXT_HEADING));
+    egui::Window::new(title)
         .id(egui::Id::new("edit-place"))
         .collapsible(false)
         .resizable(false)

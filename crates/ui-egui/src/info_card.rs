@@ -236,7 +236,7 @@ fn head(ui: &mut egui::Ui, card: &Card<'_>) -> bool {
         ui,
         pos2(left, rect.center().y - 8.5),
         card.name,
-        FontId::proportional(TEXT_BODY),
+        crate::fonts::medium(TEXT_BODY),
         scheme.text_primary,
         right - left,
     );
@@ -304,7 +304,7 @@ fn note(ui: &mut egui::Ui, title: &str, sentence: &str) {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(title)
-                        .size(TEXT_BODY)
+                        .font(crate::fonts::medium(TEXT_BODY))
                         .color(scheme.text_primary),
                 )
                 .selectable(false),
@@ -361,7 +361,7 @@ fn rows(
     }
 }
 
-/// A section's title above its first row: 11 px capitals.
+/// A section's title above its first row: 11 px medium capitals.
 fn section_title(ui: &mut egui::Ui, title: &str) {
     let scheme = theme::scheme(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
@@ -369,7 +369,7 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
         ui,
         pos2(rect.left() + INSET, rect.center().y + 2.0),
         &title.to_uppercase(),
-        FontId::proportional(TEXT_CAPS),
+        crate::fonts::medium(TEXT_CAPS),
         scheme.text_secondary,
         rect.width() - INSET * 2.0,
     );

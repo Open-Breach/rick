@@ -256,6 +256,10 @@ the pull request that brought the change.
   megabytes several times; Rick now draws it as other Mac apps do and holds
   it once. The list of licences for the About dialogue no longer holds up
   the start on any system (#466).
+- The titles of dialogues, the title of the active tab, the headers of
+  tables in the preview, the names on cards, the headings inside
+  dialogues, the keys in *Keyboard shortcuts* and the pills are in medium
+  weight, as the headers of the side panel are already (#468).
 
 ### Fixed
 

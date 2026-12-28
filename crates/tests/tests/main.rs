@@ -125,6 +125,7 @@ mod trash;
 mod ui;
 mod view_options;
 mod vpath;
+mod weights;
 mod window_geometry;
 mod workspaces;
 mod zfs;

@@ -1037,9 +1037,11 @@ mod tests {
     fn a_frame_asks_a_table_once_for_the_rows_in_view() {
         let grid = Noted(vec!["Title".to_owned(); 8], Mutex::default());
         let mut state = State::default();
-        let mut harness = Harness::builder()
-            .with_size([600.0, 400.0])
-            .build_ui(|ui| draw_grid(ui, &grid, &mut state, &[]));
+        let mut harness = Harness::builder().with_size([600.0, 400.0]).build_ui(|ui| {
+            if crate::fonts::installed(ui.ctx()) {
+                draw_grid(ui, &grid, &mut state, &[]);
+            }
+        });
         let asked = || std::mem::take(&mut *grid.1.lock().unwrap_or_else(PoisonError::into_inner));
         asked();
         for scrolled in [false, true] {

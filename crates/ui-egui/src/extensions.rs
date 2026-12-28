@@ -1033,7 +1033,7 @@ fn chip_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter()
         .layout_no_wrap(
             text.to_owned(),
-            FontId::proportional(TEXT_CAPS),
+            crate::fonts::medium(TEXT_CAPS),
             egui::Color32::PLACEHOLDER,
         )
         .size()
@@ -1041,13 +1041,13 @@ fn chip_width(ui: &egui::Ui, text: &str) -> f32 {
         + 14.0
 }
 
-/// A small chip: `text` in 11 px `text/secondary` on `bg/subtle`, at
+/// A small chip: `text` in 11 px medium `text/secondary` on `bg/subtle`, at
 /// `left`, centred on `y`. Returns its right edge.
 fn chip(ui: &mut egui::Ui, left: f32, y: f32, text: &str) -> f32 {
     let scheme = theme::scheme(ui);
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
-        FontId::proportional(TEXT_CAPS),
+        crate::fonts::medium(TEXT_CAPS),
         scheme.text_secondary,
     );
     let rect = Rect::from_min_size(pos2(left, y - 8.5), vec2(galley.size().x + 14.0, 17.0));
@@ -1482,7 +1482,7 @@ fn available_head(ui: &mut egui::Ui, plugin: &Available, install: bool, asked: &
         ui,
         pos2(left, band.top() + 14.0),
         &plugin.name,
-        FontId::proportional(15.0),
+        crate::fonts::medium(15.0),
         scheme.text_primary,
         right - left,
     );
@@ -1579,7 +1579,7 @@ fn head(ui: &mut egui::Ui, app: &App, plugin: &Plugin, asked: &mut Option<Ask>) 
         ui,
         pos2(left, band.top() + 14.0),
         &name_of(plugin),
-        FontId::proportional(15.0),
+        crate::fonts::medium(15.0),
         scheme.text_primary,
         right - left,
     );
@@ -1708,7 +1708,7 @@ fn attention_card(
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(title)
-                            .size(TEXT_BODY)
+                            .font(crate::fonts::medium(TEXT_BODY))
                             .color(scheme.text_primary),
                     )
                     .selectable(false),
