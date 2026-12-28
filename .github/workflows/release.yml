@@ -9,8 +9,7 @@ name: release
 # one build per architecture is also the archive,
 # rick-<version>-linux-<arch>.tar.gz, with the plugin packages that fit it.
 # What follows describes an archive, with
-# the bundle `cargo xtask bundle --release` lays out — the binary, the kernel
-# dylibs and libstd it shares with the plugins, the pdfium library beside it
+# the bundle `cargo xtask bundle --release` lays out — the binary and its helpers, the pdfium library beside it
 # (SPEC.md: pdfium ships beside the binary), the Visual C++ runtime on
 # Windows (every module imports it, and a machine without the Visual C++
 # Redistributable has none), `plugins/` with the default set of plugins
@@ -501,7 +500,7 @@ jobs:
           else
             echo "RICK_SEVENZIP_DIR=$dest" >> "$GITHUB_ENV"
           fi
-      # The Visual C++ runtime: rick.exe, the kernel libraries, every plugin
+      # The Visual C++ runtime: rick.exe, every plugin
       # and the GStreamer runtime import vcruntime140.dll, some of them
       # vcruntime140_1.dll and msvcp140.dll too, and the 0.3.0 archive, which
       # carried none, did not start on a machine without the Visual C++
@@ -528,7 +527,7 @@ jobs:
           }
           Get-ChildItem -Path $crt.FullName | Select-Object Name, Length
           "RICK_VCRUNTIME_DIR=$($crt.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-      # The bundle: binary, kernel dylibs, libstd, pdfium (from the PDF
+      # The bundle: the binary, its helpers, pdfium (from the PDF
       # previewer's setting), the Visual C++ runtime (from RICK_VCRUNTIME_DIR on
       # Windows), plugins/ with the GStreamer runtime in the media plugin's
       # folder (from RICK_GSTREAMER_DIR on macOS and Windows) and the 7-Zip
@@ -597,9 +596,9 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then exe=".exe"; fi
           mkdir -p "dist/$NAME"
           # macOS: Rick.app (specs/app-icons.md). Contents/MacOS holds the
-          # whole bundle — the binary, the kernel dylibs and libstd, pdfium,
-          # the GStreamer runtime and plugins/, as the binary's run path and
-          # the plugin lookup expect them beside it; Info.plist comes from
+          # whole bundle — the binary, its helpers, pdfium,
+          # the GStreamer runtime and plugins/, where Rick looks for them,
+          # beside the binary; Info.plist comes from
           # the template with the release's version (the tag's release
           # part as the short version, the whole tag as the build version);
           # the icon set is the committed .icns. The texts sit beside the
@@ -839,9 +838,11 @@ jobs:
             test -f share/icons/hicolor/scalable/apps/rick.svg || { echo "no scalable icon"; exit 1; }
             find share -type f | sort
           fi
-          # The kernel dylibs and libstd the binary shares with the plugins.
-          ls -1 | grep -Eq '^(lib)?std-' || { echo "no libstd beside the binary"; exit 1; }
-          ls -1 | grep -Eq '^(lib)?ext\.' || { echo "no ext library beside the binary"; exit 1; }
+          # What Rick is made of is in the binary, and a plugin has its own:
+          # no library of either beside it.
+          if ls -1 | grep -E '^(lib)?(std-|ext\.|runtime\.|types\.)'; then
+            echo "Rick's own libraries beside the binary"; exit 1
+          fi
           # The version text, the About dialog's details
           # (specs/about-dialog.md): the first line the name and the
           # workspace version (the tag without any pre-release suffix, a
@@ -865,15 +866,14 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-plugins.sh" . --sevenzip --archive
           # pdfium from beside the binary: the previewer's test binary, copied
           # next to rick, with no setting (a fresh runner) and no system
-          # pdfium. The example has no run path of its own, so the library
-          # path names the directory for the kernel dylibs and libstd.
+          # pdfium.
           if [ "${{ runner.os }}" = "macOS" ]; then
             cp "../../../../../../check/pdfium_check$exe" .
           else
             cp "../../../check/pdfium_check$exe" .
           fi
           chmod +x "pdfium_check$exe"
-          LD_LIBRARY_PATH=. DYLD_LIBRARY_PATH=. "./pdfium_check$exe" | tee check.txt
+          "./pdfium_check$exe" | tee check.txt
           grep -q "^pdfium ok" check.txt
           # Windows: the icon and version resource of rick.exe
           # (specs/app-icons.md), as Explorer's Properties dialog reads it.
@@ -923,11 +923,11 @@ jobs:
           from="per-user"
           if [ "${{ runner.os }}" = "Linux" ]; then from="beside the binary"; fi
           sample="$GITHUB_WORKSPACE/check/sample.mp4"
-          if ! LD_LIBRARY_PATH=. DYLD_LIBRARY_PATH=. "./preview_check$exe" "$sample" --play | tee media.txt; then
+          if ! "./preview_check$exe" "$sample" --play | tee media.txt; then
             # GStreamer's own account of what refused, for whoever reads
             # this log: its warnings and errors, which name the element.
             echo "the sample did not play; once more with GStreamer's warnings:"
-            GST_DEBUG=2 LD_LIBRARY_PATH=. DYLD_LIBRARY_PATH=. "./preview_check$exe" "$sample" --play 2>&1 \
+            GST_DEBUG=2 "./preview_check$exe" "$sample" --play 2>&1 \
               | grep -v "^plugin .*: loaded, " | tail -40 || true
             exit 1
           fi
@@ -979,7 +979,7 @@ jobs:
           python3 .github/scripts/changelog-section.py "$TAG" CHANGELOG.md > body.md
           {
             echo
-            echo "Archives: the \`rick\` binary with the shared kernel libraries, libstd and the pdfium library beside it, and \`plugins/\` with the plugins every install has: the trash and the archives, the previewers for archives, markup (Markdown, HTML, CSV), icons, spreadsheets, fonts, EPUB books and the hex view, the subdirectory search and the platform's search-index connector (Windows Search, Spotlight, or Tracker and Baloo), bulk rename, compress and extract, compare, the console and the installer, and on Linux the audio and video previewer (it uses the system's GStreamer: install the gstreamer1.0 plug-in packages for playback). Also the 7-Zip library (LGPL) beside the archive plugin for the disk images, on Linux the desktop entry and the icons under \`share/\` in the XDG layout (copy \`share/\` into \`~/.local/share/\` and put \`rick\` on the PATH, or install the tarball with Rick's installer plugin), on macOS all of it inside \`Rick.app\` (drag it to Applications), LICENSE, README, CHANGELOG, THIRD-PARTY-LICENSES, the 7-Zip licence and \`third-party.json\` beside the binary (the component list the About dialog shows)."
+            echo "Archives: the \`rick\` binary with its helpers and the pdfium library beside it, and \`plugins/\` with the plugins every install has: the trash and the archives, the previewers for archives, markup (Markdown, HTML, CSV), icons, spreadsheets, fonts, EPUB books and the hex view, the subdirectory search and the platform's search-index connector (Windows Search, Spotlight, or Tracker and Baloo), bulk rename, compress and extract, compare, the console and the installer, and on Linux the audio and video previewer (it uses the system's GStreamer: install the gstreamer1.0 plug-in packages for playback). Also the 7-Zip library (LGPL) beside the archive plugin for the disk images, on Linux the desktop entry and the icons under \`share/\` in the XDG layout (copy \`share/\` into \`~/.local/share/\` and put \`rick\` on the PATH, or install the tarball with Rick's installer plugin), on macOS all of it inside \`Rick.app\` (drag it to Applications), LICENSE, README, CHANGELOG, THIRD-PARTY-LICENSES, the 7-Zip licence and \`third-party.json\` beside the binary (the component list the About dialog shows)."
             echo
             echo "Plugins that are separate downloads: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, Office documents, 3D models, Photoshop files, databases, camera RAW photos, HEIC photos (with the libheif of your system), e-mail messages, Jupyter notebooks and, on macOS and Windows, audio and video with its GStreamer runtime. Rick installs and updates them in its Extensions dialogue, under *Available*. Each has a version of its own and is attached below, as \`<id>-<version>-<platform>.rkp\`, when it changed; one that is not here did not, and the package of the earlier release goes on working. To install a package by hand, use *Install from file…* in the Extensions dialogue; it is loaded at the next start. \`plugins-<platform>.json\` lists a platform's packages for the plugin registry."
             echo

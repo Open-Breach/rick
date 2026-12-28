@@ -1,16 +1,16 @@
 //! The probe plugin: the fixture that proves the plugin boundary
-//! (QUESTIONS.md 81) and stands in for a real plugin in the host's tests.
+//! (specs/plugin-boundary.md) and stands in for a real plugin in the host's tests.
 //!
 //! It registers one [`Previewer`] for files named `*.probe`, whose `open`
 //! spawns a job through a [`JobRunner`], reads the file through the host's
 //! provider inside that job and renders the text together with the name of
-//! the thread the job ran on, which is the host runtime's; and one
+//! the thread the job ran on, which in its library is `rick-plugin`; and one
 //! [`Action`], `probe.wait`, that starts a job which runs until it is
 //! cancelled, the job the acceptance tests cancel from the job table. Both
 //! log through `tracing`, so a test can see the plugin's events arrive at
 //! the host's subscriber.
 //!
-//! Behind the C interface it registers more: see [`stand_in`].
+//! Its library, with the feature `boundary`, registers more: see [`stand_in`].
 
 #![deny(unsafe_code)]
 
@@ -40,7 +40,7 @@ pub const ID: ExtId = ExtId("probe");
 ///
 /// A start with many probes needs many ids, and one build is enough for
 /// them all: a test writes another id over this one in a copy of the
-/// library. The two kinds of library are then the same code.
+/// library.
 #[used]
 static OWN: [u8; 32] = *b"rick-probe-id:probe             ";
 
@@ -131,8 +131,6 @@ impl Extension for ProbeExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(ProbeExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(|| Arc::new(ProbeExtension::new()) as Arc<dyn Extension>);
 

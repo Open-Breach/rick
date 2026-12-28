@@ -33,7 +33,7 @@ use types::{CancelToken, Entry, EntryKind, Error, ExtId, Location};
 use ui_egui::keys::Intent;
 use ui_egui::{EguiHost, RickUi};
 
-use crate::plugins::library_of;
+use crate::boundary::library;
 
 /// The plugins installed for the sniff test: the 3D previewer and the two
 /// that would claim its files otherwise (hex claims everything, the
@@ -47,8 +47,8 @@ const PLUGINS: [(&str, &str); 3] = [
 /// Installs the library of the crate `stem` into `plugins_dir` with the
 /// manifest the bundler would write.
 fn install(plugins_dir: &Path, stem: &str) {
-    let library = library_of(stem);
-    let mut toml: PluginToml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
+    let library = library(stem);
+    let mut toml: PluginToml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(stem);
     let dir = plugins_dir.join(&toml.id);
     toml.write(&dir.join(MANIFEST_FILE))
@@ -57,7 +57,7 @@ fn install(plugins_dir: &Path, stem: &str) {
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The plugins installed into a temporary plugins directory and loaded by

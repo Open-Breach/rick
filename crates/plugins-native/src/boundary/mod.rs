@@ -181,15 +181,15 @@ pub struct Services {
 /// plugin with its contributions, lending it `services`. The caller has looked at the protocols in
 /// the plugin's manifest file; they are looked at again here.
 ///
+/// A library whose entry point ran stays mapped even when it is refused,
+/// because its code may have registered itself with the process.
+///
 /// # Errors
 ///
-/// [`LoadError::NoEntryPoint`] for a library that is no plugin of this
-/// kind, which is unmapped again; for the others see [`LoadError`].
+/// [`LoadError::NoEntryPoint`] for a library that is no plugin, which is
+/// unmapped again; for the others see [`LoadError`].
 pub fn load(path: &Path, services: Services) -> Result<Loaded, LoadError> {
     debug!(path = %path.display(), "loading");
-    // A library built with Rick's own copy of `runtime` must find it
-    // running, or it would take it for its own.
-    drop(ext::runtime::handle());
     // SAFETY: loading runs the library's initialisers. A Rust cdylib has
     // none beyond the runtime's own, and the plugin's manifest file says
     // that it is one.
@@ -208,13 +208,16 @@ pub fn load(path: &Path, services: Services) -> Result<Loaded, LoadError> {
     let met = unsafe { link.meet(entry(link.table())) };
     let registered = met
         .map_err(|fault| LoadError::Failed(fault.to_string()))
-        .and_then(|()| register(&link, &id, services));
+        .and_then(|()| {
+            let protocols = link.their_protocol().unwrap_or((0, 0));
+            register(&link, &id, protocols, services).map(|made| (protocols, made))
+        });
     match registered {
-        Ok((manifest, contributions)) => Ok(Loaded::behind_the_boundary(
+        Ok((protocols, (manifest, contributions))) => Ok(Loaded::new(
             manifest,
             contributions,
             path,
-            link.their_protocol(),
+            protocols,
             library,
         )),
         Err(error) => {
@@ -228,9 +231,9 @@ pub fn load(path: &Path, services: Services) -> Result<Loaded, LoadError> {
 fn register(
     link: &Arc<Link>,
     id: &Name,
+    (protocol, protocol_min): (u32, u32),
     services: Services,
 ) -> Result<(Manifest, Registry), LoadError> {
-    let (protocol, protocol_min) = link.their_protocol().unwrap_or((0, 0));
     if let Some(reason) = misfit(protocol, protocol_min) {
         return Err(LoadError::Failed(reason.to_owned()));
     }

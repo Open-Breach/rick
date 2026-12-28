@@ -91,9 +91,9 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY" hardware.md
       - name: build
         run: cargo test -p tests --release ${{ env.RICK_TESTS_FEATURES }} --no-run
-      # Issue 392: the plugins behind the C interface, each with a copy of
-      # the kernel crates of its own; the tests load them.
-      - name: build the plugins behind the C interface
+      # The plugins, which are built apart (specs/plugin-boundary.md); the
+      # tests load them.
+      - name: build the plugins
         run: cargo xtask boundary --release ${{ matrix.os == 'ubuntu-24.04' && '--features ext-preview-media/gstreamer' || '' }}
       - name: measure
         shell: bash

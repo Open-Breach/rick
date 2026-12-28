@@ -19,8 +19,6 @@
 
 mod actions;
 
-use std::sync::Arc;
-
 use ext::{API_VERSION, Capabilities, Extension, Manifest, Platforms, Points, Registry, Version};
 use types::{Error, ExtId};
 
@@ -86,10 +84,8 @@ impl Extension for CompressExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(CompressExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
-plugin_sdk::plugin!(|| Arc::new(CompressExtension::new()) as Arc<dyn Extension>);
+plugin_sdk::plugin!(|| std::sync::Arc::new(CompressExtension::new()) as _);
 
 #[cfg(test)]
 mod tests;

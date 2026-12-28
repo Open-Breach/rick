@@ -117,8 +117,6 @@ impl Extension for TrackerExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(TrackerExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(TrackerExtension::new()) as Arc<dyn Extension>,

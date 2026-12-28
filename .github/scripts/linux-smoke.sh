@@ -165,8 +165,10 @@ for file in "$root/third-party.json" "$root/libpdfium.so" \
 done
 [ "$(find "$root/licenses/pdfium" -type f | wc -l)" -gt 5 ] \
   || fail "$root/licenses/pdfium holds no texts of the libraries built into pdfium"
-find "$root" -maxdepth 1 -name 'libstd-*.so' | grep -q . || fail "no libstd beside the binary"
-[ -f "$root/libext.so" ] || fail "no ext library beside the binary"
+# pdfium is the one library there: what Rick is made of is in the binary, and
+# a plugin has its own.
+others="$(find "$root" -maxdepth 1 -name '*.so*' ! -name libpdfium.so)"
+[ -z "$others" ] || fail "more than pdfium beside the binary: $others"
 case "$what" in
   package)
     # The file that tells Rick which package manager it came from
@@ -211,7 +213,7 @@ fi
 
 # The two test programs of this build, and the video. They sit beside the
 # binary while they run: that is where they look for pdfium and for
-# plugins/, and where the libraries they share with Rick are.
+# plugins/.
 tar="$(find "$files" -maxdepth 1 -name "rick-*-smoke-$target-$platform.tar")"
 if [ -z "$tar" ] || [ "$(wc -l <<< "$tar")" != 1 ]; then
   fail "not exactly one tar file of test programs for $target $platform in $files"
@@ -230,7 +232,7 @@ chmod 755 "$root/pdfium_check" "$root/preview_check"
 
 # pdfium, loaded from beside the binary with no setting and no system
 # pdfium: it opens a PDF of three pages and renders the first.
-pdf="$(LD_LIBRARY_PATH="$root" "$root/pdfium_check")" || fail "pdfium did not open the PDF"
+pdf="$("$root/pdfium_check")" || fail "pdfium did not open the PDF"
 echo "$pdf"
 grep -q "^pdfium ok: 3 pages" <<< "$pdf" || fail "unexpected answer from pdfium_check"
 
@@ -240,9 +242,9 @@ grep -q "^pdfium ok: 3 pages" <<< "$pdf" || fail "unexpected answer from pdfium_
 # plug-in sets. H.264 needs the decoder the package depends on beside them:
 # without it this is where the test stops.
 for clip in sample.avi sample-h264.mp4; do
-  if ! media="$(LD_LIBRARY_PATH="$root" "$root/preview_check" "$programs/$clip" --play)"; then
+  if ! media="$("$root/preview_check" "$programs/$clip" --play)"; then
     echo "$clip did not play; once more with GStreamer's warnings:"
-    GST_DEBUG=2 LD_LIBRARY_PATH="$root" "$root/preview_check" "$programs/$clip" --play 2>&1 \
+    GST_DEBUG=2 "$root/preview_check" "$programs/$clip" --play 2>&1 \
       | grep -v "^plugin .*: loaded, " | tail -40 || true
     fail "the media previewer did not play $clip"
   fi

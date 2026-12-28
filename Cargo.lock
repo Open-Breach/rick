@@ -7120,7 +7120,7 @@ dependencies = [
 name = "plugin-panic"
 version = "0.6.2"
 dependencies = [
- "ext",
+ "plugin-sdk",
 ]
 
 [[package]]
@@ -7155,8 +7155,6 @@ dependencies = [
  "libloading",
  "platform",
  "plugin-abi",
- "plugin-panic",
- "plugin-probe",
  "runtime",
  "serde",
  "tempfile",
@@ -7164,7 +7162,6 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
- "tracing-subscriber",
  "types",
  "vfs-local",
 ]
@@ -10821,7 +10818,6 @@ dependencies = [
  "flate2",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "zip",
 ]

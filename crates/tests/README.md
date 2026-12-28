@@ -26,11 +26,10 @@ for the acceptance tests that load them through the host and drive them
 against the containers CI starts (`RICK_S3_ENDPOINT` and friends), and
 `ext-ssh` with its `fake-sshd` feature, the SSH server in the test process
 that the SSH acceptance tests run against on every OS. The previewer plugins are dependencies so
-that their fixture generators are at hand and their library files are
-built beside the test binaries, from where the tests install them into a
-temporary plugins directory and load them through the host. The plugins
-that ship behind the C interface (specs/plugin-boundary.md) are built by the
-tests themselves, with `xtask::boundary` into `target/boundary/`. The
+that their fixture generators are at hand. The libraries of all plugins
+and of the two fixtures are built by the tests themselves, with
+`xtask::boundary` into `target/boundary/`, installed into a temporary plugins
+directory and loaded through the host. The
 `gstreamer` feature turns the media previewer's playback on for the media
 tests. `plugins-registry` is one with its `fixtures` feature: the registry
 tests run against a server on this machine and a key made in the test, and

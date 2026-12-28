@@ -96,8 +96,6 @@ impl Extension for HexPreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(HexPreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(|| Arc::new(HexPreview::new()) as Arc<dyn Extension>);
 

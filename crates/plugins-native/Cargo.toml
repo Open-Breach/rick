@@ -22,14 +22,10 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# The fixture plugins; built as libraries beside the test binary, never
-# referenced from the test code.
-plugin-probe = { workspace = true }
-plugin-panic = { workspace = true }
+# The example `preview_check`.
 runtime = { workspace = true }
 vfs-local = { workspace = true }
 tempfile = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

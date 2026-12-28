@@ -124,8 +124,6 @@ impl Extension for Preview3d {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(Preview3d::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(|| Arc::new(Preview3d::new()) as Arc<dyn Extension>);
 

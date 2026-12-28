@@ -5,12 +5,11 @@
 `cargo xtask bundle [--release]` builds the whole
 workspace with its examples and lays out `target/<profile>/bundle/`
 (QUESTIONS.md 84): the
-`rick` binary, the kernel dylibs `types`, `runtime` and `ext` and the
-`libstd` they need beside it, pdfium when the PDF previewer's `library`
+`rick` binary and its helpers, pdfium when the PDF previewer's `library`
 setting (`preview-pdf.toml` in the config directory) names it,
-`licenses/` with the licence texts those two bring with them (the texts
+`licenses/` with the licence texts Cargo does not know of (the texts
 a pdfium build carries beside its library into `licenses/pdfium/`, the
-standard library's notices from the toolchain into `licenses/rust/`), and
+Rust standard library's notices from the toolchain into `licenses/rust/`), and
 `plugins/<id>/plugin.toml` with the plugin's translation files in
 `locales/` and the library for every plugin crate (an `ext-*` member built
 as a `cdylib`), the GStreamer runtime into the media
@@ -41,15 +40,13 @@ the release the workspace's version names (specs/readme.md): it runs the
 version, the Features list and the Install section, renders the README's
 two screenshots through the screenshot harness into `docs/screenshots/`,
 and runs the test again as a check. `cargo xtask boundary [--release]
-[--features <spec>]` builds the plugins behind the C interface
-(specs/plugin-boundary.md) into `target/boundary/`, each with a copy of the
-kernel crates of its own, and fails when a library links a shared one; the
-bundle takes the plugins that have moved there from the same build. It depends on `serde_json`, `toml`,
+[--features <spec>]` builds the plugins
+(specs/plugin-boundary.md) and those of the tests into `target/boundary/`,
+apart from the workspace, since all of them export the same entry point; the
+bundle takes the plugins from the same build. It depends on `serde_json`, `toml`,
 `zip`, `flate2` and `sha2` and on no kernel crate: it
 drives `cargo build --workspace --exclude xtask --lib --bins --examples`
-and the workspace's own
-`rick-plugin-manifest` helper, since a build of a smaller package set would
-rewrite the shared libraries for another feature set (QUESTIONS.md 81).
+and the workspace's own `rick-plugin-manifest` helper.
 `tests` may depend on its library, `xtask::package` and `xtask::boundary`,
 to run the packaging and those builds on real plugins; nothing else does. It
 is a developer tool, not part of Rick, and prints to the terminal.

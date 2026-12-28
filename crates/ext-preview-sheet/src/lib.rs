@@ -19,8 +19,8 @@
 //! tab-separated text.
 //!
 //! This crate is a plugin: it builds as a `cdylib` the host loads from
-//! `plugins/preview-sheet/` through the entry point [`ext::plugin!`]
-//! declares, and as an `rlib` for the binary's opt-in `preview-sheet`
+//! `plugins/preview-sheet/` through the entry point its last lines
+//! declare, and as an `rlib` for the binary's opt-in `preview-sheet`
 //! feature and the tests.
 
 // `deny`, not `forbid`: the entry point's export carries its own
@@ -135,8 +135,6 @@ impl Extension for SheetPreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(SheetPreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(SheetPreview::new()) as Arc<dyn Extension>,

@@ -1,4 +1,4 @@
-//! The previewers that have moved behind the C interface
+//! The previewers behind the C interface
 //! (specs/plugin-boundary.md, issue 393): each shows every file as it does
 //! when it is asked directly, with its controls and what the pane lays out.
 
@@ -20,9 +20,8 @@ use types::{CancelToken, Error, ExtId};
 use vfs_local::LocalProvider;
 
 use crate::boundary::{
-    REQUEST, install_library, install_moved, library, preview, registry, says_the_same,
+    REQUEST, install_library, install_plugins, library, preview, registry, says_the_same,
 };
-use crate::plugins::install_shared;
 use crate::preview_ebook::write_book;
 
 /// Settings in memory.
@@ -876,23 +875,19 @@ fn notebooks_show_what_they_show_without_the_interface() {
 /// A PNG of one pixel, in base64.
 const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-/// Every plugin that ships, and in the same folder one for the loader there
-/// was before the interface.
+/// Every plugin that ships loads from one folder.
 #[test]
-fn moved_and_unmoved_previewers_load_from_one_folder() {
+fn all_plugins_load_from_one_folder() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    install_shared(dir.path(), "plugin_probe");
-    let moved = install_moved(dir.path());
+    let installed = install_plugins(dir.path());
     let host = Host::load(&Options {
         dirs: vec![(Source::BesideBinary, dir.path().to_owned())],
         ..Options::default()
     });
-    assert_eq!(host.plugins().len(), 1 + moved);
+    assert_eq!(host.plugins().len(), installed);
     for plugin in host.plugins() {
         assert_eq!(plugin.status, PluginStatus::Loaded, "{plugin:?}");
     }
-    let behind = host.loaded().iter().filter(|p| p.protocols().is_some());
-    assert_eq!(behind.count(), moved);
 }
 
 /// A plugin that brings its own copy of the lookup says its texts in the

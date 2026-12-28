@@ -140,6 +140,9 @@ the pull request that brought the change.
 
 ### Changed
 
+- Rick is one program again: the shared libraries `types`, `runtime`, `ext`
+  and `std` no longer lie beside it. A plugin built for 0.6.2 or earlier
+  does not load, as before (#470).
 - The preview pane opens at a third of the main area. It was 260 pixels
   wide in a window of any size. Once you drag its divider it opens at that
   width, in every tab and after a restart (#464).

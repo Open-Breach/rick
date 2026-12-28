@@ -93,8 +93,6 @@ impl Extension for WalkExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(WalkExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(WalkExtension::new()) as Arc<dyn Extension>,

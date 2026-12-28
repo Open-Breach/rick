@@ -6,9 +6,8 @@
 //! extension points. Grouping is by domain, not by point: a Git extension
 //! registers one decorator, several actions and a panel from one manifest.
 //!
-//! The [`Registry`] collects the contributions and refuses a manifest whose
-//! `api_version` is not [`API_VERSION`], so a plugin built against another
-//! contract is reported instead of misbehaving. It is also the extension
+//! The [`Registry`] collects the contributions and refuses an extension that
+//! registers what its manifest does not declare. It is also the extension
 //! context: the host builds it with [`Registry::with_host`], and an
 //! extension that needs the desktop's services (the trash, the config
 //! directory, the secrets) takes them from [`Registry::host`] while it
@@ -72,13 +71,13 @@
 //!     }
 //! }
 //!
-//! let manifest = |api_version| Manifest {
+//! let demo = Demo(Manifest {
 //!     id: ExtId("demo"),
 //!     name: "Demo",
 //!     description: "",
 //!     icon: "",
 //!     version: Version::new(0, 1, 0),
-//!     api_version,
+//!     api_version: API_VERSION,
 //!     requires: Capabilities::empty(),
 //!     points: Points::DECORATOR | Points::ACTION,
 //!     platforms: Platforms::ALL,
@@ -87,20 +86,18 @@
 //!     connections: &[],
 //!     commands: &[],
 //!     permissions: &[],
-//! };
+//! });
 //!
 //! let mut registry = Registry::new();
-//! registry.load(&Demo(manifest(API_VERSION))).unwrap();
+//! registry.load(&demo).unwrap();
 //! assert_eq!(registry.decorators().len(), 1);
 //! assert_eq!(registry.actions().len(), 1);
 //! assert_eq!(registry.settings_schemas().len(), 1);
 //! assert_eq!(registry.extensions(), &[ExtId("demo")]);
 //! assert_eq!(registry.points(), Points::DECORATOR | Points::ACTION);
 //!
-//! // A manifest from another contract version is refused, and so is a
-//! // second load of the same id.
-//! assert!(matches!(registry.load(&Demo(manifest(API_VERSION + 1))), Err(Error::Unsupported(_))));
-//! assert!(matches!(registry.load(&Demo(manifest(API_VERSION))), Err(Error::Unsupported(_))));
+//! // A second load of the same id is refused.
+//! assert!(matches!(registry.load(&demo), Err(Error::Unsupported(_))));
 //! assert_eq!(registry.actions().len(), 1);
 //! ```
 
@@ -122,12 +119,14 @@ use crate::provider::{Capabilities, Provider};
 use crate::search::SearchIndex;
 
 /// Version of the extension contract: the traits in this crate and the
-/// manifest format. Any breaking change bumps it.
+/// manifest format. Any breaking change bumps it. It is information: whether
+/// a plugin loads is for the protocol of the C interface to say
+/// (specs/plugin-boundary.md §8).
 ///
 /// History: 1 the first contract; 2 `PreviewDoc::info` became `sections`,
 /// with `status`, `controls` and `set_control` added; 3 [`Manifest`] gained
 /// `points` and `platforms`, and plugin libraries gained their entry point
-/// ([`plugin`](mod@crate::plugin)) and their manifest file; 4
+/// and their manifest file; 4
 /// `PreviewDoc` gained `content` (file listings, grids and documents the
 /// UI lays out), `Transport` gained volume, speed, frame step and loop,
 /// and `Icon` gained `Rendered` (QUESTIONS.md 103); 5 `Filter` gained
@@ -262,8 +261,10 @@ use crate::search::SearchIndex;
 /// index says with [`SearchIndex::on_change`] when it came or went, and a
 /// connector with [`Connector::on_change`] when a connection was opened or
 /// closed; and an extension declares what it uses, [`Manifest::permissions`]
-/// (#394).
-pub const API_VERSION: u32 = 30;
+/// (#394); 31 the entry point of a library that shared this crate with Rick
+/// is gone (#395), the module `plugin`, and with it what the registry kept
+/// for it: `failure`, and which copy of this crate it was from.
+pub const API_VERSION: u32 = 31;
 
 bitflags::bitflags! {
     /// The extension points an extension fills, as its manifest declares
@@ -516,22 +517,10 @@ pub trait Extension: Send + Sync + 'static {
     fn register(&self, reg: &mut Registry) -> Result<(), Error>;
 }
 
-/// A static whose address tells this copy of the kernel from any other: a
-/// plugin that carries its own copy of `ext` sees another address than the
-/// host's registry records (QUESTIONS.md 81).
-static KERNEL: [u8; 1] = [1];
-
-/// The address of this copy of the kernel.
-#[inline(never)]
-pub(crate) fn kernel_id() -> usize {
-    std::ptr::from_ref(&KERNEL) as usize
-}
-
 /// Collects contributions from extensions, and carries the services the
 /// host lends them.
+#[derive(Default)]
 pub struct Registry {
-    /// The kernel the registry was created in, as [`kernel_id`] gives it.
-    kernel: usize,
     /// The services of the host, when it lent them.
     host: Option<Arc<dyn Host>>,
     /// The question queue of the host, when it lent one.
@@ -540,7 +529,6 @@ pub struct Registry {
     settings_store: Option<Arc<dyn SettingsStore>>,
     extensions: Vec<ExtId>,
     manifests: Vec<Manifest>,
-    failure: Option<String>,
     providers: Vec<Arc<dyn Provider>>,
     /// Virtual locations, `rick://<name>`, by name.
     views: Vec<(String, Arc<dyn Provider>)>,
@@ -554,30 +542,6 @@ pub struct Registry {
     /// The plugin subcommands of the command line.
     commands: Vec<Arc<dyn CliCommand>>,
     translations: Vec<(&'static str, &'static str)>,
-}
-
-impl Default for Registry {
-    fn default() -> Self {
-        Self {
-            kernel: kernel_id(),
-            host: None,
-            prompts: None,
-            settings_store: None,
-            extensions: Vec::new(),
-            manifests: Vec::new(),
-            failure: None,
-            providers: Vec::new(),
-            views: Vec::new(),
-            connectors: Vec::new(),
-            decorators: Vec::new(),
-            actions: Vec::new(),
-            previewers: Vec::new(),
-            search_indexes: Vec::new(),
-            settings: Vec::new(),
-            commands: Vec::new(),
-            translations: Vec::new(),
-        }
-    }
 }
 
 impl Registry {
@@ -641,42 +605,19 @@ impl Registry {
         self.prompts.as_ref()
     }
 
-    /// Whether the registry was created by this copy of the kernel: `false`
-    /// when a plugin carrying its own copy of `ext` looks at a host's
-    /// registry, or the other way round.
-    #[must_use]
-    pub fn shares_kernel(&self) -> bool {
-        self.kernel == kernel_id()
-    }
-
-    /// A registry that claims another kernel, for the tests of the check.
-    #[cfg(test)]
-    pub(crate) fn from_another_kernel() -> Self {
-        Self {
-            kernel: kernel_id().wrapping_add(1),
-            ..Self::default()
-        }
-    }
-
     /// Checks the manifest and lets the extension register.
     ///
     /// # Errors
     ///
-    /// `Error::Unsupported` when the manifest's `api_version` is not
-    /// [`API_VERSION`], an extension with the same id is already loaded, or
-    /// the extension registered a contribution to a point, or a command, its
-    /// manifest does not declare; `Error::Extension` when a setting is of a
+    /// `Error::Unsupported` when an extension with the same id is already
+    /// loaded, or the extension registered a contribution to a point, or a
+    /// command, its manifest does not declare; `Error::Extension` when a setting is of a
     /// kind the settings do not have
     /// ([`FieldKind::is_setting`](crate::FieldKind::is_setting)); otherwise
     /// whatever [`Extension::register`] returns. In every failing case
     /// nothing the extension registered is kept.
     pub fn load(&mut self, ext: &dyn Extension) -> Result<(), Error> {
         let manifest = ext.manifest();
-        if manifest.api_version != API_VERSION {
-            return Err(Error::Unsupported(
-                "extension built against another extension API version",
-            ));
-        }
         if self.extensions.contains(&manifest.id) {
             return Err(Error::Unsupported("extension id already loaded"));
         }
@@ -850,18 +791,6 @@ impl Registry {
         &self.manifests
     }
 
-    /// Why a plugin's registration through this registry failed, as
-    /// [`plugin::register`](crate::plugin::register) recorded it; `None`
-    /// when nothing failed.
-    #[must_use]
-    pub fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
-    }
-
-    pub(crate) fn set_failure(&mut self, reason: String) {
-        self.failure = Some(reason);
-    }
-
     /// Registered providers, in registration order.
     #[must_use]
     pub fn providers(&self) -> &[Arc<dyn Provider>] {
@@ -973,7 +902,6 @@ impl std::fmt::Debug for Registry {
             .field("previewers", &self.previewers.len())
             .field("search_indexes", &self.search_indexes.len())
             .field("settings", &self.settings.len())
-            .field("failure", &self.failure)
             .finish_non_exhaustive()
     }
 }

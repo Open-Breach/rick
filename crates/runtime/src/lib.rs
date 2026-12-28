@@ -1,5 +1,6 @@
 //! The job system: Rick's single `tokio` runtime, the [`JobRunner`] and the
-//! [`compute`] pool.
+//! [`compute`] pool. A plugin has a copy of this crate, with a runtime of one
+//! thread ([`be_a_guest`]).
 //!
 //! No other crate spawns threads. Every long operation is a job: a future
 //! started through [`JobRunner::spawn`] that receives a [`JobCtx`] with its
@@ -94,9 +95,8 @@ fn runtime() -> &'static tokio::runtime::Runtime {
             Some(guest) => builder.worker_threads(1).thread_name(guest.thread_name),
             None => builder.thread_name("rick-rt"),
         };
-        // Time for the jobs' timeouts and polls; I/O for the network
-        // providers (SFTP, object storage), whose sockets this runtime
-        // drives as the one runtime of the process (QUESTIONS.md 81).
+        // Time for the jobs' timeouts and polls; I/O for the sockets of what
+        // runs here, in a plugin those of its network provider.
         let built = builder.enable_time().enable_io().build();
         // A process whose only runtime cannot start has nothing to run; this
         // is a startup failure of the host, not user data or filesystem

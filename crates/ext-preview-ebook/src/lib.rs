@@ -21,8 +21,8 @@
 //! clipboard.
 //!
 //! This crate is a plugin: it builds as a `cdylib` the host loads from
-//! `plugins/preview-ebook/` through the entry point [`ext::plugin!`]
-//! declares, and as an `rlib` for the binary's opt-in `preview-ebook`
+//! `plugins/preview-ebook/` through the entry point its last lines
+//! declare, and as an `rlib` for the binary's opt-in `preview-ebook`
 //! feature and the tests.
 
 // `deny`, not `forbid`: the entry point's export carries its own
@@ -121,8 +121,6 @@ impl Extension for EbookPreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(EbookPreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(EbookPreview::new()) as Arc<dyn Extension>,

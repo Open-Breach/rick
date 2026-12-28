@@ -152,8 +152,6 @@ pub fn settings_schema() -> SettingsSchema {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(OfficePreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(|| Arc::new(OfficePreview::new()) as Arc<dyn Extension>);
 

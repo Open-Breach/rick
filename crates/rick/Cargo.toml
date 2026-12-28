@@ -163,10 +163,8 @@ workspace = true
 # the binary as everywhere. /usr/bin/rick is a script that starts it there.
 # The call sets the version and names every dependency, per distribution.
 # The tools' own search for the libraries a binary links is off for both
-# formats (`depends = ""`, `auto-req = "no"`): Rick's binaries link the
-# kernel libraries and `libstd` that sit beside them in the package, and
-# that search stops at a library no package owns (deb) or makes the package
-# require it from another one (rpm).
+# formats (`depends = ""`, `auto-req = "no"`): the package holds libraries of
+# its own, the plugins and what they and Rick bring, which no package owns.
 #
 # Both tools run in the workspace's root. cargo-deb reads a path from this
 # crate's folder, `target/` excepted, hence the `../../`; cargo-generate-rpm

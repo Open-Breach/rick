@@ -3,8 +3,8 @@
 //! `cargo xtask bundle` writes the file from the extension's [`Manifest`],
 //! the crate's version, the version of Rick and the toolchain of the build;
 //! nobody maintains it by hand (QUESTIONS.md 83). The host reads it before
-//! touching the library, so a plugin whose `rick`, `api_version`,
-//! `toolchain` or `platforms` do not fit is refused without being loaded.
+//! touching the library, so a plugin whose protocols or `platforms` do not
+//! fit is refused without being loaded.
 //!
 //! ```toml
 //! id = "git"
@@ -13,6 +13,8 @@
 //! icon = "GIT_BRANCH"
 //! version = "0.5.0"
 //! api_version = 30
+//! protocol = 2
+//! protocol_min = 1
 //! points = ["decorator", "action"]
 //! platforms = ["linux", "macos", "windows"]
 //! previews = []
@@ -60,10 +62,11 @@
 //! triggers stay beside them, since a plugin list of the registry carries
 //! them for plugins nobody has yet.
 //!
-//! A plugin behind the C interface (specs/plugin-boundary.md) carries two
-//! more numbers after `api_version`, which decide in place of `rick`,
-//! `api_version` and `toolchain`: `protocol`, the one it was built with, and
-//! `protocol_min`, the oldest it works with.
+//! `protocol`, the protocol of the C interface the plugin was built with
+//! (specs/plugin-boundary.md §8), and `protocol_min`, the oldest it works
+//! with, decide whether it loads. `api_version`, `rick` and `toolchain` are
+//! information. A file without a `protocol` is of a plugin from before the
+//! interface, which no Rick loads any more but the one of its `rick`.
 //!
 //! A key this host does not know is passed over, so the file of a newer
 //! plugin can be read and its row say why it does not load
@@ -75,7 +78,6 @@ use std::path::{Path, PathBuf};
 use ext::{CommandSpec, ConnectionSpec, Manifest, Platforms, Points, Registry};
 use serde::{Deserialize, Serialize};
 
-use crate::HOST_RICK;
 use crate::contributions::{self, Contribution};
 
 /// The file's name inside a plugin's directory.
@@ -105,12 +107,6 @@ pub enum ManifestError {
         #[source]
         source: std::io::Error,
     },
-    /// `points` names something that is not an extension point.
-    #[error("{MANIFEST_FILE}: unknown extension point `{0}`")]
-    UnknownPoint(String),
-    /// `platforms` names something that is not a platform.
-    #[error("{MANIFEST_FILE}: unknown platform `{0}`")]
-    UnknownPlatform(String),
 }
 
 /// The library's file name on each platform; a plugin that does not run on
@@ -220,14 +216,13 @@ pub struct PluginToml {
     pub icon: String,
     /// The crate's version, from its `Cargo.toml`.
     pub version: String,
-    /// The extension API version the library was built against. Information
-    /// for a plugin with a `protocol`, which decides for that kind and may
-    /// leave this out; 0 then, which no Rick had.
+    /// The extension API version the library was built against, as
+    /// information. It may be left out; 0 then, which no Rick had.
     #[serde(default)]
     pub api_version: u32,
     /// The protocol of the C interface the plugin was built with
-    /// (specs/plugin-boundary.md §8). Absent for a plugin that shares the
-    /// kernel libraries, which loads in the Rick it was built with alone.
+    /// (specs/plugin-boundary.md §8). Absent for a plugin from before it,
+    /// which this host does not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
     /// The oldest protocol it can work with; `protocol` when absent.
@@ -252,10 +247,9 @@ pub struct PluginToml {
     /// written before API 30.
     #[serde(default)]
     pub permissions: Vec<String>,
-    /// The version of Rick the plugin was built with: a plugin loads in
-    /// that release and in no other (specs/plugin-distribution.md §3).
-    /// Absent in a manifest written before the field existed, which the
-    /// host refuses as built for an unknown Rick.
+    /// The version of Rick the plugin was built with, as information, and
+    /// what the refusal of a plugin without a `protocol` names. Absent in a
+    /// manifest written before the field existed.
     #[serde(default)]
     pub rick: String,
     /// The exact `rustc -V` line of the compiler that built the library.
@@ -283,13 +277,15 @@ pub struct PluginToml {
 }
 
 impl PluginToml {
-    /// The file for a library whose entry point registered `manifest` and
-    /// what `registry` holds, built from the crate `crate_name` for the Rick
-    /// release `rick` with `toolchain`.
+    /// The file for a library whose plugin registered `manifest` and what
+    /// `registry` holds and speaks `protocols`, the newest and the oldest,
+    /// built from the crate `crate_name` for the Rick release `rick` with
+    /// `toolchain`.
     #[must_use]
     pub fn describe(
         manifest: &Manifest,
         registry: &Registry,
+        protocols: (u32, u32),
         crate_name: &str,
         rick: &str,
         toolchain: &str,
@@ -301,8 +297,8 @@ impl PluginToml {
             icon: manifest.icon.to_owned(),
             version: manifest.version.to_string(),
             api_version: manifest.api_version,
-            protocol: None,
-            protocol_min: None,
+            protocol: Some(protocols.0),
+            protocol_min: Some(protocols.1),
             points: manifest
                 .points
                 .names()
@@ -335,16 +331,8 @@ impl PluginToml {
         }
     }
 
-    /// The same for a plugin behind the C interface, which speaks
-    /// `protocols`, the newest and the oldest.
-    #[must_use]
-    pub fn speaking(mut self, protocols: Option<(u32, u32)>) -> Self {
-        (self.protocol, self.protocol_min) = protocols.unzip();
-        self
-    }
-
     /// The protocol the plugin was built with and the oldest it works with;
-    /// `None` for one that shares the kernel libraries.
+    /// `None` for one from before the C interface.
     #[must_use]
     pub fn protocols(&self) -> Option<(u32, u32)> {
         range(self.protocol, self.protocol_min)
@@ -403,34 +391,6 @@ impl PluginToml {
             }
         }
         kinds
-    }
-
-    /// The points, parsed.
-    ///
-    /// # Errors
-    ///
-    /// [`ManifestError::UnknownPoint`] for a name that is not a point.
-    pub fn points(&self) -> Result<Points, ManifestError> {
-        self.points.iter().try_fold(Points::empty(), |acc, name| {
-            Points::named(name)
-                .map(|point| acc | point)
-                .ok_or_else(|| ManifestError::UnknownPoint(name.clone()))
-        })
-    }
-
-    /// The platforms, parsed.
-    ///
-    /// # Errors
-    ///
-    /// [`ManifestError::UnknownPlatform`] for a name that is not a platform.
-    pub fn platforms(&self) -> Result<Platforms, ManifestError> {
-        self.platforms
-            .iter()
-            .try_fold(Platforms::empty(), |acc, name| {
-                Platforms::named(name)
-                    .map(|platform| acc | platform)
-                    .ok_or_else(|| ManifestError::UnknownPlatform(name.clone()))
-            })
     }
 
     /// The points this host knows.
@@ -543,17 +503,17 @@ fn range(protocol: Option<u32>, protocol_min: Option<u32>) -> Option<(u32, u32)>
     Some((protocol, protocol_min.unwrap_or(protocol)))
 }
 
-/// Why a plugin does not load in this Rick, whatever else its file says:
-/// one that shares the kernel libraries is of another release than this,
-/// one behind the C interface speaks no protocol this Rick does.
+/// Why a plugin does not load in this Rick, whatever else its file says: it
+/// speaks no protocol this Rick does, or none at all, and `rick` is the
+/// release it was built with.
 pub(crate) fn misfit(rick: &str, protocols: Option<(u32, u32)>) -> Option<String> {
     match protocols {
         Some((protocol, oldest)) => crate::boundary::misfit(protocol, oldest).map(str::to_owned),
-        None => (rick != HOST_RICK).then(|| built_for(rick)),
+        None => Some(built_for(rick)),
     }
 }
 
-/// The reason a plugin of another Rick release is refused with, as the
+/// The reason a plugin from before the C interface is refused with, as the
 /// plugins table and the Extensions dialogue show it; `rick` is what its
 /// manifest names, empty when it names none.
 fn built_for(rick: &str) -> String {
@@ -598,6 +558,7 @@ mod tests {
         let toml = PluginToml::describe(
             &manifest,
             &Registry::new(),
+            (2, 1),
             "ext-git",
             "0.5.0",
             "rustc 1.97.0 (abc 2026-07-07)",
@@ -625,8 +586,9 @@ mod tests {
         assert_eq!(toml.library.macos, "libext_git.dylib");
         assert_eq!(toml.library.windows, "ext_git.dll");
         assert_eq!(toml.points, ["decorator", "action"]);
-        assert_eq!(toml.points().unwrap_or_default(), manifest.points);
-        assert_eq!(toml.platforms().unwrap_or_default(), Platforms::ALL);
+        assert_eq!(toml.known_points(), manifest.points);
+        assert_eq!(toml.known_platforms(), Platforms::ALL);
+        assert_eq!(toml.protocols(), Some((2, 1)));
 
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let path = dir.path().join("git").join(MANIFEST_FILE);
@@ -634,6 +596,10 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
         assert!(text.starts_with("id = \"git\"\n"), "{text}");
         assert!(text.contains("\nrick = \"0.5.0\"\n"), "{text}");
+        assert!(
+            text.contains("\nprotocol = 2\nprotocol_min = 1\n"),
+            "{text}"
+        );
         assert!(text.contains("\nicon = \"GIT_BRANCH\"\n"), "{text}");
         assert!(text.contains("\nmarkers = [\".git\"]\n"), "{text}");
         assert!(text.contains("\n[library]\n"), "{text}");
@@ -704,7 +670,8 @@ mod tests {
             parsed.contributions.is_empty() && parsed.unknown_kinds().is_empty(),
             "an older manifest lists no contributions"
         );
-        assert!(matches!(parsed.points(), Err(ManifestError::UnknownPoint(p)) if p == "wizard"));
+        assert_eq!(parsed.known_points(), Points::empty());
+        assert_eq!(parsed.protocols(), None, "an older manifest names none");
         assert_eq!(parsed.library.for_os("macos"), Some("b"));
         assert_eq!(parsed.library.for_os("plan9"), None);
     }

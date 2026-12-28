@@ -1,7 +1,6 @@
 //! Records the toolchain this host is built with, the exact `rustc -V`
-//! line, which a plugin's manifest must repeat for the host to load it: a
-//! plugin shares the kernel dylibs with the host, and only one compiler
-//! build lays them out one way (QUESTIONS.md 81).
+//! line: the About page names it, and so does the manifest of every plugin
+//! the bundler writes, as information.
 
 use std::process::Command;
 

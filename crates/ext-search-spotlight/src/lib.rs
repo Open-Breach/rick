@@ -104,8 +104,6 @@ impl Extension for SpotlightExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(SpotlightExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(SpotlightExtension::new()) as Arc<dyn Extension>,

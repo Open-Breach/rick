@@ -14,9 +14,10 @@
 //!
 //! A packaged feature implements [`Extension`]: a [`Manifest`] and a
 //! `register` method that contributes to any of the five points through the
-//! [`Registry`]. Built-ins register exactly like plugins. The contract is
-//! versioned by [`API_VERSION`]; the registry refuses a manifest of another
-//! version. The registry is also the extension context: it lends the
+//! [`Registry`]. Built-ins register exactly like plugins, which carry a copy
+//! of this crate and reach Rick through the crates `plugin-sdk` and
+//! `plugins-native` (specs/plugin-boundary.md). [`API_VERSION`] counts the
+//! changes of the contract. The registry is also the extension context: it lends the
 //! host's services ([`Host`], [`Registry::host`]) to an extension while it
 //! registers, and takes a provider for a virtual location,
 //! `rick://<name>`, through [`Registry::view`]. A provider reached over a
@@ -34,8 +35,8 @@
 //!
 //! Each module's documentation carries a worked example of its extension
 //! point; [`registry`] shows how one extension contributes to two of them,
-//! [`cli`] how a plugin adds a subcommand to the `rick` command line, and
-//! [`plugin`](mod@plugin) how a plugin library exports its extension to the host.
+//! [`cli`] how a plugin adds a subcommand to the `rick` command line. How a
+//! library becomes a plugin is in the documentation of `plugin-sdk`.
 //!
 //! Async trait methods use [`macro@async_trait`] so the traits stay usable as
 //! `dyn` objects (`Arc<dyn Provider>`), which native `async fn` in traits
@@ -58,7 +59,6 @@ pub mod hash;
 pub mod host;
 pub mod i18n;
 pub mod permission;
-pub mod plugin;
 pub mod preview;
 pub mod provider;
 pub mod registry;
@@ -115,6 +115,7 @@ pub use view::{
 };
 
 /// The job system, re-exported so an extension depends on `ext`, `types`
-/// and, for plain system calls, `sys` only: an extension that bridges a synchronous library to a stream spawns on the one runtime's
-/// blocking pool through `runtime::handle()`.
+/// and, for plain system calls, `sys` only: an extension that calls into a
+/// synchronous library does so through `runtime::blocking`, which uses Rick's
+/// threads in a plugin too.
 pub use runtime;

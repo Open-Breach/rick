@@ -599,8 +599,8 @@ The license for original unRAR code has the following restriction:
 --
 '''
 
-# The Rust standard library, shipped as the shared library `libstd` beside
-# the binary, which the kernel libraries and every plugin link. It is not a
+# The Rust standard library, which is part of the binary, the helpers and
+# every plugin. It is not a
 # crate of Cargo.lock, so the generated list does not have it. The version
 # is the toolchain's, the one rust-toolchain.toml pins (a test holds the
 # two together). The text is the Rust project's own summary and the two

@@ -23,7 +23,6 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use types::{CancelToken, Entry, Location};
 
 use crate::boundary::{User, action, at, ctx, host, library, preview, registry};
-use crate::plugins::shared_library_of;
 use crate::startup::{install_the_default_set, run};
 
 /// How often a call that takes microseconds is made for one sample.
@@ -322,37 +321,22 @@ fn install_probes(plugins: &Path, library: &Path, count: usize) -> Vec<String> {
         .collect()
 }
 
-/// The probes behind the interface and the ones that are not, as many as
-/// `count`, in `plugins`.
-fn both_kinds(
-    plugins: &Path,
-    count: usize,
-) -> [(&'static str, std::path::PathBuf, Vec<String>); 2] {
-    let old = shared_library_of("plugin_probe");
-    [("old", old.as_path()), ("new", library("plugin_probe"))].map(|(kind, library)| {
-        let dir = plugins.join(kind);
-        let ids = install_probes(&dir, library, count);
-        (kind, dir, ids)
-    })
-}
-
-/// The measured starts load what they say, of both kinds, in every mode.
+/// The measured starts load what they say, in every mode.
 #[test]
 fn a_start_with_many_probes_loads_them_all() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    for (_, plugins, ids) in both_kinds(dir.path(), 2) {
-        for mode in [None, Some("late")] {
-            // Which plugins are there is checked in it.
-            let (times, _) = run(&plugins, dir.path(), dir.path(), &ids, mode);
-            assert!(times[1] > Duration::ZERO);
-        }
+    let plugins = dir.path().join("probes");
+    let ids = install_probes(&plugins, library("plugin_probe"), 2);
+    for mode in [None, Some("late")] {
+        // Which plugins are there is checked in it.
+        let (times, _) = run(&plugins, dir.path(), dir.path(), &ids, mode);
+        assert!(times[1] > Duration::ZERO);
     }
 }
 
-/// A start with as many probes as the default set has plugins, of the old
-/// kind and the new, loaded before the window and beside it; then what they
-/// hold in memory, what an idle one takes of the processor, and the size of
-/// the files.
+/// A start with as many probes as the default set has plugins, loaded before
+/// the window and beside it; then what they hold in memory, what an idle one
+/// takes of the processor, and the size of the files.
 #[test]
 #[ignore = "timing; run with --ignored in release"]
 fn starts_with_as_many_probes_as_the_default_set_has_plugins() {
@@ -362,38 +346,35 @@ fn starts_with_as_many_probes_as_the_default_set_has_plugins() {
     let none = dir.path().join("none");
     let run =
         |plugins: &Path, ids: &[String], mode| run(plugins, fixture.root(), dir.path(), ids, mode);
-    let kinds = both_kinds(dir.path(), count);
+    let plugins = dir.path().join("probes");
+    let ids = install_probes(&plugins, library("plugin_probe"), count);
     let (memory_without, cpu) = run(&none, &[], Some("idle")).1.unwrap_or_default();
     println!("MEASURED no plugins: {cpu:?} of processor time in 5 s of doing nothing");
-    for (kind, plugins, ids) in &kinds {
-        // The system looks at a new library once.
-        let (first, _) = run(plugins, ids, None);
-        println!("{count} probes, {kind} kind, the first start: {first:?}");
-        let (mut before, mut shown, mut all) = (Vec::new(), Vec::new(), Vec::new());
-        for _ in 0..runs() {
-            let (times, _) = run(plugins, ids, None);
-            println!("{count} probes, {kind} kind, before the window: {times:?}");
-            before.push(times.iter().sum());
-            let (times, _) = run(plugins, ids, Some("late"));
-            println!("{count} probes, {kind} kind, beside the window: {times:?}");
-            shown.push(times[0]);
-            all.push(times[1]);
-        }
-        note(&format!("probes-{kind}"), &before);
-        note(&format!("probes-{kind}-late-window"), &shown);
-        note(&format!("probes-{kind}-late-all"), &all);
-
-        let (memory, cpu) = run(plugins, ids, Some("idle")).1.unwrap_or_default();
-        let each = memory.saturating_sub(memory_without) / count as u64;
-        println!(
-            "MEASURED {count} probes, {kind} kind: {} KB of memory each ({memory} bytes with \
-             them, {memory_without} without), {cpu:?} of processor time in 5 s of doing nothing",
-            each / 1024
-        );
+    // The system looks at a new library once.
+    let (first, _) = run(&plugins, &ids, None);
+    println!("{count} probes, the first start: {first:?}");
+    let (mut before, mut shown, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..runs() {
+        let (times, _) = run(&plugins, &ids, None);
+        println!("{count} probes, before the window: {times:?}");
+        before.push(times.iter().sum());
+        let (times, _) = run(&plugins, &ids, Some("late"));
+        println!("{count} probes, beside the window: {times:?}");
+        shown.push(times[0]);
+        all.push(times[1]);
     }
+    note("probes", &before);
+    note("probes-late-window", &shown);
+    note("probes-late-all", &all);
+
+    let (memory, cpu) = run(&plugins, &ids, Some("idle")).1.unwrap_or_default();
+    let each = memory.saturating_sub(memory_without) / count as u64;
+    println!(
+        "MEASURED {count} probes: {} KB of memory each ({memory} bytes with them, \
+         {memory_without} without), {cpu:?} of processor time in 5 s of doing nothing",
+        each / 1024
+    );
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
-    let stems = ["ext_preview_hex", "plugin_probe"];
-    let old = stems.map(|stem| size(&shared_library_of(stem)));
-    let new = stems.map(|stem| size(library(stem)));
-    println!("MEASURED size of the files, hex and probe: old kind {old:?}, new kind {new:?} bytes");
+    let sizes = ["ext_preview_hex", "plugin_probe"].map(|stem| size(library(stem)));
+    println!("MEASURED size of the files, hex and probe: {sizes:?} bytes");
 }

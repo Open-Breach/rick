@@ -23,8 +23,7 @@
 //!   [`NamedDir::remove`] takes out again.
 //!
 //! A library that is already loaded is found whatever the search path
-//! says, so a plugin still meets the kernel libraries and `libstd` of the
-//! binary that loads it, wherever those were found at start.
+//! says.
 //!
 //! Linux and macOS have none of this to do: a library there says itself
 //! where its libraries are, with a run path. [`restrict_search`] does

@@ -123,8 +123,6 @@ impl Extension for HeicPreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(HeicPreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(HeicPreview::new()) as Arc<dyn Extension>,

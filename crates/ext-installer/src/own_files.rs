@@ -31,9 +31,9 @@ pub const FOLDERS: [&str; 3] = ["plugins", "share", "licenses"];
 
 /// Whether the entry `name` at the top of the folder is Rick's: a file of
 /// [`FILES`], a folder of [`FOLDERS`], or a shared library beside the
-/// binary (`*.so` or `*.so.<n>`: the kernel libraries, the standard
-/// library, pdfium). A name of the list with the other kind — a folder
-/// called `rick` — is not.
+/// binary (`*.so` or `*.so.<n>`: pdfium, and up to 0.6.2 Rick's own shared
+/// libraries and the standard library). A name of the list with the other
+/// kind — a folder called `rick` — is not.
 #[must_use]
 pub fn is_ricks(name: &str, folder: bool) -> bool {
     if folder {

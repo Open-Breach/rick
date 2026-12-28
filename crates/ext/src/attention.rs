@@ -6,8 +6,8 @@
 //! nor `tracker3` installed — reports it here, quietly: nothing is shown
 //! where the extension would have worked, and the Extensions dialogue
 //! marks the plugin with the attention dot and gives the reason (SPEC.md
-//! *Attention*). A plugin that shares this crate with the host reports into
-//! the host's list; one with a copy of its own hands on what it reports
+//! *Attention*). An extension compiled into Rick reports into the list of this
+//! crate; a plugin has a copy of its own, which hands on what it reports
 //! ([`forward`]).
 //!
 //! # Worked example

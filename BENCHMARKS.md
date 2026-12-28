@@ -570,12 +570,11 @@ prints what the same code takes when it is asked directly. A call that
 takes less than a few milliseconds is made 101 times, and the median is the
 sample.
 
-The module measures more that has no target. Three lines per kind of plugin
-time a start with as many probes as the default set has plugins, `old`
-sharing the kernel libraries and `new` behind the interface:
-`probes-<kind>`, loaded before the window; `probes-<kind>-late-window`,
+The module measures more that has no target. Three lines
+time a start with as many probes as the default set has plugins: `probes`,
+loaded before the window; `probes-late-window`,
 loaded on another thread, until the first stable frame; and
-`probes-<kind>-late-all`, until every plugin is there. The lines `MEASURED`
+`probes-late-all`, until every plugin is there. The lines `MEASURED`
 of the log have the memory of an idle plugin, the processor time of an idle
 process and the size of the files.
 
@@ -595,13 +594,15 @@ has a target. Test: `boundary_ssh.rs`.
 All are within their limits but `boundary-menu` on Windows, 0.05 ms over it
 in the median; one of the five runs was within it.
 
-Without a target, the medians, the old kind first and then the new one:
+Without a target, the medians. The first number is of a plugin that shared
+the kernel libraries with Rick, as all did until issue 395 and none does
+since; the second is of one behind the interface:
 
 | | Linux (15 probes) | macOS (13) | Windows (13) |
 | --- | --- | --- | --- |
-| `probes-<kind>` | 13.6, 14.7 ms | 52.7, 58.2 ms | 14.6, 17.4 ms |
-| `probes-<kind>-late-window` | 13.3, 13.4 ms | 61.5, 54.1 ms | 12.8, 12.8 ms |
-| `probes-<kind>-late-all` | 13.6, 13.7 ms | 61.8, 60.5 ms | 13.2, 13.1 ms |
+| `probes` | 13.6, 14.7 ms | 52.7, 58.2 ms | 14.6, 17.4 ms |
+| `probes-late-window` | 13.3, 13.4 ms | 61.5, 54.1 ms | 12.8, 12.8 ms |
+| `probes-late-all` | 13.6, 13.7 ms | 61.8, 60.5 ms | 13.2, 13.1 ms |
 | Memory of an idle probe | 188, 1362 KB | 140, 796 KB | 75, 490 KB |
 | File of the hex preview | 44, 2127 KB | 81, 1850 KB | 37, 1311 KB |
 | File of the probe | 259, 2852 KB | 247, 2495 KB | 166, 1857 KB |

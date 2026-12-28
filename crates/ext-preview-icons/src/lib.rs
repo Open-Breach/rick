@@ -124,8 +124,6 @@ impl Extension for IconsPreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(IconsPreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(|| Arc::new(IconsPreview::new()) as Arc<dyn Extension>);
 

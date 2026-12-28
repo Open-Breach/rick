@@ -1,7 +1,7 @@
 //! `rick-plugin-manifest <library> <plugins dir>`: places one plugin into a
 //! plugins directory for `cargo xtask bundle`.
 //!
-//! Loads the library once, reads the manifest its entry point registers,
+//! Loads the library once, reads the manifest the plugin registers,
 //! writes `<plugins dir>/<id>/plugin.toml` from it with this build's
 //! version of Rick and its toolchain (QUESTIONS.md 83,
 //! specs/plugin-distribution.md §3), writes its translation files into
@@ -9,8 +9,7 @@
 //! Spotlight connector on Linux) is not placed: the helper says so on its
 //! standard error and exits with [`NOT_FOR_THIS_PLATFORM`], and the bundler
 //! moves on (QUESTIONS.md 121). Built with the workspace, never shipped:
-//! the bundler runs it so that it needs no kernel crate of its own
-//! (QUESTIONS.md 81).
+//! the bundler runs it so that it needs no kernel crate of its own.
 
 use std::io::Write as _;
 use std::path::PathBuf;

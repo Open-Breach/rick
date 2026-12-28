@@ -63,16 +63,6 @@ const REFUSALS: &[(&str, &str, &[&str])] = &[
         &["platforms", "current"],
     ),
     (
-        "extension API version {}; this host speaks {}", // i18n: ok
-        "extensions-refused-api",
-        &["plugin", "host"],
-    ),
-    (
-        "built with `{}`; this host with `{}`", // i18n: ok
-        "extensions-refused-toolchain",
-        &["plugin", "host"],
-    ),
-    (
         "no library named for {}", // i18n: ok
         "extensions-refused-no-library",
         &["os"],
@@ -86,11 +76,6 @@ const REFUSALS: &[(&str, &str, &[&str])] = &[
         "the library could not be loaded: {}", // i18n: ok
         "extensions-refused-not-loaded",
         &["error"],
-    ),
-    (
-        "no reason given", // i18n: ok
-        "extensions-refused-no-reason",
-        &[],
     ),
     (
         "no plugin.toml", // i18n: ok
@@ -156,14 +141,6 @@ mod tests {
             "für linux, macos gebaut, nicht für windows",
         ),
         (
-            "extension API version 28; this host speaks 29",
-            "Version 28 der Erweiterungsschnittstelle; dieses Rick verwendet Version 29",
-        ),
-        (
-            "built with `rustc 1.90.0 (abc)`; this host with `rustc 1.91.0 (def)`",
-            "gebaut mit „rustc 1.90.0 (abc)“, dieses Rick mit „rustc 1.91.0 (def)“",
-        ),
-        (
             "no library named for linux",
             "keine Bibliothek für linux angegeben",
         ),
@@ -175,12 +152,11 @@ mod tests {
             "the library could not be loaded: libgmp.so.10: cannot open",
             "die Bibliothek ließ sich nicht laden: libgmp.so.10: cannot open",
         ),
-        ("no reason given", "kein Grund angegeben"),
         ("no plugin.toml", "keine plugin.toml vorhanden"),
         // One that only the author of a plugin meets.
         (
-            "the entry point registered 2 extensions instead of one",
-            "the entry point registered 2 extensions instead of one",
+            "library outside the plugin's folder: ../a.so",
+            "library outside the plugin's folder: ../a.so",
         ),
     ];
 

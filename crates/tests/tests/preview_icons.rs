@@ -20,7 +20,7 @@ use tests::local;
 use types::{CancelToken, Entry};
 use ui_egui::{EguiHost, Intent, RickUi};
 
-use crate::plugins::library_of;
+use crate::boundary::library;
 
 /// The plugin's library stem and extension id.
 const STEM: &str = "ext_preview_icons";
@@ -35,7 +35,7 @@ fn fixture(name: &str) -> PathBuf {
 
 /// The manifest the bundler would write for the plugin.
 fn manifest() -> PluginToml {
-    let mut toml = plugins_native::describe(&library_of(STEM)).unwrap_or_else(|e| panic!("{e}"));
+    let mut toml = plugins_native::describe(library(STEM)).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate(STEM);
     toml
 }
@@ -50,7 +50,7 @@ fn install(plugins_dir: &Path) -> PluginToml {
         .library
         .for_os(std::env::consts::OS)
         .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(library_of(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
+    fs::copy(library(STEM), dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
     toml
 }
 

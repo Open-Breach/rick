@@ -84,7 +84,7 @@ fn plugins(beside: &Path, per_user: &Path) -> Vec<Plugin> {
             )
         },
         Plugin {
-            status: PluginStatus::Refused("built with another toolchain".to_owned()),
+            status: PluginStatus::Refused("Built for an older Rick".to_owned()),
             ..plugin("search-tracker", "Tracker", Points::SEARCH_INDEX, beside)
         },
         Plugin {
@@ -331,8 +331,8 @@ fn the_list_groups_the_plugins_and_the_details_show_the_chosen_one() {
         2,
         "the dot and the card"
     );
-    harness.get_by_label("Rick did not load this plugin: built with another toolchain.");
-    harness.get_by_label("built with another toolchain");
+    harness.get_by_label("Rick did not load this plugin: Built for an older Rick.");
+    harness.get_by_label("Built for an older Rick");
 
     // The switch writes the setting; until the next start the row and the
     // details say restart.
