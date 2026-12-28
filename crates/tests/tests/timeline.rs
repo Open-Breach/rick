@@ -168,7 +168,11 @@ fn the_bar_appears_under_the_toolbar_when_switched_on() {
         .state()
         .toolbar_row(s.tab)
         .unwrap_or_else(|| panic!("no toolbar"));
-    assert!((bar.top() - toolbar.bottom()).abs() < 1.0, "directly below");
+    // The toolbar ends in a 1 px hairline, and the bar follows it.
+    assert!(
+        (bar.top() - (toolbar.bottom() + 1.0)).abs() < 0.5,
+        "directly below the toolbar's line: {bar:?} under {toolbar:?}"
+    );
     assert!((bar.height() - toolbar.height()).abs() < 1.0, "as tall");
     s.harness.get_by_label("Timeline");
     assert_eq!(s.source.calls(), 1);
