@@ -144,7 +144,7 @@ the pull request that brought the change.
   wide in a window of any size. Once you drag its divider it opens at that
   width, in every tab and after a restart (#464).
 - A line under the address bar parts it from the file list again, at the
-  height of the one in the preview.
+  height of the one in the preview (#465).
 - The columns of the file list are as wide as their usual content, with
   room between a size and a type, and the names get everything else. No
   column hides itself in a narrow pane any more: the names become shorter
