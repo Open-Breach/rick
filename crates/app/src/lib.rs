@@ -3778,12 +3778,14 @@ impl App {
     }
 
     /// Opens a file that is not started: a local archive as a location,
-    /// every other file with the system's default application.
+    /// every other file with the system's default application. An Office
+    /// document is a zip inside and still no archive.
     fn open_by_type(&mut self, pane: PaneId, entry: Entry, events: &mut Vec<Event>) {
         let Some((tab_id, tab)) = self.model.active_tab(pane) else {
             return;
         };
         let archive = (tab.location.provider == ProviderId::LOCAL
+            && !ops::is_office_document(&entry.name)
             && self.model.settings.archives.on_open == model::OnOpen::Enter)
             .then(|| self.mounts.provider(ProviderId::ARCHIVE))
             .flatten();

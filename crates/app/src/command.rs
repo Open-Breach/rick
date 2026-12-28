@@ -151,7 +151,8 @@ pub enum Command {
     /// folder navigates the pane to it; a local file the archive provider
     /// can browse navigates into it as a location (`archive:` with the
     /// archive as a breadcrumb segment) unless the setting
-    /// `archives.on_open` is `system`; every other file opens with the
+    /// `archives.on_open` is `system`; every other file, an Office document
+    /// included although it is a zip inside, opens with the
     /// system's default application. Nothing opens a viewer: the preview
     /// pane is the only one. The archive check reads the file as a job, so
     /// the result follows a moment later.

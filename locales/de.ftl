@@ -294,6 +294,7 @@ action-pin = An die Seitenleiste anheften
 action-unpin = Von der Seitenleiste lösen
 action-open-with = Öffnen mit…
 action-open-in-editor = Im Editor öffnen
+action-browse-contents = Inhalt anzeigen
 action-set-desktop-background = Als Desktophintergrund festlegen
 action-paste-as-link = Als Verknüpfung einfügen
 action-create-link = Verknüpfung erstellen…

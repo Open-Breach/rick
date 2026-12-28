@@ -247,6 +247,9 @@ the pull request that brought the change.
 
 ### Fixed
 
+- Enter and a double-click on an Office document (Word, Excel, PowerPoint or
+  OpenDocument) open it in its application. Rick went into it as into an
+  archive. *Browse contents* in its context menu still goes inside.
 - The highlight of a row that is scrolled half under the column titles no
   longer covers them, under the pointer or selected.
 - A file that a program saves by replacing it is listed once and stays

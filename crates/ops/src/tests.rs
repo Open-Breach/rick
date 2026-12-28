@@ -622,9 +622,20 @@ fn mount_shows_on_the_images_this_platform_mounts_and_goes_through_it() {
 }
 
 #[test]
+fn an_office_document_is_told_by_its_extension() {
+    for name in ["a.docx", "B.XLSM", "deck.potx", "v1.2.odt", "drawing.odg"] {
+        assert!(super::is_office_document(name), "{name}");
+    }
+    // The old binary formats are no zip; an archive is no document.
+    for name in ["a.doc", "a.zip", "docx", "a.docx.zip", "a."] {
+        assert!(!super::is_office_document(name), "{name}");
+    }
+}
+
+#[test]
 fn every_action_has_an_id_label_and_core_group() {
     let h = harness();
-    assert_eq!(h.registry.actions().len(), 27);
+    assert_eq!(h.registry.actions().len(), 28);
     // The application has the texts of the labels, not this crate.
     let english = include_str!("../../../locales/en.ftl");
     for action in h.registry.actions() {
@@ -632,9 +643,9 @@ fn every_action_has_an_id_label_and_core_group() {
         let text = format!("\n{} = ", action.label().key());
         assert!(english.contains(&text), "no English for{text}");
         assert_eq!(action.group(), ext::ActionGroup::Core);
-        // Pin, Unpin, Open containing folder, Compute hash, Mount and Set
-        // as desktop background have no shortcut in the spec's tables; New file lost Mod+N to New
-        // window (QUESTIONS.md 66).
+        // Pin, Unpin, Open containing folder, Compute hash, Mount, Set as
+        // desktop background and Browse contents have no shortcut in the
+        // spec's tables; New file lost Mod+N to New window (QUESTIONS.md 66).
         let unbound = matches!(
             action.id().0,
             "core.pin"
@@ -647,6 +658,7 @@ fn every_action_has_an_id_label_and_core_group() {
                 | "core.mount"
                 | "core.download"
                 | "core.set_desktop_background"
+                | "core.browse_contents"
         );
         assert_eq!(
             action.default_shortcut().is_some(),
