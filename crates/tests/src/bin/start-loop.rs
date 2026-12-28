@@ -20,19 +20,6 @@ fn median(mut all: Vec<Duration>) -> Duration {
     all[all.len() / 2]
 }
 
-fn time<T>(name: &str, mut f: impl FnMut() -> T) -> T {
-    let mut all = Vec::new();
-    let mut last = None;
-    for _ in 0..15 {
-        let started = Instant::now();
-        last = Some(f());
-        all.push(started.elapsed());
-    }
-    let first = all[0];
-    println!("{name}: first {first:?}, median {:?}", median(all));
-    last.unwrap()
-}
-
 /// The processor time of this thread.
 fn cpu() -> Duration {
     #[allow(clashing_extern_declarations)]
@@ -116,67 +103,14 @@ fn each(folder: &str) {
 
 fn main() {
     let folder = std::env::args_os().nth(1).unwrap();
+    if folder == "fixture" {
+        let fixture = tests::fixture::generate(100, 3).unwrap();
+        return each(&fixture.root().to_string_lossy());
+    }
     if std::env::args().nth(2).as_deref() == Some("each") {
         return each(&folder.to_string_lossy());
     }
     let n: usize = std::env::args().nth(2).unwrap().parse().unwrap();
-    let system = time("read the system fonts", platform::fonts::system);
-    for (name, font) in [("ui", &system.ui), ("mono", &system.mono)] {
-        if let Some(font) = font {
-            println!("{name}: {} {} bytes", font.family, font.bytes.len());
-        }
-    }
-    time("make the definitions", || {
-        ui_egui::fonts::definitions(&system)
-    });
-    let hinted = |hinted: bool| {
-        let mut fonts = system.clone();
-        for font in [&mut fonts.ui, &mut fonts.medium, &mut fonts.mono] {
-            if let Some(font) = font {
-                font.hinted = hinted;
-            }
-        }
-        fonts
-    };
-    for (name, fonts, leak) in [
-        ("bundled", platform::Fonts::default(), false),
-        ("system hinted", hinted(true), false),
-        ("system not hinted", hinted(false), false),
-        ("system hinted, not copied", hinted(true), true),
-        ("system not hinted, not copied", hinted(false), true),
-    ] {
-        // The sizes and weights of Rick's own window.
-        for _ in 0..3 {
-            let mut fonts = ui_egui::fonts::definitions(&fonts);
-            if leak {
-                for data in fonts.font_data.values_mut() {
-                    let data = Arc::make_mut(data);
-                    let bytes: &'static [u8] = data.font.to_vec().leak();
-                    data.font = bytes.into();
-                }
-            }
-            let ctx = egui::Context::default();
-            let started = Instant::now();
-            ctx.set_fonts(fonts);
-            let mut passes = Vec::new();
-            for _ in 0..2 {
-                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    for size in [11.0, 12.0, 13.0] {
-                        for font in [
-                            egui::FontId::proportional(size),
-                            egui::FontId::monospace(size),
-                            ui_egui::fonts::medium(size),
-                        ] {
-                            let text = "The quick brown fox jumps over the lazy dog 0123456789";
-                            ui.label(egui::RichText::new(text).font(font));
-                        }
-                    }
-                });
-                passes.push(started.elapsed());
-            }
-            println!("nine fonts, {name}: one and two frames {passes:?}");
-        }
-    }
     let (mut apps, mut news, mut rest) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..n {
         let platform = Arc::new(Fake::new().unwrap());

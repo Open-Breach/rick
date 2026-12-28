@@ -22,9 +22,13 @@ jobs:
         run: |
           export DYLD_LIBRARY_PATH="$PWD/target/release:$PWD/target/release/deps:$(rustc --print target-libdir)"
           mkdir folder && for i in $(seq 100); do echo x > "folder/file-$i.txt"; done
-          for i in 1 2 3 4 5 6 7 8; do ./target/release/start-loop folder each; done
+          for i in 1 2 3 4 5 6; do echo folder; ./target/release/start-loop folder each; echo fixture; ./target/release/start-loop fixture each; done
           ./target/release/start-loop folder 20 | tail -1
-          top -l 2 -n 12 -o cpu | tail -14
+          top -l 2 -n 8 -o cpu | tail -9
+          sudo mdutil -a -i off || true
+          sleep 20
+          top -l 2 -n 8 -o cpu | tail -9
+          for i in 1 2 3 4 5 6; do echo quiet folder; ./target/release/start-loop folder each; echo quiet fixture; ./target/release/start-loop fixture each; done
           for i in $(seq 60); do ./target/release/start-loop folder each > /dev/null; done &
           sleep 1
           for i in 1 2 3 4 5 6 7 8; do pid=$(pgrep -n start-loop) && sample "$pid" 1 1 -mayDie -file "sample-$i.txt" > /dev/null || true; done
