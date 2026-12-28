@@ -7,6 +7,19 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+Many more files show what is in them without being opened: spreadsheets,
+fonts, e-books, STEP models, Photoshop files, databases, camera RAW and
+HEIC photos, e-mails and notebooks. The window has a new look. Copy, move,
+replace and undo are much safer when something goes wrong on the way, and
+what cannot be done is named and can be skipped. Files are copied and
+pasted between Rick and other programs, network shares connect from the side
+panel, and search looks inside files. Rick starts faster and is in German
+nearly everywhere. From this release on, installed plugins stay when Rick is
+updated; those from 0.6.2 are replaced once more, with *Update all* under
+*Extensions*.
+
 ### Added
 
 - Rick asks before it loads a plugin that did not come from its plugin
@@ -142,7 +155,9 @@ the pull request that brought the change.
 
 - Rick is one program again: the shared libraries `types`, `runtime`, `ext`
   and `std` no longer lie beside it. A plugin built for 0.6.2 or earlier
-  does not load, as before (#470).
+  does not load, as before. The extension API goes from 26 to 31:
+  `ext::plugin!` and the check on the toolchain are gone, and a plugin is
+  built with `plugin-sdk` (#470).
 - The preview pane opens at a third of the main area. It was 260 pixels
   wide in a window of any size. Once you drag its divider it opens at that
   width, in every tab and after a restart (#464).
@@ -180,7 +195,8 @@ the pull request that brought the change.
 - The drives in the side panel have no card behind them, the section
   headers are in sentence case, and their caret stands at the right and
   shows while the pointer is over the header (#421).
-- The view options menu has the same nine entries in every folder. The
+- The view options menu has the same nine entries in every folder, and
+  *Timeline* beside them where a plugin offers earlier states of it. The
   file types moved into a submenu, sorted into images, documents, audio
   and so on, with the single types a click further; *Group by* says what
   the list is grouped by, and *Columns* is there too, beside the
@@ -216,8 +232,8 @@ the pull request that brought the change.
   stops for what you scrolled past or a folder you left. A folder of 60
   large PNG files needed about 2.4 GB at its peak and now needs about 0.5
   GB (#396).
-- The extension API is 27 (#397): a plugin says itself how it is shown. A
-  plugin declares its icon (`ext::Manifest::icon`) and the provider behind
+- For plugins: a plugin says itself how it is shown (#397). It declares its
+  icon (`ext::Manifest::icon`) and the provider behind
   each kind of connection (`ConnectionSpec::provider`), which says whether
   it is listed under Network or Cloud; a job declares its `JobKind`; an
   action declares its icon and its place in the context menu
@@ -231,12 +247,13 @@ the pull request that brought the change.
   what the plugin contributes, with its translation files in `locales/`
   beside it, and one with a key or a kind of contribution this Rick does
   not know can be read.
-- The extension API 27 also covers items that fail (#410). Plugins built for
-  0.6.2 are refused with the reason and have to be rebuilt.
-- The extension API is 28: a preview can have several parts, such as the
+- For plugins: the extension API also covers items that fail (#410). Plugins
+  built for 0.6.2 are refused with the reason and have to be moved to
+  `plugin-sdk`.
+- For plugins: a preview can have several parts, such as the
   sheets of a workbook, and a menu button in the preview's toolbar to pick
-  one (`PreviewControl::Choice`). No previewer of Rick uses it yet (#415).
-- The extension API is 30: a plugin asks the desktop through the short list
+  one (`PreviewControl::Choice`, #415).
+- For plugins: a plugin asks the desktop through the short list
   `ext::Host` (`Registry::host`), which takes the place of the whole of
   `platform`; paths, file system calls, helper processes, the 7-Zip binding
   and the SSH agent's socket are the crate `sys`, which a plugin links. An
@@ -293,8 +310,6 @@ the pull request that brought the change.
 - A link that holds only a picture from the web, or nothing at all, no
   longer shows its address in the preview of HTML files, Markdown files and
   e-books. A link around a heading or a box is a link on its text (#447).
-- Thumbnails of large RAW photos are made side by side, like those of other
-  pictures, not one after the other (#447).
 - A setting or a place in the side panel changed right before Rick exits is
   saved. It could be lost when Rick ended before it was written (#438).
 - The preview of an HTML or Markdown file no longer hangs or closes Rick
@@ -339,9 +354,9 @@ the pull request that brought the change.
   beside it (#428).
 - An old 7-Zip library (p7zip, or 7-Zip before 23) that Rick found on Linux
   or a Mac no longer crashes it when you select a disk image. Rick leaves
-  it alone and says which library it needs.
+  it alone and says which library it needs (#416).
 - The settings file of a plugin that you edit by hand takes effect while
-  Rick runs, as `rick.toml` does.
+  Rick runs, as `rick.toml` does (#416).
 - Pasting into the folder the items are already in no longer destroys
   them. A copy lands beside the original as `name (copy)` without a
   question; a cut does nothing and stays on the clipboard. The same holds
@@ -452,7 +467,9 @@ the pull request that brought the change.
   within an SSH host or an object store in one go, ask what to do. One
   silently replaced the other before (#396).
 - Loading a saved layout keeps the places, the drives and the search in
-  the side panel and title row working (#396).
+  the side panel and title row working. A pane no longer gets files of a
+  folder that was still being listed before, and a console no longer moves
+  another tab (#396).
 - In German, *Heute*, *Gestern*, the entry types and more of the context
   menu are no longer in English (#396).
 - Replacing a link to a folder on Windows works and leaves no hidden entry
@@ -467,8 +484,6 @@ the pull request that brought the change.
   links (#396).
 - A copy or move that is cancelled while it waits no longer blocks the
   later ones on the same disk (#396).
-- The arrow keys reach the entries of the *Group by* menu and of the
-  column header's menu (#410).
 - A folder and something in it, both selected, are downloaded once (#410).
 - HEIC and AVIF photos, and Canon's CR3, are no longer taken for videos.
   Without their plugins, HEIC and CR3 show in the hex view (#412).
@@ -485,6 +500,12 @@ the pull request that brought the change.
   longer flicker meanwhile (#416).
 - Media preview: a song that has come to its end shows the play button
   again, and a film that breaks off says why (#416).
+- A copy or a folder listing from an SSH host that is cut off by a lost
+  connection ends with an error. It counted as complete before, so a move
+  could delete a source that was only half copied (#416).
+- A page of a PDF or Office document that cannot be drawn can be left again
+  in the preview, and the footer of an icon with several sizes names the
+  size shown, also after paging back (#435).
 - Files and folders whose path is longer than 260 characters work on
   Windows: such a folder opens, and such a file can be looked up, previewed
   and copied. Rick said "not found" before (#445).
@@ -2625,7 +2646,8 @@ text, code, images and PDF, and Git, on Linux, macOS and Windows.
   in the middle of a write can no longer read a truncated file and lose
   the pinned folders (#14).
 
-[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/Open-Breach/rick/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Open-Breach/rick/releases/tag/v0.7.0
 [0.6.2]: https://github.com/Open-Breach/rick/releases/tag/v0.6.2
 [0.6.1]: https://github.com/Open-Breach/rick/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Open-Breach/rick/releases/tag/v0.6.0

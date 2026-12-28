@@ -310,7 +310,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "encoding_rs",
  "ext",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "ext"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -2447,7 +2447,7 @@ dependencies = [
 
 [[package]]
 name = "ext-preview-code"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "encoding_rs",
  "ext",
@@ -2571,7 +2571,7 @@ dependencies = [
 
 [[package]]
 name = "ext-preview-image"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "avif-decode",
  "ext",
@@ -2695,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "ext-preview-pdf"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ext",
  "pdfium-render",
@@ -2765,7 +2765,7 @@ dependencies = [
 
 [[package]]
 name = "ext-preview-text"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "encoding_rs",
  "ext",
@@ -5925,7 +5925,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ext",
  "platform",
@@ -6614,7 +6614,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "ops"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -7068,7 +7068,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "apple-native-keyring-store",
  "arboard",
@@ -7106,7 +7106,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-abi"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ext",
  "futures",
@@ -7118,14 +7118,14 @@ dependencies = [
 
 [[package]]
 name = "plugin-panic"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "plugin-sdk",
 ]
 
 [[package]]
 name = "plugin-probe"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ext",
  "futures",
@@ -7137,7 +7137,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-sdk"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ext",
  "plugin-abi",
@@ -7148,7 +7148,7 @@ dependencies = [
 
 [[package]]
 name = "plugins-native"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ext",
  "futures",
@@ -7168,7 +7168,7 @@ dependencies = [
 
 [[package]]
 name = "plugins-registry"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -7721,7 +7721,7 @@ dependencies = [
 
 [[package]]
 name = "rick"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "app",
@@ -7831,7 +7831,7 @@ dependencies = [
 
 [[package]]
 name = "runtime"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "rayon",
  "tokio",
@@ -8861,7 +8861,7 @@ dependencies = [
 
 [[package]]
 name = "sys"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "junction",
  "libc",
@@ -8946,7 +8946,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "app",
  "blake3",
@@ -9480,7 +9480,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "types"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "bitflags 2.13.2",
  "thiserror 2.0.21",
@@ -9499,7 +9499,7 @@ dependencies = [
 
 [[package]]
 name = "ui-egui"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ab_glyph",
  "app",
@@ -9794,7 +9794,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vfs"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "ext",
  "futures",
@@ -9807,7 +9807,7 @@ dependencies = [
 
 [[package]]
 name = "vfs-local"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "ext",
@@ -9823,7 +9823,7 @@ dependencies = [
 
 [[package]]
 name = "vfs-rick"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "ext",
@@ -10813,7 +10813,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "serde_json",
