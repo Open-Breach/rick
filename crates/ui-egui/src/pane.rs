@@ -208,15 +208,19 @@ pub fn footer_height(density: model::Density) -> f32 {
 /// The toolbar: a fixed group of navigation icons on the left, a fixed group
 /// of view controls on the right, and the breadcrumb flexing in between,
 /// never overlapping either; `space/toolbar-x` of padding at both ends
-/// (SPEC.md *Toolbar*).
+/// (SPEC.md *Toolbar*), and a hairline below.
 fn toolbar(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
     cx.tab_ui.toolbar_rects.clear();
     let metrics = theme::metrics(ui.ctx());
     let height = metrics.toolbar_height();
-    let (row, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
+    // The row and the hairline under it, on the line of the preview
+    // pane's.
+    let (band, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height + theme::HAIRLINE),
         egui::Sense::hover(),
     );
+    let (row, line) = band.split_top_bottom_at_y(band.top() + height);
+    crate::widgets::rule(ui, line);
     cx.tab_ui.toolbar_row = Some(row);
     let inner = row.shrink2(egui::vec2(metrics.space_toolbar_x, 0.0));
     // Left group, fixed.

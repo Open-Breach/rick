@@ -136,6 +136,16 @@ pub fn divider(ui: &mut egui::Ui, height: f32) {
     );
 }
 
+/// The hairline under a pane's toolbar, across `line`, a strip
+/// [`theme::HAIRLINE`] tall: the explorer's and the preview's are one line.
+pub fn rule(ui: &egui::Ui, line: egui::Rect) {
+    ui.painter().hline(
+        line.x_range(),
+        line.center().y,
+        theme::scheme(ui).hairline(),
+    );
+}
+
 /// A switch, 32 × 18: `accent/focus` with the knob at the right while on,
 /// `bg/switch-off` with it at the left while off. Paint only; the caller
 /// owns the click.
