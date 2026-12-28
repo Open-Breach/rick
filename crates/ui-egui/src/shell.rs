@@ -30,7 +30,7 @@ use types::{EntryId, Location};
 use crate::about::{self, AboutDialog};
 use crate::console::ConsoleUi;
 use crate::dnd::{Dnd, DragView, Source, Spring, Target, Zone};
-use crate::dock::DockSync;
+use crate::dock::{DockSync, Hand};
 use crate::extensions::ExtensionsDialog;
 use crate::host::{Ask, EguiHost};
 use crate::inline::{EditKind, RowEdit};
@@ -1070,7 +1070,8 @@ pub struct RickUi {
     /// preview, shown in every window that opens the tab.
     inspector_state: inspector::PaneState,
     /// The width the Preview tab's pane opens at, in points, where a test
-    /// gave one; [`PREVIEW_SHARE`] of the main area otherwise.
+    /// gave one; otherwise the share of the main area the user gave it
+    /// last, [`PREVIEW_SHARE`] before that.
     inspector_width: Option<f32>,
     /// The Properties dialogue, open or not.
     properties: properties::PropertiesDialog,
@@ -1162,7 +1163,8 @@ pub type Relaunch = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 /// How many dispatched intents are remembered.
 const RECENTS: usize = 64;
 /// The share of the main area, the window beside the side panel, that the
-/// preview pane opens at; the panes that are there keep the rest.
+/// preview pane opens at until the user has dragged its divider; the panes
+/// that are there keep the rest.
 const PREVIEW_SHARE: f32 = 1.0 / 3.0;
 /// From a workspace tab's left edge to its icon, and from the title's end
 /// to its right edge where the tab has no close button.
@@ -2463,12 +2465,15 @@ impl RickUi {
     }
 
     /// The share of the dock the existing panes keep when the Preview tab
-    /// opens: its pane takes [`PREVIEW_SHARE`] of the main area, or is
+    /// opens: its pane takes the share the user's last drag of its divider
+    /// gave it, [`PREVIEW_SHARE`] of the main area before one, or is
     /// [`inspector_width`](Self::inspector_width) wide where a test gave
     /// that: the dock puts the divider at the fraction and gives each side
     /// half of its width.
     fn preview_fraction(&self, window: WindowId) -> f32 {
-        let share = 1.0 - PREVIEW_SHARE;
+        let given = self.app.model().settings.preview.share;
+        let share = given.map_or(PREVIEW_SHARE, |share| f32::from(share) / 1000.0);
+        let share = 1.0 - share.clamp(0.05, 0.95);
         let (Some(pane), Some(w)) = (self.inspector_width, self.windows.get(&window)) else {
             return share;
         };
@@ -5948,6 +5953,15 @@ impl RickUi {
                 });
         });
         let may_focus = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let hand = ctx.input(|i| {
+            if i.pointer.any_released() {
+                Hand::LetGo
+            } else if i.pointer.any_down() {
+                Hand::Holds
+            } else {
+                Hand::Off
+            }
+        });
         let mut events = Vec::new();
         if self.pane_drag(ui, ctx, window) == Some(true) {
             // The model moved on: the tree follows it, there is nothing of
@@ -5960,6 +5974,7 @@ impl RickUi {
                 &mut self.app,
                 &mut events,
                 ctx.pointer_latest_pos(),
+                hand,
                 may_focus,
             );
         }
