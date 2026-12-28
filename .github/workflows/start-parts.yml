@@ -22,20 +22,19 @@ jobs:
         run: |
           export DYLD_LIBRARY_PATH="$PWD/target/release:$PWD/target/release/deps:$(rustc --print target-libdir)"
           mkdir folder && for i in $(seq 100); do echo x > "folder/file-$i.txt"; done
-          for i in 1 2 3; do ./target/release/start-loop folder 20; done
-          ./target/release/start-loop folder 300 &
-          pid=$!
+          for i in 1 2 3 4 5 6 7 8; do ./target/release/start-loop folder each; done
+          ./target/release/start-loop folder 20 | tail -1
+          top -l 2 -n 12 -o cpu | tail -14
+          for i in $(seq 60); do ./target/release/start-loop folder each > /dev/null; done &
           sleep 1
-          sample "$pid" 8 1 -mayDie -file sample.txt || true
+          for i in 1 2 3 4 5 6 7 8; do pid=$(pgrep -n start-loop) && sample "$pid" 1 1 -mayDie -file "sample-$i.txt" > /dev/null || true; done
           wait
-          ls -la /System/Library/Fonts | head -60
-          echo "::group::sample"; cat sample.txt | head -4000; echo "::endgroup::"
       - name: benchmark
         if: always()
         env: { RICK_BENCH_RECORD: "1" }
         run: |
           cargo test -p tests --release --test main --no-run
-          for i in 1 2 3 4 5 6 7; do cargo test -q -p tests --release --test main -- --ignored --nocapture --test-threads 1 startup_to_the_first_frame session_start; done
+          for i in 1 2 3 4 5; do cargo test -q -p tests --release --test main -- --ignored --nocapture --test-threads 1 startup_to_the_first_frame session_start; done
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: sample, path: sample.txt }
+        with: { name: sample, path: "sample-*.txt" }
