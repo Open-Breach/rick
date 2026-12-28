@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 to 3 (§13) are built: every plugin that ships as a library of its own is behind the C interface. The previewers for text, code, pictures and PDF, the local file system and the core actions are part of the binary and stay so. Since phase 4 (issue 394) a plugin is released by a version of its own, and with phase 5 (issue 395) the old loader and the shared kernel libraries are gone. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for them. Numbers marked *proposed* are open.
+Status: accepted by Serge on 2026-12-28, three days after his eight decisions (§12). Binding in the same way as SPEC.md; where the two disagree, the question goes into the pull request. It takes the place of `QUESTIONS.md 81`. Phases 1 to 4 (§13) are done, and what phase 5 builds is released with 0.7.0: every plugin that ships as a library of its own is behind the C interface and has a version of its own, and the old loader and the shared kernel libraries are gone. The previewers for text, code, pictures and PDF, the local file system and the core actions are part of the binary and stay so. Two things are missing. Phase 5 is done only when Serge says *stable from here* (issue 395), so the grace of §8 has not begun and the boundary may still change. And *Install* still waits for a restart (§9). Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 
@@ -12,19 +12,21 @@ In scope: what crosses the library boundary, how it may change over time, the pl
 
 Out of scope: a WASM host, plugins in a process of their own, permissions that are enforced, a store for third-party plugins, replacing a loaded plugin without a restart. The design keeps the first three possible (§11).
 
-## 2. Where it stands
+## 2. Where it stood
 
-- A plugin shares `types`, `runtime` and `ext` with the binary as Rust dynamic libraries. Rust has no stable binary layout, so the host refuses a plugin whose `rick`, `toolchain` or `api_version` is not its own. In practice a build of a plugin loads in one build of Rick.
-- `API_VERSION` does not cover all of the contract. Until 2026-12-25 `ext` re-exported the whole of `platform`, and on 2026-12-02 the method `watch_accent` of a platform trait was replaced (`32175d8`) while the API version stayed at 25. The check on `rick` is what protects a release today.
+Up to 0.6.2, and why it changed:
+
+- A plugin shared `types`, `runtime` and `ext` with the binary as Rust dynamic libraries. Rust has no stable binary layout, so the host refused a plugin whose `rick`, `toolchain` or `api_version` was not its own. In practice a build of a plugin loaded in one build of Rick.
+- `API_VERSION` did not cover all of the contract. Until 2026-12-25 `ext` re-exported the whole of `platform`, and on 2026-12-02 the method `watch_accent` of a platform trait was replaced (`32175d8`) while the API version stayed at 25. The check on `rick` was what protected a release.
 - The contract holds types that exist only inside one Rust build: ids and labels as `&'static str`, closures (`Form.preview`, `Selector.matches`, `Continuation`), borrowed returns (`text_layer`, `columns`), trait objects, and types of `tokio`, `futures` and `smallvec`.
-- On 2026-11-18 a C ABI was put aside, because it rewrites the `ext` boundary and every plugin while the API still moves. Since then versions 23 to 26 only added to the contract, as 22 had three days earlier. Version 27, the first part of phase 1, replaced two methods, and what follows of phase 1 changes more; the traits settle when it is done. §4 answers the first objection: the traits stay.
-- Release 0.6.2 carries 36 plugin packages, about 276 MB.
+- On 2026-11-18 a C ABI was put aside, because it rewrites the `ext` boundary and every plugin while the API still moves. Since then versions 23 to 26 only added to the contract, as 22 had three days earlier. Version 27, the first part of phase 1, replaced two methods, and the rest of phase 1 changed more. §4 answers the first objection: the traits stay.
+- Release 0.6.2 carried 36 plugin packages, about 276 MB.
 
-What is not general enough:
+What was not general enough:
 
-- **Rick knows plugins by name.** Until 2026-12-25 it chose a plugin's icon, a provider's section and the archive job's icon that way. It gave their actions their icons and their places in the menus by id or group name as well. It also handed a rename of several entries, the console of a script, the start of an AppImage and Enter in the Trash to four actions it knew by id; each declares that role now. What is left: `app/src/integration.rs` runs the installer's command `install-rick`, and `app/src/thumbnails.rs` names `preview-office`, whose thumbnails are drawn one at a time.
+- **Rick knew plugins by name.** Until 2026-12-25 it chose a plugin's icon, a provider's section and the archive job's icon that way. It gave their actions their icons and their places in the menus by id or group name as well. It also handed a rename of several entries, the console of a script, the start of an AppImage and Enter in the Trash to four actions it knew by id; each declares that role now. What is left: `app/src/integration.rs` runs the installer's command `install-rick`, and `app/src/thumbnails.rs` names `preview-office`, whose thumbnails are drawn one at a time.
 - **Three form models.** Until 2026-12-25 `SettingKind`, `ConnectionFieldKind` and `FieldKind` described the same fields three times. Since then there is `FieldKind` alone.
-- **Contributions that are no extension point.** Virtual locations and connectors are counted as `provider`; settings and commands are counted as nothing.
+- **Contributions that are no extension point.** Virtual locations and connectors count as `provider`; settings and commands count as nothing. The points still count so; the list of contributions in `plugin.toml` (§7) names virtual locations, settings and commands by kinds of their own, but no connectors.
 
 ## 3. Principles
 
@@ -44,7 +46,7 @@ plugin code ── ext traits ── SDK adapter ══ C interface ══ host 
 
 - **`plugin-abi`** — the C structures (§5), the names, arguments and types of the calls (§6), the protocol version, and the safe wrappers through which both sides read the structures and make the calls. No other content.
 - **`plugin-sdk`** — what a plugin depends on: the `ext` traits, linked into the plugin, the adapter that answers calls by calling them, and the plugin side of jobs, logging, translations and settings.
-- **`plugins-native`** — gains the host adapter: for every contribution an object that implements the `ext` trait by calling the plugin. To `app` a plugin of the new kind, a plugin of the old kind and a built-in look the same.
+- **`plugins-native`** — has the host adapter: for every contribution an object that implements the `ext` trait by calling the plugin. To `app` a plugin and a built-in look the same.
 
 The adapters hide what cannot cross. A closure becomes a handle that is called back; a borrowed return is copied and kept by the adapter; an id that arrives as text is interned as `ProviderId::intern` does today; a stream becomes a series of events. So most plugin code is expected to stay as it is; what must change first is listed in §7.
 
@@ -171,7 +173,7 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 
 `plugin.toml` says everything Rick needs to show about a plugin before its code is loaded.
 
-- For a plugin of the new kind, **`protocol` and `protocol_min`** take the place of `rick`, `toolchain` and `api_version` as what decides: the protocol the plugin was built with and the oldest it can work with. `rick` and `toolchain` stay as information. A plugin of the old kind is refused since phase 5, by its `rick`.
+- **`protocol` and `protocol_min`** take the place of `rick`, `toolchain` and `api_version` as what decides: the protocol the plugin was built with and the oldest it can work with. `rick` and `toolchain` stay as information. A plugin without them is of the kind before this interface; it is refused since phase 5, and its `rick` says what it was built for.
 - **Unknown keys are ignored**, so an older Rick reads the manifest of a newer plugin and can say what is wrong with it. Rick does so since 2026-12-25. Rick 0.6.2 and older refuse a file with an unknown key and show only the plugin's name and that it was built for another Rick.
 - **`icon`** — a name from the icon set, as `places.toml` stores one. Without it the plugin gets the puzzle piece.
 - *(done)* **Contributions** are one list (§12, decision 8), each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu, default shortcut and what Rick hands over to it (a rename of several entries, a script's console, the start of a program, a restore from the Trash); providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
@@ -221,8 +223,8 @@ The draft proposed to open no library before the first frame, to load them after
 
 Two parts are there either way:
 
-- **The registry takes contributions after the start.** Badges, columns and menu entries of a plugin that arrives late appear without a restart. This is also what lets *Install* take effect at once, where the id was not loaded in this run; replacing a loaded plugin still needs a restart. It replaces the restart of `specs/plugin-distribution.md` §1, §7 and §8 for a first install and comes when this draft is accepted; until then *Install* waits for a restart as those sections say.
-- **A tab waits for its plugin.** Today a restored tab whose provider is missing is sent to Home. A tab whose provider is declared by an enabled plugin shows its loading state until the plugin is there, and falls back to Home, with the note it has today, only when the plugin fails. While it waits, the session keeps the tab's own location.
+- **The registry takes contributions after the start.** Badges, columns and menu entries of a plugin that arrives late appear without a restart. This is also what lets *Install* take effect at once, where the id was not loaded in this run; replacing a loaded plugin still needs a restart. It is to replace the restart of `specs/plugin-distribution.md` §1, §7 and §8 for a first install. That part of *Install* is not built yet; until it is, *Install* waits for a restart as those sections say.
+- **A tab waits for its plugin.** Before, a restored tab whose provider was missing was sent to Home. A tab whose provider is declared by an enabled plugin shows its loading state until the plugin is there, and falls back to Home, with a note, only when the plugin fails. While it waits, the session keeps the tab's own location.
 
 ## 10. What it costs, and the gate
 
@@ -256,13 +258,13 @@ What a start costs today, the baseline: the benchmark `startup-plugins` (`BENCHM
 | Memory of one idle plugin, and the size of its file | recorded, judged by Serge |
 | An idle window | no CPU |
 
-If they do not hold, the work stops there, phase 1 is kept, and the boundary stays as it is.
+If they had not held, the work would have stopped there. One did not, by 0.05 ms on Windows (the actions of a full context menu), and the work went on all the same; the numbers are in `BENCHMARKS.md`.
 
 ## 11. Risks and what stays possible
 
 - **A native plugin can still take Rick down.** A crash in a plugin is a crash of the process. The boundary does not change that, nor what a plugin may touch.
-- **A plugin gets larger**, since it carries what it shared before. The three kernel libraries and the shared standard library go in exchange, once the last plugin has moved.
-- **Two loaders for a while.** During phase 3 both kinds load side by side. They are built with different compiler flags (`prefer-dynamic`), so the bundler builds them in separate runs. A plugin that links another one (the e-book preview the markup preview, *Compress* the archives) is built in a run of its own before it, since the library would otherwise have two entry points. A moved plugin names every feature of its libraries that it needs: those the rest of the workspace turns on no longer reach it.
+- **A plugin is larger than before**, since it carries what it shared. The three kernel libraries and the shared standard library went in exchange.
+- **One entry point for each library.** The bundler builds the plugins apart from the binary, with the feature that gives each its entry point. A plugin that links another one (the e-book preview the markup preview, *Compress* the archives) is built in a run of its own before it, since the library would otherwise have two entry points. A plugin names every feature of its libraries that it needs: those the rest of the workspace turns on do not reach it.
 - **Unsafe code** is allowed in `platform`, in `sys`, which was cut out of it, and, for the loader, in `plugins-native`; the host adapter there uses the wrappers of `plugin-abi`. The C interface needs it in `plugin-abi` and in the thin layer of the SDK too (§12, decision 4). `specs/engineering.md` says so.
 - **Two copies of one library.** `pdfium-render` guards pdfium with a lock of its own. The binary (PDF) and the Office plugin each carry a copy, so two locks guard one loaded pdfium. That is so today and stays so; it needs a lock the host lends, or one user of pdfium.
 - **macOS ends a process with too many libraries.** It has 512 keys for data of a thread, and each library that has such data takes one. That is far above what Rick loads, and a run of the tests that loaded every plugin in every test reached it.
@@ -286,10 +288,10 @@ Made by Serge on 2026-12-25.
 
 One issue each, in this order.
 
-1. **The contract cleaned up** (issue 391) (§7 without the protocol numbers and *What the boundary needs from the traits*; the services and late registration of §9). Useful by itself; the boundary stays the one of today.
-2. **The boundary proven** (issue 392) (§4 to §6, §10, and for the new kind the protocol numbers of §7 and the load check of §8) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
+1. *(done)* **The contract cleaned up** (issue 391) (§7 without the protocol numbers and *What the boundary needs from the traits*; the services and late registration of §9). Useful by itself; the boundary stayed the one before.
+2. *(done)* **The boundary proven** (issue 392) (§4 to §6, §10, and for the new kind the protocol numbers of §7 and the load check of §8) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
 3. *(done)* **The plugins moved** (issue 393), a few at a time, both loaders side by side, each after the changes of §7 it needs.
 4. *(done)* **Releases and the registry** (issue 394) (the rest of §8): plugins with versions of their own, old packages tested against every new Rick, and the question before a third-party plugin loads (`specs/system-integration.md` §9).
-5. *(done but for the promise of §8, which waits for the release)* **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
+5. *(built; done when Serge says that the promise of §8 begins)* **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
 
-When this draft is accepted, `SPEC.md` gets its row, and `specs/plugins.md`, `specs/plugin-distribution.md`, `specs/core-types.md`, `specs/architecture.md`, `specs/engineering.md` and `specs/open.md` are brought in line with it in the same pull request.
+With the acceptance `SPEC.md` got its row, and `specs/plugins.md`, `specs/plugin-distribution.md`, `specs/core-types.md`, `specs/architecture.md`, `specs/engineering.md` and `specs/open.md` were brought in line.

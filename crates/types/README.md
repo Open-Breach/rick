@@ -11,4 +11,4 @@ single kernel `Error`. It performs no I/O, spawns no threads and knows
 nothing about any operating system; it depends on no other Rick crate and only
 on `bitflags` and `thiserror` from the ecosystem, so every other crate in the
 workspace may depend on it. The binary has one copy of it, and so has every
-plugin library (specs/plugin-boundary.md §2).
+plugin library (specs/plugin-boundary.md §4).

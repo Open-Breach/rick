@@ -1,8 +1,10 @@
 # Core types and extension traits
 
-Related: specs/architecture.md, specs/gui-preview.md
+Related: specs/architecture.md, specs/gui-preview.md, specs/plugin-boundary.md
 
 First cut of the contract between the kernel and the extensions. Names and shapes are binding; signatures may gain parameters as the implementation learns, but only through a spec change. Everything here is `Send + Sync`; async methods are written with the `async_trait` attribute so the traits stay usable as `dyn` objects (`Arc<dyn Provider>`), to be replaced by native `async fn` once `dyn`-compatible async traits are stable; streamed results use `BoxStream` from `futures`.
+
+The traits are what the author of an extension writes against, built in or not. Between Rick and a plugin library they are carried by the C interface of `specs/plugin-boundary.md`, with an adapter on each side; what changes here and has to reach a plugin is added there too, by the rules of its §5 and §6.
 
 The supporting types the signatures name without defining them here (`ListOptions`, `WriteOptions`, `RemoveMode`, `LinkKind`, `CopyOptions`, `Badge`, `Color`, `ColumnDef`, `ColumnId`, `CellValue`, `PanelSection`, `DecorateCtx`, `PaneId`, `Invocation`, `Shortcut`, `UiHost`, `RenderRequest`, `TextLayer`, `TextBlock`, `TextureId`, `Transport`, `SearchScope`, `QueryKind`, `Filter`, `SearchHit`, `SettingsSchema`, `Version`) are defined and documented in crate `ext`, with the smallest shape that makes the trait usable. Their shapes are binding as implemented; a change to one goes through a numbered question like a change to a signature.
 
@@ -181,11 +183,19 @@ pub trait Decorator: Send + Sync + 'static {
     fn applies_to(&self, loc: &Location) -> bool;
     /// Extra columns this decorator can fill (e.g. Git status).
     fn columns(&self) -> &[ColumnDef];
-    /// Called for each visible batch. Must return fast; slow lookups return
-    /// `Pending` and complete later through `ctx.publish`.
+    /// Whether `decorate` looks at the entries it gets; one that does not is
+    /// handed none.
+    fn reads_entries(&self) -> bool { true }
+    /// Called with the entries as they are listed, in pieces small enough that
+    /// a big folder does not hold up a frame. Must return fast; slow lookups
+    /// return `Pending` and complete later through `ctx.publish`.
     fn decorate(&self, entries: &[Entry], ctx: &DecorateCtx) -> Vec<(EntryId, Decoration)>;
     /// Optional section for the info panel.
     fn panel(&self, entry: &Entry) -> Option<PanelSection>;
+    /// Hands over `tell`, which the decorator calls, from any thread, when
+    /// `applies_to`, `panel` or `invalidates_on` would answer something else
+    /// than before.
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {}
     /// Locations whose changes stale this decorator's cache for `loc` (the
     /// `.git` directory of a work tree); the kernel watches them for the pane.
     fn invalidates_on(&self, loc: &Location) -> Vec<Location>;
@@ -224,7 +234,12 @@ pub trait Action: Send + Sync + 'static {
     fn label(&self) -> &str;
     fn group(&self) -> ActionGroup;
     fn default_shortcut(&self) -> Option<Shortcut>;
+    /// What Rick hands over to it (a rename of several entries, a script's
+    /// console, the start of a program, a restore from the Trash), if anything.
+    fn role(&self) -> Option<ActionRole> { None }
     fn availability(&self, ctx: &ActionCtx) -> Availability;
+    /// What answers `availability` for all actions of the extension at once.
+    fn together(&self) -> Option<Arc<dyn Together>> { None }
     /// Runs on the app thread; anything long is spawned as a Job through `jobs`.
     fn run(&self, ctx: ActionCtx, jobs: &JobRunner, ui: &dyn UiHost) -> Result<ActionOutcome, Error>;
 }
@@ -232,7 +247,7 @@ pub trait Action: Send + Sync + 'static {
 pub trait UndoCommand: Send { fn undo(&self, jobs: &JobRunner) -> Result<(), Error>; fn redo(&self, jobs: &JobRunner) -> Result<(), Error>; fn label(&self) -> String; }
 ```
 
-*A form field can take its value from the clipboard.* An action asks the user through `UiHost::form`, which shows an `ext::Form`, and a `Field` of it may carry one clipboard rule: a regular expression. When the form opens the UI reads the clipboard's text once; where the trimmed text matches a field's rule the field opens with the match — the first capture group where the rule has one, the whole match otherwise — in place of its written value. The rule is searched for in the text, so one that is to take the whole text anchors itself (`^…$`). Without a match, without text on the clipboard, or without a clipboard, the field opens as written; so does a field whose rule is no regular expression, with a line in the log. Once, on opening: the clipboard is not watched while the dialogue shows. One rule per field, and a rule fills its own field and no other. A rule is for a field whose value is text — a line of text, a folder, a file — and does nothing on any other kind. The rule is part of the extension contract: the API version is 22 with it, every plugin is rebuilt against it, and one built against 21 is refused.
+*A form field can take its value from the clipboard.* An action asks the user through `UiHost::form`, which shows an `ext::Form`, and a `Field` of it may carry one clipboard rule: a regular expression. When the form opens the UI reads the clipboard's text once; where the trimmed text matches a field's rule the field opens with the match — the first capture group where the rule has one, the whole match otherwise — in place of its written value. The rule is searched for in the text, so one that is to take the whole text anchors itself (`^…$`). Without a match, without text on the clipboard, or without a clipboard, the field opens as written; so does a field whose rule is no regular expression, with a line in the log. Once, on opening: the clipboard is not watched while the dialogue shows. One rule per field, and a rule fills its own field and no other. A rule is for a field whose value is text — a line of text, a folder, a file — and does nothing on any other kind. The rule is part of the extension contract, which has it since API version 22.
 
 **Previewer** — turns an entry into something the preview pane can show:
 
@@ -277,7 +292,9 @@ pub enum PreviewControl {
     // A pane leaves out a control it does not know.
 }
 
-pub enum Frame { Rgba { width: u32, height: u32, data: Arc<[u8]> }, Text(TextBlock), External(TextureId) }
+/// `Buffer` is bytes that may be a plugin's own memory, given back on drop. A
+/// texture (`External`) cannot come from a plugin library.
+pub enum Frame { Rgba { width: u32, height: u32, data: Buffer }, Text(TextBlock), External(TextureId) }
 
 /// Text the UI lays out itself. `spans` are coloured byte ranges the previewer
 /// computed (syntax highlighting); `RenderRequest.dark` tells it which theme.
@@ -303,6 +320,8 @@ pub struct Query { pub text: String, pub root: Option<Location>, pub kind: Query
 **Registration** — how a crate like `ext-git` contributes to several points at once:
 
 ```rust
+/// `api_version` is information: what decides whether a plugin loads is the
+/// protocol in its `plugin.toml` (`specs/plugin-boundary.md` §8).
 pub struct Manifest { pub id: ExtId, pub name: &'static str, pub version: Version, pub api_version: u32, pub requires: Capabilities }
 
 pub trait Extension: Send + Sync + 'static {
@@ -316,6 +335,9 @@ impl Registry {
     pub fn action(&mut self, a: Arc<dyn Action>);
     pub fn previewer(&mut self, p: Arc<dyn Previewer>);
     pub fn search_index(&mut self, s: Arc<dyn SearchIndex>);
+    /// The services Rick lends an extension: the trash, secrets, volumes and
+    /// what else `specs/plugin-boundary.md` §9 lists.
+    pub fn host(&self) -> Option<&Arc<dyn Host>>;
     pub fn settings(&mut self, schema: SettingsSchema);   // renders in the Settings screen, stored in the extension's TOML
 }
 ```

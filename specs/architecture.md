@@ -1,6 +1,6 @@
 # Architecture
 
-Related: specs/core-types.md, specs/plugins.md, specs/engineering.md, specs/scope.md, specs/ext-ssh.md, specs/gui-dialogues.md
+Related: specs/core-types.md, specs/plugins.md, specs/plugin-boundary.md, specs/engineering.md, specs/scope.md, specs/ext-ssh.md, specs/gui-dialogues.md
 
 Rick is a small kernel with five extension points; every feature, built in or third party, plugs into them, and dependencies only point down the layers.
 
@@ -25,7 +25,7 @@ A packaged feature implements `Extension`: a manifest (id, version, settings sch
 ## Module rules
 
 1. One crate, one noun; split before it needs a second README section.
-2. Extensions depend on `ext` and `types` only; the core never depends on an extension.
+2. Extensions depend on `ext`, `types` and `sys` only, for the entry point of their plugin library on `plugin-sdk`, and on another extension's crate only where `deny.toml` allows the pair (the e-book preview on the markup preview, *Compress* on the archives); the core never depends on an extension.
 3. No thread spawn outside `runtime`; every background task is a cancellable, prioritised job.
 4. Extensions return data and jobs and never draw; a panel contributed by an extension is a `Panel` trait that lives in `ui-egui` only.
 5. `OsStr` for names everywhere; `cfg(target_os)` only inside `vfs-local`, `sys` and `platform`.
@@ -106,7 +106,7 @@ One Cargo workspace, one crate per concern, grouped by layer. Kernel crates carr
 - `ext-search-walk` — the non-indexed subdirectory search via the `ignore` walker.
 - `ext-search-windows`, `ext-search-spotlight`, `ext-search-tracker`, `ext-search-baloo` — one connector per platform index.
 
-Compiled into the binary: `vfs-local`, `ext-preview-text`, `ext-preview-code`, `ext-preview-image`, `ext-preview-pdf` and `ext-action-core`. Every other `ext-*` crate builds as a plugin library into the plugins directory; the Cargo features on the binary remain for a build that compiles a plugin in instead.
+Compiled into the binary: `vfs-local`, `ext-preview-text`, `ext-preview-code`, `ext-preview-image`, `ext-preview-pdf` and `ext-action-core`. Every other `ext-*` crate builds as a plugin library into the plugins directory, behind the C interface of [`specs/plugin-boundary.md`](plugin-boundary.md) and with nothing shared with the binary; the Cargo features on the binary remain for a build that compiles a plugin in instead.
 
 Naming rule: a crate that contributes to one extension point carries that point as its prefix (ext-preview-pdf). A crate that is a feature in the user's eyes and contributes to several points, like Git, carries only the feature name (ext-git) and registers a Decorator, an Action group, a Previewer or whatever it needs from one manifest; the user installs, enables and disables it as one thing.
 
@@ -121,7 +121,7 @@ These govern how the crates fit together. They are the decisions an implementer 
 - **Unidirectional state flow.** The UI never mutates the model directly. It emits `Command` values; `app` handles them, updates the model and publishes `Event`s; the UI re-renders from the model. The model is the single source of truth for everything the window shows. Undo/redo is a log of reversible commands kept in `app`.
 - **Every long operation is a Job.** A directory listing, a copy, a search, a preview decode: each runs as a `Job` with a cancellation token, a progress channel and a result. Listings stream entries in batches so the UI shows the first screen before the walk finishes; switching away from a location cancels its jobs. Cancelling drops the job's future, so a job that never polls its token still stops at its next await point and its handle resolves with `Error::Cancelled`. A job that leaves partial state behind, such as a half-written copy target, must check the token before each irreversible step or hold a guard whose `Drop` undoes or finishes that step, because being dropped is its only notice. Long synchronous work on the compute pool cannot be dropped mid-call and checks `is_cancelled()` between chunks. Listings, their change watches and decorator lookups are jobs for cancellation and progress but are not listed in the operations area, which shows the jobs an action, an undo or a redo started; their output is the event stream.
 - **Platform code lives in `platform` and `sys` only.** No `cfg(target_os)` anywhere else. `sys` has the plain system calls, `platform` what belongs to the desktop. Other crates program against the `platform` traits (trash, open-with, file properties, config dir, native dialogs) and the tests run with a fake implementation.
-- **The extension traits are a versioned contract.** The traits in `ext` and the manifest format carry a version. Any breaking change bumps it; the plugin host refuses manifests it does not understand and says so in the Extensions screen.
+- **What crosses to a plugin is a versioned contract that only grows.** A plugin library meets Rick in the C interface of [`specs/plugin-boundary.md`](plugin-boundary.md), whose protocol goes up by one with every addition. The plugin host loads a plugin whose range of protocols meets its own, refuses any other before it opens the library, and says so in the Extensions screen. The traits in `ext` and the manifest format carry a version of their own, the API version; any breaking change bumps it, and it decides nothing about loading.
 - **Optional extensions are Cargo features.** `rick` builds with the kernel alone; each `ext-*` crate is a feature on the binary, default-on for built-ins, so a minimal build and a full build come from the same workspace.
 - **Milestones have acceptance tests.** Each step in the build order ends with an executable acceptance test (listing 200k entries under the target, a round-trip copy with cancellation, a plugin loaded from a manifest). The next step does not start until it passes.
 - **No shared mutable state across threads without an owner.** Caches, indexes and watchers are owned by one component that exposes a message or async API; `Arc<Mutex<_>>` across crate boundaries is a design smell to justify in a comment.
