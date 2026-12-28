@@ -1,5 +1,5 @@
 //! Discovery of the plugins directories, the manifest checks and the loading
-//! of every plugin at start.
+//! of every plugin at start, and of one that is installed later.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -166,6 +166,18 @@ impl Options {
 pub struct Host {
     plugins: Vec<Plugin>,
     loaded: Vec<Arc<Loaded>>,
+    claims: Claims,
+}
+
+/// What the plugins of this run hold.
+#[derive(Debug, Default)]
+struct Claims {
+    /// The folder of the plugin that has each id, loaded or disabled.
+    taken: BTreeMap<String, PathBuf>,
+    /// The library of each id that was opened. It stays mapped, whatever
+    /// became of the plugin, and the system gives the mapped one back when
+    /// a file is opened at the same path.
+    opened: BTreeMap<String, PathBuf>,
 }
 
 /// A plugin directory before its checks.
@@ -174,6 +186,16 @@ struct Candidate {
     dir: PathBuf,
     /// What its manifest file holds, or why there is none to read.
     text: Result<String, ManifestError>,
+}
+
+impl Candidate {
+    fn of(source: Source, dir: PathBuf) -> Self {
+        Self {
+            source,
+            text: manifest::text(&dir.join(MANIFEST_FILE)),
+            dir,
+        }
+    }
 }
 
 impl Host {
@@ -199,11 +221,11 @@ impl Host {
         // Per-user plugins claim their ids first, so one beside the binary
         // with the same id is shadowed.
         candidates.sort_by_key(|c| std::cmp::Reverse(c.source));
-        let mut taken: BTreeMap<String, PathBuf> = BTreeMap::new();
+        let mut claims = Claims::default();
         let mut plugins = Vec::new();
         let mut loaded = Vec::new();
         for candidate in candidates {
-            let (plugin, library) = process(candidate, options, &mut taken);
+            let (plugin, library) = process(candidate, options, &mut claims);
             plugins.push(plugin);
             loaded.extend(library);
         }
@@ -217,14 +239,55 @@ impl Host {
             .collect();
         for plugin in &mut plugins {
             if plugin.status == PluginStatus::Untrusted
-                && let Some(winner) = taken.get(&plugin.id).filter(|dir| dirs.contains(*dir))
+                && let Some(winner) = claims
+                    .taken
+                    .get(&plugin.id)
+                    .filter(|dir| dirs.contains(*dir))
             {
                 plugin.status = PluginStatus::Refused(shadowed(winner));
             }
         }
         plugins.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.dir.cmp(&b.dir)));
         loaded.sort_by(|a, b| a.manifest().id.0.cmp(b.manifest().id.0));
-        Self { plugins, loaded }
+        Self {
+            plugins,
+            loaded,
+            claims,
+        }
+    }
+
+    /// Loads the plugin in the per-user folder `dir` while Rick runs: the
+    /// checks of the start, by what `options` say now, and the plugin's row
+    /// with the plugin when it is loaded (specs/plugin-boundary.md §9).
+    ///
+    /// `None` when that is for the next start: a plugin of this id was
+    /// loaded in this run, or a library opened in the folder, which stays; or
+    /// another folder has the id, and the start says which of the two wins.
+    pub fn add(&mut self, dir: &Path, options: &Options) -> Option<(Plugin, Option<Arc<Loaded>>)> {
+        let mut opened = self.claims.opened.values();
+        if opened.any(|library| library.starts_with(dir)) {
+            return None;
+        }
+        let candidate = Candidate::of(Source::PerUser, dir.to_owned());
+        let toml = candidate.text.as_deref().ok().map(PluginToml::parse);
+        if let Some(Ok(toml)) = toml {
+            let Claims { taken, opened } = &self.claims;
+            let elsewhere = taken
+                .get(&toml.id)
+                .is_some_and(|other| other != dir && other.is_dir());
+            if elsewhere || opened.contains_key(&toml.id) {
+                return None;
+            }
+            // Of a folder that is gone.
+            self.claims.taken.remove(&toml.id);
+        }
+        // What the folder held before is not there any more.
+        self.claims.taken.retain(|_, folder| folder != dir);
+        self.plugins.retain(|plugin| plugin.dir != dir);
+        let (plugin, loaded) = process(candidate, options, &mut self.claims);
+        self.plugins.push(plugin.clone());
+        self.loaded.extend(loaded.clone());
+        Some((plugin, loaded))
     }
 
     /// The table: every plugin found, in directory order, beside the binary
@@ -268,11 +331,7 @@ fn scan(source: Source, dir: &Path) -> Vec<Candidate> {
         .collect();
     dirs.sort();
     dirs.into_iter()
-        .map(|dir| Candidate {
-            source,
-            text: manifest::text(&dir.join(MANIFEST_FILE)),
-            dir,
-        })
+        .map(|dir| Candidate::of(source, dir))
         .collect()
 }
 
@@ -307,7 +366,7 @@ fn unread(candidate: Candidate, head: Head, reason: String) -> Plugin {
 fn process(
     candidate: Candidate,
     options: &Options,
-    taken: &mut BTreeMap<String, PathBuf>,
+    claims: &mut Claims,
 ) -> (Plugin, Option<Arc<Loaded>>) {
     let text = match &candidate.text {
         Ok(text) => text,
@@ -332,7 +391,7 @@ fn process(
     };
     let span = info_span!("plugin", id = %toml.id, dir = %candidate.dir.display());
     let _enter = span.enter();
-    let (status, loaded) = match check_and_load(&toml, &candidate, options, taken) {
+    let (status, loaded) = match check_and_load(&toml, &candidate, options, claims) {
         Ok(Checked::Loaded(plugin)) => {
             info!("loaded");
             (PluginStatus::Loaded, Some(plugin))
@@ -475,7 +534,7 @@ fn check_and_load(
     toml: &PluginToml,
     candidate: &Candidate,
     options: &Options,
-    taken: &mut BTreeMap<String, PathBuf>,
+    claims: &mut Claims,
 ) -> Result<Checked, String> {
     let dir = candidate.dir.as_path();
     // The protocols first, and from the manifest alone: the library of a
@@ -487,7 +546,7 @@ fn check_and_load(
     }
     // Those of a newer Rick are none of this one's.
     let (points, platforms) = (toml.known_points(), toml.known_platforms());
-    if let Some(winner) = taken.get(&toml.id) {
+    if let Some(winner) = claims.taken.get(&toml.id) {
         return Err(shadowed(winner));
     }
     if options.compiled_in.contains(&toml.id) {
@@ -510,7 +569,7 @@ fn check_and_load(
     }
     // The id is claimed from here on, disabled or not: a disabled per-user
     // plugin still stands for its id.
-    taken.insert(toml.id.clone(), dir.to_owned());
+    claims.taken.insert(toml.id.clone(), dir.to_owned());
     if disabled {
         return Ok(Checked::Disabled);
     }
@@ -531,8 +590,12 @@ fn check_and_load(
             load_with_folder_named(dir, LoadError::Open(error), load)
         }
         outcome => outcome,
+    };
+    // Where the loader refused the file, nothing of it is mapped.
+    if !matches!(loaded, Err(LoadError::Open(_))) {
+        claims.opened.insert(toml.id.clone(), path.clone());
     }
-    .map_err(|e| e.to_string())?;
+    let loaded = loaded.map_err(|e| e.to_string())?;
     let manifest = loaded.manifest();
     if manifest.id.0 != toml.id {
         return Err(format!(
