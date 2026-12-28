@@ -553,8 +553,9 @@ pub enum Command {
     /// Unpack a plugin package — an `.rkp` file, a zip archive of a
     /// plugin's folder — into the per-user plugins folder, as *Install
     /// from file…* of the Extensions dialogue asks. Nothing is checked and
-    /// nothing is asked; a plugin of the same folder name is replaced, and
-    /// the next start loads what is there. Answered by
+    /// nothing is asked before it is there; a plugin of the same folder name
+    /// is replaced. It is loaded at once, or by the next start where a
+    /// plugin of its id was loaded in this run. Answered by
     /// `Event::PluginInstalled`.
     InstallPlugin(PathBuf),
     /// Delete the folder of a user's plugin, by the path its row gives:

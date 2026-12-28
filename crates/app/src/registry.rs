@@ -850,6 +850,7 @@ impl App {
             plugins::PACKAGE_EXTENSION
         ));
         let dir = self.plugins_dir();
+        let loading = self.loading();
         let tx = self.mailbox.clone();
         let handle = self.jobs.spawn_named(
             t!("suggest-install-plugin", name = name),
@@ -871,18 +872,19 @@ impl App {
                     let package = package.clone();
                     runtime::handle()
                         .spawn_blocking(move || {
-                            let unpacked = plugins::unpack(&package, &dir, Origin::Registry, None);
+                            let unpacked = plugins::unpack(&package, &dir, Origin::Registry, None)
+                                .map(|(plugin, record)| (loading.load(plugin), record));
                             // The package has done its work either way.
                             let _ = std::fs::remove_file(&package);
                             unpacked
                         })
                         .await
                 };
-                let (plugin, record) = unpacked
+                let (arrived, record) = unpacked
                     .map_err(|join| plugins::failure(join.to_string()))?
                     .map_err(|error| plugins::failure(error.to_string()))?;
                 tx.send(Msg::PluginRecord(record));
-                tx.send(Msg::PluginInstalled(Ok(Box::new(plugin))));
+                tx.send(Msg::PluginInstalled(Ok(Box::new(arrived))));
                 Ok(())
             },
         );
@@ -928,6 +930,7 @@ impl App {
         let downloads = run.cache_dir.join(DOWNLOADS_DIR);
         let package = downloads.join(&name);
         let dir = self.plugins_dir();
+        let loading = self.loading();
         let tx = self.mailbox.clone();
         self.jobs.spawn_named(
             t!("suggest-install-plugin", name = name),
@@ -947,17 +950,18 @@ impl App {
                     let package = package.clone();
                     runtime::handle()
                         .spawn_blocking(move || {
-                            let unpacked = plugins::unpack(&package, &dir, Origin::Url, Some(url));
+                            let unpacked = plugins::unpack(&package, &dir, Origin::Url, Some(url))
+                                .map(|(plugin, record)| (loading.load(plugin), record));
                             let _ = std::fs::remove_file(&package);
                             unpacked
                         })
                         .await
                 };
-                let (plugin, record) = unpacked
+                let (arrived, record) = unpacked
                     .map_err(|join| plugins::failure(join.to_string()))?
                     .map_err(|error| plugins::failure(error.to_string()))?;
                 tx.send(Msg::PluginRecord(record));
-                tx.send(Msg::PluginInstalled(Ok(Box::new(plugin))));
+                tx.send(Msg::PluginInstalled(Ok(Box::new(arrived))));
                 Ok(())
             },
         );

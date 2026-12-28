@@ -9,6 +9,12 @@
 //! folders get the new badges and cells, a preview nothing claimed is
 //! opened again, the side panel lists the new roots.
 //!
+//! A plugin that is installed, or that the user allows, while Rick runs
+//! comes this way: the job that unpacked it has the plugin host load it
+//! ([`PluginLoader`]), where no plugin of its id was loaded in this run,
+//! and hands the application its row and the extension ([`Arrived`]).
+//! What the host leaves to the next start waits for it as *Installed*.
+//!
 //! A tab at a place of a plugin that is still being loaded ([`Awaited`])
 //! waits for it: it has no listing, so it shows its loading state, and it
 //! keeps its location, in the session file too. When the plugin arrives
@@ -17,6 +23,7 @@
 //! restored tab has whose provider is not there.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ext::{ConnectionSection, Extension, Level, Registry, t};
@@ -27,7 +34,65 @@ use vfs::Mounts;
 use vfs_rick::{RickProvider, Virtual, view_name};
 
 use crate::decor::follow_decorators;
-use crate::{App, Event, connections_of, follow_indexes, thumbnails};
+use crate::trust::Trust;
+use crate::{
+    App, Event, Msg, Plugin, PluginStatus, connections_of, follow_indexes, plugins, thumbnails,
+};
+
+/// What the plugin host made of a plugin's folder while Rick runs.
+pub struct Arrived {
+    /// The plugin's row.
+    pub plugin: Plugin,
+    /// The plugin, where it was loaded.
+    pub extension: Option<Arc<dyn Extension>>,
+}
+
+/// By what the plugin host decides about a plugin that comes while Rick
+/// runs: what the user says now, and not what they said at the start.
+#[derive(Debug, Clone)]
+pub struct Terms {
+    /// The ids the user disabled.
+    pub disabled: Vec<String>,
+    /// Which of the user's plugins may be loaded.
+    pub trust: Trust,
+}
+
+/// Loads the plugin in a folder of the per-user plugins folder, with the
+/// checks of the start; `None` when it is for the next start, because a
+/// plugin of its id was loaded in this run. Called on a thread that may
+/// block.
+pub type PluginLoader = Arc<dyn Fn(&Path, Terms) -> Option<Arrived> + Send + Sync>;
+
+/// What a job needs to have a plugin loaded that it put into the plugins
+/// folder.
+#[derive(Clone)]
+pub(crate) struct Loading {
+    loader: Option<PluginLoader>,
+    disabled: Vec<String>,
+    allowed: BTreeMap<String, String>,
+    plugins_dir: PathBuf,
+    cache_dir: PathBuf,
+}
+
+impl Loading {
+    /// Has the plugin of the row `plugin` loaded; the row as it is where
+    /// that waits for the next start. Blocks: the folder is hashed, and the
+    /// library opened.
+    pub fn load(self, plugin: Plugin) -> Arrived {
+        // The record is read here, after the job wrote it.
+        let trust = Trust::new(&self.plugins_dir, self.allowed, &self.cache_dir);
+        let terms = Terms {
+            disabled: self.disabled,
+            trust,
+        };
+        self.loader
+            .and_then(|load| load(&plugin.path, terms))
+            .unwrap_or(Arrived {
+                plugin,
+                extension: None,
+            })
+    }
+}
 
 /// An enabled plugin that is not loaded yet, and the places it will serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,12 +259,77 @@ impl App {
     /// as at the start, and counts as [failed](Self::extension_failed).
     pub fn extension_arrived(&mut self, ext: &dyn Extension, events: &mut Vec<Event>) {
         let id = ext.manifest().id;
-        let since = Mark::of(&self.registry);
-        if let Err(error) = self.registry.load(ext) {
+        if let Err(error) = self.register(ext, events) {
             events.push(refused(id, &error));
             self.extension_failed(id.0, events);
-            return;
         }
+    }
+
+    /// Has plugins that are installed or allowed from now on loaded by
+    /// `loader`; without one they wait for the next start.
+    pub fn set_plugin_loader(&mut self, loader: PluginLoader) {
+        self.plugin_loader = Some(loader);
+    }
+
+    /// What a job needs that installs a plugin.
+    pub(crate) fn loading(&self) -> Loading {
+        let settings = &self.model.settings.plugins;
+        Loading {
+            loader: self.plugin_loader.clone(),
+            disabled: settings.disabled.clone(),
+            allowed: settings.allowed.clone(),
+            plugins_dir: self.plugins_dir(),
+            cache_dir: self.plugin_registry.cache_dir.clone(),
+        }
+    }
+
+    /// Has the plugin in the folder `path` loaded, which the user allowed
+    /// just now: a job that ends in [`Msg::PluginAllowed`]. Until then its
+    /// row says that it is not allowed yet, and nothing asks about it.
+    pub(crate) fn load_allowed(&mut self, path: PathBuf) {
+        self.asked_about.insert(path.clone());
+        let loading = self.loading();
+        let tx = self.mailbox.clone();
+        let name = format!("Load {}", path.display());
+        let handle = self.jobs.spawn_named(name, move |_job| async move {
+            let folder = path.clone();
+            let arrived = runtime::handle()
+                .spawn_blocking(move || loading.load(plugins::describe(&folder)))
+                .await;
+            tx.send(Msg::PluginAllowed {
+                path,
+                arrived: arrived.map(Box::new).map_err(|join| join.to_string()),
+            });
+            Ok(())
+        });
+        self.internal.insert(handle.id);
+    }
+
+    /// A plugin is in the plugins folder, new or in place of the one that
+    /// was there: its row says what is on the disk now, and what it brings
+    /// is there when it was loaded.
+    pub(crate) fn plugin_arrived(&mut self, arrived: Arrived, events: &mut Vec<Event>) {
+        let Arrived { plugin, extension } = arrived;
+        let mut rows = self.plugins.iter();
+        let at = rows.position(|row| row.path == plugin.path);
+        let at = at.unwrap_or(self.plugins.len());
+        self.plugins
+            .splice(at..self.plugins.len().min(at + 1), [plugin]);
+        if let Some(ext) = extension
+            && let Err(error) = self.register(&*ext, events)
+        {
+            let id = ext.manifest().id;
+            warn!(%error, ext = id.0, "extension refused");
+            self.plugins[at].status = PluginStatus::Refused(ext::said(&error));
+            self.extension_failed(id.0, events);
+        }
+    }
+
+    /// Registers `ext` and brings what is shown in line with it.
+    fn register(&mut self, ext: &dyn Extension, events: &mut Vec<Event>) -> Result<(), Error> {
+        let id = ext.manifest().id;
+        let since = Mark::of(&self.registry);
+        self.registry.load(ext)?;
         debug!(ext = id.0, "extension registered after the start");
         since.own(
             &self.registry,
@@ -224,6 +354,7 @@ impl App {
         self.suggest_markers_changed();
         events.push(Event::ExtensionArrived { id });
         self.end_wait(id.0, events);
+        Ok(())
     }
 
     /// The plugin `id` was awaited and will not come: the tabs that waited

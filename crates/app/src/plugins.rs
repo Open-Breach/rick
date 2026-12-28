@@ -5,7 +5,8 @@
 //! folder. [`install`] unpacks it into the plugins folder as it is: it
 //! checks nothing and asks nothing, a plugin already there under the same
 //! name is replaced, and whether the result is a plugin is found out by
-//! the loader at the next start, as for a folder put there by hand. One
+//! the loader ([`crate::PluginLoader`]), at once or at the next start, as
+//! for a folder put there by hand. One
 //! thing holds whatever the archive says: nothing is written outside the
 //! plugins folder. [`remove`] deletes a plugin's folder. [`describe`]
 //! reads what a folder's `plugin.toml` says, for the row a plugin
@@ -594,7 +595,7 @@ struct DescribedConnection {
 
 /// The row of the plugin folder `dir`, unpacked in this session: what its
 /// `plugin.toml` says about it, or the folder's name alone when it has
-/// none that can be read. The next start decides whether it loads.
+/// none that can be read. The loader decides whether it loads.
 #[must_use]
 pub fn describe(dir: &Path) -> Plugin {
     let said = described(dir);

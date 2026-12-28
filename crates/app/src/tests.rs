@@ -9192,6 +9192,32 @@ mod suggest {
         assert_eq!(kinds(&h.app, ConnectionSection::Network).len(), 1);
     }
 
+    /// A plugin the host loaded and the application cannot take says so in
+    /// its row, and *Remove* leaves nothing of it to wait for a restart.
+    #[test]
+    fn a_plugin_that_comes_and_is_refused_says_why() {
+        let mut h = rick_with(&fake(), "", Vec::new(), vec![CompiledIn::of("git")]);
+        let folder = h.app.plugins_dir().join("git");
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let mut plugin = row("git", "Git", PluginStatus::Loaded);
+        plugin.path.clone_from(&folder);
+        plugin.built_in = false;
+        let extension = Some(CompiledIn::of("git"));
+        let arrived = crate::Arrived { plugin, extension };
+        h.app.plugin_arrived(arrived, &mut Vec::new());
+        let [row] = h.app.plugins() else {
+            panic!("one row: {:?}", h.app.plugins());
+        };
+        let PluginStatus::Refused(reason) = &row.status else {
+            panic!("refused: {row:?}");
+        };
+        assert!(reason.contains("already loaded"), "{reason}");
+        h.send(Command::RemovePlugin(folder.clone()));
+        h.settle();
+        assert_eq!(h.app.plugins(), []);
+        assert!(!folder.exists());
+    }
+
     /// The language is the process's, and the other tests read English in
     /// it: this one runs again in a process of its own and chooses German
     /// there.
