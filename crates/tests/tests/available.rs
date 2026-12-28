@@ -21,6 +21,9 @@
 //! the first start that finds it says so in a toast. After the update
 //! and a restart the plugin loads.
 //!
+//! With the plugin host behind the window both load at once, and only a
+//! second package of a plugin that runs waits for a restart.
+//!
 //! *Install from URL…* takes an `https://` address, downloads the package
 //! and handles it as a file. A Rick with the file `package` beside its
 //! binary shows the command of its package manager in place of
@@ -360,6 +363,61 @@ fn an_available_plugin_is_installed_and_loaded_after_restart_now() {
     assert_eq!(tabs(&restarted), before, "the session is back");
     drop(restarted);
     drop(plugins);
+}
+
+/// With the plugin host behind it, as the binary has it, an install loads
+/// the plugin at once (specs/plugin-boundary.md §9): nothing says restart,
+/// and what the plugin brings is there. A second package of the same
+/// plugin is for the next start.
+#[test]
+fn an_installed_plugin_is_loaded_at_once_and_its_next_package_after_a_restart() {
+    let (server, signer) = (Server::start(), Signer::new(1));
+    let package = probe_package();
+    server.put(PACKAGE, package.clone());
+    server.publish(
+        &signer,
+        &registry::index(&[probe(&server, &package), git()]),
+    );
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (mut harness, _) = window(&Start {
+        fake: &fake,
+        settings: registry::rick_toml(&server, &signer, true),
+        rick: RICK,
+        folder: dir.path(),
+        rows: Vec::new(),
+        packaging: None,
+    });
+    let app = harness.state_mut().app_mut();
+    app.set_plugin_loader(crate::plugins::loader(Host::load(&Options::default())));
+    assert!(app.registry().previewers().is_empty());
+
+    choose(&mut harness, "Available 2");
+    choose(&mut harness, "Probe");
+    click(&mut harness, "Install");
+    harness.get_by_label("1 installed  ·  1 enabled  ·  0 need attention");
+    harness.get_by_label("Loaded");
+    assert_eq!(count(&harness, "restart"), 0);
+    assert_eq!(count(&harness, "Restart now"), 0);
+    assert_eq!(harness.state().toasts(), [], "nothing went wrong");
+    let app = harness.state().app();
+    assert_eq!(
+        app.registry().extensions().last(),
+        Some(&types::ExtId("probe"))
+    );
+    assert!(!app.registry().previewers().is_empty());
+
+    // The one that runs stays until the next start.
+    let file = dir.path().join("probe.rkp");
+    fs::write(&file, &package).unwrap_or_else(|e| panic!("{e}"));
+    let app = harness.state_mut().app_mut();
+    app.handle(app::Command::InstallPlugin(file), &mut Vec::new());
+    question(&mut harness, "Allow the plugin Probe?");
+    click(&mut harness, "Allow");
+    harness.get_by_label("Installed; loads at the next start");
+    assert_eq!(count(&harness, "restart"), 2, "the row and the details");
+    harness.get_by_label("Restart now");
+    assert_eq!(harness.state().toasts(), []);
 }
 
 #[test]
@@ -724,44 +782,6 @@ fn started(per_user: &Path) -> Host {
     })
 }
 
-/// The plugin rows as the binary hands them to the application.
-fn rows(host: &Host) -> Vec<app::Plugin> {
-    host.plugins()
-        .iter()
-        .map(|p| app::Plugin {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            description: p.description.clone(),
-            icon: p.icon.clone(),
-            version: p.version.clone(),
-            points: p.points,
-            previews: p.previews.clone(),
-            markers: p.markers.clone(),
-            connections: p
-                .connections
-                .iter()
-                .filter_map(|kind| {
-                    Some(app::ConnectionKind {
-                        section: ext::ConnectionSection::named(&kind.section)?,
-                        title: kind.title.clone(),
-                    })
-                })
-                .collect(),
-            unknown_kinds: p.unknown_kinds.clone(),
-            permissions: p.permissions.clone(),
-            status: match &p.status {
-                PluginStatus::Loaded => app::PluginStatus::Loaded,
-                PluginStatus::Disabled => app::PluginStatus::Disabled,
-                PluginStatus::Untrusted => app::PluginStatus::Untrusted,
-                PluginStatus::Refused(reason) => app::PluginStatus::Refused(reason.clone()),
-            },
-            path: p.dir.clone(),
-            built_in: p.source == Source::BesideBinary,
-            removed: false,
-        })
-        .collect()
-}
-
 /// A config directory as a Rick update leaves it: the probe plugin in
 /// the per-user plugins folder, installed from the registry and built for
 /// Rick 0.4.0. Returns the rows of a host that scanned it.
@@ -786,7 +806,7 @@ fn a_plugin_of_the_rick_before(fake: &Arc<Fake>, package: &[u8]) -> Vec<app::Plu
         dirs: vec![(Source::PerUser, per_user)],
         ..Options::default()
     });
-    let rows = rows(&host);
+    let rows = crate::plugins::rows(&host);
     assert_eq!(
         rows[0].status,
         app::PluginStatus::Refused("Built for Rick 0.4.0".to_owned()),
@@ -862,6 +882,36 @@ fn a_plugin_built_for_the_rick_before_is_updated_and_loads_after_a_restart() {
     let host = started(&per_user);
     assert_eq!(host.plugins()[0].status, PluginStatus::Loaded);
     drop(host);
+}
+
+/// The same with the plugin host behind it: a plugin that was refused was
+/// never loaded, so its update is loaded at once.
+#[test]
+fn a_refused_plugin_is_loaded_by_its_update() {
+    let (server, signer) = (Server::start(), Signer::new(1));
+    let package = probe_package();
+    server.put(PACKAGE, package.clone());
+    server.publish(&signer, &registry::index(&[probe(&server, &package)]));
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let rows = a_plugin_of_the_rick_before(&fake, &package);
+    let host = started(&fake.config_dir().join("plugins"));
+    let (mut harness, _) = window(&Start {
+        fake: &fake,
+        settings: registry::rick_toml(&server, &signer, true),
+        rick: RICK,
+        folder: dir.path(),
+        rows,
+        packaging: None,
+    });
+    let app = harness.state_mut().app_mut();
+    app.set_plugin_loader(crate::plugins::loader(host));
+
+    click(&mut harness, "Update");
+    harness.get_by_label("1 installed  ·  1 enabled  ·  0 need attention");
+    harness.get_by_label("Loaded");
+    assert_eq!(count(&harness, "restart"), 0);
+    assert_eq!(count(&harness, "Restart now"), 0);
 }
 
 /// A plugin of the list whose folder changed since, with a newer build
