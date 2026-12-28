@@ -45,8 +45,8 @@
 #               has it, taken out of the bundle. The workflow makes a deb
 #               or an rpm of each, `rick-plugin-<id>`, which installs it to
 #               /usr/lib/rick/plugins/<id>/ and depends on the `rick`
-#               package of exactly this version; the release workflow's
-#               call names them (specs/plugin-distribution.md §2,
+#               package from the plugin's `app-min` on; the release
+#               workflow's call names them (specs/plugin-distribution.md §2,
 #               decision 5). Every target makes its own: a plugin links the
 #               system libraries of the distribution it was built on.
 #   smoke/      What .github/scripts/linux-smoke.sh needs from this build
