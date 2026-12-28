@@ -263,6 +263,9 @@ the pull request that brought the change.
 - Every entry in the menu of a tab and in *Layouts* has an icon (#468).
 - In German a size has a comma, *1,2 MiB*, in Rick and in what the plugins
   write (#468).
+- A new folder, a new file and a duplicate get a German name when Rick is
+  in German: *Neuer Ordner*, *Neue Datei.txt* and *Bericht (Kopie).txt*
+  (#468).
 
 ### Fixed
 

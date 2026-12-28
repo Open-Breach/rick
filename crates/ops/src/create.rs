@@ -224,12 +224,11 @@ fn create(
     jobs: &JobRunner,
     kind: Created,
 ) -> Result<ActionOutcome, Error> {
-    // The suggested name is one on the disk, the same in every language.
     let (title, suggested) = match kind {
-        Created::File => (t!("action-new-file"), "New file.txt"),
-        Created::Folder => (t!("action-new-folder"), "New folder"),
+        Created::File => (t!("action-new-file"), t!("name-new-file")),
+        Created::Folder => (t!("action-new-folder"), t!("name-new-folder")),
     };
-    let Some(name) = ui.prompt(&title, suggested) else {
+    let Some(name) = ui.prompt(&title, &suggested) else {
         return Ok(ActionOutcome::Done);
     };
     if name.is_empty() {

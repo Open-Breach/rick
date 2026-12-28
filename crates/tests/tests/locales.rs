@@ -545,10 +545,13 @@ fn the_file_list_and_its_menus_are_in_german() {
 }
 
 /// In German a size has a decimal comma, in the file list and in what a
-/// plugin writes.
+/// plugin writes, and the names Rick proposes for a new folder, a new file
+/// and a duplicate are German ones.
 #[test]
-fn sizes_are_in_german() {
-    if !tests::alone("locales::sizes_are_in_german") {
+fn sizes_and_proposed_names_are_in_german() {
+    use ui_egui::Intent;
+
+    if !tests::alone("locales::sizes_and_proposed_names_are_in_german") {
         return;
     }
 
@@ -571,6 +574,7 @@ fn sizes_are_in_german() {
         app::Command::Settings(SettingsChange::Language(Some("de".to_owned()))),
         &mut Vec::new(),
     );
+    let pane = harness.state().app().model().focused;
     let lists = |harness: &mut egui_kittest::Harness<'_, ui_egui::RickUi>, text: &str| {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !texts(harness).iter().any(|(painted, _)| painted == text) {
@@ -584,4 +588,37 @@ fn sizes_are_in_german() {
     assert_eq!(ext_preview_text::format_size(1_300_000), "1,2 MiB");
     assert_eq!(ext_preview_3d::millimetres(12.5), "12,5");
     assert_eq!(ext_preview_3d::millimetres(10.0), "10");
+
+    // A folder and a file under the names proposed for them.
+    for (action, name) in [
+        ("core.new_folder", "Neuer Ordner"),
+        ("core.new_file", "Neue Datei.txt"),
+    ] {
+        let action = Intent::Action(ext::ActionId(action));
+        harness.state_mut().queue(action, pane);
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        lists(&mut harness, name);
+        assert!(dir.path().join(name).exists(), "{name}");
+    }
+
+    // The same file twice over.
+    let big = harness
+        .state()
+        .app()
+        .model()
+        .active_tab(pane)
+        .and_then(|(_, tab)| tab.listing.rows().find(|e| e.name == "big.bin"))
+        .map_or_else(|| panic!("no big.bin"), |entry| entry.id);
+    for name in ["big (Kopie).bin", "big (Kopie 2).bin"] {
+        let change = model::SelectionChange::Set(vec![big]);
+        harness
+            .state_mut()
+            .app_mut()
+            .handle(app::Command::Select { pane, change }, &mut Vec::new());
+        let duplicate = Intent::Action(ext::ActionId("core.duplicate"));
+        harness.state_mut().queue(duplicate, pane);
+        lists(&mut harness, name);
+    }
 }

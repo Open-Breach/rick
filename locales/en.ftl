@@ -747,6 +747,12 @@ action-delete-permanently = Delete permanently
 action-rename = Rename
 action-new-file = New file
 action-new-folder = New folder
+# The names proposed for what is created, and what the name of a duplicate
+# ends in: "report (copy).txt". They are names on the disk: no slash.
+name-new-file = New file.txt
+name-new-folder = New folder
+name-copy = (copy)
+name-copy-number = (copy { $number })
 action-copy-name = Copy name
 action-copy-path = Copy path
 action-copy-path-and-name = Copy path and name

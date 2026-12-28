@@ -3277,9 +3277,8 @@ impl RickUi {
                 Some(entry) => entry.name.clone(),
                 None => return,
             },
-            // Names on the disk, the same in every language.
-            EditKind::NewFile => "New file.txt".to_owned(), // i18n: ok
-            EditKind::NewFolder => "New folder".to_owned(), // i18n: ok
+            EditKind::NewFile => t!("name-new-file"),
+            EditKind::NewFolder => t!("name-new-folder"),
         };
         let tab_ui = self.tabs.entry(tab_id).or_default();
         tab_ui.edit = Some(RowEdit::new(kind, text));

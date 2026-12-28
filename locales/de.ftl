@@ -285,6 +285,12 @@ action-delete-permanently = Endgültig löschen
 action-rename = Umbenennen
 action-new-file = Neue Datei
 action-new-folder = Neuer Ordner
+# Vorgeschlagene Namen für Neues und was ein Duplikat anhängt:
+# „Bericht (Kopie).txt“. Es sind Namen auf der Platte: kein Schrägstrich.
+name-new-file = Neue Datei.txt
+name-new-folder = Neuer Ordner
+name-copy = (Kopie)
+name-copy-number = (Kopie { $number })
 action-copy-name = Namen kopieren
 action-copy-path = Pfad kopieren
 action-copy-path-and-name = Pfad und Namen kopieren
