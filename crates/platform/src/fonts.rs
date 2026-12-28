@@ -28,20 +28,14 @@ pub fn system() -> Fonts {
     {
         // Each question is a program that is started and waited for, a good
         // part of Rick's start: the three are asked at once.
-        std::thread::scope(|scope| {
-            let mono = scope.spawn(|| fc_match("monospace"));
-            let medium = scope.spawn(|| fc_find("sans-serif:medium"));
-            let ui = fc_match("sans-serif");
-            Fonts {
-                medium: medium
-                    .join()
-                    .ok()
-                    .flatten()
-                    .and_then(|medium| medium_of(ui.as_ref()?, &medium)),
-                mono: mono.join().ok().flatten(),
-                ui,
-            }
-        })
+        let [ui, medium, mono] = ["sans-serif", "sans-serif:medium", "monospace"].map(fc_ask);
+        let [ui, medium, mono] = [ui, medium, mono].map(|asked| fc_answer(asked?));
+        let ui = ui.and_then(|ui| ui.read());
+        Fonts {
+            medium: medium.and_then(|medium| medium_of(ui.as_ref()?, &medium)),
+            mono: mono.and_then(|mono| mono.read()),
+            ui,
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -123,25 +117,32 @@ fn first_of(candidates: &[(&str, &str)]) -> Option<FontFile> {
         .find_map(|(family, path)| read(family, Path::new(path), 0))
 }
 
-/// fontconfig's best match for a pattern (`sans-serif`, `monospace`), read.
-#[cfg(target_os = "linux")]
-fn fc_match(pattern: &str) -> Option<FontFile> {
-    fc_find(pattern)?.read()
-}
-
 /// fontconfig's best match for a pattern: the file, the face index in it
 /// and the family, through `fc-match`, which every desktop with fontconfig
 /// has; nothing without it.
 #[cfg(target_os = "linux")]
 fn fc_find(pattern: &str) -> Option<FontSource> {
-    let output = std::process::Command::new("fc-match")
+    fc_answer(fc_ask(pattern)?)
+}
+
+/// Starts `fc-match` for a pattern; [`fc_answer`] waits for it.
+#[cfg(target_os = "linux")]
+fn fc_ask(pattern: &str) -> Option<std::process::Child> {
+    std::process::Command::new("fc-match")
         .arg("-f")
         .arg("%{file}\t%{index}\t%{family}")
         .arg(pattern)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .spawn()
+        .ok()
+}
+
+/// What a started `fc-match` names, once it has ended.
+#[cfg(target_os = "linux")]
+fn fc_answer(asked: std::process::Child) -> Option<FontSource> {
+    let output = asked.wait_with_output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -450,15 +451,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_medium_weight_of_another_family_is_not_taken() {
-        let (Some(ui), Some(mut source)) = (fc_match("sans-serif"), fc_find("monospace")) else {
+        let (Some(own), Some(mut source)) = (fc_find("sans-serif"), fc_find("monospace")) else {
+            return;
+        };
+        let Some(ui) = own.read() else {
             return;
         };
         source.family = "Nowhere".to_owned();
         assert_eq!(medium_of(&ui, &source), None);
         // Nor the UI font itself, which fontconfig names where the family
         // has no medium weight.
-        let own = fc_find("sans-serif").and_then(|own| medium_of(&ui, &own));
-        assert_eq!(own, None);
+        assert_eq!(medium_of(&ui, &own), None);
     }
 
     /// Every machine with fontconfig has some font, so it always answers;
