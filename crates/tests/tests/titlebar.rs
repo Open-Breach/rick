@@ -170,7 +170,7 @@ fn every_preset_shows_its_band_in_both_schemes_and_survives_a_restart() {
             "the choice was not saved: {text}"
         );
     }
-    drop(harness);
+    tests::quit(harness);
     let harness = window(&fake, dir.path());
     assert_eq!(
         harness.state().app().model().settings.titlebar_colour,

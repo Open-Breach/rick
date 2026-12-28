@@ -250,7 +250,7 @@ fn the_dialog_opens_once_and_apply_sets_up_the_rows_that_are_on() {
         text.contains("[integration.items.dock-favourite]\nstate = \"declined\""),
         "{text}"
     );
-    drop(harness);
+    tests::quit(harness);
 
     // Started again: nothing to ask, the declined row included.
     let harness = start(&fake, config.path());
@@ -285,7 +285,7 @@ fn not_now_changes_nothing_and_dont_ask_again_silences_the_dialog() {
         status(&harness, Item::DockFavourite),
         Some(ItemStatus::Missing)
     );
-    drop(harness);
+    tests::quit(harness);
 
     // The next start asks again; Don't ask again with Not now stores
     // `ask = false` and nothing else.
@@ -305,7 +305,7 @@ fn not_now_changes_nothing_and_dont_ask_again_silences_the_dialog() {
     let settings = harness.state().app().settings_path().to_path_buf();
     let text = read_until(&settings, |text| text.contains("ask = false"));
     assert!(text.contains("[integration]"), "{text}");
-    drop(harness);
+    tests::quit(harness);
 
     // From then on the dialog stays closed, with rows still missing.
     let harness = start(&fake, config.path());
@@ -397,7 +397,7 @@ fn a_row_left_unanswered_is_asked_about_again() {
         Some(ItemStatus::Missing),
         "neither set up nor declined"
     );
-    drop(harness);
+    tests::quit(harness);
     let harness = start(&fake, config.path());
     assert!(open(&harness), "that one row is asked about again");
     harness.get_by_role_and_label(Role::CheckBox, "rick command in the terminal");
