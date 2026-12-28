@@ -112,7 +112,6 @@ plugin-probe = { workspace = true }
 plugin-panic = { workspace = true }
 image = { workspace = true }
 egui = { workspace = true }
-eframe = { workspace = true }
 # Fixture archives for the provider acceptance tests, and the large gzip
 # tar the installer's detection job is tried on.
 zip = { workspace = true }

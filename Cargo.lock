@@ -8953,7 +8953,6 @@ version = "0.6.2"
 dependencies = [
  "app",
  "blake3",
- "eframe",
  "egui",
  "egui_kittest",
  "ext",
