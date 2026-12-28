@@ -612,6 +612,8 @@ pub struct AboutDialog {
     open: bool,
     page: Page,
     build: Build,
+    /// The plugins' licence lists as they are being read again.
+    plugin_licences: Option<Arc<OnceLock<Vec<PluginLicences>>>>,
 }
 
 impl Default for AboutDialog {
@@ -619,6 +621,7 @@ impl Default for AboutDialog {
         Self {
             open: false,
             page: Page::About,
+            plugin_licences: None,
             build: Build {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 commit: "unknown".to_owned(),
@@ -635,6 +638,19 @@ impl AboutDialog {
     /// Takes the binary's build details.
     pub fn set_build(&mut self, build: Build) {
         self.build = build;
+    }
+
+    /// Reads the licence lists of `plugins` again in the background: one was
+    /// loaded after the start. The next frame that shows the dialog has
+    /// them.
+    pub fn read_plugin_licences(&mut self, plugins: Vec<Plugin>) {
+        let read = Arc::new(OnceLock::new());
+        self.plugin_licences = Some(Arc::clone(&read));
+        let dir = self.build.plugins_dir.clone();
+        runtime::handle().spawn_blocking(move || {
+            // Nobody else fills it.
+            let _ = read.set(load_plugin_licences(&plugins, dir.as_deref()));
+        });
     }
 
     /// The build details shown.
@@ -721,6 +737,10 @@ impl AboutDialog {
     pub fn show(&mut self, ctx: &egui::Context, app: &App, requests: &mut Vec<Request>) {
         if !self.open {
             return;
+        }
+        if let Some(read) = self.plugin_licences.as_ref().and_then(|read| read.get()) {
+            self.build.plugin_licences.clone_from(read);
+            self.plugin_licences = None;
         }
         let scheme = theme::scheme_of(ctx);
         let frame = egui::Frame::new()

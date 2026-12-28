@@ -222,6 +222,7 @@ suggest-not-now = Not now
 suggest-never = Don't suggest again
 suggest-install-plugin = Install { $name }
 suggest-enable-plugin = Enable { $name }
+suggest-installed-ready = { $name } is installed.
 suggest-installed = { $name } is installed. Restart Rick to use it.
 suggest-enabled = { $name } is enabled. Restart Rick to use it.
 preview-plugin-installed = plugin installed, restart Rick to use it

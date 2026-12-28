@@ -2130,10 +2130,7 @@ impl RickUi {
                 Event::Thumbnail { id, size, frame } => {
                     self.thumbnails.arrived(&self.ctx, id, size, frame);
                 }
-                Event::ExtensionArrived { .. } => {
-                    self.read_keys();
-                    self.thumbnails.forget_failures();
-                }
+                Event::ExtensionArrived { .. } => self.extension_arrived(),
                 Event::JobFailed { pane, .. } => {
                     // The notice that follows is shown where the user
                     // acted: in the window of the pane the job was
@@ -2228,6 +2225,14 @@ impl RickUi {
         }
     }
 
+    /// What is kept of the extensions is read again: one came after the
+    /// start.
+    fn extension_arrived(&mut self) {
+        self.read_keys();
+        self.thumbnails.forget_failures();
+        self.about.read_plugin_licences(self.app.plugins().to_vec());
+    }
+
     /// Rick is to continue from `binary`, the copy it was installed to
     /// or the one it runs from: the session and the settings are saved for
     /// that process to read, and the binary's hook starts it.
@@ -2247,7 +2252,7 @@ impl RickUi {
     /// Extensions dialogue on the plugin, where the command stands; such
     /// a Rick downloads nothing. An answer given in the menu of
     /// *Connect…*, which is gone with the choice, has what came of it said in a
-    /// notice with **Restart now**; a bar and a card say it themselves.
+    /// notice; a bar and a card say it themselves.
     fn answer_suggestion(
         &mut self,
         id: String,
@@ -2282,15 +2287,21 @@ impl RickUi {
     }
 
     /// A plugin was unpacked into `path`: when its install was chosen in
-    /// the menu of *Connect…*, the notice says that it is installed.
+    /// the menu of *Connect…*, the notice says that it is installed, and
+    /// whether Rick is to be restarted for it.
     fn say_installed(&mut self, path: &std::path::Path) {
-        let id = self
-            .app
-            .plugins()
-            .iter()
-            .find(|row| row.path == path)
-            .map(|row| row.id.clone());
-        if let Some(id) = id.filter(|id| self.installs_from_lists.remove(id)) {
+        let mut rows = self.app.plugins().iter();
+        let Some(row) = rows.find(|row| row.path == path) else {
+            return;
+        };
+        if !self.installs_from_lists.remove(&row.id) {
+            return;
+        }
+        if row.status == app::PluginStatus::Loaded {
+            let name = crate::extensions::name_of(row);
+            self.toast(Level::Info, t!("suggest-installed-ready", name = name));
+        } else {
+            let id = row.id.clone();
             self.say_pending(&id);
         }
     }
