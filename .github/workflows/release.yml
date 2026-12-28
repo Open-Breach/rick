@@ -226,42 +226,45 @@ jobs:
       # The separate plugins as packages of their own, `rick-plugin-<id>`
       # (specs/plugin-distribution.md §2, decision 5, and §4): the fifteen of
       # Linux, each from the folder linux-package.sh takes out of the
-      # bundle, installed beside the binary's other plugins and pinned to
-      # the `rick` package of exactly this version. `rick-plugins` is all
-      # of them. The summary is what `apt show` and `dnf info` print.
+      # bundle, installed beside the binary's other plugins. Each works
+      # with the `rick` package of its app-min and every later one
+      # (specs/plugin-boundary.md §8): the first release that speaks the
+      # oldest protocol the plugin does, as its manifest says. A test
+      # (crates/tests, kept.rs) holds the two together. `rick-plugins` is
+      # all of them. The summary is what `apt show` and `dnf info` print.
       plugins-dir: /usr/lib/rick/plugins
       plugins: |
         [
           { "id": "git", "summary": "Git for the Rick file manager: status badges, the branch and the Git actions",
-            "files": "target/release/plugin-packages/git" },
+            "files": "target/release/plugin-packages/git", "app-min": "0.7.0" },
           { "id": "svn", "summary": "Subversion for the Rick file manager: status badges and the SVN actions",
-            "files": "target/release/plugin-packages/svn" },
+            "files": "target/release/plugin-packages/svn", "app-min": "0.7.0" },
           { "id": "zfs", "summary": "ZFS for the Rick file manager: snapshots, file versions and restore",
-            "files": "target/release/plugin-packages/zfs" },
+            "files": "target/release/plugin-packages/zfs", "app-min": "0.7.0" },
           { "id": "ssh", "summary": "SSH for the Rick file manager: remote hosts as locations",
-            "files": "target/release/plugin-packages/ssh" },
+            "files": "target/release/plugin-packages/ssh", "app-min": "0.7.0" },
           { "id": "vfs-s3", "summary": "S3 for the Rick file manager: Amazon S3 and compatible stores as locations",
-            "files": "target/release/plugin-packages/vfs-s3" },
+            "files": "target/release/plugin-packages/vfs-s3", "app-min": "0.7.0" },
           { "id": "vfs-azure", "summary": "Azure Blob for the Rick file manager: storage accounts as locations",
-            "files": "target/release/plugin-packages/vfs-azure" },
+            "files": "target/release/plugin-packages/vfs-azure", "app-min": "0.7.0" },
           { "id": "vfs-gcs", "summary": "Google Cloud Storage for the Rick file manager: projects as locations",
-            "files": "target/release/plugin-packages/vfs-gcs" },
+            "files": "target/release/plugin-packages/vfs-gcs", "app-min": "0.7.0" },
           { "id": "preview-office", "summary": "Office documents in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-office" },
+            "files": "target/release/plugin-packages/preview-office", "app-min": "0.7.0" },
           { "id": "preview-3d", "summary": "3D models in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-3d" },
+            "files": "target/release/plugin-packages/preview-3d", "app-min": "0.7.0" },
           { "id": "preview-psd", "summary": "Photoshop files in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-psd" },
+            "files": "target/release/plugin-packages/preview-psd", "app-min": "0.7.0" },
           { "id": "preview-data", "summary": "SQLite databases and Parquet files in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-data" },
+            "files": "target/release/plugin-packages/preview-data", "app-min": "0.7.0" },
           { "id": "preview-raw", "summary": "Camera RAW photos in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-raw" },
+            "files": "target/release/plugin-packages/preview-raw", "app-min": "0.7.0" },
           { "id": "preview-heic", "summary": "HEIC photos in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-heic" },
+            "files": "target/release/plugin-packages/preview-heic", "app-min": "0.7.0" },
           { "id": "preview-mail", "summary": "E-mail messages in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-mail" },
+            "files": "target/release/plugin-packages/preview-mail", "app-min": "0.7.0" },
           { "id": "preview-notebook", "summary": "Jupyter notebooks in the preview of the Rick file manager",
-            "files": "target/release/plugin-packages/preview-notebook" }
+            "files": "target/release/plugin-packages/preview-notebook", "app-min": "0.7.0" }
         ]
       build-deps: |
         {
@@ -983,7 +986,7 @@ jobs:
             echo
             echo "Plugins that are separate downloads: Git, SVN, ZFS (Linux), SSH, S3, Azure Blob, Google Cloud Storage, Office documents, 3D models, Photoshop files, databases, camera RAW photos, HEIC photos (with the libheif of your system), e-mail messages, Jupyter notebooks and, on macOS and Windows, audio and video with its GStreamer runtime. Rick installs and updates them in its Extensions dialogue, under *Available*. Each has a version of its own and is attached below, as \`<id>-<version>-<platform>.rkp\`, when it changed; one that is not here did not, and the package of the earlier release goes on working. To install a package by hand, use *Install from file…* in the Extensions dialogue; it is loaded at the next start. \`plugins-<platform>.json\` lists a platform's packages for the plugin registry."
             echo
-            echo "Linux packages: a \`.deb\` for each supported Debian and Ubuntu release and an \`.rpm\` for each supported Fedora release, for x86-64 and arm64, with the same plugins as the archives. The separate plugins are packages of their own there, \`rick-plugin-<id>\`, and \`rick-plugins\` is all of them; each fits the \`rick\` package of this release only, and the package manager keeps them together. They are also in the apt and dnf repositories on get.openbreach.dev. A package brings what a video in H.264 needs to play. On Fedora the H.264 library itself comes from Cisco's OpenH264 repository, which Fedora enables by default; with that repository switched off Rick still installs, and says the decoder is missing when it is asked to play such a video."
+            echo "Linux packages: a \`.deb\` for each supported Debian and Ubuntu release and an \`.rpm\` for each supported Fedora release, for x86-64 and arm64, with the same plugins as the archives. The separate plugins are packages of their own there, \`rick-plugin-<id>\`, and \`rick-plugins\` is all of them; each works with \`rick\` from the version its package names on. They are also in the apt and dnf repositories on get.openbreach.dev. A package brings what a video in H.264 needs to play. On Fedora the H.264 library itself comes from Cisco's OpenH264 repository, which Fedora enables by default; with that repository switched off Rick still installs, and says the decoder is missing when it is asked to play such a video."
             echo
             echo "\`SHA256SUMS.txt\` has the checksums of the archives, the packages and the lists. Not signed or notarised (see docs/building.md)."
             echo
