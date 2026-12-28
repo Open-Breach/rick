@@ -3,7 +3,7 @@
 Rick is a fast, lean file manager for professionals. It runs on Linux, macOS and Windows from a single codebase and behaves the same on all three. A small core does the basics; everything else comes from an extensible plugin ecosystem.
 
 <!-- generated:status -->
-v0.7.0 · Rick is early and not fully tested yet, so expect bugs. Tab navigation and some performance work are still unfinished. Please help us find what's broken and tell us what you see.
+v0.7.0 · Rick is early and not fully tested yet, so expect bugs. Some performance work is still unfinished. Please help us find what's broken and tell us what you see.
 
 [Download v0.7.0](#install) for Linux, macOS or Windows, try it, and tell us [what breaks](https://github.com/Open-Breach/rick/issues). [Opinions](https://github.com/Open-Breach/rick/issues) welcome too, good or bad, as long as they're respectful.
 <!-- /generated:status -->
@@ -67,7 +67,6 @@ ZIP, JAR, WAR, EAR, APK, XPI, 7z, RAR, ISO, TAR, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ
 Coming:
 
 - A signed and notarised DMG for macOS and an installer for Windows.
-- Tab navigation, finished.
 - Faster on big folders.
 - Further bug fixes.
 
