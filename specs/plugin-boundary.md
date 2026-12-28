@@ -1,6 +1,6 @@
 # Rick — Plugin boundary
 
-Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 to 3 (§13) are built: every plugin that ships as a library of its own is behind the C interface. The previewers for text, code, pictures and PDF, the local file system and the core actions are part of the binary and stay so. The old loader is still there, and the releases and the registry work as before; both wait for phases 4 and 5. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for them. Numbers marked *proposed* are open.
+Status: **draft of 2026-12-24. Serge made its eight decisions (§12) on 2026-12-25; the rest waits for his review and is not binding.** Phases 1 to 3 (§13) are built: every plugin that ships as a library of its own is behind the C interface. The previewers for text, code, pictures and PDF, the local file system and the core actions are part of the binary and stay so. Since phase 4 (issue 394) a plugin is released by a version of its own, and with phase 5 (issue 395) the old loader and the shared kernel libraries are gone. Until the draft is accepted, `QUESTIONS.md 81` and `specs/plugin-distribution.md` stand for them. Numbers marked *proposed* are open.
 
 Related: specs/plugins.md, specs/core-types.md, specs/architecture.md, specs/plugin-distribution.md, specs/system-integration.md
 
@@ -171,7 +171,7 @@ Each side tells the other the protocol it speaks when the plugin is loaded, so b
 
 `plugin.toml` says everything Rick needs to show about a plugin before its code is loaded.
 
-- For a plugin of the new kind, **`protocol` and `protocol_min`** take the place of `rick`, `toolchain` and `api_version` as what decides: the protocol the plugin was built with and the oldest it can work with. `rick` and `toolchain` stay as information. The old kind keeps today's check until phase 5.
+- For a plugin of the new kind, **`protocol` and `protocol_min`** take the place of `rick`, `toolchain` and `api_version` as what decides: the protocol the plugin was built with and the oldest it can work with. `rick` and `toolchain` stay as information. A plugin of the old kind is refused since phase 5, by its `rick`.
 - **Unknown keys are ignored**, so an older Rick reads the manifest of a newer plugin and can say what is wrong with it. Rick does so since 2026-12-25. Rick 0.6.2 and older refuse a file with an unknown key and show only the plugin's name and that it was built for another Rick.
 - **`icon`** — a name from the icon set, as `places.toml` stores one. Without it the plugin gets the puzzle piece.
 - *(done)* **Contributions** are one list (§12, decision 8), each with a kind and what the UI shows before loading: actions with id, label, icon, group, the group's icon, place in the menu, default shortcut and what Rick hands over to it (a rename of several entries, a script's console, the start of a program, a restore from the Trash); providers with id and section (`network`, `cloud` or none); virtual locations; previewers with the file extensions they claim; decorators with their columns; search indexes; commands; settings. A kind Rick does not know is ignored and named in the Extensions dialogue.
@@ -290,6 +290,6 @@ One issue each, in this order.
 2. **The boundary proven** (issue 392) (§4 to §6, §10, and for the new kind the protocol numbers of §7 and the load check of §8) with `plugin-probe` and `ext-preview-hex`, ending at the gate.
 3. *(done)* **The plugins moved** (issue 393), a few at a time, both loaders side by side, each after the changes of §7 it needs.
 4. *(done here; the index and the Linux packages wait for `Open-Breach/trebuchet`)* **Releases and the registry** (issue 394) (the rest of §8): plugins with versions of their own, old packages tested against every new Rick, and the question before a third-party plugin loads (`specs/system-integration.md` §9).
-5. **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
+5. *(done but for the promise of §8, which waits for the release)* **The old loader removed** (issue 395), with the shared kernel libraries and the global `prefer-dynamic`.
 
 When this draft is accepted, `SPEC.md` gets its row, and `specs/plugins.md`, `specs/plugin-distribution.md`, `specs/core-types.md`, `specs/architecture.md`, `specs/engineering.md` and `specs/open.md` are brought in line with it in the same pull request.
