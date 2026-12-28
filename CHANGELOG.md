@@ -249,6 +249,13 @@ the pull request that brought the change.
   publishes only those that changed. `plugin.toml` says which protocols of
   the plugin interface a plugin speaks; one that does not fit is refused with
   *Needs a newer Rick* or *Built for an older Rick* (#450).
+- Rick starts faster. On Linux it asked for the system's fonts one after the
+  other and waited; now it asks for all of them at once while the window
+  opens. On macOS most of the start went into fitting the system's font to
+  the pixels, which macOS itself does not do, and into copying its eight
+  megabytes several times; Rick now draws it as other Mac apps do and holds
+  it once. The list of licences for the About dialogue no longer holds up
+  the start on any system (#466).
 
 ### Fixed
 

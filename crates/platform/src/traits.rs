@@ -977,6 +977,9 @@ pub struct FontFile {
     pub bytes: Vec<u8>,
     /// The face in a collection; 0 for a single-face file.
     pub index: u32,
+    /// Whether the system fits this font's glyphs to the pixels ("hinting").
+    /// macOS never does and draws the outlines as they are.
+    pub hinted: bool,
 }
 
 /// The fonts the desktop sets its own windows in.
@@ -984,6 +987,10 @@ pub struct FontFile {
 pub struct Fonts {
     /// The UI font, for everything that is not code.
     pub ui: Option<FontFile>,
+    /// The medium weight of the UI font, in a file of its own. Nothing when
+    /// the family has no such file: it has no medium weight, or it is a
+    /// variable font that has every weight in the one file.
+    pub medium: Option<FontFile>,
     /// The monospace font, for hashes, paths and code.
     pub mono: Option<FontFile>,
 }
@@ -1003,9 +1010,10 @@ pub struct FontSource {
 
 /// The system's fonts (SPEC.md *Look and feel*, Typography).
 pub trait SystemFonts: Send + Sync {
-    /// The system's UI font and its monospace font, each when the platform
-    /// can name one; the caller keeps its bundled fonts for the rest and
-    /// validates the bytes before it uses them.
+    /// The system's UI font, its medium weight and its monospace font, each
+    /// when the platform can name one; the caller keeps its bundled fonts
+    /// for the rest and validates the bytes before it uses them. It may
+    /// start programs and wait for them.
     fn system_fonts(&self) -> Fonts;
 
     /// The fonts to try for the characters of `missing`, which the fonts in

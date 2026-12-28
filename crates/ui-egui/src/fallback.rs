@@ -303,6 +303,7 @@ fn less(missing: &str, file: &FontFile) -> String {
 fn data_of(file: FontFile) -> FontData {
     let mut data = FontData {
         index: file.index,
+        tweak: crate::fonts::tweak_of(&file),
         ..FontData::from_static(file.bytes.leak())
     };
     let weight = data
@@ -446,7 +447,7 @@ mod tests {
     /// A platform that offers the fonts of a [`Machine`].
     fn context(machine: &Arc<Machine>, names: &'static [&'static str]) -> egui::Context {
         let ctx = egui::Context::default();
-        crate::fonts::install(&ctx, &platform::Fonts::default(), None);
+        crate::fonts::install(&ctx, platform::Fonts::default());
         let machine = Arc::clone(machine);
         ctx.add_plugin(Fallback::new(
             Arc::new(move |_: &str| machine.offers(names)),
@@ -497,6 +498,7 @@ mod tests {
             family: "Test".to_owned(),
             bytes,
             index: 0,
+            hinted: true,
         };
         assert_eq!(less("日本", &file(font("日", false))), "本");
         assert_eq!(less("日本", &file(font("日", true))), "日本");

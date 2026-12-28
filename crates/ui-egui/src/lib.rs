@@ -118,7 +118,7 @@ pub use shell::{
 /// window is shown then; the reason is the caller's.
 pub fn run(
     title: &str,
-    platform: &dyn platform::Platform,
+    platform: Arc<dyn platform::Platform>,
     setting: model::WindowFrame,
     prepare: impl FnOnce() -> Option<(about::Build, App)>,
     host: Arc<EguiHost>,
@@ -145,11 +145,16 @@ pub fn run(
     if let Some(probe) = &probe {
         options.wgpu_options = probe.wgpu_options();
     }
+    // Finding the system's fonts can start programs and wait for them: it
+    // goes on beside the window's own start.
+    let fonts = runtime::handle().spawn_blocking(move || platform.system_fonts());
     menu_key::run(
         title,
         options,
         Box::new(move |cc| {
             let (build, app) = prepare().ok_or("there is no application for the window")?;
+            // A panic was reported where it happened; the bundled fonts do.
+            let fonts = runtime::block_on(fonts).unwrap_or_default();
             // The frame of every window, chosen once: a window not known
             // to be transparent gets the plain one.
             let blends = probe.as_ref().and_then(surface::Probe::blends);
@@ -175,7 +180,7 @@ pub fn run(
                 },
                 "graphics and window frame"
             );
-            let mut ui = RickUi::new(app, host, &cc.egui_ctx)
+            let mut ui = RickUi::with_fonts(app, host, &cc.egui_ctx, fonts)
                 .with_build(build)
                 .with_frame(mode);
             if let Some(externals) = externals {

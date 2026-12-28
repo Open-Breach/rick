@@ -48,7 +48,7 @@ use rick::{cli, instance};
 /// What this binary knows about its own build, for the About dialog and
 /// `--version`: the values `build.rs` records, the toolchain the plugin
 /// host was built with, the contributors, the component list of the
-/// release beside the binary (`None` in a build without one), and the
+/// release beside the binary (read in the background), and the
 /// licence lists of the plugins loaded from outside the release's folder.
 fn build(exe: &Path, plugins: &[app::Plugin]) -> ui_egui::about::Build {
     let plugins_dir = exe
@@ -62,7 +62,7 @@ fn build(exe: &Path, plugins: &[app::Plugin]) -> ui_egui::about::Build {
         toolchain: plugins_native::HOST_TOOLCHAIN.to_owned(),
         contributors: include_str!(env!("RICK_CONTRIBUTORS")),
         roles: include_str!(env!("RICK_CONTRIBUTOR_ROLES")),
-        third_party: ui_egui::about::load_third_party(exe),
+        third_party: ui_egui::about::ThirdParty::read_beside(exe),
         plugin_licences: ui_egui::about::load_plugin_licences(plugins, plugins_dir.as_deref()),
         plugins_dir,
     }
@@ -423,7 +423,7 @@ fn run() -> anyhow::Result<ExitCode> {
     let ended = Cell::new(None);
     let result = ui_egui::run(
         "Rick",
-        &*platform,
+        platform,
         settings.window.frame,
         || match coming.wait() {
             Ok(Prepared::Ready(ready)) => Some(*ready),

@@ -17,13 +17,24 @@ use crate::traits::{FontFile, FontSource, Fonts};
 /// can name one: fontconfig's `sans-serif` and `monospace` matches on
 /// Linux, the San Francisco files (Helvetica Neue and Menlo before them as
 /// fallbacks) on macOS, Segoe UI and Consolas on Windows.
+///
+/// The UI font's medium weight is fontconfig's medium match on Linux, where
+/// it is of the same family, and Segoe UI Semibold on Windows, whose Segoe
+/// UI has no weight nearer to it. San Francisco has every weight in the one
+/// file, so macOS names none.
 #[must_use]
 pub fn system() -> Fonts {
     #[cfg(target_os = "linux")]
     {
+        // Each question is a program that is started and waited for, a good
+        // part of Rick's start: the three are asked at once.
+        let [ui, medium, mono] = ["sans-serif", "sans-serif:medium", "monospace"].map(fc_ask);
+        let [ui, medium, mono] = [ui, medium, mono].map(|asked| fc_answer(asked?));
+        let ui = ui.and_then(|ui| ui.read());
         Fonts {
-            ui: fc_match("sans-serif"),
-            mono: fc_match("monospace"),
+            medium: medium.and_then(|medium| medium_of(ui.as_ref()?, &medium)),
+            mono: mono.and_then(|mono| mono.read()),
+            ui,
         }
     }
     #[cfg(target_os = "macos")]
@@ -34,6 +45,7 @@ pub fn system() -> Fonts {
                 ("San Francisco", "/System/Library/Fonts/SFNSText.ttf"),
                 ("Helvetica Neue", "/System/Library/Fonts/HelveticaNeue.ttc"),
             ]),
+            medium: None,
             mono: first_of(&[
                 ("SF Mono", "/System/Library/Fonts/SFNSMono.ttf"),
                 ("Menlo", "/System/Library/Fonts/Menlo.ttc"),
@@ -45,8 +57,12 @@ pub fn system() -> Fonts {
     {
         let dir = windows_fonts();
         let file = |name: &str| dir.join(name).display().to_string();
+        let ui = first_of(&[("Segoe UI", &file("segoeui.ttf"))]);
         Fonts {
-            ui: first_of(&[("Segoe UI", &file("segoeui.ttf"))]),
+            medium: ui
+                .as_ref()
+                .and_then(|ui| read(&ui.family, &dir.join("seguisb.ttf"), 0)),
+            ui,
             mono: first_of(&[
                 ("Cascadia Mono", &file("CascadiaMono.ttf")),
                 ("Consolas", &file("consola.ttf")),
@@ -55,28 +71,15 @@ pub fn system() -> Fonts {
     }
 }
 
-/// The medium weight of the UI font [`system`] names, in a file of its own:
-/// fontconfig's medium match on Linux, where it is of the same family, and
-/// Segoe UI Semibold on Windows, whose Segoe UI has no weight nearer to it.
-/// Nothing when the family has no such file: it has no medium weight, or it
-/// is a variable font that has every weight in the one file, as San
-/// Francisco is on macOS.
-#[must_use]
-pub fn medium(ui: &FontFile) -> Option<FontFile> {
-    #[cfg(target_os = "linux")]
-    let found = fc_find("sans-serif:medium")
-        .filter(|font| font.family == ui.family)
-        .and_then(|font| {
-            // The upper half names an instance of a variable font.
-            read(&font.family, &font.path, font.index & 0xFFFF)
-        });
-    #[cfg(target_os = "macos")]
-    let found: Option<FontFile> = None;
-    #[cfg(windows)]
-    let found = (ui.family == "Segoe UI")
-        .then(|| read(&ui.family, &windows_fonts().join("seguisb.ttf"), 0))
-        .flatten();
-    found.filter(|font| font != ui)
+/// The font fontconfig names for the medium weight, read, when it is one of
+/// `ui`: another file of the same family.
+#[cfg(target_os = "linux")]
+fn medium_of(ui: &FontFile, medium: &FontSource) -> Option<FontFile> {
+    if medium.family != ui.family {
+        return None;
+    }
+    // The upper half names an instance of a variable font.
+    read(&medium.family, &medium.path, medium.index & 0xFFFF).filter(|font| font != ui)
 }
 
 /// The folder of the fonts Windows ships.
@@ -102,6 +105,7 @@ fn read(family: &str, path: &Path, index: u32) -> Option<FontFile> {
         family: family.to_owned(),
         bytes,
         index,
+        hinted: cfg!(not(target_os = "macos")),
     })
 }
 
@@ -113,25 +117,32 @@ fn first_of(candidates: &[(&str, &str)]) -> Option<FontFile> {
         .find_map(|(family, path)| read(family, Path::new(path), 0))
 }
 
-/// fontconfig's best match for a pattern (`sans-serif`, `monospace`), read.
-#[cfg(target_os = "linux")]
-fn fc_match(pattern: &str) -> Option<FontFile> {
-    fc_find(pattern)?.read()
-}
-
 /// fontconfig's best match for a pattern: the file, the face index in it
 /// and the family, through `fc-match`, which every desktop with fontconfig
 /// has; nothing without it.
 #[cfg(target_os = "linux")]
 fn fc_find(pattern: &str) -> Option<FontSource> {
-    let output = std::process::Command::new("fc-match")
+    fc_answer(fc_ask(pattern)?)
+}
+
+/// Starts `fc-match` for a pattern; [`fc_answer`] waits for it.
+#[cfg(target_os = "linux")]
+fn fc_ask(pattern: &str) -> Option<std::process::Child> {
+    std::process::Command::new("fc-match")
         .arg("-f")
         .arg("%{file}\t%{index}\t%{family}")
         .arg(pattern)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .spawn()
+        .ok()
+}
+
+/// What a started `fc-match` names, once it has ended.
+#[cfg(target_os = "linux")]
+fn fc_answer(asked: std::process::Child) -> Option<FontSource> {
+    let output = asked.wait_with_output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -422,7 +433,7 @@ mod tests {
     #[test]
     fn what_the_system_names_is_a_font_file_or_nothing() {
         let fonts = system();
-        for file in [fonts.ui, fonts.mono].into_iter().flatten() {
+        for file in [fonts.ui, fonts.medium, fonts.mono].into_iter().flatten() {
             assert!(looks_like_font(&file.bytes), "{}", file.family);
             assert_ne!(file.family, "");
         }
@@ -430,20 +441,27 @@ mod tests {
 
     #[test]
     fn the_medium_weight_is_another_file_of_the_same_family() {
-        let Some(ui) = system().ui else {
-            return;
-        };
-        if let Some(medium) = medium(&ui) {
+        let fonts = system();
+        if let (Some(ui), Some(medium)) = (fonts.ui, fonts.medium) {
             assert_eq!(medium.family, ui.family);
             assert_ne!(medium, ui);
-            assert!(looks_like_font(&medium.bytes));
         }
-        // Not of a family the desktop does not use.
-        let other = FontFile {
-            family: "Nowhere".to_owned(),
-            ..ui
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_medium_weight_of_another_family_is_not_taken() {
+        let (Some(own), Some(mut source)) = (fc_find("sans-serif"), fc_find("monospace")) else {
+            return;
         };
-        assert_eq!(super::medium(&other), None);
+        let Some(ui) = own.read() else {
+            return;
+        };
+        source.family = "Nowhere".to_owned();
+        assert_eq!(medium_of(&ui, &source), None);
+        // Nor the UI font itself, which fontconfig names where the family
+        // has no medium weight.
+        assert_eq!(medium_of(&ui, &own), None);
     }
 
     /// Every machine with fontconfig has some font, so it always answers;

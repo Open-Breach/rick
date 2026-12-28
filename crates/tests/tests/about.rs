@@ -31,14 +31,15 @@ fn build() -> Build {
         contributors: "Claude\nSerge\nAda Lovelace\n",
         roles: "- Ada Lovelace — Analytical engines\n",
         plugins_dir: Some(PathBuf::from("/opt/rick/plugins")),
-        third_party: Some(vec![about::Component {
+        third_party: vec![about::Component {
             name: "egui".to_owned(),
             version: "0.36.2".to_owned(),
             license: "MIT".to_owned(),
             copyright: vec!["Emil Ernerfeldt".to_owned()],
             repository: "https://github.com/emilk/egui".to_owned(),
             text: "MIT License\n\nCopyright (c) 2018 Emil Ernerfeldt\n\nPermission is hereby granted, free of charge, to any person".to_owned(),
-        }]),
+        }]
+        .into(),
         plugin_licences: Vec::new(),
     }
 }
@@ -46,7 +47,7 @@ fn build() -> Build {
 /// A build with two crates and a plugin's licences, for the page.
 fn build_with_licences() -> Build {
     let mut build = build();
-    build.third_party = Some(vec![
+    build.third_party = vec![
         about::Component {
             name: "serde".to_owned(),
             version: "1.0.228".to_owned(),
@@ -57,10 +58,11 @@ fn build_with_licences() -> Build {
         },
         build
             .third_party
-            .as_ref()
+            .get()
             .and_then(|l| l.first().cloned())
             .unwrap_or_else(|| panic!("the egui entry")),
-    ]);
+    ]
+    .into();
     build.plugin_licences = vec![about::PluginLicences {
         name: "Probe".to_owned(),
         components: vec![about::Component {

@@ -320,8 +320,9 @@ the files were written, which is not counted.
 
 Not in it: the window and the GPU surface, as in `startup`; a start whose
 files are not in the system's cache, as the first one after a reboot; and
-reading the About dialogue's `third-party.json`, which a release does at
-every start (the 7 MB of 0.6.2 took about 10 ms on an Intel Xeon at 2.30 GHz).
+reading the About dialogue's `third-party.json`, which nothing waits for.
+Finding the system's fonts is in it, though a real start does it while the
+window opens.
 
 The targets are the rule's median × 2 on each OS, rounded up. Loading the
 plugins was 4.2 ms of a start on Linux (15 plugins), 10.7 ms on macOS and

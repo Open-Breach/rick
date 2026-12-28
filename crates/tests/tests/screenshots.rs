@@ -1787,11 +1787,7 @@ fn screenshots_of_the_file_list() {
         // The glyphs come from the icon font, which the shell installs; a
         // bare harness gets it here.
         let fake = Fake::new().unwrap_or_else(|e| panic!("{e}"));
-        ui_egui::fonts::install(
-            &portal.ctx,
-            &platform::SystemFonts::system_fonts(&fake),
-            None,
-        );
+        ui_egui::fonts::install(&portal.ctx, platform::SystemFonts::system_fonts(&fake));
         portal.step();
         portal.step();
         let image = portal
@@ -6218,7 +6214,7 @@ fn screenshots_of_the_about_dialog() {
         contributors: "Claude\nSerge\n",
         roles: "",
         plugins_dir: None,
-        third_party: None,
+        third_party: ui_egui::about::ThirdParty::default(),
         plugin_licences: Vec::new(),
     };
     harness.state_mut().set_build(build);
@@ -6311,7 +6307,7 @@ fn screenshots_of_the_third_party_licences() {
         contributors: "Claude\nSerge\n",
         roles: "",
         plugins_dir: None,
-        third_party: Some(vec![
+        third_party: vec![
             component(
                 "egui",
                 "0.36.2",
@@ -6376,7 +6372,8 @@ fn screenshots_of_the_third_party_licences() {
                 "https://github.com/image-rs/image",
                 apache,
             ),
-        ]),
+        ]
+        .into(),
         plugin_licences: Vec::new(),
     };
     harness.state_mut().set_build(build);
