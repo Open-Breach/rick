@@ -7,6 +7,12 @@ the pull request that brought the change.
 
 ## [Unreleased]
 
+### Changed
+
+- A plugin works as soon as it is installed, without a restart: from the
+  plugin list, and from a file or an address once you allow it. Updating a
+  plugin that is already loaded still takes *Restart now*.
+
 ## [0.7.0] - 2026-12-28
 
 Many more files show what is in them without being opened: spreadsheets,
