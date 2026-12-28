@@ -30,7 +30,7 @@ INTRO = """\
 ## Bundled components
 
 Shipped with Rick outside Cargo: the native libraries beside the binary and
-its plugins, the Rust standard library the binary and the plugins share, and
+its plugins, the Rust standard library in the binary and in every plugin, and
 the fonts, the icon font and the syntax grammars compiled into the binary.
 Not every build
 carries every one of them: GStreamer comes with the audio and video plugin

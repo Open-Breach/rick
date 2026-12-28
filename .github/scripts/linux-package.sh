@@ -47,13 +47,11 @@
 #               /usr/lib/rick/plugins/<id>/ and depends on the `rick`
 #               package of exactly this version; the release workflow's
 #               call names them (specs/plugin-distribution.md §2,
-#               decision 5). Every target makes its own: a plugin fits the
-#               build it was made with.
+#               decision 5). Every target makes its own: a plugin links the
+#               system libraries of the distribution it was built on.
 #   smoke/      What .github/scripts/linux-smoke.sh needs from this build
 #               to test the package where it is installed: the test
-#               programs pdfium_check and preview_check, which only run
-#               against the libraries they were built with, two short
-#               videos, and in published/ the packages of the registry
+#               programs pdfium_check and preview_check, two short videos, and in published/ the packages of the registry
 #               for the separate plugins that did not change. They leave as one tar file in
 #               TREBUCHET_SMOKE_FILES, which no release job sees.
 #
