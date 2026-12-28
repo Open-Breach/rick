@@ -250,7 +250,7 @@ the pull request that brought the change.
   the pixels, which macOS itself does not do, and into copying its eight
   megabytes several times; Rick now draws it as other Mac apps do and holds
   it once. The list of licences for the About dialogue no longer holds up
-  the start on any system.
+  the start on any system (#466).
 
 ### Fixed
 
