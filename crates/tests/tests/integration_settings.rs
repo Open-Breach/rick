@@ -417,7 +417,7 @@ fn reset_choices_makes_the_dialog_ask_again() {
     // written behind each: wait for the second.
     let text = tests::read_until(&path, |text| !text.contains("ask = false"));
     assert!(!text.contains("declined"), "{text}");
-    drop(harness);
+    tests::quit(harness);
 
     // The next start asks about the two rows that are not set up.
     let harness = start(&fake, config.path(), None);

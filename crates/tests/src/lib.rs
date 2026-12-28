@@ -114,3 +114,17 @@ pub fn read_until(path: &std::path::Path, done: impl Fn(&str) -> bool) -> String
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+/// Closes Rick's window as the exit does: what is still waiting to be saved
+/// is written first. For a test that starts Rick again on the same
+/// configuration directory: both are in this process and write through the
+/// same temporary file, so a start during a late write of the one before
+/// could read an older settings file, or an empty one.
+///
+/// # Panics
+///
+/// When the session is not saved.
+pub fn quit(mut harness: egui_kittest::Harness<'_, ui_egui::RickUi>) {
+    let app = harness.state_mut().app_mut();
+    app.save_session().unwrap_or_else(|e| panic!("{e}"));
+}
