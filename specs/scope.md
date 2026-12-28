@@ -1,6 +1,6 @@
 # Scope
 
-Related: specs/gui-windows.md, specs/gui-preview.md, specs/plugins.md, specs/core-types.md
+Related: specs/gui-windows.md, specs/gui-preview.md, specs/plugins.md, specs/plugin-boundary.md, specs/core-types.md
 
 ## Decisions so far
 
@@ -14,7 +14,7 @@ Rust with egui, Linux-first, native previews, and a small kernel that every feat
 | Previews | Decoded in Rust and uploaded as GPU textures; PDF through pdfium-render; video through GStreamer on all three platforms (bundled runtime on macOS and Windows) | Zero-copy path; same result on every OS |
 | Core shape | Small kernel with five extension points (Provider, Decorator, Action, Previewer, SearchIndex); built-in features are extensions | Keeps the core small and the extension API honest |
 | UI to core | Explicit Command and Event types between the egui layer and the core | Core stays testable; UI stays replaceable |
-| Third-party plugins | WASM (wasmtime or extism) | Sandboxed; one plugin binary for all platforms |
+| Third-party plugins | Native libraries behind the C interface of `specs/plugin-boundary.md`, loaded once the user allows it; whether a WASM host comes too is open (`specs/open.md`) | One build serves many releases of Rick; WASM does not fit the plugins that need GStreamer, pdfium, the GPU or a terminal |
 
 Ruled out: iced (the preferred architecture, but no docking or tab tear-out today) and Tauri (WebKitGTK on Linux needs workarounds that disable accelerated rendering, no zero-copy preview path, 2 to 3 times the memory).
 

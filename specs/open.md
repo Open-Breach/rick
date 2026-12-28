@@ -1,8 +1,8 @@
 # Still open
 
-Related: specs/system-integration.md, specs/plugin-distribution.md
+Related: specs/system-integration.md, specs/plugin-boundary.md, specs/plugin-distribution.md
 
-- Extension security model: what a WASM plugin may touch (capabilities per extension point). Native plugins are settled in `specs/system-integration.md` §9: declared permissions, release-signature verification for first-party plugins, trust on first use for third-party ones.
+- Extension security model: what a WASM plugin may touch (capabilities per extension point). Native plugins are settled in `specs/system-integration.md` §9: declared permissions, the signed index for plugins of the registry, trust on first use for third-party ones.
 - Testing strategy for the performance targets: a generated 200k-entry fixture and a benchmark harness in CI.
 - Accessibility: egui's AccessKit support is young; screen-reader support is a known weakness to state and track.
 - Design, not drawn yet (issue 60): the context menus for a folder and for a multiple selection; the contents of *Open with*; the permission-denied state of a pane; the look of the preview pane's content; further colour schemes beyond Light and Dark; a customisable toolbar.
@@ -10,6 +10,6 @@ Related: specs/system-integration.md, specs/plugin-distribution.md
 - Design, not drawn yet (issue 149): the *Connection lost* card in a pane; the *Run script?* question; the Behaviour page of the settings and the *Date format* row; the List view in Dark. Each is built from the rules of this document in the same way.
 - Design, not drawn yet (issue 221): the workspace tabs at their shrunken width, the dropdown button after them and its list of every tab; the drive variant of the Properties dialogue. Each is built from the rules of this document in the same way.
 - Design, not drawn yet (the look after 0.6.2): Compact; the open Filter field and the dividers of the column header under the pointer; a folded section of the side panel; the Icons, List and Tree views with filled folders; the submenu *Group by*; the headings of the dialogues, which keep their capitals for now; the wrapped descriptions of the settings. Each is built from the rules of this document in the same way.
-- Plugin distribution (`specs/plugin-distribution.md`): a plugin boundary that outlives a Rick release, so one build of a plugin serves several releases and a plugin can be built outside this workspace — a C ABI in place of the Rust dynamic libraries of `QUESTIONS.md 81`, or the WASM host. Decided on 2026-11-18 to keep the dynamic libraries for now: a change rewrites the `ext` boundary and every plugin, and the API still moves. To look at again when it has settled or when the WASM host comes.
-- Plugin distribution: installing a `rick-plugin-<id>` package from inside a packaged Rick, through PackageKit or `pkexec`, in place of the command to copy; and loading an installed plugin without a restart.
+- Plugin boundary (`specs/plugin-boundary.md`): when phase 5 counts as done, which is when the promise of its §8 begins; whether the plugin SDK is published for plugins of others; and whether a WASM host comes.
+- Plugin distribution: installing a `rick-plugin-<id>` package from inside a packaged Rick, through PackageKit or `pkexec`, in place of the command to copy.
 - Design, not drawn yet (plugin distribution): the *Available* list and its details in the Extensions dialogue, the update count and **Update all**, *Install from URL…*, the suggestion bar, and the registry kinds in the menu of *Connect…*. Each is built from the rules of `specs/plugin-distribution.md` in the same way.

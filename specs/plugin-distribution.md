@@ -2,22 +2,22 @@
 
 Status: decided 2026-11-18. Binding in the same way as SPEC.md; where the two disagree, the question goes into the pull request. The other half — the registry's format, its signing and how a release's plugins are published — is `docs/spec.md` in `Open-Breach/trebuchet`, sections 4.3 and 7, and is not repeated here.
 
-Related: specs/plugins.md, specs/gui-dialogues.md, specs/gui-preview.md, specs/gui-side-panel.md, specs/core-types.md, specs/system-integration.md
+Related: specs/plugins.md, specs/plugin-boundary.md, specs/gui-dialogues.md, specs/gui-preview.md, specs/gui-side-panel.md, specs/core-types.md, specs/system-integration.md
 
 ## 1. Purpose and scope
 
-Rick ships with the plugins a file manager cannot do without, and the rest become things a user fetches one by one. A release publishes each of those as a package of its own; Rick reads a signed list of them, installs the ones the user asks for, and says so when a file, a folder or a connection would be served by a plugin that is not there.
+Rick ships with the plugins a file manager cannot do without, and the rest become things a user fetches one by one. Each of those is published as a package of its own, by the release in which it changed; Rick reads a signed list of them, installs the ones the user asks for, and says so when a file, a folder or a connection would be served by a plugin that is not there.
 
 In scope: which plugins ship inside every install and which are separate, the plugin package as a release artefact, what a manifest says a plugin is for, the registry client, the *Available* view and updates in the Extensions dialogue, *Install from URL…*, and the suggestions.
 
-Out of scope, by decision or for now: plugins built outside this workspace (§3), a plugin made active without a restart, permissions that are enforced, ratings, search across descriptions, any payment. This file is the later decision where `specs/system-integration.md` §1 calls a plugin store out of scope and where `specs/plugins.md` says *Extension store. Later.*
+Out of scope, by decision or for now: plugins of others in the registry (anyone may build one and install it from a file or an address, `specs/plugin-boundary.md` §8), a plugin made active without a restart (specified for a first install in §9 there, and not built yet), permissions that are enforced, ratings, search across descriptions, any payment. This file is the later decision where `specs/system-integration.md` §1 calls a plugin store out of scope and where `specs/plugins.md` says *Extension store. Later.*
 
 ## 2. Decisions
 
 1. **A default set ships inside.** Nineteen plugins are part of every install, in the archives and in the `rick` package; sixteen are separate (§4). Rick downloads nothing at its first start: what it needs to be a file manager is on the disk when it is unpacked, offline and behind a proxy alike.
-2. **One package per separate plugin.** The package is the `.rkp` that *Install from file…* already reads. A release attaches one per separate plugin and platform.
+2. **One package per separate plugin.** The package is the `.rkp` that *Install from file…* already reads. A release attaches one per platform for each separate plugin that changed (§4).
 3. **A signed registry.** Rick reads one index, `https://get.openbreach.dev/registry/index.json`, signed with a key whose public half is compiled into Rick. Open-Breach's own plugins only.
-4. **A build fits every Rick that speaks its protocol** (`specs/plugin-boundary.md` §8, since phase 4 of it). The registry names the range of protocols per build, and Rick offers the newest build of a plugin whose range it is in (§3).
+4. **A build fits every Rick that speaks its protocol** (`specs/plugin-boundary.md` §8). The registry names the range of protocols per build, and Rick offers the newest build of a plugin whose range it is in (§3).
 5. **Linux packages are their own channel.** A Rick installed from a deb or an rpm takes its separate plugins from the `rick-plugin-<id>` packages; Rick shows the command and downloads nothing.
 6. **Suggestions come from the cached index.** Rick never goes online because a file was selected.
 7. **Nothing is installed unasked.** Every install and every update is a click.
@@ -25,7 +25,7 @@ Out of scope, by decision or for now: plugins built outside this workspace (§3)
 ## 3. What fits
 
 - Rick and its plugins meet in a C interface that only grows (`specs/plugin-boundary.md`). A plugin says which protocols of it it speaks, `protocol` and `protocol_min` in `plugin.toml`, and loads in every Rick whose own range meets that one, whatever release it was built with.
-- **The host says so**, before it opens the library: a plugin that is too new is refused with *Needs a newer Rick*, one that is too old with *Built for an older Rick*. `rick`, the version of Rick the plugin was built with, stays in the file as information. A plugin without `protocol`, of the kind before the interface, still loads only in the Rick of its `rick`, and is refused with *Built for Rick 0.5.0*, until that kind is gone.
+- **The host says so**, before it opens the library: a plugin that is too new is refused with *Needs a newer Rick*, one that is too old with *Built for an older Rick*. `rick`, the version of Rick the plugin was built with, stays in the file as information. A plugin without `protocol` is of the kind before the interface, which no Rick from 0.7.0 on loads: it is refused with the Rick it was built for, *Built for Rick 0.6.2*.
 - **The rule.** A build of the registry fits when its `platform` is this platform and its `protocol` and `protocol_min` meet this Rick's range. Of several that fit, the one with the highest plugin version is offered. A build without the two numbers fits as before, when its `app_version` is this Rick's version, compared as whole strings; that is what every Rick up to 0.6.2 goes by for all builds. `api_version` is carried and shown and decides nothing.
 - A Rick whose version has a pre-release part (`0.6.0-dev`) is offered nothing, and the *Available* view says so.
 - Where nothing fits and Rick is older than the registry's oldest release, the view says so: *The plugins for Rick 0.5.0 are no longer published. Update Rick to install plugins.*
