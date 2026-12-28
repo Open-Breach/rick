@@ -214,3 +214,44 @@ fn marks_and_runs(host: &Host, plugin: Arc<dyn Extension>) {
     let log = crate::git::git(dir.path(), &["log", "--format=%s"]);
     assert_eq!(log.lines().next(), Some("second"));
 }
+
+/// The Linux package of a plugin asks for the first Rick that speaks the
+/// oldest protocol the plugin does, or any later one. A plugin says that
+/// protocol in its manifest, `PROTOCOL_MIN` where it says none, so the
+/// release's call has to follow.
+#[test]
+fn the_linux_packages_ask_for_the_first_rick_of_the_plugins_protocol() {
+    // A line for each new protocol: the release of Rick that brought it.
+    let first = [(1, "0.7.0"), (2, "0.7.0")];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| ok(fs::read_to_string(root.join(path)));
+    let number = |text: &str, before: &str| -> Option<u32> {
+        let (_, after) = text.split_once(before)?;
+        let end = after.find(|c: char| !c.is_ascii_digit())?;
+        after[..end].parse().ok()
+    };
+    let contract = read("crates/plugin-abi/src/contract.rs");
+    let oldest = number(&contract, "const PROTOCOL_MIN: u32 = ")
+        .unwrap_or_else(|| panic!("contract.rs has no PROTOCOL_MIN"));
+
+    let workflow = read(".github/workflows/release.yml");
+    let (_, list) = workflow
+        .split_once("      plugins: |\n")
+        .unwrap_or_else(|| panic!("release.yml has no list of plugin packages"));
+    let end = list.find("\n        ]\n").map_or(list.len(), |at| at + 10);
+    let list: Vec<serde_json::Value> = ok(serde_json::from_str(&list[..end]));
+    assert!(!list.is_empty(), "release.yml names no plugin package");
+    for plugin in &list {
+        let id = plugin["id"].as_str().unwrap_or_default();
+        let source = read(&format!("crates/ext-{id}/src/lib.rs"));
+        let protocol = number(&source, "protocol_min = ").unwrap_or(oldest);
+        let rick = first
+            .iter()
+            .find_map(|(of, rick)| (*of == protocol).then_some(*rick));
+        assert!(
+            rick.is_some(),
+            "no release is named for protocol {protocol}"
+        );
+        assert_eq!(plugin["app-min"].as_str(), rick, "app-min of {id}");
+    }
+}
