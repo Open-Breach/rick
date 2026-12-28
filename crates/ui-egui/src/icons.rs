@@ -128,6 +128,12 @@ pub const COPY_AS: &str = ph::CLIPBOARD_TEXT;
 pub const COPY_NAME: &str = ph::TEXT_T;
 /// *Open in new tab*.
 pub const TAB: &str = ph::TABS;
+/// *Close other tabs*, *Close tabs to the left*, *Close tabs to the right*
+/// and *Close all tabs*, in the menu of a workspace tab.
+pub const CLOSE_OTHERS: &str = ph::ARROWS_IN_LINE_HORIZONTAL;
+pub const CLOSE_LEFT: &str = ph::ARROW_LINE_LEFT;
+pub const CLOSE_RIGHT: &str = ph::ARROW_LINE_RIGHT;
+pub const CLOSE_ALL: &str = ph::X_SQUARE;
 pub const NEW_FILE: &str = ph::FILE_PLUS;
 pub const NEW_FOLDER: &str = ph::FOLDER_PLUS;
 pub const REVEAL: &str = ph::ARROW_SQUARE_OUT;
@@ -136,6 +142,10 @@ pub const OPEN_WITH: &str = ph::APP_WINDOW;
 /// The application menu's entries (SPEC.md *Menu*).
 pub const NEW_WINDOW: &str = ph::APP_WINDOW;
 pub const LAYOUTS: &str = ph::LAYOUT;
+/// The entries of a saved layout, and *Save layout as…*.
+pub const LAYOUT_SWITCH: &str = ph::SWAP;
+pub const LAYOUT_START: &str = ph::FLAG;
+pub const LAYOUT_SAVE: &str = ph::FLOPPY_DISK;
 pub const SETTINGS: &str = ph::SLIDERS;
 pub const SHORTCUTS: &str = ph::KEYBOARD;
 /// An open folder, for the expanded folder tree node.
@@ -569,6 +579,10 @@ mod tests {
         FORMAT,
         COPY_NAME,
         TAB,
+        CLOSE_OTHERS,
+        CLOSE_LEFT,
+        CLOSE_RIGHT,
+        CLOSE_ALL,
         KIND_IMAGE,
         KIND_TEXT,
         KIND_AUDIO,
@@ -583,6 +597,9 @@ mod tests {
         OPEN_WITH,
         NEW_WINDOW,
         LAYOUTS,
+        LAYOUT_SWITCH,
+        LAYOUT_START,
+        LAYOUT_SAVE,
         SETTINGS,
         SHORTCUTS,
         FOLDER_OPEN,

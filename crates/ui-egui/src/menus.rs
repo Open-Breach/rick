@@ -722,15 +722,32 @@ pub fn tab_menu(tab: &egui::Response, keys: &KeyMap, around: TabsAround) -> Opti
         around
             .closable
             .then(|| (Some(icons::CLOSE), t!("shell-close-tab"), Intent::CloseTab)),
-        (around.left || around.right)
-            .then(|| (None, t!("menu-close-other-tabs"), Intent::CloseOtherTabs)),
-        around
-            .left
-            .then(|| (None, t!("menu-close-tabs-left"), Intent::CloseTabsLeft)),
-        around
-            .right
-            .then(|| (None, t!("menu-close-tabs-right"), Intent::CloseTabsRight)),
-        Some((None, t!("menu-close-all-tabs"), Intent::CloseAllTabs)),
+        (around.left || around.right).then(|| {
+            (
+                Some(icons::CLOSE_OTHERS),
+                t!("menu-close-other-tabs"),
+                Intent::CloseOtherTabs,
+            )
+        }),
+        around.left.then(|| {
+            (
+                Some(icons::CLOSE_LEFT),
+                t!("menu-close-tabs-left"),
+                Intent::CloseTabsLeft,
+            )
+        }),
+        around.right.then(|| {
+            (
+                Some(icons::CLOSE_RIGHT),
+                t!("menu-close-tabs-right"),
+                Intent::CloseTabsRight,
+            )
+        }),
+        Some((
+            Some(icons::CLOSE_ALL),
+            t!("menu-close-all-tabs"),
+            Intent::CloseAllTabs,
+        )),
     ];
     let reopens = [around.closed.then(|| {
         (
@@ -1204,7 +1221,7 @@ fn layouts_menu(
         requests,
         pane,
         keys,
-        None,
+        Some(icons::RECENT),
         &last_session,
         Intent::LastSession,
     );
@@ -1212,19 +1229,27 @@ fn layouts_menu(
         let Ok(index) = u16::try_from(index) else {
             break;
         };
-        submenu_in(ui, None, outside(title), APP, |ui| {
+        submenu_in(ui, Some(icons::LAYOUTS), outside(title), APP, |ui| {
             intent_item(
                 ui,
                 requests,
                 pane,
                 keys,
-                None,
+                Some(icons::LAYOUT_SWITCH),
                 &t!("menu-switch"),
                 Intent::Layout(index),
             );
             let is_start = start == Some(name.as_str());
             let label = t!("menu-set-as-start-layout");
-            let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
+            let row = entry_button(
+                ui,
+                Some(icons::LAYOUT_START),
+                &label,
+                None,
+                Tone::Plain,
+                None,
+                APP,
+            );
             if labelled(ui, !is_start, row, &label).clicked() {
                 requests.push(Request::Command(Command::Settings(
                     model::SettingsChange::StartLayout(Some(name.clone())),
@@ -1232,13 +1257,21 @@ fn layouts_menu(
                 ui.close();
             }
             let label = t!("rename-ellipsis");
-            let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
+            let row = entry_button(
+                ui,
+                Some(icons::RENAME),
+                &label,
+                None,
+                Tone::Plain,
+                None,
+                APP,
+            );
             if labelled(ui, true, row, &label).clicked() {
                 requests.push(Request::RenameLayout(name.clone()));
                 ui.close();
             }
             let label = t!("delete");
-            let row = entry_button(ui, None, &label, None, Tone::Plain, None, APP);
+            let row = entry_button(ui, Some(icons::TRASH), &label, None, Tone::Plain, None, APP);
             if labelled(ui, true, row, &label).clicked() {
                 requests.push(Request::Command(Command::DeleteLayout(name.clone())));
                 ui.close();
@@ -1246,7 +1279,15 @@ fn layouts_menu(
         });
     }
     separator(ui);
-    intent_item(ui, requests, pane, keys, None, &save_as, Intent::SaveLayout);
+    intent_item(
+        ui,
+        requests,
+        pane,
+        keys,
+        Some(icons::LAYOUT_SAVE),
+        &save_as,
+        Intent::SaveLayout,
+    );
 }
 
 /// The action context a menu in the pane acts on, `selection` being what it

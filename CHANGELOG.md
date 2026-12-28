@@ -260,6 +260,7 @@ the pull request that brought the change.
   tables in the preview, the names on cards, the headings inside
   dialogues, the keys in *Keyboard shortcuts* and the pills are in medium
   weight, as the headers of the side panel are already (#468).
+- Every entry in the menu of a tab and in *Layouts* has an icon (#468).
 
 ### Fixed
 

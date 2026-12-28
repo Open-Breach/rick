@@ -1,6 +1,7 @@
 //! Acceptance (specs/gui-look.md *Typography* and *Controls*): the titles
 //! of dialogues, tabs, tables and cards, the headings and the pills are in
-//! medium weight, and what stands beside them is not.
+//! medium weight, and what stands beside them is not; and every entry of a
+//! tab's menu and of *Layouts* has its icon.
 
 use std::fs;
 use std::path::Path;
@@ -164,4 +165,79 @@ fn titles_headings_and_pills_are_in_medium_weight() {
     // The question for a layout's name, which has no header band.
     queue(&mut harness, Intent::SaveLayout);
     is_medium(&harness, "Save layout as", 18.0);
+}
+
+/// Whether the entry `label` of the open menu has an icon: an entry
+/// without one keeps the slot, with a glyph nobody sees in it.
+fn has_icon(harness: &Harness<'_, RickUi>, label: &str) -> bool {
+    let shown: Vec<bool> = painted(harness)
+        .iter()
+        .map(|t| &t.galley.job)
+        .filter(|job| job.sections.len() == 2 && job.text.chars().skip(1).eq(label.chars()))
+        .map(|job| job.sections[0].format.color != egui::Color32::TRANSPARENT)
+        .collect();
+    assert_eq!(shown.len(), 1, "one entry {label}");
+    shown[0]
+}
+
+#[test]
+fn every_entry_of_a_tabs_menu_and_of_layouts_has_an_icon() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let folders = ["one", "two", "three", "four"].map(|name| dir.path().join(name));
+    for folder in &folders {
+        fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut harness = window(&folders[0]);
+    for folder in &folders[1..] {
+        command(&mut harness, app::Command::NewTab(local(folder)));
+    }
+    // One closed, for *Reopen closed tab*.
+    queue(&mut harness, Intent::CloseTab);
+
+    let tab = painted(&harness)
+        .iter()
+        .filter(|t| t.galley.job.text == "two")
+        .map(|t| t.visual_bounding_rect().center())
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("no tab two"));
+    harness.event(egui::Event::PointerMoved(tab));
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: tab,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    settle(&mut harness);
+    for entry in [
+        "Duplicate tab",
+        "Duplicate tab to new window",
+        "Close tab",
+        "Close other tabs",
+        "Close tabs to the left",
+        "Close tabs to the right",
+        "Close all tabs",
+        "Reopen closed tab",
+    ] {
+        assert!(has_icon(&harness, entry), "{entry}");
+    }
+    harness.key_press(egui::Key::Escape);
+    settle(&mut harness);
+
+    command(&mut harness, app::Command::SaveLayout("Review".into()));
+    harness.get_by_label("Menu").click();
+    settle(&mut harness);
+    harness.get_by_label_contains("Layouts").click();
+    settle(&mut harness);
+    for entry in ["Continue where I left off", "Review", "Save layout as…"] {
+        assert!(has_icon(&harness, entry), "{entry}");
+    }
+    harness.get_by_label_contains("Review").click();
+    settle(&mut harness);
+    for entry in ["Switch", "Set as start layout", "Rename…", "Delete"] {
+        assert!(has_icon(&harness, entry), "{entry}");
+    }
 }
