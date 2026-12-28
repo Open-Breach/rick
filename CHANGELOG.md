@@ -140,6 +140,9 @@ the pull request that brought the change.
 
 ### Changed
 
+- The preview pane opens at a third of the main area. It was 260 pixels
+  wide in a window of any size. Once you drag its divider it opens at that
+  width, in every tab and after a restart (#464).
 - The columns of the file list are as wide as their usual content, with
   room between a size and a type, and the names get everything else. No
   column hides itself in a narrow pane any more: the names become shorter
@@ -247,6 +250,11 @@ the pull request that brought the change.
 
 ### Fixed
 
+- Enter and a double-click on an Office document (Word, Excel, PowerPoint or
+  OpenDocument) open it in its application. Rick went into it as into an
+  archive. *Browse contents* in its context menu still goes inside (#464).
+- The highlight of a row that is scrolled half under the column titles no
+  longer covers them, under the pointer or selected (#464).
 - A file that a program saves by replacing it is listed once and stays
   selected. The list had one more row of it after every save (#459).
 - On Linux and macOS a folder and a search show each name of a file that has

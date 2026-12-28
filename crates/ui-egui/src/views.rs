@@ -851,7 +851,10 @@ pub fn details(ui: &mut egui::Ui, cx: &mut PaneCx<'_>) {
         Sense::CLICK,
     );
     let row_x = egui::Rangef::new(outer.left() + ROW_INSET, outer.right() - ROW_INSET);
-    let clip = ui.clip_rect();
+    // The rows end under the header band: one scrolled half beneath it is
+    // not painted over the titles.
+    let mut clip = ui.clip_rect();
+    clip.min.y = clip.min.y.max(band.bottom());
     // The columns' widths are the tab's (SPEC.md *File list*): the ones the
     // user gave, or those of their usual content, Name's being what the
     // others leave; the last column takes what is left. The table lays them
@@ -1055,8 +1058,8 @@ struct RowLook<'a> {
     /// The x range of a row's background: the list inset from the pane's
     /// edges.
     row_x: egui::Rangef,
-    /// The list's clip rectangle, so a row's background stops where the
-    /// list does.
+    /// The list's clip rectangle under its header band, so a row's
+    /// background stops where the list does.
     clip: egui::Rect,
     /// How far the background stays from the row's top and its bottom.
     inset: f32,

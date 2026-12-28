@@ -108,7 +108,7 @@ use crate::place::unsupported;
 
 pub use clipboard::{ClipMode, Clipboard, ClipboardReader};
 pub use conflict::{ConflictWaker, Conflicts};
-pub use open::{OpenSettings, split_command};
+pub use open::{OpenSettings, is_office_document, split_command};
 pub use open_with::FILE as OPEN_WITH_FILE;
 pub use perms::{Applied, PermissionRequest, PermissionsCommand, Recursion};
 pub use pin::{PinStore, pin_command, unpin_command};
@@ -323,6 +323,7 @@ impl Extension for Core {
         reg.action(Arc::new(open::CopyPathAndName(Arc::clone(s))));
         reg.action(Arc::new(open::OpenDefault(Arc::clone(s))));
         reg.action(Arc::new(open::OpenInEditor(Arc::clone(s))));
+        reg.action(Arc::new(open::BrowseContents(Arc::clone(s))));
         reg.action(Arc::new(desktop::SetDesktopBackground(Arc::clone(s))));
         reg.action(Arc::new(download::Download(Arc::clone(s))));
         reg.action(Arc::new(open::Reveal(Arc::clone(s))));

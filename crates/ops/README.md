@@ -27,7 +27,8 @@ local files appended, split at spaces outside double quotes, or, where
 the setting is empty, hands the files to the platform, which opens each
 with the default application for its type and with the one for plain text
 where the type has none; the application hands the setting over as
-`OpenSettings`. Set as desktop background
+`OpenSettings`. Browse contents goes into one selected Office document as
+into an archive, since opening one starts its application. Set as desktop background
 (`desktop`) is for exactly one selected image file of the local file
 system in a format `platform::DesktopBackground` says the desktop takes,
 hidden otherwise and on a desktop that takes none, and hands the desktop

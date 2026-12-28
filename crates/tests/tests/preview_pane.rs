@@ -2806,3 +2806,127 @@ fn a_socket_and_a_pipe_show_the_card_and_are_never_read() {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// A window `width` wide on `start` with nothing set about its preview,
+/// sharing `fake` with earlier windows.
+fn plain_window(fake: &Arc<Fake>, start: &Path, width: f32) -> Harness<'static, RickUi> {
+    let host = Arc::new(EguiHost::new());
+    let app = app::App::new(app::Config {
+        platform: fake.clone(),
+        ui: host.clone(),
+        extensions: Vec::new(),
+        config_dir: Some(fake.config_dir()),
+        start: Some(local(start)),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(width, 700.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(move |cc| RickUi::new(app, host, &cc.egui_ctx));
+    settle(&mut harness);
+    harness
+}
+
+/// Opens the preview, or closes it.
+fn toggle_preview(harness: &mut Harness<'_, RickUi>) {
+    let pane = harness.state().app().model().focused;
+    harness.state_mut().queue(Intent::ToggleInspector, pane);
+    settle(harness);
+}
+
+/// The preview pane's rectangle and its share of the main area.
+fn preview_share(harness: &Harness<'_, RickUi>) -> (egui::Rect, f32) {
+    assert!(harness.state().inspector_open());
+    let list = harness.state().app().model().focused;
+    let rects = harness.state().pane_rects();
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    let preview = rects
+        .iter()
+        .find(|(pane, _)| *pane != list)
+        .map_or_else(|| panic!("{rects:?}"), |(_, rect)| *rect);
+    let all: f32 = rects.iter().map(|(_, rect)| rect.width()).sum();
+    (preview, preview.width() / all)
+}
+
+/// The preview opens at a third of the main area in a window of any size,
+/// the file list keeping the other two.
+#[test]
+fn the_preview_opens_at_a_third_of_the_main_area() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for width in [1200.0, 1900.0] {
+        let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+        let mut harness = plain_window(&fake, dir.path(), width);
+        toggle_preview(&mut harness);
+        let (_, share) = preview_share(&harness);
+        assert!((share - 1.0 / 3.0).abs() < 0.005, "{share} of {width}");
+        let given = harness.state().app().model().settings.preview.share;
+        assert_eq!(given, None, "nobody dragged it");
+    }
+}
+
+/// Once its divider was dragged the preview opens at that share: again in
+/// the same tab, in another tab and after a restart. A window too narrow
+/// for it changes what is shown and not what is remembered.
+#[test]
+fn the_preview_opens_where_its_divider_was_left() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let remembered =
+        |harness: &Harness<'_, RickUi>| harness.state().app().model().settings.preview.share;
+    let mut harness = plain_window(&fake, dir.path(), 1600.0);
+    toggle_preview(&mut harness);
+    let (before, _) = preview_share(&harness);
+
+    let from = egui::pos2(before.left(), before.center().y);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for part in [0.5, 1.0] {
+        harness.hover_at(from - egui::vec2(200.0 * part, 0.0));
+        harness.step();
+    }
+    assert_eq!(remembered(&harness), None, "not while it is dragged");
+    harness.drop_at(from - egui::vec2(200.0, 0.0));
+    settle(&mut harness);
+    let (after, share) = preview_share(&harness);
+    assert!(
+        (after.width() - before.width() - 200.0).abs() < 12.0,
+        "{before:?} {after:?}"
+    );
+    let kept = remembered(&harness);
+    assert!(kept.is_some());
+
+    let same = |harness: &Harness<'_, RickUi>, what: &str| {
+        let (_, now) = preview_share(harness);
+        assert!((now - share).abs() < 0.005, "{what}: {now} for {share}");
+    };
+    toggle_preview(&mut harness);
+    toggle_preview(&mut harness);
+    same(&harness, "opened again");
+
+    // Another tab: the preview moves there.
+    let pane = harness.state().app().model().focused;
+    harness.state_mut().queue(Intent::NewTab, pane);
+    settle(&mut harness);
+    assert!(!harness.state().inspector_open(), "a tab without a preview");
+    toggle_preview(&mut harness);
+    same(&harness, "in another tab");
+
+    // A window that leaves the preview no room of that share.
+    harness.set_size(egui::vec2(560.0, 700.0));
+    settle(&mut harness);
+    assert_eq!(remembered(&harness), kept, "the window did that");
+    drop(harness);
+    let text = tests::read_until(&fake.config_dir().join(app::SETTINGS_FILE), |t| {
+        t.contains("share = ")
+    });
+    assert!(text.contains("[preview]\nshare = "), "{text}");
+
+    let mut harness = plain_window(&fake, dir.path(), 1600.0);
+    assert_eq!(remembered(&harness), kept, "after a restart");
+    if harness.state().inspector_open() {
+        toggle_preview(&mut harness);
+    }
+    toggle_preview(&mut harness);
+    same(&harness, "after a restart");
+}

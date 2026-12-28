@@ -787,3 +787,103 @@ fn columns_are_shown_hidden_and_moved_and_survive_a_restart() {
     settle(&mut restarted);
     assert_eq!(header(&restarted).2, order, "after the restart");
 }
+
+/// The part of every rectangle filled with `colour` that the last frame
+/// showed, with the whole rectangle.
+fn filled(harness: &Harness<'_, RickUi>, colour: egui::Color32) -> Vec<(egui::Rect, egui::Rect)> {
+    fn walk(shape: &egui::Shape, colour: egui::Color32, found: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Rect(rect) if rect.fill == colour => found.push(rect.rect),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, colour, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut shown = Vec::new();
+    for clipped in &harness.output().shapes {
+        let mut found = Vec::new();
+        walk(&clipped.shape, colour, &mut found);
+        shown.extend(
+            found
+                .into_iter()
+                .map(|rect| (rect.intersect(clipped.clip_rect), rect))
+                .filter(|(seen, _)| seen.is_positive()),
+        );
+    }
+    shown
+}
+
+/// A row scrolled half under the header band ends there: neither its hover
+/// nor its selection is painted over the column titles, and the pointer on
+/// the titles is not on the row behind them.
+#[test]
+fn a_row_scrolled_under_the_header_is_not_painted_over_the_titles() {
+    use model::{SelectionChange, SettingsChange, Theme};
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    for n in 0..100 {
+        fs::write(dir.path().join(format!("{n:03}.txt")), "x").unwrap_or_else(|e| panic!("{e}"));
+    }
+    let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
+    let mut harness = harness(dir.path(), &fake);
+    command(
+        &mut harness,
+        app::Command::Settings(SettingsChange::Theme(Theme::Light)),
+    );
+    let scheme = ui_egui::theme::Scheme::LIGHT;
+    let (_, band, _) = header(&harness);
+    let under = |rows: Vec<(egui::Rect, egui::Rect)>| {
+        rows.into_iter()
+            .filter(|(_, row)| {
+                row.width() > band.width() / 2.0
+                    && row.top() < band.bottom() - 4.0
+                    && row.bottom() > band.bottom()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Half a row out of sight, the pointer on the half that is left.
+    harness.hover_at(egui::pos2(band.center().x, band.bottom() + 100.0));
+    harness.step();
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -(320.0 + 16.0)),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    settle(&mut harness);
+    harness.hover_at(egui::pos2(band.center().x, band.bottom() + 3.0));
+    harness.step();
+    harness.step();
+    let hovered = under(filled(&harness, scheme.bg_subtle));
+    assert_eq!(hovered.len(), 1, "the row under the pointer: {hovered:?}");
+    assert!(
+        hovered[0].0.top() >= band.bottom() - 0.5,
+        "the hover stops at {band:?}: {hovered:?}"
+    );
+
+    // On the titles no row is under the pointer.
+    harness.hover_at(egui::pos2(band.center().x, band.bottom() - 3.0));
+    harness.step();
+    harness.step();
+    let hovered = under(filled(&harness, scheme.bg_subtle));
+    assert_eq!(hovered, [], "the pointer is on the header");
+
+    // The selection stops there as well.
+    let pane = harness.state().app().model().focused;
+    command(
+        &mut harness,
+        app::Command::Select {
+            pane,
+            change: SelectionChange::All,
+        },
+    );
+    let selected = under(filled(&harness, scheme.bg_selected_soft));
+    assert_eq!(selected.len(), 1, "the half-hidden row: {selected:?}");
+    assert!(
+        selected[0].0.top() >= band.bottom() - 0.5,
+        "the selection stops at {band:?}: {selected:?}"
+    );
+}

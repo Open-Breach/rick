@@ -606,6 +606,12 @@ pub fn parse_location(text: &str) -> Location {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Preview {
+    /// The share of the main area the preview pane opens at, in
+    /// thousandths: where the user last left its divider, in whichever
+    /// tab or window. Absent until the divider was dragged; the pane opens
+    /// at a third then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<u16>,
     /// Text and code defaults.
     pub text: TextPreview,
     /// Whether the File info card is pinned, by the id of the previewer
@@ -1036,6 +1042,9 @@ pub enum SettingsChange {
     PreviewLineNumbers(bool),
     /// Word wrap in text previews, the new default.
     PreviewWrap(bool),
+    /// Remember the share of the main area the user gave the preview pane,
+    /// in thousandths.
+    PreviewShare(u16),
     /// Remember the widths of the columns of a previewer's table.
     PreviewColumns {
         /// The previewer's id.
@@ -1163,6 +1172,7 @@ impl Settings {
             SettingsChange::AfterDrag(after) => self.drag.after = after,
             SettingsChange::PreviewLineNumbers(v) => self.preview.text.line_numbers = v,
             SettingsChange::PreviewWrap(v) => self.preview.text.wrap = v,
+            SettingsChange::PreviewShare(share) => self.preview.share = Some(share),
             SettingsChange::PreviewColumns { previewer, widths } => {
                 self.preview.columns.insert(previewer, widths);
             }
@@ -1844,6 +1854,13 @@ mod tests {
         );
         let back: Settings = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back.preview.pinned, s.preview.pinned);
+        // The pane's share is written once the user gave it one.
+        assert!(!text.contains("share"), "{text}");
+        s.apply(SettingsChange::PreviewShare(412));
+        let text = toml::to_string(&s).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("[preview]\nshare = 412"), "{text}");
+        let back: Settings = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(back.preview.share, Some(412));
         // The widths of a previewer's table are kept by position.
         s.apply(SettingsChange::PreviewColumns {
             previewer: "preview-archive".into(),
