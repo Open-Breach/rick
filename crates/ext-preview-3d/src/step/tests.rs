@@ -14,6 +14,7 @@ use crate::mesh::pack;
 
 mod colours;
 mod missing;
+mod nesting;
 
 /// The English messages, for the tests that read a text.
 fn english() {

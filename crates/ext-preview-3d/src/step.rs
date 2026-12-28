@@ -9,7 +9,9 @@
 //! hidden: a body or a face it leaves out (`census`), a face whose mesh is
 //! nonsense (`check`) and a part whose place it cannot tell are missing
 //! from the picture, and [`Faces::missing`] says how many faces that is.
-//! When half of the faces are missing the model is refused.
+//! When half of the faces are missing the model is refused. Curves and
+//! surfaces nested without end are taken out before the reader follows them
+//! (`nesting`), and the faces on them are missing.
 //!
 //! The reader follows the nesting of the file, so it runs on a thread of
 //! its own with a large stack, and it cannot be stopped, so files take
@@ -21,6 +23,7 @@ mod census;
 mod check;
 mod colours;
 mod doc;
+mod nesting;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -229,8 +232,9 @@ fn exchange(bytes: &[u8]) -> &[u8] {
 /// `given_up` fires on the way.
 fn read(bytes: &[u8], given_up: &CancelToken) -> Result<Step, StepError> {
     let limits = StepLimits::default().with_max_input_len(MAX_BYTES);
-    let step = oxideav_ifc::parse_step_with_limits(exchange(bytes), &limits)
+    let mut step = oxideav_ifc::parse_step_with_limits(exchange(bytes), &limits)
         .map_err(|e| explain(&e.into()))?;
+    nesting::cut(&mut step);
     let census = Census::of(&step)?;
     let options = ReadOptions::default()
         .with_tolerance(tolerance(bytes.len()))
