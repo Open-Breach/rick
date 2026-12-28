@@ -144,8 +144,6 @@ impl Extension for ZfsExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(ZfsExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(ZfsExtension::new()) as Arc<dyn Extension>,

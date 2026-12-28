@@ -131,8 +131,6 @@ impl Extension for ArchivePreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(ArchivePreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(|| Arc::new(ArchivePreview::new()) as Arc<dyn Extension>);
 

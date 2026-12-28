@@ -3939,9 +3939,7 @@ fn screenshots_of_the_extensions_dialogue() {
         ..row(&ext_preview_office::OfficePreview::new())
     });
     rows.push(Plugin {
-        status: PluginStatus::Refused(
-            "built with rustc 1.97.0, and this Rick with rustc 1.99.1".to_owned(),
-        ),
+        status: PluginStatus::Refused("Built for an older Rick".to_owned()),
         ..row(&ext_search_tracker::TrackerExtension::new())
     });
     let per_user = fake.config_dir().join("plugins");

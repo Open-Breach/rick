@@ -36,8 +36,8 @@
 //! `plugins/installer/` and as an `rlib` for the binary's opt-in
 //! `installer` feature and the tests.
 
-// `deny`, not `forbid`: the entry point's `#[export_name]` carries its own
-// allowance (QUESTIONS.md 82).
+// `deny`, not `forbid`: the entry point's `#[unsafe(no_mangle)]` carries its
+// own allowance (QUESTIONS.md 82).
 #![deny(unsafe_code)]
 
 pub mod actions;
@@ -198,8 +198,6 @@ impl Extension for InstallerExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(InstallerExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(InstallerExtension::new()) as Arc<dyn Extension>,

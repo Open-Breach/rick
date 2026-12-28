@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ext::{API_VERSION, Extension, Platforms, Points};
+use ext::{Extension, Platforms, Points};
 use platform::{Platform, loader};
 use tracing::{debug, info, info_span, warn};
 
-use crate::load::{LoadError, Loaded, load_library};
+use crate::boundary;
+use crate::load::{LoadError, Loaded};
 use crate::manifest::{self, ConnectionToml, Head, MANIFEST_FILE, ManifestError, PluginToml};
-use crate::{HOST_TOOLCHAIN, boundary};
 
 /// The directory, beside the binary and in the config directory, whose
 /// subdirectories are plugins.
@@ -478,24 +478,15 @@ fn check_and_load(
     taken: &mut BTreeMap<String, PathBuf>,
 ) -> Result<Checked, String> {
     let dir = candidate.dir.as_path();
-    // The release first, and from the manifest alone: a plugin that shares
-    // the kernel libraries with the Rick it was built with is never mapped
-    // by another release (specs/plugin-distribution.md §3). For one behind
-    // the C interface the protocols take its place
+    // The protocols first, and from the manifest alone: the library of a
+    // plugin that speaks none of this Rick's is never opened
     // (specs/plugin-boundary.md §8). Its id stays free for a plugin that
     // fits.
-    let protocols = toml.protocols();
-    if let Some(misfit) = manifest::misfit(&toml.rick, protocols) {
+    if let Some(misfit) = manifest::misfit(&toml.rick, toml.protocols()) {
         return Err(misfit);
     }
-    let (points, platforms) = match protocols {
-        // Those of a newer Rick are none of this one's.
-        Some(_) => (toml.known_points(), toml.known_platforms()),
-        None => (
-            toml.points().map_err(|e| e.to_string())?,
-            toml.platforms().map_err(|e| e.to_string())?,
-        ),
-    };
+    // Those of a newer Rick are none of this one's.
+    let (points, platforms) = (toml.known_points(), toml.known_platforms());
     if let Some(winner) = taken.get(&toml.id) {
         return Err(shadowed(winner));
     }
@@ -505,18 +496,6 @@ fn check_and_load(
     let current = Platforms::current();
     if !platforms.contains(current) {
         return Err(format!("built for {platforms}, not {current}"));
-    }
-    if protocols.is_none() && toml.api_version != API_VERSION {
-        return Err(format!(
-            "extension API version {}; this host speaks {API_VERSION}",
-            toml.api_version
-        ));
-    }
-    if protocols.is_none() && toml.toolchain != HOST_TOOLCHAIN {
-        return Err(format!(
-            "built with `{}`; this host with `{HOST_TOOLCHAIN}`",
-            toml.toolchain
-        ));
     }
     let file = library(toml, dir)?;
     let path = dir.join(file);
@@ -535,21 +514,15 @@ fn check_and_load(
     if disabled {
         return Ok(Checked::Disabled);
     }
-    let load = || match protocols {
-        Some(_) => boundary::load(
+    let load = || {
+        boundary::load(
             &path,
             boundary::Services {
                 host: Some(platform::lend(options.platform())),
                 settings: options.settings.clone(),
                 prompts: options.prompts.clone(),
             },
-        ),
-        None => load_library(
-            &path,
-            options.platform(),
-            options.prompts.clone(),
-            options.settings.clone(),
-        ),
+        )
     };
     let loaded = match load() {
         Err(LoadError::Open(error))

@@ -51,15 +51,8 @@ const PACKAGE: &str = "plugins/rick/0.6.0/probe.rkp";
 /// a zip archive of its folder as the bundler lays it out, the manifest
 /// and the library.
 fn probe_package() -> Vec<u8> {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    let deps = exe.parent().unwrap_or_else(|| panic!("no parent"));
-    let library = deps.join(format!(
-        "{}plugin_probe{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(library.is_file(), "not built: {}", library.display());
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
+    let library = crate::boundary::library("plugin_probe");
+    let mut toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
     toml.library = Library::for_crate("plugin_probe");
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let manifest = dir.path().join(MANIFEST_FILE);
@@ -72,7 +65,7 @@ fn probe_package() -> Vec<u8> {
     let options = zip::write::SimpleFileOptions::default();
     for (name, bytes) in [
         (MANIFEST_FILE.to_owned(), fs::read(&manifest)),
-        (file.to_owned(), fs::read(&library)),
+        (file.to_owned(), fs::read(library)),
     ] {
         zip.start_file(format!("{}/{name}", toml.id), options)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -784,7 +777,11 @@ fn a_plugin_of_the_rick_before(fake: &Arc<Fake>, package: &[u8]) -> Vec<app::Plu
     let text = fs::read_to_string(&manifest).unwrap_or_else(|e| panic!("{e}"));
     let own = format!("rick = \"{}\"", plugins_native::HOST_RICK);
     assert!(text.contains(&own), "{text}");
-    fs::write(&manifest, text.replace(&own, "rick = \"0.4.0\"")).unwrap_or_else(|e| panic!("{e}"));
+    let text = text.replace(&own, "rick = \"0.4.0\"");
+    // It was from before the C interface and named no protocol.
+    let lines = text.lines().filter(|line| !line.starts_with("protocol"));
+    let text: String = lines.flat_map(|line| [line, "\n"]).collect();
+    fs::write(&manifest, text).unwrap_or_else(|e| panic!("{e}"));
     let host = Host::load(&Options {
         dirs: vec![(Source::PerUser, per_user)],
         ..Options::default()

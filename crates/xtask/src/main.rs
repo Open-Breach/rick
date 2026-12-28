@@ -125,9 +125,9 @@ fn main() -> ExitCode {
 /// Builds the plugins behind the C interface and prints their libraries.
 fn behind_the_boundary(args: &[String]) -> Result<()> {
     let (release, features) = build_options(args)?;
-    let crates: Vec<&str> = boundary::MOVED
+    let crates: Vec<&str> = boundary::PLUGINS
         .into_iter()
-        .chain([boundary::PROBE])
+        .chain(boundary::FIXTURES)
         .collect();
     for library in boundary::build(Path::new("."), &crates, features.as_deref(), release)? {
         println!("{}", library.display());
@@ -277,8 +277,8 @@ fn plugin_libraries(
     features: Option<&str>,
     release: bool,
 ) -> Result<Vec<(String, PathBuf)>> {
-    let moved = boundary::build(&meta.workspace_root, &boundary::MOVED, features, release)?;
-    let moved: Vec<_> = boundary::MOVED.iter().zip(moved).collect();
+    let moved = boundary::build(&meta.workspace_root, &boundary::PLUGINS, features, release)?;
+    let moved: Vec<_> = boundary::PLUGINS.iter().zip(moved).collect();
     let libraries = meta.plugin_crates.iter().map(|name| {
         let library = match moved.iter().find(|(moved, _)| *moved == name) {
             Some((_, library)) => library.clone(),

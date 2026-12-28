@@ -90,10 +90,7 @@ pub(crate) fn install_the_default_set(plugins: &Path) -> Vec<String> {
         }
         let mut id = None;
         let dir = crate::plugins::install(plugins, &stem, |manifest| {
-            let here = manifest
-                .platforms()
-                .unwrap_or_else(|e| panic!("{stem}: {e}"))
-                .intersects(Platforms::current());
+            let here = manifest.known_platforms().intersects(Platforms::current());
             id = here.then(|| manifest.id.clone());
         });
         match id {

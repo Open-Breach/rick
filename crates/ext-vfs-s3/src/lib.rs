@@ -220,8 +220,6 @@ impl Extension for S3Extension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(S3Extension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(S3Extension::new()) as Arc<dyn Extension>,

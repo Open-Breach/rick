@@ -3,23 +3,19 @@
 `plugins-native` is the host for every `ext-*` crate that is not compiled
 into the binary. At start it scans `<binary dir>/plugins/` and
 `<config dir>/plugins/` (per-user wins on an id clash), reads each plugin's
-`plugin.toml`, refuses a plugin that speaks no protocol of this host (or, of
-the kind before the C interface, whose `rick`, `api_version` or `toolchain`
-is another) or is for another platform, skips the ids `rick.toml` disables
+`plugin.toml`, refuses a plugin that speaks no protocol of this host or is
+for another platform, skips the ids `rick.toml` disables
 and the per-user plugins the user has not allowed (`Options::trusted`), loads
-the rest with `libloading`, calls the one exported entry point, named
-after the crate (`rick_plugin_register_ext_git`), with a registry of its
-own that lends the services of the host, and hands each plugin to the
+the rest with `libloading`, calls the one exported entry point with the
+services of the host, and hands each plugin to the
 application as an extension it registers like a built-in. A plugin that
 fails or panics while registering is reported in the plugins table and left
 alone, its library kept mapped since code that ran may have registered
-itself with the runtime (QUESTIONS.md 85); it never takes the host down. A plugin shares the kernel crates
-`types`, `runtime` and `ext` with the binary as Rust dylibs (QUESTIONS.md
-81), so its jobs, tracing and contributions land in the host's one runtime,
-subscriber and registry. A plugin behind the C interface
-(specs/plugin-boundary.md) shares nothing with the binary: the module
+itself with the runtime (QUESTIONS.md 85); it never takes the host down. A
+plugin shares nothing with the binary (specs/plugin-boundary.md): what the
+two say to each other are the calls of `plugin-abi`, and the module
 `boundary` puts an adapter in front of each of its contributions, so the
-rest of Rick sees the same extension either way. This is one of the few crates besides `platform` and `sys` that
+rest of Rick sees an extension like a built-in one. This is one of the few crates besides `platform` and `sys` that
 uses `unsafe`, for the loader calls, each with a `// SAFETY:` comment
 (QUESTIONS.md 82). It depends on `types`, `ext`, `plugin-abi` and `platform`; `rick`, `tests`
 and the bundler's helper `rick-plugin-manifest` (a binary of this crate) use
@@ -31,8 +27,9 @@ A plugin is one crate in this workspace whose name starts with `ext-` and
 that builds as a library file. `ext-git` is the reference plugin; the pieces
 are:
 
-**Cargo.toml.** Depend on `ext` and `types` only (SPEC.md "Module rules");
-build both the plugin library and a plain library, the latter for tests and
+**Cargo.toml.** Depend on `ext`, `types` and `sys` only (SPEC.md "Module
+rules"), and on `plugin-sdk` behind the feature `boundary`; build both the
+plugin library and a plain library, the latter for tests and
 for compiling the plugin into the binary behind a feature:
 
 ```toml
@@ -46,7 +43,11 @@ repository.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+boundary = ["dep:plugin-sdk"]
+
 [dependencies]
+plugin-sdk = { workspace = true, optional = true }
 types = { workspace = true }
 ext = { workspace = true }
 tracing = { workspace = true }
@@ -64,8 +65,10 @@ serves a virtual location registers it with `reg.view("name", provider)`
 directory, the keychain) takes `reg.host()`, the services of `ext::Host`, which
 the tests fill with `platform::lend` over a `Fake`; plain system calls and
 paths it links itself, from the crate `sys`. Then one line declares the entry
-point; the macro carries the `#[export_name]` allowance, so the crate keeps
-`#![deny(unsafe_code)]` (QUESTIONS.md 82, 99):
+point; the macro carries the `#[unsafe(no_mangle)]` allowance, so the crate keeps
+`#![deny(unsafe_code)]` (QUESTIONS.md 82, 99). Every plugin exports the same
+name, so the line is behind the feature, and no two plugins with it go into
+one binary:
 
 ```rust
 #![deny(unsafe_code)]
@@ -114,13 +117,15 @@ impl Extension for Hello {
     }
 }
 
-ext::plugin!(|| Arc::new(Hello::new()) as Arc<dyn Extension>);
+#[cfg(feature = "boundary")]
+plugin_sdk::plugin!(|| Arc::new(Hello::new()) as Arc<dyn Extension>);
 ```
 
-Take `tracing`, `tokio` (through `ext::JobRunner` and `runtime`) and the
-compute pool from the kernel crates, never from a copy of your own: the
-kernel dylibs hold the one runtime and the one subscriber of the process
-(QUESTIONS.md 81). Spawn long work through the `JobRunner` an action
+The library has its own copy of what it links, `ext` and `types` among it, so
+it keeps working in later releases of Rick. What that means for the code is
+in `crates/plugin-sdk/README.md`. Log with `tracing` and take tasks from
+`ext::JobRunner` and `ext::runtime`: the SDK carries both over to Rick. Spawn
+long work through the `JobRunner` an action
 receives, and it shows in the operations area and cancels from there.
 
 **The manifest file.** Never written by hand. `cargo xtask bundle` loads the
@@ -133,13 +138,15 @@ name = "Hello"
 description = "Says hello."
 icon = "STAR"
 version = "0.1.0"
-api_version = 30
+api_version = 31
 points = ["action"]
 platforms = ["linux", "macos", "windows"]
 previews = []
 markers = []
-rick = "0.5.0"
+rick = "0.7.0"
 toolchain = "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+protocol = 2
+protocol_min = 1
 
 [library]
 linux = "libext_hello.so"
@@ -157,28 +164,32 @@ shortcut = "Mod+Shift+H"
 
 `icon` names the plugin's icon in the Phosphor set; one this Rick does not
 know, and none, is drawn as the puzzle piece. A key the host does not know is
-passed over. `rick` is the version of Rick the plugin was built with, and the
-host
-looks at it first. A plugin shares the kernel libraries with its Rick, so
-a build loads in that release and in no other: a plugin of another one is
-refused before its library is opened, with *Built for Rick 0.5.0*, and a
-file without the key as *Built for an unknown Rick*
-(specs/plugin-distribution.md §3). After that the host refuses the plugin
-when `api_version` is not its own, when `toolchain` is not the exact
-`rustc -V` line it was built with, when `platforms` leaves out the current
+passed over, and so is a point or a platform.
+
+`protocol` is the newest protocol the plugin speaks, and `protocol_min` the
+oldest, where that is another. They decide: the plugin loads in every Rick
+whose range of protocols meets its own, and is refused with *Needs a newer
+Rick* or *Built for an older Rick* otherwise, before its library is opened. A
+file without them is of a plugin from before the interface, which loaded in
+the Rick it was built with alone; it is refused by its key `rick`, with
+*Built for Rick 0.5.0*, or without one with *Built for an unknown Rick*. In
+any other file `rick`, the version of Rick the plugin was built with,
+`toolchain` and `api_version` are for reading only.
+
+The host also refuses the plugin when `platforms` leaves out the current
 one, or when the library's manifest disagrees with the file; `cargo xtask
 bundle` leaves out a plugin whose `platforms` name other operating systems
 only, so a bundle carries the plugins of its own platform (QUESTIONS.md
-121). Add the crate to `deny.toml` (`wrappers = ["rick", "tests"]`) like
-`ext-git`.
+121). `protocol_min` comes from the macro's second argument,
+`plugin_sdk::plugin!(…, protocol_min = 2)`, and is 1 without it: raise it when
+the plugin cannot do without something a later protocol brought.
 
-A plugin behind the C interface (`crates/plugin-sdk/README.md`) has two more
-keys, `protocol`, the newest protocol it speaks, and `protocol_min`, the
-oldest, where that is another. They decide for it, and `rick`, `api_version`
-and `toolchain` do not: it loads in every Rick whose range of protocols meets
-its own, and is refused with *Needs a newer Rick* or *Built for an older
-Rick* otherwise, before its library is opened. A point or a platform the host
-does not know is passed over.
+**Where it is listed.** In `deny.toml` like `ext-git`: an entry of its own
+(`wrappers = ["rick", "tests"]`), and among the wrappers of `ext`,
+`plugin-sdk` and what else of Rick it uses. In `PLUGINS` of
+`crates/xtask/src/boundary.rs`, in alphabetical order. And in what a bundle
+is checked against, `.github/scripts/check-plugins.sh` and
+`crates/tests/tests/check_plugins.rs`.
 
 **Its version.** Every plugin has one of its own, in its crate's
 `Cargo.toml`. Raise it with every change of the plugin: a release publishes
@@ -374,11 +385,5 @@ screen shows: id, name, version, points, status (loaded, disabled, or
 refused with the reason) and the directory it was loaded from. For a test
 that loads the library in-process, see `crates/tests/tests/plugins.rs`,
 which installs the fixture plugins into a temporary plugins directory with
-`plugins_native::describe` and `Host::load`.
-
-**Build the workspace as a whole.** The kernel dylibs are built once per
-feature set and carry no hash in their file name, so build and test with
-`cargo build --workspace --all-targets`, `cargo test --workspace` and
-`cargo xtask bundle`; a `cargo test -p <crate>` of a crate below `ext`
-rewrites them for its own feature set, and the next whole-workspace build
-recompiles them and everything above (QUESTIONS.md 81).
+`plugins_native::describe` and `Host::load`; the libraries are built as they
+ship, by `xtask::boundary`, into `target/boundary/`.

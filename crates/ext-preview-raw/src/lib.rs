@@ -17,7 +17,7 @@
 //! bounded, and nothing outside the file is touched.
 //!
 //! This crate is a plugin: it builds as a `cdylib` the host loads from
-//! `plugins/preview-raw/` through the entry point [`ext::plugin!`] declares,
+//! `plugins/preview-raw/` through the entry point its last lines declare,
 //! and as an `rlib` for the binary's opt-in `preview-raw` feature and the
 //! tests.
 
@@ -119,8 +119,6 @@ impl Extension for RawPreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(RawPreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(RawPreview::new()) as Arc<dyn Extension>,

@@ -94,7 +94,7 @@ fn not_run(program: &str, error: &std::io::Error) -> String {
 }
 
 /// The real service: child processes. The lines are read on the blocking
-/// pool, since the shared runtime drives no I/O of its own; cancelling, or
+/// pool, since the child's pipes are read synchronously; cancelling, or
 /// dropping the stream, kills the child.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Process;

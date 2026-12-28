@@ -85,9 +85,9 @@ fn the_plugins_of_earlier_ricks_load_and_work() {
             );
         }
         for plugin in host.loaded() {
-            let spoken = plugin.protocols().map(|(newest, _)| newest);
+            let (spoken, _) = plugin.protocols();
             let id = plugin.manifest().id.0;
-            assert!(spoken.is_some_and(|p| p <= protocol), "{which}: {id}");
+            assert!(spoken <= protocol, "{which}: {id}");
             println!("{which}: {id} loaded");
             match id {
                 "preview-hex" => shows(&host),

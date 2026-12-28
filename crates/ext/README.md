@@ -29,7 +29,7 @@ registered under a declared name and run by the host on the application
 thread like an action, with text for the caller's terminal or an action's
 outcome for the focused pane), the `Extension` trait
 that registers contributions, and the `Registry` that collects them and
-refuses manifests of another API version. The registry is also the
+refuses what a manifest does not declare. The registry is also the
 extension context: the host builds it with `Registry::with_host`, so
 an extension takes the services of `Host` (the trash, the secrets, the
 folders, the volumes, starting a program, the terminal, the clipboard's
@@ -63,12 +63,12 @@ configuration directory overriding any of it; a label the registry keeps
 live, so a language change relabels it too. `said` words an error for the
 user in that language, the kernel's own kinds, the system's I/O errors and
 the reasons of `platform`, `sys` and `vfs`, which know no `t!`. It contains traits and plain
-data only, no implementation beyond the registry, the lookup, the emulator
-and the `plugin!` macro that declares a plugin library's entry point, and
+data only, no implementation beyond the registry, the lookup and the
+emulator, and
 it re-exports `runtime`, so an extension depends on `ext`, `types` and, for
-plain system calls, `sys` alone. It is built as a Rust
-dylib that the binary and every plugin library share, so the traits cross
-the library boundary as themselves (QUESTIONS.md 81). It depends on
+plain system calls, `sys` alone. A plugin library has a copy of its own, and
+`plugin-sdk` and `plugins-native` carry the traits across between the two
+(`specs/plugin-boundary.md`). It depends on
 `types` and `runtime`; `platform`, which answers the services, `vfs`,
 `vfs-local`, `plugins-native` and every `ext-*` crate depend on it, and the
 kernel never depends on an extension.

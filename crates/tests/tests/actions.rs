@@ -21,7 +21,7 @@ use ext::{
 use model::{SelectionChange, SplitDir, TabKind};
 use platform::OpenWith as _;
 use platform::{ConfigDir, Fake};
-use plugins_native::{Host, Library, MANIFEST_FILE, Options, PluginStatus, Source};
+use plugins_native::{Host, Options, PluginStatus, Source};
 use tests::local;
 use types::{ConflictAnswer, EntryKind, Resolution};
 
@@ -62,9 +62,8 @@ impl UiHost for Scripted {
     }
 }
 
-/// The action plugins that have moved behind the C interface
-/// (specs/plugin-boundary.md).
-const BEHIND: [&str; 4] = [
+/// The crates of the action plugins.
+const STEMS: [&str; 4] = [
     "ext_action_compare",
     "ext_action_compress",
     "ext_action_rename",
@@ -76,8 +75,7 @@ const BEHIND: [&str; 4] = [
 enum Plugins {
     /// Linked into this process.
     Linked,
-    /// As they are shipped: loaded, those in [`BEHIND`] behind the C
-    /// interface.
+    /// As they are shipped: loaded, behind the C interface.
     Shipped,
 }
 
@@ -122,10 +120,10 @@ fn plugins() -> Vec<Arc<dyn ext::Extension>> {
     ]
 }
 
-/// [`plugins`], with those in [`BEHIND`] from their libraries.
+/// [`plugins`] from their libraries.
 fn shipped(fake: &Arc<Fake>, settings: &Arc<ExtSettings>) -> Vec<Arc<dyn ext::Extension>> {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    for stem in BEHIND {
+    for stem in STEMS {
         install_library(dir.path(), library(stem));
     }
     let host = Host::load(&Options {
@@ -134,15 +132,11 @@ fn shipped(fake: &Arc<Fake>, settings: &Arc<ExtSettings>) -> Vec<Arc<dyn ext::Ex
         settings: Some(Arc::clone(settings) as _),
         ..Options::default()
     });
-    let mut all = plugins();
     let loaded = host.extensions();
-    assert_eq!(loaded.len(), BEHIND.len(), "{:?}", host.plugins());
-    all.retain(|one| loaded.iter().all(|l| l.manifest().id != one.manifest().id));
-    all.extend(loaded);
-    assert_eq!(all.len(), plugins().len());
+    assert_eq!(loaded.len(), STEMS.len(), "{:?}", host.plugins());
     // As in the binary: the libraries stay as long as the process.
     Box::leak(Box::new(host));
-    all
+    loaded
 }
 
 impl Driver {
@@ -728,36 +722,6 @@ fn the_console_is_the_users_terminal_when_the_setting_says_so(kind: Plugins) {
     assert_eq!(d.fake.terminals(), [(dir.path().to_path_buf(), None)]);
 }
 
-/// The directory the test binary runs from, where cargo puts every
-/// dependency's `cdylib` under its plain name.
-fn deps_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
-    exe.parent()
-        .unwrap_or_else(|| panic!("no parent of {}", exe.display()))
-        .to_owned()
-}
-
-/// Installs the library of the crate `stem` as a plugin into `plugins_dir`
-/// with the manifest the bundler would write.
-fn install(plugins_dir: &Path, stem: &str) {
-    let library = deps_dir().join(format!(
-        "{}{stem}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    assert!(library.is_file(), "not built: {}", library.display());
-    let mut toml = plugins_native::describe(&library).unwrap_or_else(|e| panic!("{e}"));
-    toml.library = Library::for_crate(stem);
-    let dir = plugins_dir.join(&toml.id);
-    toml.write(&dir.join(MANIFEST_FILE))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let file = toml
-        .library
-        .for_os(std::env::consts::OS)
-        .unwrap_or_else(|| panic!("no library name for this OS"));
-    fs::copy(&library, dir.join(file)).unwrap_or_else(|e| panic!("{e}"));
-}
-
 #[test]
 fn all_four_action_plugins_load_through_the_host() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -768,7 +732,7 @@ fn all_four_action_plugins_load_through_the_host() {
         "ext_action_terminal",
         "ext_action_rename",
     ] {
-        install(&plugins, stem);
+        crate::plugins::install(&plugins, stem, |_| {});
     }
     let fake = Arc::new(Fake::new().unwrap_or_else(|e| panic!("{e}")));
     let host = Host::load(&Options {

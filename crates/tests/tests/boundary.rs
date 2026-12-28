@@ -1,11 +1,11 @@
 //! Plugins behind the C interface (specs/plugin-boundary.md, issue 392).
 //!
-//! The hex preview and the probe are built apart, each with its own copy of
-//! the kernel crates, and loaded by the host like any plugin. What crosses
+//! The plugins are built apart (`xtask::boundary`) and loaded by the host as
+//! they ship. What crosses
 //! is compared with what the same code answers when it is asked directly.
 //! A plugin that fails is an error where it was asked and no more, and one
 //! that speaks no protocol of this Rick is refused before its library is
-//! opened. Both kinds load side by side.
+//! opened.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
@@ -33,20 +33,20 @@ use types::{
     Resolution,
 };
 use ui_egui::EguiHost;
-use xtask::boundary::{self, MOVED, PROBE};
+use xtask::boundary::{self, FIXTURES, PLUGINS};
 
-use crate::plugins::{install_shared, settle, wait_for};
+use crate::plugins::{settle, wait_for};
 
 /// The crate of the probe, as its library is named.
 const PROBE_STEM: &str = "plugin_probe";
 
-/// The libraries behind the C interface, those that have moved and the
-/// probe, built once in a process, in the profile of this one.
+/// The libraries of the plugins and of the fixtures, built once in a
+/// process, in the profile of this one.
 fn libraries() -> &'static [PathBuf] {
     static LIBRARIES: OnceLock<Vec<PathBuf>> = OnceLock::new();
     LIBRARIES.get_or_init(|| {
         let release = !cfg!(debug_assertions);
-        let crates: Vec<&str> = MOVED.into_iter().chain([PROBE]).collect();
+        let crates: Vec<&str> = PLUGINS.into_iter().chain(FIXTURES).collect();
         // The media preview plays where this process can, too.
         let playback = cfg!(feature = "gstreamer").then_some("ext-preview-media/gstreamer");
         boundary::build(&workspace(), &crates, playback, release).unwrap_or_else(|e| panic!("{e}"))
@@ -57,7 +57,7 @@ fn libraries() -> &'static [PathBuf] {
 pub(crate) fn library(stem: &str) -> &'static Path {
     let file = format!("{DLL_PREFIX}{stem}{DLL_SUFFIX}");
     let library = libraries().iter().find(|path| path.ends_with(&file));
-    library.unwrap_or_else(|| panic!("{stem} has not moved"))
+    library.unwrap_or_else(|| panic!("{stem} is no plugin"))
 }
 
 fn workspace() -> PathBuf {
@@ -66,7 +66,7 @@ fn workspace() -> PathBuf {
     root.unwrap_or_else(|| panic!("no workspace")).to_owned()
 }
 
-/// Installs `library`, one of those behind the interface, into `plugins_dir`.
+/// Installs `library`, one of those, into `plugins_dir`.
 pub(crate) fn install_library(plugins_dir: &Path, library: &Path) -> PathBuf {
     let toml = plugins_native::describe(library).unwrap_or_else(|e| panic!("{e}"));
     let dir = plugins_dir.join(&toml.id);
@@ -84,12 +84,12 @@ fn for_here(library: &Path) -> bool {
     toml.platforms.iter().any(|p| p == std::env::consts::OS)
 }
 
-/// Installs the plugins that have moved and are for this platform into
+/// Installs the plugins that are for this platform into
 /// `plugins_dir`, and says how many they are.
-pub(crate) fn install_moved(plugins_dir: &Path) -> usize {
-    let moved = MOVED.map(|name| library(&name.replace('-', "_")));
+pub(crate) fn install_plugins(plugins_dir: &Path) -> usize {
+    let all = PLUGINS.map(|name| library(&name.replace('-', "_")));
     let mut here = 0;
-    for library in moved.into_iter().filter(|library| for_here(library)) {
+    for library in all.into_iter().filter(|library| for_here(library)) {
         install_library(plugins_dir, library);
         here += 1;
     }
@@ -1531,43 +1531,6 @@ fn a_plugin_logs_to_rick_and_a_panic_in_it_is_reported_and_no_more() {
 }
 
 #[test]
-fn both_kinds_load_side_by_side() {
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    // The hex view behind the interface and the probe not, and then the
-    // other way round.
-    for (behind, not) in [
-        ("ext_preview_hex", PROBE_STEM),
-        (PROBE_STEM, "ext_preview_hex"),
-    ] {
-        let plugins = dir.path().join(not);
-        install_library(&plugins, library(behind));
-        install_shared(&plugins, not);
-        let host = load(&plugins);
-        let speaks: Vec<_> = host
-            .loaded()
-            .iter()
-            .map(|p| (p.manifest().id.0, p.protocols().is_some()))
-            .collect();
-        assert_eq!(
-            speaks,
-            [
-                ("preview-hex", not == PROBE_STEM),
-                ("probe", not != PROBE_STEM)
-            ]
-        );
-        let files = dir.path().join("a.probe");
-        std::fs::write(&files, "text").unwrap_or_else(|e| panic!("{e}"));
-        for id in ["preview-hex", "probe"] {
-            let registry = registry(&host, id);
-            let doc = runtime::block_on(preview(&*registry.previewers()[0], &files));
-            let mut doc = doc.unwrap_or_else(|e| panic!("{e}"));
-            let frame = doc.render(0, REQUEST).unwrap_or_else(|e| panic!("{e}"));
-            assert!(matches!(frame, Frame::Text(text) if text.text.contains("text")));
-        }
-    }
-}
-
-#[test]
 fn a_plugin_that_speaks_no_protocol_of_this_rick_is_refused_unopened() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let library = library(PROBE_STEM);
@@ -1579,7 +1542,7 @@ fn a_plugin_that_speaks_no_protocol_of_this_rick_is_refused_unopened() {
     let mut write = |id: &str, protocol, oldest, extra: &str| {
         toml.id = id.to_owned();
         (toml.protocol, toml.protocol_min) = (Some(protocol), oldest);
-        // Neither of them decides for this kind.
+        // Neither of them decides.
         (toml.rick, toml.toolchain) = ("9.9.9".to_owned(), "rustc 9".to_owned());
         toml.api_version = 1;
         toml.points = vec!["previewer".to_owned(), "hologram".to_owned()];

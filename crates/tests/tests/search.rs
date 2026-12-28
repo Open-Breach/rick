@@ -31,7 +31,7 @@ use types::{CancelToken, Entry, Error, ExtId};
 use ui_egui::{EguiHost, RickUi};
 
 use crate::boundary::{self, install_library, library};
-use crate::plugins::{install_shared, settle};
+use crate::plugins::settle;
 
 /// Twenty nested levels with one `foo` each, under `root/sub`.
 fn nested(root: &Path) {
@@ -49,19 +49,9 @@ fn nested(root: &Path) {
 /// supersedes the walk.
 #[test]
 fn the_walk_plugin_streams_the_subtree_search_through_the_host() {
-    walk_through_the_host(|plugins| install_library(plugins, library("ext_search_walk")));
-}
-
-/// The same when it shares Rick's libraries, as `cargo build` leaves it.
-#[test]
-fn the_walk_plugin_that_shares_the_libraries_searches_as_well() {
-    walk_through_the_host(|plugins| install_shared(plugins, "ext_search_walk"));
-}
-
-fn walk_through_the_host(install: impl FnOnce(&Path) -> PathBuf) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let plugins = dir.path().join("plugins");
-    install(&plugins);
+    install_library(&plugins, library("ext_search_walk"));
     let host = Host::load(&Options {
         dirs: vec![(Source::BesideBinary, plugins)],
         ..Options::default()

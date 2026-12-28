@@ -5,8 +5,8 @@
 //! The kernel's messages live in `locales/<lang>.ftl` of the repository
 //! and are bundled into the binary by `app`; a plugin bundles its own with
 //! `include_str!` and hands them to [`Registry::translations`] while it
-//! registers. All of them land in one bundle per language here, in this
-//! crate, the dylib the binary and the plugins share, so one lookup serves
+//! registers. All of them land in one bundle per language here, in Rick's
+//! copy of this crate, which a plugin's asks, so one lookup serves
 //! them all. A file of the same name under `locales/` in the configuration
 //! directory overrides the bundled messages key by key
 //! ([`load_overrides`]), which is how a translation is fixed or added

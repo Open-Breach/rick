@@ -14,7 +14,7 @@ use crate::Result;
 
 /// The plugins that have moved behind the C interface: the bundle takes
 /// their libraries from here. Built by their feature `boundary`.
-pub const MOVED: [&str; 35] = [
+pub const PLUGINS: [&str; 35] = [
     "ext-action-compare",
     "ext-action-compress",
     "ext-action-rename",
@@ -52,13 +52,13 @@ pub const MOVED: [&str; 35] = [
     "ext-zfs",
 ];
 
-/// The probe, which is built the same way and never shipped.
-pub const PROBE: &str = "plugin-probe";
+/// The plugins of the tests, which are built the same way and never shipped.
+pub const FIXTURES: [&str; 2] = ["plugin-probe", "plugin-panic"];
 
 /// The kernel libraries such a plugin must not share.
 const SHARED: [&str; 3] = ["types", "runtime", "ext"];
 
-/// Builds `crates`, some of [`MOVED`] and [`PROBE`], of the workspace in the
+/// Builds `crates`, some of [`PLUGINS`] and [`FIXTURES`], of the workspace in the
 /// folder `workspace` and gives their libraries, in the same order; with
 /// `release` optimised, like the plugins of a release. Of `features`, a list
 /// as cargo takes one for the whole workspace, they get their own, each
@@ -217,9 +217,9 @@ mod tests {
     fn a_plugin_gets_its_own_features_only() {
         let workspace = "ext-preview-media/gstreamer,tests/gstreamer screenshots";
         let own = |crates: &[&str]| own_features(crates, workspace);
-        assert_eq!(own(&MOVED), ["ext-preview-media/gstreamer"]);
+        assert_eq!(own(&PLUGINS), ["ext-preview-media/gstreamer"]);
         assert_eq!(own(&["ext-preview-hex"]), [""; 0]);
-        assert_eq!(own_features(&MOVED, ""), [""; 0]);
+        assert_eq!(own_features(&PLUGINS, ""), [""; 0]);
     }
 
     #[test]
@@ -233,12 +233,12 @@ mod tests {
             [vec![hex, ebook], vec![markup]]
         );
         assert_eq!(rounds(&[markup, hex]), [[markup, hex]]);
-        let all = rounds(&MOVED);
+        let all = rounds(&PLUGINS);
         let round = |name| all.iter().position(|round| round.contains(&name));
         assert!(round("ext-action-compress") < round("ext-vfs-archive"));
         let mut all = all.concat();
         all.sort_unstable();
-        assert_eq!(all, MOVED);
+        assert_eq!(all, PLUGINS);
     }
 
     #[test]

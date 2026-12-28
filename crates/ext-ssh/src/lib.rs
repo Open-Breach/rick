@@ -240,8 +240,6 @@ impl Extension for SshExtension {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(SshExtension::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(SshExtension::new()) as Arc<dyn Extension>,

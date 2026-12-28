@@ -20,7 +20,7 @@
 //! the colours would look different with it, the footer says that too.
 //!
 //! This crate is a plugin: it builds as a `cdylib` the host loads from
-//! `plugins/preview-psd/` through the entry point [`ext::plugin!`] declares,
+//! `plugins/preview-psd/` through the entry point its last lines declare,
 //! and as an `rlib` for the binary's opt-in `preview-psd` feature and the
 //! tests.
 
@@ -121,8 +121,6 @@ impl Extension for PsdPreview {
     }
 }
 
-#[cfg(not(feature = "boundary"))]
-ext::plugin!(|| Arc::new(PsdPreview::new()) as Arc<dyn Extension>);
 #[cfg(feature = "boundary")]
 plugin_sdk::plugin!(
     || Arc::new(PsdPreview::new()) as Arc<dyn Extension>,

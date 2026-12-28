@@ -292,7 +292,6 @@ pub(crate) fn shipped_on(fake: &Arc<Fake>) -> Arc<dyn Extension> {
         ..Options::default()
     })));
     assert_eq!(host.plugins()[0].status, PluginStatus::Loaded);
-    assert!(host.loaded()[0].protocols().is_some(), "it has moved");
     let _ = dir.keep();
     let mut extensions = host.extensions();
     extensions.pop().unwrap_or_else(|| panic!("no installer"))
